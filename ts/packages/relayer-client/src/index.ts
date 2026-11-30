@@ -6,6 +6,7 @@
 /// libid-org/relayer, "HTTP API".
 
 import {
+  AUTHORIZED_MODE,
   authorizedData,
   bindOperation,
   type Call,
@@ -25,12 +26,15 @@ import {
 import {
   type Address,
   encodeAbiParameters,
+  encodeFunctionData,
   erc20Abi,
   type Hex,
   isAddressEqual,
   keccak256,
   type PublicClient,
+  parseAbi,
   parseAbiParameters,
+  serializeTransaction,
   zeroAddress,
   zeroHash,
 } from 'viem'
@@ -87,6 +91,10 @@ export type QuoteBounds = {
   maxFeeMultiple?: number
   /// The most `gasLimit` may be; 2^24, EIP-7825's transaction cap, by default.
   maxGasLimit?: number
+  /// The most `l1FeeBound` may be, as a multiple of the chain's
+  /// `GasPriceOracle.getL1FeeUpperBound` for the relayer's transaction; 2 by
+  /// default. 0 where the oracle has no code.
+  l1Margin?: number
 }
 
 /// A quote the client will not sign: its `field` is `quoted` where the client
@@ -94,7 +102,7 @@ export type QuoteBounds = {
 export class QuoteOutOfBounds extends Error {
   override readonly name = 'QuoteOutOfBounds'
   constructor(
-    readonly field: 'gasLimit' | 'maxFeePerGas' | 'minRefund' | 'refund' | 'callGas',
+    readonly field: 'gasLimit' | 'maxFeePerGas' | 'minRefund' | 'l1FeeBound' | 'refund' | 'callGas',
     readonly quoted: bigint,
     readonly bound: bigint,
   ) {
@@ -317,9 +325,11 @@ export async function onboard(o: Onboarding): Promise<Onboarded> {
   const create = { platformId, idNode: o.idNode, salt: salt.toString() }
   // The draft: well-formed, at zero floors, signed by a throwaway key under the real
   // key bytes.
+  // The last draft quoted, which the relayer's L1 bound prices.
+  let draft: Hex = '0x'
   const quoted = async (swap?: SwapPlan) => {
-    const data = await authorize(0n, undefined, at + 3600, throwaway(), swap)
-    return parseQuote(await http('POST', '/v1/quote', { wallet, create, data }))
+    draft = await authorize(0n, undefined, at + 3600, throwaway(), swap)
+    return parseQuote(await http('POST', '/v1/quote', { wallet, create, data: draft }))
   }
   // The swap of the best token that returns at least what the claimed ETH lacks.
   const planned = async (refund: bigint): Promise<SwapPlan | undefined> => {
@@ -344,7 +354,15 @@ export async function onboard(o: Onboarding): Promise<Onboarded> {
   }
   let { quote, swap } = await priced()
   for (let retried = false; ; retried = true) {
-    checkQuote(quote, fee, market, o.bounds)
+    const args = [platformId, o.idNode, salt, AUTHORIZED_MODE, draft] as const
+    const input = encodeFunctionData({
+      abi: walletFactoryAbi,
+      functionName: 'createAndExecute',
+      args,
+    })
+    const call = { to: config.factory, value: fee, data: input }
+    const l1 = await l1Cap(o.client, chainId, call, quote.gasLimit, o.bounds)
+    checkQuote(quote, fee, market, l1, o.bounds)
     const refund = fee + quote.minRefund
     const deadline = quote.validUntil + config.queueWaitSeconds + config.inclusionWindowSeconds
     const data = await authorize(refund, quote.callGas, deadline, o.signer, swap)
@@ -468,13 +486,21 @@ export async function signIn(o: SignIn): Promise<SignedIn> {
     const message = { value: fee, at, nonce, deadline, callGas }
     return authorized(signInBatch(o, b, refund), message, domain, o.signer.key, signer)
   }
+  let draft: Hex = '0x'
   const quoted = async () => {
-    const data = await authorize(0n, undefined, at + 3600, throwaway())
-    return parseQuote(await http('POST', '/v1/quote', { wallet, data }))
+    draft = await authorize(0n, undefined, at + 3600, throwaway())
+    return parseQuote(await http('POST', '/v1/quote', { wallet, data: draft }))
   }
   let quote = await quoted()
   for (let retried = false; ; retried = true) {
-    checkQuote(quote, fee, market, o.bounds)
+    const args = [AUTHORIZED_MODE, draft] as const
+    const call = {
+      to: wallet,
+      value: fee,
+      data: encodeFunctionData({ abi: webWalletAbi, functionName: 'execute', args }),
+    }
+    const l1 = await l1Cap(o.client, chainId, call, quote.gasLimit, o.bounds)
+    checkQuote(quote, fee, market, l1, o.bounds)
     const refund = fee + quote.minRefund
     if (held < refund) throw new BalanceTooLow(held, refund)
     const deadline = quote.validUntil + config.queueWaitSeconds + config.inclusionWindowSeconds
@@ -703,10 +729,55 @@ async function marketFee(
   return (block.baseFeePerGas ?? 0n) + (await client.estimateMaxPriorityFeePerGas())
 }
 
+/// OP Stack's `GasPriceOracle` predeploy.
+const GAS_PRICE_ORACLE = '0x420000000000000000000000000000000000000F'
+const gasPriceOracleAbi = parseAbi([
+  'function getL1FeeUpperBound(uint256 unsignedTxSize) view returns (uint256)',
+])
+
+/// `bounds.l1Margin` times the oracle's L1 fee bound for the relayer's `call` at
+/// `gasLimit`, sized at the largest nonce and fees as the relayer sizes it; 0
+/// where the oracle has no code.
+async function l1Cap(
+  client: PublicClient,
+  chainId: number,
+  call: { to: Address; value: bigint; data: Hex },
+  gasLimit: number,
+  bounds: QuoteBounds = {},
+): Promise<bigint> {
+  const code = await client.getCode({ address: GAS_PRICE_ORACLE })
+  if (!code || code === '0x') return 0n
+  const most = 2n ** 128n - 1n
+  const unsigned = serializeTransaction({
+    type: 'eip1559',
+    chainId,
+    nonce: Number.MAX_SAFE_INTEGER,
+    maxFeePerGas: most,
+    maxPriorityFeePerGas: most,
+    gas: BigInt(gasLimit),
+    ...call,
+  })
+  // The relayer sizes at nonce 2^64 - 1, one byte longer than a safe integer.
+  const size = BigInt((unsigned.length - 2) / 2 + 1)
+  const bound = await client.readContract({
+    address: GAS_PRICE_ORACLE,
+    abi: gasPriceOracleAbi,
+    functionName: 'getL1FeeUpperBound',
+    args: [size],
+  })
+  return (bound * BigInt(Math.round((bounds.l1Margin ?? 2) * 100))) / 100n
+}
+
 /// Refuses a quote whose gas limit or fee exceeds `bounds`, whose `minRefund` is
-/// more than its gas, fee and L1 bound price, or whose refund with `fee` exceeds
-/// `bounds.maxRefund`.
-function checkQuote(quote: Quote, fee: bigint, market: bigint, bounds: QuoteBounds = {}) {
+/// more than its gas, fee and L1 bound price, whose L1 bound is over `l1`, or whose
+/// refund with `fee` exceeds `bounds.maxRefund`.
+function checkQuote(
+  quote: Quote,
+  fee: bigint,
+  market: bigint,
+  l1: bigint,
+  bounds: QuoteBounds = {},
+) {
   const over = (field: QuoteOutOfBounds['field'], quoted: bigint, bound: bigint) => {
     if (quoted > bound) throw new QuoteOutOfBounds(field, quoted, bound)
   }
@@ -715,6 +786,7 @@ function checkQuote(quote: Quote, fee: bigint, market: bigint, bounds: QuoteBoun
   over('gasLimit', gasLimit, BigInt(bounds.maxGasLimit ?? 2 ** 24))
   over('maxFeePerGas', quote.maxFeePerGas, (market * multiple) / 100n)
   over('minRefund', quote.minRefund, gasLimit * quote.maxFeePerGas + quote.l1FeeBound)
+  over('l1FeeBound', quote.l1FeeBound, l1)
   if (bounds.maxRefund !== undefined) over('refund', fee + quote.minRefund, bounds.maxRefund)
 }
 

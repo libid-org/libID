@@ -68,6 +68,8 @@ const client = {
   getChainId: async () => config.chainId,
   getBlock: async () => ({ timestamp: BigInt(NOW), baseFeePerGas: 10n ** 9n }),
   estimateMaxPriorityFeePerGas: async () => 0n,
+  // No L1 fee oracle.
+  getCode: async () => '0x',
   readContract: async ({ functionName }: { functionName: string }) =>
     ({ walletAddress: WALLET, latest: [a(9), 1n], quoteFor: FEE, NATIVE, proofVerifier: a(10) })[
       functionName
@@ -398,6 +400,44 @@ describe('onboard', () => {
         field: 'minRefund',
         quoted: 900_006n,
         bound: 900_005n,
+      })
+    })
+    test("an L1 bound over twice the chain's oracle, or over l1Margin times it", async () => {
+      const sizes: bigint[] = []
+      const oracle = {
+        ...ethOnly,
+        client: {
+          ...ethOnly.client,
+          getCode: async () => '0x01',
+          readContract: async (c: { functionName: string; args: [bigint] }) => {
+            if (c.functionName !== 'getL1FeeUpperBound')
+              return ethOnly.client.readContract(c as never)
+            sizes.push(c.args[0])
+            return 1000n
+          },
+        } as unknown as PublicClient,
+      }
+      const l1 = (bound: number) => ({
+        ...quote(1),
+        maxFeePerGas: '1',
+        l1FeeBound: `${bound}`,
+        minRefund: `${900_000 + bound}`,
+      })
+      relayer({ '/v1/quote': [[200, l1(2001)]], '/v1/relay': [] })
+      await expect(onboard(oracle)).rejects.toMatchObject({
+        field: 'l1FeeBound',
+        quoted: 2001n,
+        bound: 2000n,
+      })
+      const sent = relayer({ '/v1/quote': [[200, l1(2000)]], '/v1/relay': [[202, { id: '0xab' }]] })
+      await expect(onboard(oracle)).resolves.toMatchObject({ id: '0xab' })
+      // The draft's `createAndExecute` and the transaction around it.
+      const draft = (sent['/v1/quote'][0].data as string).length / 2 - 1
+      expect(sizes[1]).toBeGreaterThan(BigInt(draft + 4 + 5 * 32))
+      relayer({ '/v1/quote': [[200, l1(1500)]], '/v1/relay': [] })
+      await expect(onboard({ ...oracle, bounds: { l1Margin: 1.3 } })).rejects.toMatchObject({
+        field: 'l1FeeBound',
+        bound: 1300n,
       })
     })
     test('a refund, with the link fee, over maxRefund', async () => {

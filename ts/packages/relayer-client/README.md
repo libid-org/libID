@@ -83,6 +83,11 @@ proof would take each payload format's layout or a second `verify` call.
    - `maxFeePerGas` at most `bounds.maxFeeMultiple` (10 by default) times the
      latest base fee plus the node's priority fee estimate;
    - `minRefund` at most `gasLimit × maxFeePerGas + l1FeeBound`;
+   - `l1FeeBound` at most `bounds.l1Margin` (2 by default) times the chain's
+     `GasPriceOracle.getL1FeeUpperBound` for the relayer's transaction of the
+     quoted draft, sized as the relayer sizes it; 0 where the oracle has no
+     code. The relayer quotes 1.3 times the oracle, and the client reads it
+     later, so the default leaves room for the L1 fee to fall in between;
    - `R` at most `bounds.maxRefund`, when the page sets one;
    - one floor per call of the batch it signs.
 5. Signs the quoted floors (`callGas`, one per call) and `R`, valid until
