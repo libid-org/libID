@@ -77,16 +77,25 @@ proof would take each payload format's layout or a second `verify` call.
    throwaway key, and quotes it. When the claimed ETH is under the refund `R`
    (the link fee plus `minRefund`), it drafts the swap that covers the
    difference and quotes again, so a swap is priced only when it runs.
-4. Signs the quoted floors (`callGas`, one per call) and `R`, valid until
+4. Checks the quote before signing it, else throws `QuoteOutOfBounds {field,
+   quoted, bound}`:
+   - `gasLimit` at most `bounds.maxGasLimit`, 2^24 (EIP-7825) by default;
+   - `maxFeePerGas` at most `bounds.maxFeeMultiple` (10 by default) times the
+     latest base fee plus the node's priority fee estimate;
+   - `minRefund` at most `gasLimit × maxFeePerGas + l1FeeBound`;
+   - `R` at most `bounds.maxRefund`, when the page sets one;
+   - one floor per call of the batch it signs.
+5. Signs the quoted floors (`callGas`, one per call) and `R`, valid until
    `validUntil` plus the queue's wait and the inclusion window. The swap sells the token amount the quoter asks for the
    shortfall, plus `slippageBps` (100 by default), for at least the shortfall
    in ETH. It approves exactly that amount, which the swap spends whole, so no
    allowance is left. The surplus ETH stays in the wallet. When the token
    cannot cover the shortfall, it throws `ClaimTooSmall {held, required}`,
    both in wei.
-5. Relays it, posting the same body again, up to three times in all, after a
+6. Relays it, posting the same body again, up to three times in all, after a
    network error or a `408` or `5xx` answer: a lost answer leaves no request
-   without its id. On `GasLimitTooLow` it quotes and signs once more.
+   without its id. On `GasLimitTooLow` it prices again from step 3, swap
+   included, and signs once more.
 
 It returns the request `id`, the `wallet`, the genesis session `key`, the
 `quote`, the batch's `deadline` (Unix seconds), the claimed `tokens` (`native` is the chain's coin), and the refund's
@@ -148,7 +157,8 @@ of the wallet's own batch is active in that block, so the new key alone signs
 the batch, under the wallet's `eip712Domain()` and nonce. Quorum counts the
 admin platforms among the signers, so the new key reaches it alone only under
 an admin policy on a wallet of threshold 1; a below-quorum batch is never
-relayed. `signIn` throws `BalanceTooLow {held, required}`, in wei,
+relayed. `signIn` checks the quote against `bounds` as `onboard` does, and
+throws `BalanceTooLow {held, required}`, in wei,
 before relaying when the wallet's ETH is under the refund. It posts again and
 quotes again as `onboard` does, and returns the request `id`, `key`, `quote`,
 `deadline`, `loginFee` and `gasRefund`. Once the request is dropped, `waitFor`

@@ -25,6 +25,7 @@ import {
   type Holding,
   type Onboarding,
   onboard,
+  type QuoteBounds,
   RelayerError,
   type SignIn,
   signIn,
@@ -50,12 +51,13 @@ const config = {
   quoteValiditySeconds: 10,
   queueWaitSeconds: 60,
 }
-/// A quote whose first call's floor is `callGas`, the other three's 1, 2 and 3.
+/// A quote whose first call's floor is `callGas`, the others' 1, 2, 3 and so on,
+/// at the least fee that prices `minRefund` at its gas limit.
 const quote = (callGas: number, minRefund = '1000') => ({
   relayer: RELAYER,
   callGas: [callGas, 1, 2, 3],
   gasLimit: 900_000,
-  maxFeePerGas: '1',
+  maxFeePerGas: `${(BigInt(minRefund) + 899_999n) / 900_000n}`,
   l1FeeBound: '0',
   minRefund,
   validUntil: NOW + 10,
@@ -64,7 +66,8 @@ const quote = (callGas: number, minRefund = '1000') => ({
 const ID = `0x${'11'.repeat(32)}` as Hex
 const client = {
   getChainId: async () => config.chainId,
-  getBlock: async () => ({ timestamp: BigInt(NOW) }),
+  getBlock: async () => ({ timestamp: BigInt(NOW), baseFeePerGas: 10n ** 9n }),
+  estimateMaxPriorityFeePerGas: async () => 0n,
   readContract: async ({ functionName }: { functionName: string }) =>
     ({ walletAddress: WALLET, latest: [a(9), 1n], quoteFor: FEE, NATIVE, proofVerifier: a(10) })[
       functionName
@@ -118,8 +121,18 @@ function relayer(answers: Record<string, [number, unknown][]>) {
     if (init.body) {
       sent[path] = [...(sent[path] ?? []), JSON.parse(init.body as string)]
     }
-    const [status, body] =
+    const [status, answer] =
       path === '/v1/config' ? [200, config] : (answers[path].shift() ?? [500, 'no answer left'])
+    // A quote has one floor per drafted call: the answer's, then 4, 5 and so on.
+    const draft = path === '/v1/quote' && sent[path]?.at(-1)?.data
+    const floors = (answer as { callGas?: number[] })?.callGas
+    const body =
+      draft && floors
+        ? {
+            ...(answer as object),
+            callGas: decoded(draft as Hex).executions.map((_, i) => floors[i] ?? i),
+          }
+        : answer
     if (status === 0) throw new TypeError('fetch failed')
     return new Response(JSON.stringify(body), {
       status,
@@ -313,6 +326,87 @@ describe('onboard', () => {
       '/v1/relay': [tooLow as [number, unknown], tooLow as [number, unknown]],
     })
     await expect(onboard(ethOnly)).rejects.toMatchObject({ name: 'GasLimitTooLow' })
+  })
+
+  test('the retry prices from scratch, so a refund the swap no longer needs signs no swap', async () => {
+    const tooLow: [number, unknown] = [
+      400,
+      { error: { name: 'GasLimitTooLow', message: 'm', args: { required: 1 } } },
+    ]
+    const dear: [number, unknown] = [200, quote(50_000, `${10n ** 15n}`)]
+    const sent = relayer({
+      '/v1/quote': [dear, dear, [200, quote(60_000)]],
+      '/v1/relay': [tooLow, [202, { id: '0xcd', status: 'queued' }]],
+    })
+    const held = [
+      { token: NATIVE, amount: 4n * 10n ** 14n },
+      { token: TOKEN, amount: 5_000_000n },
+    ]
+    const done = await onboard(onboarding(held))
+    const [first, retried] = sent['/v1/relay'].map((r) => decoded(r.data as Hex))
+    expect(first.callGas).toHaveLength(6)
+    expect(retried.executions.map((e) => e.target)).toEqual([WALLET, a(5), a(6), RELAYER])
+    expect(retried.callGas).toEqual([60_000n, 1n, 2n, 3n])
+    expect(done.swapped).toEqual([])
+  })
+
+  test('refuses floors that are not one per call, before relaying', async () => {
+    // Not `relayer`, which answers one floor per drafted call.
+    const relayed: string[] = []
+    vi.stubGlobal('fetch', async (url: URL) => {
+      relayed.push(url.pathname)
+      const body = url.pathname === '/v1/config' ? config : { ...quote(1), callGas: [1, 2, 3] }
+      return new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } })
+    })
+    await expect(onboard(ethOnly)).rejects.toMatchObject({
+      name: 'QuoteOutOfBounds',
+      field: 'callGas',
+      quoted: 3n,
+      bound: 4n,
+    })
+    expect(relayed).not.toContain('/v1/relay')
+  })
+
+  describe('refuses a quote outside its bounds, before relaying', () => {
+    const refused = async (q: object, bounds?: QuoteBounds) => {
+      const sent = relayer({ '/v1/quote': [[200, q]], '/v1/relay': [] })
+      const error = await onboard({ ...ethOnly, bounds }).catch((e) => e)
+      expect(sent['/v1/relay']).toBeUndefined()
+      return error
+    }
+    test('a gas limit over 2^24, or over maxGasLimit', async () => {
+      const big = { ...quote(1), gasLimit: 2 ** 24 + 1 }
+      expect(await refused(big)).toMatchObject({ field: 'gasLimit', bound: 2n ** 24n })
+      expect(await refused(quote(1), { maxGasLimit: 899_999 })).toMatchObject({
+        field: 'gasLimit',
+        quoted: 900_000n,
+      })
+    })
+    test('a fee over ten times the base fee and tip, or over maxFeeMultiple', async () => {
+      const dear = { ...quote(1), maxFeePerGas: `${10n ** 10n + 1n}` }
+      expect(await refused(dear)).toMatchObject({ field: 'maxFeePerGas', bound: 10n ** 10n })
+      const fair = { ...quote(1), maxFeePerGas: `${2n * 10n ** 9n}` }
+      expect(await refused(fair, { maxFeeMultiple: 1.5 })).toMatchObject({
+        field: 'maxFeePerGas',
+        bound: 15n * 10n ** 8n,
+      })
+    })
+    test('a refund over what its gas, fee and L1 bound price', async () => {
+      const inflated = { ...quote(1), maxFeePerGas: '1', l1FeeBound: '5', minRefund: '900006' }
+      expect(await refused(inflated)).toMatchObject({
+        name: 'QuoteOutOfBounds',
+        field: 'minRefund',
+        quoted: 900_006n,
+        bound: 900_005n,
+      })
+    })
+    test('a refund, with the link fee, over maxRefund', async () => {
+      expect(await refused(quote(1), { maxRefund: FEE + 999n })).toMatchObject({
+        field: 'refund',
+        quoted: FEE + 1000n,
+        bound: FEE + 999n,
+      })
+    })
   })
 
   test('posts the same relay again after a 502 or a network error', async () => {
@@ -530,6 +624,17 @@ describe('signIn', () => {
       name: 'BalanceTooLow',
       held: FEE + 999n,
       required: FEE + 1000n,
+    })
+    expect(sent['/v1/relay']).toBeUndefined()
+  })
+
+  test('refuses a refund over maxRefund, before relaying', async () => {
+    const sent = relayer({ '/v1/quote': [priced], '/v1/relay': [] })
+    const bounds = { maxRefund: FEE + 999n }
+    await expect(signIn({ ...login(ETHER), bounds })).rejects.toMatchObject({
+      name: 'QuoteOutOfBounds',
+      field: 'refund',
+      quoted: FEE + 1000n,
     })
     expect(sent['/v1/relay']).toBeUndefined()
   })

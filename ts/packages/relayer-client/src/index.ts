@@ -77,6 +77,31 @@ export type Quote = {
   validUntil: number
 }
 
+/// What `onboard` and `signIn` accept from a quote before they sign its refund.
+export type QuoteBounds = {
+  /// The most the batch may refund the relayer, in wei, its link or login fee
+  /// included. Unset, only the other bounds hold.
+  maxRefund?: bigint
+  /// The most `maxFeePerGas` may be, as a multiple of the latest base fee plus
+  /// the node's priority fee estimate; 10 by default.
+  maxFeeMultiple?: number
+  /// The most `gasLimit` may be; 2^24, EIP-7825's transaction cap, by default.
+  maxGasLimit?: number
+}
+
+/// A quote the client will not sign: its `field` is `quoted` where the client
+/// allows `bound`.
+export class QuoteOutOfBounds extends Error {
+  override readonly name = 'QuoteOutOfBounds'
+  constructor(
+    readonly field: 'gasLimit' | 'maxFeePerGas' | 'minRefund' | 'refund' | 'callGas',
+    readonly quoted: bigint,
+    readonly bound: bigint,
+  ) {
+    super(`the quote's ${field} is ${quoted}, the client allows ${bound}`)
+  }
+}
+
 /// A refusal: the HTTP status and the relayer's `{name, message, args}`.
 export class RelayerError extends Error {
   constructor(
@@ -151,6 +176,7 @@ export type Onboarding = {
   routes?: Record<number, readonly SwapRoute[]>
   /// The most a swap may pay over its quote, in basis points; 100 by default.
   slippageBps?: number
+  bounds?: QuoteBounds
 }
 
 /// Link, add `session` when set, bind privately, claim `tokens` into the
@@ -230,7 +256,8 @@ export type Onboarded = {
 
 /// Quote, sign and relay the onboarding. Returns the request's id, the wallet,
 /// and the quote it was signed under; `waitFor` follows it on chain. Throws
-/// `ClaimTooSmall` when the holdings cannot repay the relayer.
+/// `ClaimTooSmall` when the holdings cannot repay the relayer, and
+/// `QuoteOutOfBounds`, before signing, for a quote outside `bounds`.
 export async function onboard(o: Onboarding): Promise<Onboarded> {
   const http = relayerHttp(o.relayerUrl)
   const { config, chainId } = await sameChain(o)
@@ -253,6 +280,7 @@ export async function onboard(o: Onboarding): Promise<Onboarded> {
     o.client.getBlock(),
     o.client.readContract(native),
   ])
+  const market = await marketFee(o.client, block)
   const routes = (o.routes ?? SWAP_ROUTES)[chainId] ?? []
   // From the chain: an indexer misses the deposits it has not indexed.
   const candidates = [coin, ...routes.map((r) => r.token)]
@@ -316,6 +344,7 @@ export async function onboard(o: Onboarding): Promise<Onboarded> {
   }
   let { quote, swap } = await priced()
   for (let retried = false; ; retried = true) {
+    checkQuote(quote, fee, market, o.bounds)
     const refund = fee + quote.minRefund
     const deadline = quote.validUntil + config.queueWaitSeconds + config.inclusionWindowSeconds
     const data = await authorize(refund, quote.callGas, deadline, o.signer, swap)
@@ -331,7 +360,7 @@ export async function onboard(o: Onboarding): Promise<Onboarded> {
       return { ...onboarded, tokens: claimed, ...parts }
     } catch (e) {
       if (retried || !(e instanceof RelayerError) || e.name !== 'GasLimitTooLow') throw e
-      ;({ quote, swap } = await priced(swap))
+      ;({ quote, swap } = await priced())
     }
   }
 }
@@ -355,6 +384,7 @@ export type SignIn = {
   /// The new key, the batch's only signer.
   signer: Signer
   policy: SessionPolicy
+  bounds?: QuoteBounds
 }
 
 /// The wallet's login of the new key at the head, so the key signs the batch,
@@ -405,7 +435,8 @@ export type SignedIn = {
 
 /// Quote, sign with the new key alone and relay the sign-in; `waitFor` with
 /// `signedIn` follows it. Throws `BalanceTooLow`, before relaying, when the
-/// wallet's ETH is under the refund.
+/// wallet's ETH is under the refund, and `QuoteOutOfBounds`, before signing, for
+/// a quote outside `bounds`.
 export async function signIn(o: SignIn): Promise<SignedIn> {
   const http = relayerHttp(o.relayerUrl)
   const { config, chainId } = await sameChain(o)
@@ -424,6 +455,7 @@ export async function signIn(o: SignIn): Promise<SignedIn> {
     o.client.readContract({ ...read, functionName: 'getNonce', args: [DIRECT_NONCE_KEY] }),
     o.client.getBalance({ address: wallet }),
   ])
+  const market = await marketFee(o.client, block)
   const at = Number(block.timestamp)
   const domain = { chainId, wallet, version: BigInt(version), salt }
   const b = { wallet, fee, relayer: config.relayer }
@@ -442,6 +474,7 @@ export async function signIn(o: SignIn): Promise<SignedIn> {
   }
   let quote = await quoted()
   for (let retried = false; ; retried = true) {
+    checkQuote(quote, fee, market, o.bounds)
     const refund = fee + quote.minRefund
     if (held < refund) throw new BalanceTooLow(held, refund)
     const deadline = quote.validUntil + config.queueWaitSeconds + config.inclusionWindowSeconds
@@ -477,6 +510,9 @@ async function authorized(
   key: Hex,
   signer: Signer,
 ): Promise<Hex> {
+  if (m.callGas && m.callGas.length !== batch.length) {
+    throw new QuoteOutOfBounds('callGas', BigInt(m.callGas.length), BigInt(batch.length))
+  }
   const message = {
     ...m,
     executionCalldata: encodeExecutions(batch),
@@ -657,6 +693,29 @@ function dropped(id: Hex): RelayerError {
 function throwaway(): Signer {
   const account = privateKeyToAccount(generatePrivateKey())
   return { key: account.address, sign: (hash) => account.sign({ hash }) }
+}
+
+/// The latest base fee plus the node's priority fee estimate, in wei.
+async function marketFee(
+  client: PublicClient,
+  block: { baseFeePerGas: bigint | null },
+): Promise<bigint> {
+  return (block.baseFeePerGas ?? 0n) + (await client.estimateMaxPriorityFeePerGas())
+}
+
+/// Refuses a quote whose gas limit or fee exceeds `bounds`, whose `minRefund` is
+/// more than its gas, fee and L1 bound price, or whose refund with `fee` exceeds
+/// `bounds.maxRefund`.
+function checkQuote(quote: Quote, fee: bigint, market: bigint, bounds: QuoteBounds = {}) {
+  const over = (field: QuoteOutOfBounds['field'], quoted: bigint, bound: bigint) => {
+    if (quoted > bound) throw new QuoteOutOfBounds(field, quoted, bound)
+  }
+  const gasLimit = BigInt(quote.gasLimit)
+  const multiple = BigInt(Math.round((bounds.maxFeeMultiple ?? 10) * 100))
+  over('gasLimit', gasLimit, BigInt(bounds.maxGasLimit ?? 2 ** 24))
+  over('maxFeePerGas', quote.maxFeePerGas, (market * multiple) / 100n)
+  over('minRefund', quote.minRefund, gasLimit * quote.maxFeePerGas + quote.l1FeeBound)
+  if (bounds.maxRefund !== undefined) over('refund', fee + quote.minRefund, bounds.maxRefund)
 }
 
 function parseQuote(q: unknown): Quote {
