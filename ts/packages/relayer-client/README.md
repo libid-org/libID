@@ -271,12 +271,13 @@ on each listed token, and the refund: a plain transfer to the relayer
     (maxGasLimit × maxFeePerGas + l1Fee) × (100 + feePercent) / 100
 
 `maxFeePerGas` and `l1Fee` are the agent's caps, in wei (`l1Fee` is 0 on
-Ethereum); `maxGasLimit` is 2^24 by default; `feePercent` is the config's at
-grant time unless set. Its allowances, each a `period`, are `native` plus
+Ethereum); `maxGasLimit` is 2^24 by default, so pass the relayer's gas limit
+for session batches; `feePercent` is the config's at grant time unless set. Its allowances, each a `period`, are `native` plus
 that refund of `NATIVE_TOKEN`, and each token's `amount`. So each period
 pays one batch at those caps, and a debt, at most one lost batch, repays by
 the next period. Deposits and refunds share the native allowance: tips that
-spend it all leave no room for the refund until the next period.
+spend it all leave no room for the refund until the next period, and the
+agent may deposit up to `native` plus the refund in a period.
 
 Defaults (`AGENT_DEFAULTS`): 0.01 ETH a day for deposits; a token's amount has
 no default, its units being the token's.
@@ -309,7 +310,9 @@ On `DebtOwed {debt}` (HTTP 402) the identity owes the relayer for a batch
 that did not repay, and the relayer takes only a repay batch: `relaySession`
 then relays refund calls alone, split at the leaf's `maxValue`, covering the
 debt and their own cost. It returns that request with `repay: true`; the
-caller's `executions` were not sent, so send them again once it lands. A
+caller's `executions` were not sent, so send them again once it lands.
+`waitFor(relayerUrl, sent.id)` follows either request; it has no chain
+fallback for them. A
 repay batch that fails ends the identity's sponsorship.
 
 ## Known limits

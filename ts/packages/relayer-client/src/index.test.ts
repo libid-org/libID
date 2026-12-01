@@ -860,6 +860,38 @@ describe('relaySession', () => {
     expect(sent['/v1/relay']).toBeUndefined()
   })
 
+  test("refuses a fee or L1 bound over the grant's caps, before relaying", async () => {
+    const sent = relayer({ '/v1/quote': [[200, quote(1, '1800000')]], '/v1/relay': [] })
+    await expect(relaySession(batch)).rejects.toMatchObject({
+      field: 'maxFeePerGas',
+      quoted: 2n,
+      bound: 1n,
+    })
+    expect(sent['/v1/relay']).toBeUndefined()
+
+    // An oracle that allows 2000 at its margin; the grant allows 500.
+    const oracle = {
+      ...wallet,
+      getCode: async () => '0x01',
+      readContract: async (c: { functionName: string }) =>
+        c.functionName === 'getL1FeeUpperBound' ? 1000n : wallet.readContract(c as never),
+    } as unknown as PublicClient
+    const session = agentPolicy({
+      escrow: ESCROW,
+      now: NOW,
+      relayer: config,
+      maxFeePerGas: 1n,
+      l1Fee: 500n,
+    })
+    const l1 = { ...quote(1), maxFeePerGas: '1', l1FeeBound: '501', minRefund: '900501' }
+    relayer({ '/v1/quote': [[200, l1]], '/v1/relay': [] })
+    await expect(relaySession({ ...batch, client: oracle, session })).rejects.toMatchObject({
+      field: 'l1FeeBound',
+      quoted: 501n,
+      bound: 500n,
+    })
+  })
+
   test('refuses a refund call over the leaf, before quoting', async () => {
     const sent = relayer({ '/v1/quote': [], '/v1/relay': [] })
     const over = { target: RELAYER, value: LEAF + 1n, callData: '0x' as Hex }
