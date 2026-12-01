@@ -391,7 +391,7 @@ bytes plus the Authorized Transaction Data.
   transaction-data semantics uses a new domain string, not another digest
   field. Under an Operation List these rules apply to the domain of the
   Consumer's own entry (REQ-COMMON-01G). `libid.operations` itself selects
-  no effect. Every Consumer owns it (REQ-COMMON-01K). The Consumer MUST
+  no effect. Every Consumer fixes it (REQ-COMMON-01K). The Consumer MUST
   NOT assign it to any transaction kind but applying its own entry of a
   list.
 
@@ -526,7 +526,7 @@ lists differently go in a separate ceremony.
   Consumer that owns its domain.
 - REQ-COMMON-01K (upholds SP-BIND-01):
   The Consumer MUST accept both its own domain with its data and an
-  Operation List. Every Consumer owns `libid.operations`. The Consumer
+  Operation List. Every Consumer fixes `libid.operations`. The Consumer
   MUST apply REQ-COMMON-01G through REQ-COMMON-01J and REQ-COMMON-01N. The rule holds
   from libID-contracts v0.24.0, the first release whose `IdentityRegistry`
   accepts an Operation List. Necessity: an
