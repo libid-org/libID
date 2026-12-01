@@ -795,8 +795,9 @@ pins, with both directions wholly revealed. Anyone may submit a reading, and
 each admitted reading pays that Notary Service one Notary Fee. Google Submissions
 still reach no Notary Service and pay no fee. The Google Key List keeps two
 generations, each one reading's key set and creation time. Trust in a
-generation lapses with time, with no transaction from anyone, and ends
-sooner once two readings that each change the set follow it.
+generation lapses with time, with no transaction from anyone. A modulus a
+reading drops stays trusted for at most the previous grace, and a generation
+is gone once two readings that each change the set follow it.
 
 | Constant | Value | Meaning |
 |---|---|---|
@@ -805,6 +806,7 @@ sooner once two readings that each change the set follow it.
 | maximum reading lead | 300 s | how far a reading's creation time may run ahead of Block Time |
 | maximum reading age | 3600 s | how far a reading's creation time may trail Block Time |
 | generation lifetime | 2592000 s (30 days) | the longest a generation stays trusted after its reading's creation time |
+| previous grace | 7200 s (2 hours) | the longest a modulus only the previous generation lists stays trusted after the block that made that generation previous |
 | key limit | 8 | the most keys one reading may carry |
 | modulus length | 256 bytes | the decoded `n` of every key: an RSA-2048 modulus |
 | public exponent | `AQAB` | the `e` of every key: 65537 |
@@ -854,25 +856,35 @@ sooner once two readings that each change the set follow it.
 - REQ-PLAT-72 (upholds SP-BIND-01):
   When an admitted reading lists the same set of moduli as the current
   generation, the Google Key List MUST restart the current generation from
-  that reading's creation time and leave the previous generation unchanged.
-  When an admitted reading lists a different set, the Google Key List MUST
-  make the current generation the previous one, discard the generation that
-  was previous, and make the reading the current generation. The Google Key
-  List MUST trust a modulus that either generation lists until one generation
-  lifetime after the creation time of the later generation that lists it. The
-  Google Key List MUST NOT trust a modulus from that time on, or one neither
-  generation lists. Necessity: a token minted under a key Google has just
-  dropped is presented for the rest of its hour, and the previous generation
-  covers it. Trust that lapses by time retires a key Google stopped publishing
-  with no transaction from anyone, and 30 days is runway for a submitter
-  outage, not a key's life. The generation lifetime bounds trust and does not
-  promise it: the second reading that changes the set after the latest reading
-  listing a modulus discards that modulus at once. This hits a modulus that
-  unexpired tokens still use when two such readings land within their hour, as
-  when Google's servers serve three different sets at once during a rotation.
-  Valid Google proofs under it are then rejected until a reading lists it
-  again, and for good once Google stops listing it. That loss is the cost of
-  keeping only two generations.
+  that reading's creation time and leave the previous generation and its trust
+  end unchanged. When an admitted reading lists a different set, the Google
+  Key List MUST make the current generation the previous one, discard the
+  generation that was previous, and make the reading the current generation.
+  The Google Key List MUST set the previous generation's trust end to the
+  earlier of one generation lifetime after that generation's creation time and
+  one previous grace after the Block Time of the block that admits the
+  reading. The Google Key List MUST trust a modulus the current generation
+  lists until one generation lifetime after the current generation's creation
+  time, and a modulus only the previous generation lists until the previous
+  generation's trust end. The Google Key List MUST NOT trust a modulus from
+  that time on, or one neither generation lists. Where the previous generation
+  has no recorded trust end, the Google Key List MUST NOT trust a modulus only
+  it lists. Necessity: a token minted under a key Google has just dropped is
+  presented for the rest of its hour, and the previous generation covers it.
+  The previous grace covers that hour and the next reading, and ends trust in
+  a dropped key within hours rather than a generation lifetime. It counts from
+  the admitting block because a reading may land up to the maximum reading age
+  after its creation time. Trust that lapses by time retires a key Google
+  stopped publishing with no transaction from anyone, and 30 days is runway
+  for a submitter outage, not a key's life. The two bounds limit trust and do
+  not promise it. A reading that lacks a modulus unexpired tokens still use,
+  as when Google's servers serve different sets at once during a rotation,
+  leaves that modulus trusted for at most one previous grace, within which a
+  reading listing it restores it. The second reading that changes the set after the
+  latest reading listing a modulus discards that modulus at once. Valid Google
+  proofs under it are then rejected until a reading lists it again, and for
+  good once Google stops listing it. That loss is the cost of keeping only two
+  generations.
 - REQ-PLAT-73 (upholds SP-BIND-01):
   The Google Key List MUST NOT expose an operation, other than admitting a
   reading or an upgrade by the Verifier Governance Process, that adds,
@@ -890,8 +902,9 @@ reading that lists the key Google signs with, paying its Notary Fee. That
 permits recovery, not uninterrupted availability. Availability assumes that
 Google lists a key before it signs with it and that a reading listing the key
 lands in between. It also assumes that a reading lands at least once per
-generation lifetime and that no two readings discard a modulus still in use
-(REQ-PLAT-72). Nothing guarantees the lead:
+generation lifetime, that a reading listing a modulus still in use lands
+within one previous grace of a reading that drops it, and that no two readings
+discard a modulus still in use (REQ-PLAT-72). Nothing guarantees the lead:
 [OIDC §10.1.1](https://openid.net/specs/openid-connect-core-1_0.html#RotateSigKeys)
 lets a signer start using a new key at its discretion. Until a reading that
 lists a newly signing key lands, valid Google proofs under it are rejected.
@@ -2192,13 +2205,13 @@ Platform Verifier, Google Key List, Notary Service, Consumer.
   seconds behind it, or no later than the current generation is rejected. A
   newer reading of the same set restarts the current generation and keeps
   the previous one. A newer reading of a different set makes the current
-  generation previous and drops the older one. A modulus that either
-  generation lists is trusted until 2592000 seconds after the creation time
-  of the later generation listing it, and a Google proof under it is
-  rejected from that moment on. A Google proof under a modulus neither
-  generation lists is rejected. The second reading that changes the set
-  after the latest reading listing a modulus ends its trust, even with fewer
-  than 2592000 seconds elapsed.
+  generation previous and drops the older one. A modulus the current
+  generation lists, whether or not the previous one does, is trusted until
+  2592000 seconds after the current generation's creation time, and a Google
+  proof under it is rejected from that moment on. A Google proof under a
+  modulus neither generation lists is rejected. The second reading that
+  changes the set after the latest reading listing a modulus ends its trust,
+  even with fewer than 2592000 seconds elapsed.
 - TEST-PLAT-25 (exercises REQ-PLAT-73):
   No Google Key List operation other than an admitted reading or an upgrade
   adds, removes, or re-dates a modulus. A caller other than the Verifier
@@ -2206,6 +2219,17 @@ Platform Verifier, Google Key List, Notary Service, Consumer.
   Key List a Platform Verifier reads, or change which Notary Service that
   Google Key List pins. A Platform Verifier switched to a
   new Google Key List trusts no modulus until a reading lands there.
+- TEST-PLAT-28 (exercises REQ-PLAT-72):
+  The current generation is read at creation time T, and a reading of a
+  different set lands in a block at Block Time B. A modulus only the
+  previous generation lists is trusted until the earlier of T + 2592000 and
+  B + 7200 seconds: until B + 7200 for a block 19 days after T, and until
+  T + 2592000 for a block 30 minutes before T + 2592000. A Google proof under
+  it is rejected from that moment on. A newer reading of the current set
+  leaves that moment unchanged. A modulus both generations list is trusted
+  until 2592000 seconds after the current generation's creation time. On a
+  Google Key List upgraded from a layout without the previous generation's
+  trust end, a modulus only the previous generation lists is not trusted.
 
 ## 9. Security Considerations
 
