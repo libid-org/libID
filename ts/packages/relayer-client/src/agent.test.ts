@@ -7,6 +7,17 @@ import { AGENT_DEFAULTS, agentPolicy, NATIVE_TOKEN, type ScopeLeaf, scope } from
 const a = (n: number) => `0x${n.toString(16).padStart(40, '0')}` as Address
 const [ESCROW, USDC, DAI] = [a(0xe5c), a(1), a(2)]
 const NOW = 1_700_000_000
+const RELAYER = a(0x7e1)
+/// A grant at 1 gwei a gas and 10^14 wei of L1 fee, under a relayer's 10% ceiling.
+const grant = {
+  escrow: ESCROW,
+  now: NOW,
+  relayer: { relayer: RELAYER, feePercent: 10 },
+  maxFeePerGas: 10n ** 9n,
+  l1Fee: 10n ** 14n,
+}
+/// (2^24 gas at 1 gwei + 10^14) × 110%.
+const REFUND = ((2n ** 24n * 10n ** 9n + 10n ** 14n) * 110n) / 100n
 
 describe('scope', () => {
   // `StandardMerkleTree.of(leaves, ['address', 'bytes4', 'uint256'])` of
@@ -60,12 +71,19 @@ describe('scope', () => {
   })
 })
 
-test('agentPolicy: deposits and approvals within the allowances, for 30 days', () => {
+test('agentPolicy: deposits, approvals and refunds within the allowances, for 30 days', () => {
   const tokens = [
     { token: USDC, amount: 10_000_000n },
     { token: DAI, amount: 10n ** 19n },
   ]
-  const { policy, scope: s } = agentPolicy({ escrow: ESCROW, now: NOW, tokens })
+  const { policy, scope: s, refund, bounds } = agentPolicy({ ...grant, tokens })
+  expect(refund).toEqual({ target: RELAYER, selector: '0x00000000', maxValue: REFUND })
+  expect(bounds).toEqual({
+    maxGasLimit: 2 ** 24,
+    maxFeePerGas: 10n ** 9n,
+    l1Fee: 10n ** 14n,
+    feePercent: 10,
+  })
   const period = AGENT_DEFAULTS.period
   expect(policy).toEqual({
     validAfter: 0,
@@ -79,7 +97,8 @@ test('agentPolicy: deposits and approvals within the allowances, for 30 days', (
       allowances: [
         { token: USDC, amount: 10_000_000n, period },
         { token: DAI, amount: 10n ** 19n, period },
-        { token: NATIVE_TOKEN, amount: 10n ** 16n, period },
+        // One batch's refund on top of the deposits.
+        { token: NATIVE_TOKEN, amount: 10n ** 16n + REFUND, period },
       ],
     },
   })
@@ -95,8 +114,9 @@ test('agentPolicy: deposits and approvals within the allowances, for 30 days', (
     { target: ESCROW, callData: deposit.data },
     { target: ESCROW, callData: tip.data },
     { target: DAI, callData: approve },
+    { target: RELAYER, callData: '0x' },
   ])
-  expect(proved.map((c) => c.maxValue)).toEqual([10n ** 16n, 10n ** 16n, 0n])
+  expect(proved.map((c) => c.maxValue)).toEqual([10n ** 16n, 10n ** 16n, 0n, REFUND])
   const transfer = encodeFunctionData({
     abi: erc20Abi,
     functionName: 'transfer',
@@ -105,15 +125,21 @@ test('agentPolicy: deposits and approvals within the allowances, for 30 days', (
   expect(() => s.calls([{ target: USDC, callData: transfer }])).toThrow()
   expect(() => s.calls([{ target: a(9), callData: approve }])).toThrow()
 
-  const until = agentPolicy({ escrow: ESCROW, now: NOW, validUntil: NOW + 60 }).policy
+  const until = agentPolicy({ ...grant, validUntil: NOW + 60 }).policy
   expect(until.validUntil).toBe(NOW + 60)
 })
 
 test('agentPolicy refuses times in milliseconds', () => {
-  expect(() => agentPolicy({ escrow: ESCROW, now: NOW * 1000 })).toThrow('not in Unix seconds')
-  const late = { escrow: ESCROW, now: NOW, validUntil: NOW * 1000 }
+  expect(() => agentPolicy({ ...grant, now: NOW * 1000 })).toThrow('not in Unix seconds')
+  const late = { ...grant, validUntil: NOW * 1000 }
   expect(() => agentPolicy(late)).toThrow('not in Unix seconds')
-  expect(
-    agentPolicy({ escrow: ESCROW, now: 1e11 - 1, validUntil: 1e11 - 1 }).policy.validUntil,
-  ).toBe(1e11 - 1)
+  expect(agentPolicy({ ...grant, now: 1e11 - 1, validUntil: 1e11 - 1 }).policy.validUntil).toBe(
+    1e11 - 1,
+  )
+})
+
+test("agentPolicy: the grant's feePercent and maxGasLimit size the refund", () => {
+  const { refund, bounds } = agentPolicy({ ...grant, feePercent: 5, maxGasLimit: 100_000 })
+  expect(refund.maxValue).toBe(((100_000n * 10n ** 9n + 10n ** 14n) * 105n) / 100n)
+  expect(bounds).toMatchObject({ maxGasLimit: 100_000, feePercent: 5 })
 })

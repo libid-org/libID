@@ -2,12 +2,13 @@
 /// creates the wallet, links the identity with the genesis key as admin, binds
 /// the identity privately, claims the handle's escrow into the wallet and
 /// repays the relayer from it. Sign a new key in to an existing wallet the same
-/// way, repaid from the wallet's ETH. Wire format: the README of
-/// libid-org/relayer, "HTTP API".
+/// way, repaid from the wallet's ETH, and relay a limited session's batches.
+/// Wire format: the README of libid-org/relayer, "HTTP API".
 
 import {
   AUTHORIZED_MODE,
   authorizedData,
+  belowQuorumHash,
   bindOperation,
   type Call,
   calls,
@@ -40,6 +41,7 @@ import {
 } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 
+import { type agentPolicy, MAX_GAS_LIMIT, type ScopeLeaf, surchargeCap } from './agent.js'
 import {
   ClaimTooSmall,
   escrowHoldings,
@@ -67,10 +69,13 @@ export type RelayerConfig = {
   quoteValiditySeconds: number
   /// How long a request may wait queued: its deadline may run this much later.
   queueWaitSeconds: number
+  /// The most surcharge a quote may add, in percent of `minRefund`.
+  feePercent: number
 }
 
 /// `POST /v1/quote`: sign `callGas` and a refund of at least the batch's value
-/// plus `minRefund`, for a send at `gasLimit`, before `validUntil` (Unix seconds).
+/// plus `minRefund`, `surcharge` and `debt`, for a send at `gasLimit`, before
+/// `validUntil` (Unix seconds).
 export type Quote = {
   /// The least gas each call gets, one floor per call.
   callGas: number[]
@@ -78,19 +83,31 @@ export type Quote = {
   maxFeePerGas: bigint
   l1FeeBound: bigint
   minRefund: bigint
+  /// What the relayer adds while it is behind; 0 otherwise.
+  surcharge: bigint
+  /// The identity's debt; 0 when none.
+  debt: bigint
   validUntil: number
 }
 
-/// What `onboard` and `signIn` accept from a quote before they sign its refund.
+/// What `onboard`, `signIn` and `relaySession` accept from a quote before they
+/// sign its refund.
 export type QuoteBounds = {
-  /// The most the batch may refund the relayer, in wei, its link or login fee
-  /// included. Unset, only the other bounds hold.
+  /// The most the batch may refund the relayer, in wei, its link or login fee,
+  /// surcharge and debt included. Unset, only the other bounds hold.
   maxRefund?: bigint
   /// The most `maxFeePerGas` may be, as a multiple of the latest base fee plus
   /// the node's priority fee estimate; 10 by default.
   maxFeeMultiple?: number
-  /// The most `gasLimit` may be; 2^24, EIP-7825's transaction cap, by default.
+  /// The most `maxFeePerGas` may be, in wei. Unset, only `maxFeeMultiple` holds.
+  maxFeePerGas?: bigint
+  /// The most `gasLimit` may be; `MAX_GAS_LIMIT` by default.
   maxGasLimit?: number
+  /// The most `surcharge` may be, in percent of `minRefund`; the relayer's
+  /// `feePercent` by default.
+  feePercent?: number
+  /// The most `l1FeeBound` may be, in wei. Unset, only `l1Margin` holds.
+  l1Fee?: bigint
   /// The most `l1FeeBound` may be, as a multiple of the chain's
   /// `GasPriceOracle.getL1FeeUpperBound` for the relayer's transaction; 2 by
   /// default. 0 where the oracle has no code.
@@ -102,7 +119,14 @@ export type QuoteBounds = {
 export class QuoteOutOfBounds extends Error {
   override readonly name = 'QuoteOutOfBounds'
   constructor(
-    readonly field: 'gasLimit' | 'maxFeePerGas' | 'minRefund' | 'l1FeeBound' | 'refund' | 'callGas',
+    readonly field:
+      | 'gasLimit'
+      | 'maxFeePerGas'
+      | 'minRefund'
+      | 'l1FeeBound'
+      | 'surcharge'
+      | 'refund'
+      | 'callGas',
     readonly quoted: bigint,
     readonly bound: bigint,
   ) {
@@ -119,6 +143,13 @@ export class RelayerError extends Error {
     readonly args: Record<string, unknown> = {},
   ) {
     super(message)
+  }
+}
+
+/// The relayer sponsors no onboarding on its network.
+export class OnboardingUnsponsored extends RelayerError {
+  constructor(status: number, message: string, args?: Record<string, unknown>) {
+    super(status, 'OnboardingUnsponsored', message, args)
   }
 }
 
@@ -258,6 +289,8 @@ export type Onboarded = {
   tokens: Address[]
   linkFee: bigint
   gasRefund: bigint
+  surcharge: bigint
+  debt: bigint
   /// Each swap's tokens in, and the least ETH it must return.
   swapped: { token: Address; amountIn: bigint; ethOutMin: bigint }[]
 }
@@ -323,7 +356,7 @@ export async function onboard(o: Onboarding): Promise<Onboarded> {
   }
   const create = { platformId, idNode: o.idNode, salt: salt.toString() }
   const quote = await quoter(
-    { ...o, http, chainId, block, fee, body: { wallet, create } },
+    { ...o, http, chainId, block, fee, feePercent: config.feePercent, body: { wallet, create } },
     (data) => ({
       to: config.factory,
       data: encodeFunctionData({
@@ -351,15 +384,15 @@ export async function onboard(o: Onboarding): Promise<Onboarded> {
   // shortfall drafts the swap and quotes again, so only a needed swap is priced.
   const priced = async () => {
     let quote = await quoted()
-    let swap = await planned(fee + quote.minRefund)
+    let swap = await planned(refundOf(fee, quote))
     if (swap) {
       quote = await quoted(swap)
-      swap = await planned(fee + quote.minRefund)
+      swap = await planned(refundOf(fee, quote))
     }
     return { quote, swap }
   }
   return relayed(priced, async ({ quote, swap }) => {
-    const refund = fee + quote.minRefund
+    const refund = refundOf(fee, quote)
     const deadline = quote.validUntil + config.queueWaitSeconds + config.inclusionWindowSeconds
     const data = await authorize(refund, quote.callGas, deadline, o.signer, swap)
     const body = { wallet, create, data, gasLimit: quote.gasLimit }
@@ -367,7 +400,8 @@ export async function onboard(o: Onboarding): Promise<Onboarded> {
     const swapped = swap
       ? [{ token: swap.route.token, amountIn: swap.amountIn, ethOutMin: swap.minOut }]
       : []
-    const parts = { linkFee: fee, gasRefund: quote.minRefund, swapped }
+    const { surcharge, debt } = quote
+    const parts = { linkFee: fee, gasRefund: quote.minRefund, surcharge, debt, swapped }
     const keys = { key: o.signer.key, session: o.session?.key }
     const onboarded = { id, wallet, ...keys, quote, deadline, native: coin }
     return { ...onboarded, tokens: claimed, ...parts }
@@ -440,6 +474,8 @@ export type SignedIn = {
   deadline: number
   loginFee: bigint
   gasRefund: bigint
+  surcharge: bigint
+  debt: bigint
 }
 
 /// Quote, sign with the new key alone and relay the sign-in; `waitFor` with
@@ -476,24 +512,156 @@ export async function signIn(o: SignIn): Promise<SignedIn> {
     const message = { value: fee, at, nonce, deadline, callGas }
     return authorized(signInBatch(o, b, refund), message, domain, o.signer.key, signer)
   }
-  const quote = await quoter({ ...o, http, chainId, block, fee, body: { wallet } }, (data) => ({
+  const { feePercent } = config
+  const quote = await quoter(
+    { ...o, http, chainId, block, fee, feePercent, body: { wallet } },
+    executeOn(wallet),
+  )
+  const quoted = async () => quote(await authorize(0n, undefined, at + 3600, throwaway()))
+  return relayed(quoted, async (quote) => {
+    const refund = refundOf(fee, quote)
+    if (held < refund) throw new BalanceTooLow(held, refund)
+    const deadline = quote.validUntil + config.queueWaitSeconds + config.inclusionWindowSeconds
+    const data = await authorize(refund, quote.callGas, deadline, o.signer)
+    const body = { wallet, data, gasLimit: quote.gasLimit }
+    const { id } = (await posted(() => http('POST', '/v1/relay', body))) as { id: Hex }
+    const { surcharge, debt } = quote
+    const parts = { loginFee: fee, gasRefund: quote.minRefund, surcharge, debt }
+    return { id, wallet, key: o.signer.key, quote, deadline, ...parts }
+  })
+}
+
+/// What `agentPolicy` granted a limited session.
+export type SessionGrant = Pick<ReturnType<typeof agentPolicy>, 'scope' | 'refund' | 'bounds'>
+
+export type SessionBatch = {
+  relayerUrl: string
+  client: PublicClient
+  wallet: Address
+  /// The session's key, the batch's only signer.
+  signer: Signer
+  session: SessionGrant
+  executions: readonly Execution[]
+  /// The session's own bounds replace these.
+  bounds?: QuoteBounds
+}
+
+/// A relayed session batch: the request, the quote it was signed under, and
+/// the calls signed, refunds included.
+export type SessionRelayed = {
+  id: Hex
+  wallet: Address
+  key: Hex
+  quote: Quote
+  /// The batch's deadline, in Unix seconds: until then it may still land.
+  deadline: number
+  executions: Execution[]
+  /// The identity owed a debt: this request repays it, and the caller's
+  /// executions were not sent.
+  repay: boolean
+}
+
+/// Quote, sign below quorum with the session's key alone and relay
+/// `executions`, then refunds of the quote split at the refund leaf's
+/// `maxValue`. On `DebtOwed`, relays the repay batch instead: refunds alone,
+/// covering the debt and their own cost. Throws `QuoteOutOfBounds`, before
+/// signing, for a quote outside the session's bounds or a refund call over the
+/// leaf, and `BalanceTooLow`, before relaying.
+export async function relaySession(o: SessionBatch): Promise<SessionRelayed> {
+  const http = relayerHttp(o.relayerUrl)
+  const { config, chainId } = await sameChain(o)
+  const { wallet, session } = o
+  const leaf = session.refund
+  if (!isAddressEqual(leaf.target, config.relayer)) {
+    throw new Error(`the session refunds ${leaf.target}, the relayer is ${config.relayer}`)
+  }
+  const read = { address: wallet, abi: webWalletAbi } as const
+  const [block, [, , version, , , salt], nonce, held] = await Promise.all([
+    o.client.getBlock(),
+    o.client.readContract({ ...read, functionName: 'eip712Domain' }),
+    o.client.readContract({ ...read, functionName: 'getNonce', args: [DIRECT_NONCE_KEY] }),
+    o.client.getBalance({ address: wallet }),
+  ])
+  const at = Number(block.timestamp)
+  const domain = { chainId, wallet, version: BigInt(version), salt }
+  const authorize = (
+    batch: Execution[],
+    callGas: readonly number[] | undefined,
+    deadline: number,
+    signer: Signer,
+  ) => {
+    for (const e of batch) {
+      if (isRefund(e, leaf) && e.value > leaf.maxValue) {
+        throw new QuoteOutOfBounds('refund', e.value, leaf.maxValue)
+      }
+    }
+    const message = { value: 0n, at, nonce, deadline, callGas }
+    return authorized(batch, message, domain, o.signer.key, signer, session.scope)
+  }
+  const bounds = { ...o.bounds, ...session.bounds }
+  const q = { ...o, bounds, http, chainId, block, fee: 0n, feePercent: config.feePercent }
+  const quote = await quoter({ ...q, body: { wallet } }, executeOn(wallet))
+  const draft = async (head: readonly Execution[], n: number) =>
+    quote(await authorize([...head, ...refunds(leaf, 0n, n)], undefined, at + 3600, throwaway()))
+  // Quoted with `n` refund calls, and again with more when its refund needs them.
+  const priced = (head: readonly Execution[], n: number) => async () => {
+    const first = await draft(head, n)
+    const needed = refundCalls(leaf, refundOf(0n, first))
+    return needed > n ? { quote: await draft(head, needed), n: needed } : { quote: first, n }
+  }
+  const send =
+    (head: readonly Execution[], repay: boolean) => async (p: { quote: Quote; n: number }) => {
+      const refund = refundOf(0n, p.quote)
+      if (held < refund) throw new BalanceTooLow(held, refund)
+      const batch = [...head, ...refunds(leaf, refund, p.n)]
+      const deadline = p.quote.validUntil + config.queueWaitSeconds + config.inclusionWindowSeconds
+      const data = await authorize(batch, p.quote.callGas, deadline, o.signer)
+      const body = { wallet, data, gasLimit: p.quote.gasLimit }
+      const { id } = (await posted(() => http('POST', '/v1/relay', body))) as { id: Hex }
+      return { id, wallet, key: o.signer.key, quote: p.quote, deadline, executions: batch, repay }
+    }
+  try {
+    return await relayed(priced(o.executions, 1), send(o.executions, false))
+  } catch (e) {
+    if (!(e instanceof RelayerError) || e.name !== 'DebtOwed') throw e
+    const owed = refundCalls(leaf, BigInt(e.args.debt as string))
+    return relayed(priced([], owed), send([], true))
+  }
+}
+
+/// A plain transfer to the refund leaf's target.
+function isRefund(e: Execution, leaf: ScopeLeaf): boolean {
+  return isAddressEqual(e.target, leaf.target) && e.callData === '0x'
+}
+
+/// How many refund calls of at most `leaf.maxValue` pay `amount`; at least one.
+function refundCalls(leaf: ScopeLeaf, amount: bigint): number {
+  return Math.max(1, Number((amount + leaf.maxValue - 1n) / leaf.maxValue))
+}
+
+/// `n` refund calls paying `amount`, each at most `leaf.maxValue` but the last.
+function refunds(leaf: ScopeLeaf, amount: bigint, n: number): Execution[] {
+  return Array.from({ length: n }, (_, i) => {
+    const rest = amount - BigInt(i) * leaf.maxValue
+    const value = rest <= 0n ? 0n : i === n - 1 || rest < leaf.maxValue ? rest : leaf.maxValue
+    return { target: leaf.target, value, callData: '0x' as Hex }
+  })
+}
+
+/// What a batch of `value` refunds the relayer under `quote`.
+function refundOf(value: bigint, quote: Quote): bigint {
+  return value + quote.minRefund + quote.surcharge + quote.debt
+}
+
+/// The relayer's call of a wallet's own batch.
+function executeOn(wallet: Address) {
+  return (data: Hex) => ({
     to: wallet,
     data: encodeFunctionData({
       abi: webWalletAbi,
       functionName: 'execute',
       args: [AUTHORIZED_MODE, data],
     }),
-  }))
-  const quoted = async () => quote(await authorize(0n, undefined, at + 3600, throwaway()))
-  return relayed(quoted, async (quote) => {
-    const refund = fee + quote.minRefund
-    if (held < refund) throw new BalanceTooLow(held, refund)
-    const deadline = quote.validUntil + config.queueWaitSeconds + config.inclusionWindowSeconds
-    const data = await authorize(refund, quote.callGas, deadline, o.signer)
-    const body = { wallet, data, gasLimit: quote.gasLimit }
-    const { id } = (await posted(() => http('POST', '/v1/relay', body))) as { id: Hex }
-    const parts = { loginFee: fee, gasRefund: quote.minRefund }
-    return { id, wallet, key: o.signer.key, quote, deadline, ...parts }
   })
 }
 
@@ -519,6 +687,7 @@ async function quoter(
     chainId: number
     block: { baseFeePerGas: bigint | null }
     fee: bigint
+    feePercent: number
     body: Record<string, unknown>
   },
   outer: (data: Hex) => { to: Address; data: Hex },
@@ -529,7 +698,7 @@ async function quoter(
     const quote = parseQuote(await q.http('POST', '/v1/quote', { ...q.body, data: draft }))
     const call = { ...outer(draft), value: q.fee }
     const l1 = await l1Cap(q.client, q.chainId, call, quote.gasLimit, q.bounds)
-    checkQuote(quote, q.fee, market, l1, q.bounds)
+    checkQuote(quote, q.fee, market, l1, q.feePercent, q.bounds)
     return quote
   }
 }
@@ -545,13 +714,15 @@ async function sameChain(o: { relayerUrl: string; client: PublicClient }) {
 }
 
 /// `execute(AUTHORIZED_MODE, data)`'s data for `batch`, `signer` signing as
-/// `key`; without `callGas`, at a zero floor per call.
+/// `key`; without `callGas`, at a zero floor per call. With `below`, signed
+/// below quorum, each call proved by that scope.
 async function authorized(
   batch: Execution[],
   m: { value: bigint; at: number; nonce: bigint; deadline: number; callGas?: readonly number[] },
   d: { chainId: number; wallet: Address; version: bigint; salt: Hex },
   key: Hex,
   signer: Signer,
+  below?: SessionGrant['scope'],
 ): Promise<Hex> {
   if (m.callGas && m.callGas.length !== batch.length) {
     throw new QuoteOutOfBounds('callGas', BigInt(m.callGas.length), BigInt(batch.length))
@@ -562,8 +733,10 @@ async function authorized(
     callGas: m.callGas ? m.callGas.map(BigInt) : batch.map(() => 0n),
   }
   const digest = executeDigest(message, d.chainId, d.wallet, d.version, d.salt)
-  const signatures = [{ key, signature: await signer.sign(digest) }]
-  return authorizedData(message, { signatures, calls: [], domainProof: [], paymasterProof: [] })
+  const hash = below ? belowQuorumHash(digest, m.at, key) : digest
+  const signatures = [{ key, signature: await signer.sign(hash) }]
+  const calls = below ? below.calls(batch) : []
+  return authorizedData(message, { signatures, calls, domainProof: [], paymasterProof: [] })
 }
 
 type WaitOptions = {
@@ -778,13 +951,15 @@ async function l1Cap(
 }
 
 /// Refuses a quote whose gas limit or fee exceeds `bounds`, whose `minRefund` is
-/// more than its gas, fee and L1 bound price, whose L1 bound is over `l1`, or whose
-/// refund with `fee` exceeds `bounds.maxRefund`.
+/// more than its gas, fee and L1 bound price, whose L1 bound is over `l1` or
+/// `bounds.l1Fee`, whose surcharge is over `bounds.feePercent` (else
+/// `feePercent`) of `minRefund`, or whose refund with `fee` exceeds `bounds.maxRefund`.
 function checkQuote(
   quote: Quote,
   fee: bigint,
   market: bigint,
   l1: bigint,
+  feePercent: number,
   bounds: QuoteBounds = {},
 ) {
   const over = (field: QuoteOutOfBounds['field'], quoted: bigint, bound: bigint) => {
@@ -792,11 +967,16 @@ function checkQuote(
   }
   const gasLimit = BigInt(quote.gasLimit)
   const multiple = BigInt(Math.round((bounds.maxFeeMultiple ?? 10) * 100))
-  over('gasLimit', gasLimit, BigInt(bounds.maxGasLimit ?? 2 ** 24))
+  over('gasLimit', gasLimit, BigInt(bounds.maxGasLimit ?? MAX_GAS_LIMIT))
   over('maxFeePerGas', quote.maxFeePerGas, (market * multiple) / 100n)
+  if (bounds.maxFeePerGas !== undefined)
+    over('maxFeePerGas', quote.maxFeePerGas, bounds.maxFeePerGas)
   over('minRefund', quote.minRefund, gasLimit * quote.maxFeePerGas + quote.l1FeeBound)
   over('l1FeeBound', quote.l1FeeBound, l1)
-  if (bounds.maxRefund !== undefined) over('refund', fee + quote.minRefund, bounds.maxRefund)
+  if (bounds.l1Fee !== undefined) over('l1FeeBound', quote.l1FeeBound, bounds.l1Fee)
+  const ceiling = surchargeCap(quote.minRefund, bounds.feePercent ?? feePercent)
+  over('surcharge', quote.surcharge, ceiling)
+  if (bounds.maxRefund !== undefined) over('refund', refundOf(fee, quote), bounds.maxRefund)
 }
 
 function parseQuote(q: unknown): Quote {
@@ -807,6 +987,8 @@ function parseQuote(q: unknown): Quote {
     maxFeePerGas: BigInt(r.maxFeePerGas),
     l1FeeBound: BigInt(r.l1FeeBound),
     minRefund: BigInt(r.minRefund),
+    surcharge: BigInt(r.surcharge),
+    debt: BigInt(r.debt),
     validUntil: Number(r.validUntil),
   }
 }
@@ -814,7 +996,9 @@ function parseQuote(q: unknown): Quote {
 /// A refusal body's `{name, message, args?}` as a `RelayerError`.
 export function refusal(status: number, error: unknown): RelayerError {
   const e = (error ?? {}) as { name?: string; message?: string; args?: Record<string, unknown> }
-  return new RelayerError(status, e.name ?? 'Unknown', e.message ?? `HTTP ${status}`, e.args)
+  const message = e.message ?? `HTTP ${status}`
+  if (e.name === 'OnboardingUnsponsored') return new OnboardingUnsponsored(status, message, e.args)
+  return new RelayerError(status, e.name ?? 'Unknown', message, e.args)
 }
 
 /// JSON over `fetch`; a non-2xx answer throws its `RelayerError`.

@@ -23,18 +23,38 @@ import {
 /// the value of a call is charged to.
 export const NATIVE_TOKEN: Address = '0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE'
 
-/// `agentPolicy`'s defaults: 0.01 ETH a day, for 30 days.
+/// EIP-7825's transaction gas cap.
+export const MAX_GAS_LIMIT = 2 ** 24
+
+/// `agentPolicy`'s defaults: 0.01 ETH a day, for 30 days, and a batch's gas
+/// at most `MAX_GAS_LIMIT`.
 export const AGENT_DEFAULTS = {
   native: parseEther('0.01'),
   period: 86_400,
   lifetime: 30 * 86_400,
+  maxGasLimit: MAX_GAS_LIMIT,
 } as const
+
+/// The most surcharge the relayer may add to `minRefund` at `feePercent`.
+export function surchargeCap(minRefund: bigint, feePercent: number): bigint {
+  return (minRefund * BigInt(Math.round(feePercent * 100))) / 10_000n
+}
 
 /// A `scopeRoot` leaf: calls to `target` with `selector` and at most `maxValue` wei.
 export type ScopeLeaf = { target: Address; selector: Hex; maxValue: bigint }
 
 export type AgentPolicyOptions = {
   escrow: Address
+  /// The relayer's config at grant time: the refunds' address, and the most
+  /// surcharge in percent, unless `feePercent` sets it.
+  relayer: { relayer: Address; feePercent: number }
+  feePercent?: number
+  /// The most a sponsored batch may pay a gas, in wei.
+  maxFeePerGas: bigint
+  /// The most L1 fee bound a sponsored batch may carry, in wei; 0 on Ethereum.
+  l1Fee: bigint
+  /// The most gas a sponsored batch may take; `AGENT_DEFAULTS.maxGasLimit` by default.
+  maxGasLimit?: number
   /// Unix seconds; the session ends `AGENT_DEFAULTS.lifetime` after it.
   /// A `now` or `validUntil` at or above 1e11, a time in milliseconds, throws.
   now: number
@@ -44,17 +64,29 @@ export type AgentPolicyOptions = {
   /// A deposit spends the escrow's allowance uncharged: the wallet keeps none
   /// beyond what the agent approves.
   tokens?: readonly { token: Address; amount: bigint }[]
-  /// Wei a period; also each deposit's most value.
+  /// Wei a period for deposits, on top of one batch's refund; also each
+  /// deposit's most value.
   native?: bigint
   /// Seconds.
   period?: number
 }
 
 /// A non-admin policy, one signer, whose scope holds `HandleEscrow.deposit` and
-/// `depositToHandle`, at most `native` wei each, and `approve` on each token,
-/// at no value; and its scope, which proves the agent's calls.
+/// `depositToHandle`, at most `native` wei each, `approve` on each token, at no
+/// value, and `refund`, a plain transfer to the relayer; its scope, which proves
+/// the agent's calls; and the `bounds` its batches' quotes must keep.
 export function agentPolicy(o: AgentPolicyOptions) {
   const { native = AGENT_DEFAULTS.native, period = AGENT_DEFAULTS.period, tokens = [] } = o
+  const { maxFeePerGas, l1Fee, maxGasLimit = AGENT_DEFAULTS.maxGasLimit } = o
+  const feePercent = o.feePercent ?? o.relayer.feePercent
+  // One batch's most refund. The native allowance adds it to `native`, so each
+  // period pays one batch; a debt, one lost batch, repays by the next period.
+  const cost = BigInt(maxGasLimit) * maxFeePerGas + l1Fee
+  const refund: ScopeLeaf = {
+    target: o.relayer.relayer,
+    selector: '0x00000000',
+    maxValue: cost + surchargeCap(cost, feePercent),
+  }
   const escrow = (name: 'deposit' | 'depositToHandle') => ({
     target: o.escrow,
     selector: selectorOf(handleEscrowAbi, name),
@@ -64,6 +96,7 @@ export function agentPolicy(o: AgentPolicyOptions) {
   const leaves: ScopeLeaf[] = [
     escrow('deposit'),
     escrow('depositToHandle'),
+    refund,
     ...tokens.map((t) => ({ target: t.token, selector: approve, maxValue: 0n })),
   ]
   const s = scope(leaves)
@@ -71,11 +104,13 @@ export function agentPolicy(o: AgentPolicyOptions) {
   for (const t of [o.now, validUntil]) {
     if (t >= 1e11) throw new Error(`${t} is not in Unix seconds`)
   }
-  const allowances = [{ token: NATIVE_TOKEN, amount: native }, ...tokens].map((a) => ({
-    token: a.token,
-    amount: a.amount,
-    period,
-  }))
+  const allowances = [{ token: NATIVE_TOKEN, amount: native + refund.maxValue }, ...tokens].map(
+    (a) => ({
+      token: a.token,
+      amount: a.amount,
+      period,
+    }),
+  )
   const policy: SessionPolicy = {
     validAfter: 0,
     validUntil,
@@ -88,7 +123,7 @@ export function agentPolicy(o: AgentPolicyOptions) {
       allowances,
     }),
   }
-  return { policy, scope: s }
+  return { policy, scope: s, refund, bounds: { maxGasLimit, maxFeePerGas, l1Fee, feePercent } }
 }
 
 /// The OpenZeppelin `StandardMerkleTree` of `leaves`: its root, and

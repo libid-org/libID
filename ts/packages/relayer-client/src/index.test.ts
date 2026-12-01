@@ -1,4 +1,6 @@
 import {
+  belowQuorumHash,
+  calls,
   executeDigest,
   handleEscrowAbi,
   policyHashOf,
@@ -25,11 +27,14 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import {
+  agentPolicy,
   type Holding,
   type Onboarding,
+  OnboardingUnsponsored,
   onboard,
   type QuoteBounds,
   RelayerError,
+  relaySession,
   type SignIn,
   signIn,
   signInTransactionData,
@@ -53,6 +58,7 @@ const config = {
   inclusionWindowSeconds: 5,
   quoteValiditySeconds: 10,
   queueWaitSeconds: 60,
+  feePercent: 10,
 }
 /// A quote whose first call's floor is `callGas`, the others' 1, 2, 3 and so on,
 /// at the least fee that prices `minRefund` at its gas limit.
@@ -63,6 +69,8 @@ const quote = (callGas: number, minRefund = '1000') => ({
   maxFeePerGas: `${(BigInt(minRefund) + 899_999n) / 900_000n}`,
   l1FeeBound: '0',
   minRefund,
+  surcharge: '0',
+  debt: '0',
   validUntil: NOW + 10,
 })
 
@@ -127,7 +135,9 @@ function relayer(answers: Record<string, [number, unknown][]>) {
       sent[path] = [...(sent[path] ?? []), JSON.parse(init.body as string)]
     }
     const [status, answer] =
-      path === '/v1/config' ? [200, config] : (answers[path].shift() ?? [500, 'no answer left'])
+      path === '/v1/config' && !answers[path]
+        ? [200, config]
+        : (answers[path].shift() ?? [500, 'no answer left'])
     // A quote has one floor per drafted call: the answer's, then 4, 5 and so on.
     const draft = path === '/v1/quote' && sent[path]?.at(-1)?.data
     const floors = (answer as { callGas?: number[] })?.callGas
@@ -156,10 +166,10 @@ const AUTH = parseAbiParameters(
 function decoded(data: Hex, nonce = 0n, version = 1n, salt = walletSalt(zeroHash, 0)) {
   const [calldata, value, deadline, callGas, auth] = decodeAbiParameters(DATA, data)
   const [executions] = decodeAbiParameters(EXECUTIONS, calldata)
-  const [{ signatures, at }] = decodeAbiParameters(AUTH, auth)
+  const [{ signatures, at, calls }] = decodeAbiParameters(AUTH, auth)
   const message = { executionCalldata: calldata, value, at, nonce, deadline, callGas }
   const digest = executeDigest(message, config.chainId, WALLET, version, salt)
-  return { executions, value, deadline, callGas, signatures, digest }
+  return { executions, value, deadline, callGas, signatures, calls, digest }
 }
 
 /// The swap a batch carries: what it approves, buys and unwraps.
@@ -220,6 +230,15 @@ describe('onboard', () => {
       signature: signed.signatures[0].signature,
     })
     expect(signer).toBe(k.address)
+  })
+
+  test('signs a refund of the link fee, minRefund, surcharge and debt', async () => {
+    const owed = { ...quote(1), surcharge: '100', debt: '50' }
+    const sent = relayer({ '/v1/quote': [[200, owed]], '/v1/relay': [[202, { id: '0xab' }]] })
+    const done = await onboard(ethOnly)
+    expect(done).toMatchObject({ linkFee: FEE, gasRefund: 1000n, surcharge: 100n, debt: 50n })
+    const signed = decoded(sent['/v1/relay'][0].data as Hex)
+    expect(signed.executions.at(-1)).toMatchObject({ target: RELAYER, value: FEE + 1150n })
   })
 
   test('adds the extra session after the link, for the genesis identity', async () => {
@@ -467,11 +486,25 @@ describe('onboard', () => {
       }
       expect(await refused(l1)).toMatchObject({ field: 'l1FeeBound', quoted: ETHER, bound: 0n })
     })
-    test('a refund, with the link fee, over maxRefund', async () => {
+    test('a refund, with the link fee, surcharge and debt, over maxRefund', async () => {
       expect(await refused(quote(1), { maxRefund: FEE + 999n })).toMatchObject({
         field: 'refund',
         quoted: FEE + 1000n,
         bound: FEE + 999n,
+      })
+      const owed = { ...quote(1), surcharge: '100', debt: '50' }
+      expect(await refused(owed, { maxRefund: FEE + 1149n })).toMatchObject({
+        field: 'refund',
+        quoted: FEE + 1150n,
+      })
+    })
+    test("a surcharge over the config's feePercent of minRefund, or over bounds.feePercent", async () => {
+      const dear = { ...quote(1), surcharge: '101' }
+      expect(await refused(dear)).toMatchObject({ field: 'surcharge', quoted: 101n, bound: 100n })
+      const fair = { ...quote(1), surcharge: '60' }
+      expect(await refused(fair, { feePercent: 5 })).toMatchObject({
+        field: 'surcharge',
+        bound: 50n,
       })
     })
   })
@@ -492,6 +525,15 @@ describe('onboard', () => {
     relayer({ '/v1/quote': [[200, quote(1)]], '/v1/relay': Array(3).fill([503, {}]) })
     await expect(onboard(ethOnly)).rejects.toMatchObject({ status: 503 })
   }, 10_000)
+
+  test('OnboardingUnsponsored is its own RelayerError', async () => {
+    const unsponsored = { name: 'OnboardingUnsponsored', message: 'not on this network' }
+    relayer({ '/v1/quote': [[400, { error: unsponsored }]] })
+    const refused = await onboard(ethOnly).catch((e) => e)
+    expect(refused).toBeInstanceOf(OnboardingUnsponsored)
+    expect(refused).toBeInstanceOf(RelayerError)
+    expect(refused).toMatchObject({ status: 400, name: 'OnboardingUnsponsored' })
+  })
 
   test('a refusal is a RelayerError with its status, name and args', async () => {
     relayer({
@@ -750,5 +792,100 @@ describe('signIn', () => {
     await expect(wait(true)).resolves.toEqual({ txHashes: [], blockNumber: 42, received: [] })
     relayer({ [`/v1/relay/${ID}`]: [unknown as [number, unknown]] })
     await expect(wait(false)).rejects.toMatchObject({ name: 'RequestDropped' })
+  })
+})
+
+describe('relaySession', () => {
+  const k3 = privateKeyToAccount(generatePrivateKey())
+  const SALT = `0x${'5a'.repeat(32)}` as Hex
+  const ESCROW = a(6)
+  /// A grant at the fixture quote's 1 wei a gas: each refund call at most 1.1M wei.
+  const agent = agentPolicy({
+    escrow: ESCROW,
+    now: NOW,
+    relayer: config,
+    maxFeePerGas: 1n,
+    l1Fee: 0n,
+    maxGasLimit: 1_000_000,
+  })
+  const LEAF = 1_100_000n
+  const wallet = {
+    ...client,
+    readContract: async ({ functionName }: { functionName: string }) =>
+      ({ eip712Domain: ['0x0f', 'WebWallet', '3', 31337n, WALLET, SALT, []], getNonce: 5n })[
+        functionName
+      ],
+    getBalance: async () => ETHER,
+  } as unknown as PublicClient
+  const call = calls.handleEscrow.deposit(ESCROW, 10n, ID, ID, NATIVE, 10n)
+  const deposit = { target: ESCROW, value: 10n, callData: call.data }
+  const batch = {
+    relayerUrl: 'http://relayer.test',
+    client: wallet,
+    wallet: WALLET,
+    signer: { key: k3.address, sign: (hash: Hex) => k3.sign({ hash }) },
+    session: agent,
+    executions: [deposit],
+  }
+
+  test('signs below quorum with the scope, the refund after the calls', async () => {
+    const sent = relayer({
+      '/v1/quote': [[200, { ...quote(1), surcharge: '100' }]],
+      '/v1/relay': [[202, { id: '0xab' }]],
+    })
+    const done = await relaySession(batch)
+    expect(done).toMatchObject({ id: '0xab', key: k3.address, repay: false })
+    const signed = decoded(sent['/v1/relay'][0].data as Hex, 5n, 3n, SALT)
+    expect(signed.value).toBe(0n)
+    expect(signed.executions[1]).toEqual({ target: RELAYER, value: 1100n, callData: '0x' })
+    expect(signed.calls).toEqual(agent.scope.calls(signed.executions))
+    const hash = belowQuorumHash(signed.digest, NOW, k3.address)
+    const signer = await recoverAddress({ hash, signature: signed.signatures[0].signature })
+    expect(signer).toBe(k3.address)
+  })
+
+  test("bounds the surcharge by the grant's feePercent, not the config's at send time", async () => {
+    const raised = { ...config, feePercent: 50 }
+    const sent = relayer({
+      '/v1/config': [[200, raised]],
+      '/v1/quote': [[200, { ...quote(1), surcharge: '200' }]],
+      '/v1/relay': [],
+    })
+    await expect(relaySession(batch)).rejects.toMatchObject({
+      name: 'QuoteOutOfBounds',
+      field: 'surcharge',
+      quoted: 200n,
+      bound: 100n,
+    })
+    expect(sent['/v1/relay']).toBeUndefined()
+  })
+
+  test('refuses a refund call over the leaf, before quoting', async () => {
+    const sent = relayer({ '/v1/quote': [], '/v1/relay': [] })
+    const over = { target: RELAYER, value: LEAF + 1n, callData: '0x' as Hex }
+    await expect(relaySession({ ...batch, executions: [over] })).rejects.toMatchObject({
+      name: 'QuoteOutOfBounds',
+      field: 'refund',
+      quoted: LEAF + 1n,
+      bound: LEAF,
+    })
+    expect(sent['/v1/quote']).toBeUndefined()
+  })
+
+  test('on DebtOwed, relays refunds alone, split at the leaf, covering the debt and their cost', async () => {
+    const owed = [402, { error: { name: 'DebtOwed', message: 'repay', args: { debt: '2500000' } } }]
+    const sent = relayer({
+      '/v1/quote': [owed as [number, unknown], [200, { ...quote(1), debt: '2500000' }]],
+      '/v1/relay': [[202, { id: '0xcd' }]],
+    })
+    const done = await relaySession(batch)
+    expect(done).toMatchObject({ id: '0xcd', repay: true })
+    expect(decoded(sent['/v1/quote'][1].data as Hex, 5n, 3n, SALT).executions).toHaveLength(3)
+    const signed = decoded(sent['/v1/relay'][0].data as Hex, 5n, 3n, SALT)
+    expect(signed.executions.map((e) => [e.target, e.value, e.callData])).toEqual([
+      [RELAYER, LEAF, '0x'],
+      [RELAYER, LEAF, '0x'],
+      [RELAYER, 301_000n, '0x'],
+    ])
   })
 })

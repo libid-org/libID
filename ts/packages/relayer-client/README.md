@@ -1,7 +1,8 @@
 # @libid/relayer-client
 
-Onboards a libID web wallet through the relayer in one transaction, and signs
-a new key in to it the same way (see "Sign in"). The onboarding
+Onboards a libID web wallet through the relayer in one transaction, signs
+a new key in to it the same way (see "Sign in"), and relays a limited
+session's batches (see "An agent's session"). The onboarding
 transaction creates the wallet, links the identity with a genesis key as
 admin, binds the identity privately in the `IdentityRegistry`, claims the
 handle's `HandleEscrow` funds into the wallet, swaps an approved token for ETH
@@ -75,22 +76,29 @@ proof would take each payload format's layout or a second `verify` call.
    Tokens outside the table stay in the escrow.
 3. Drafts the batch at zero call gas floors and no refund, signed by a
    throwaway key, and quotes it. When the claimed ETH is under the refund `R`
-   (the link fee plus `minRefund`), it drafts the swap that covers the
+   (the link fee plus the quote's `minRefund`, `surcharge` and `debt`), it
+   drafts the swap that covers the
    difference and quotes again, so a swap is priced only when it runs.
 4. Checks the quote before signing it, else throws `QuoteOutOfBounds {field,
    quoted, bound}`:
    - `gasLimit` at most `bounds.maxGasLimit`, 2^24 (EIP-7825) by default;
    - `maxFeePerGas` at most `bounds.maxFeeMultiple` (10 by default) times the
      latest base fee plus the node's priority fee estimate;
+   - `maxFeePerGas` at most `bounds.maxFeePerGas` wei, when set;
    - `minRefund` at most `gasLimit × maxFeePerGas + l1FeeBound`;
+   - `surcharge`, what the relayer adds while it is behind, at most
+     `bounds.feePercent` percent of `minRefund`; by default the config's
+     `feePercent`, 10 by default on the relayer;
    - `l1FeeBound` at most `bounds.l1Margin` (2 by default) times the chain's
      `GasPriceOracle.getL1FeeUpperBound` for the relayer's transaction of the
      quoted draft, sized as the relayer sizes it; 0 where the oracle has no
      code. The relayer quotes 1.3 times the oracle, and the client reads it
      later, so the default leaves room for the L1 fee to fall in between;
+     and at most `bounds.l1Fee` wei, when set;
    - `R` at most `bounds.maxRefund`, when the page sets one. On Ethereum, the
      default gas bounds allow about 0.17 ETH a batch at a 1 gwei market, so a
-     page there sets it;
+     page there sets it. `debt` is the relayer's word: without `maxRefund`
+     nothing bounds it;
    - one floor per call of the batch it signs.
 5. Signs the quoted floors (`callGas`, one per call) and `R`, valid until
    `validUntil` plus the queue's wait and the inclusion window. The swap sells the token amount the quoter asks for the
@@ -106,8 +114,8 @@ proof would take each payload format's layout or a second `verify` call.
 
 It returns the request `id`, the `wallet`, the genesis session `key`, the
 `quote`, the batch's `deadline` (Unix seconds), the claimed `tokens` (`native` is the chain's coin), and the refund's
-parts: `linkFee`, `gasRefund` (`minRefund`) and `swapped`
-(`{token, amountIn, ethOutMin}`). With `client`
+parts: `linkFee`, `gasRefund` (`minRefund`), `surcharge`, `debt` and
+`swapped` (`{token, amountIn, ethOutMin}`). With `client`
 and the onboarding, `waitFor` also returns `received`: what the new wallet
 holds of ETH and of each claimed token at the inclusion block, net of the
 swap and the refund. The relayer drops a paid request `receipt_lag_blocks`
@@ -129,9 +137,13 @@ A refusal throws `RelayerError` with the HTTP `status` and the relayer's
 `args.max`, which `onboard`'s deadline, `validUntil` plus the config's
 `queueWaitSeconds` and `inclusionWindowSeconds`, does not. A quote refused
 as `LinkSessionRefused` means the proof is not this wallet's genesis
-identity. `SignInMissing` means the batch carries no sign-in, which the
-relayer requires; `onboard`'s link of a new wallet is one. `waitFor` throws on a reverted inclusion, a
-failure or a cancellation.
+identity. `SignInMissing` means the batch is neither a sign-in nor a
+session-only batch of an existing wallet; `onboard`'s link of a new wallet is
+a sign-in. `OnboardingUnsponsored` (HTTP 400), its own subclass of
+`RelayerError`, means the relayer sponsors no onboarding on its network, as
+on Ethereum. An identity with a debt may still onboard: the quote's `debt` is
+part of `R`. `waitFor` throws on a reverted inclusion, a failure or a
+cancellation.
 
 Assumption: the claim page knows the X user id before the ceremony (from the
 Grok mention), so it can compute `idNode` and the wallet address that the
@@ -159,16 +171,17 @@ await waitFor(relayerUrl, signedIn.id, { client, signedIn })
 ```
 
 The batch is `signInBatch`: the wallet's `addSessionByLogin` of the new key at
-its head, then the refund, the login fee plus `minRefund`. A login at the head
+its head, then the refund, the login fee plus the quote's `minRefund`,
+`surcharge` and `debt`. A login at the head
 of the wallet's own batch is active in that block, so the new key alone signs
 the batch, under the wallet's `eip712Domain()` and nonce. Quorum counts the
 admin platforms among the signers, so the new key reaches it alone only under
-an admin policy on a wallet of threshold 1; a below-quorum batch is never
+an admin policy on a wallet of threshold 1; a sign-in below quorum is not
 relayed. `signIn` checks the quote against `bounds` as `onboard` does, and
 throws `BalanceTooLow {held, required}`, in wei,
 before relaying when the wallet's ETH is under the refund. It posts again and
 quotes again as `onboard` does, and returns the request `id`, `key`, `quote`,
-`deadline`, `loginFee` and `gasRefund`. Once the request is dropped, `waitFor`
+`deadline`, `loginFee`, `gasRefund`, `surcharge` and `debt`. Once the request is dropped, `waitFor`
 with `signedIn` settles when the key has a login's session.
 The relayer holds one request per identity: right after the wallet's
 onboarding or an earlier sign-in, `signIn` is `IdentityBusy` until that
@@ -222,20 +235,51 @@ run it.
 ## An agent's session
 
 `agentPolicy` is a limited policy for an agent that tips handles from the
-user's wallet, for `onboard`'s `session`:
+user's wallet, for `onboard`'s `session`, and the grant `relaySession` sends
+its batches under:
 
 ```ts
+const config = await relayerConfig(relayerUrl)
 const now = Number((await client.getBlock()).timestamp)
-const agent = agentPolicy({ escrow, now, tokens: [{ token: usdc, amount: 10_000_000n }] })
+const agent = agentPolicy({
+  escrow,
+  now,
+  relayer: config,
+  maxFeePerGas: parseGwei('0.05'),
+  l1Fee: parseEther('0.00001'),
+  tokens: [{ token: usdc, amount: 10_000_000n }],
+})
 await onboard({ ...onboarding, session: { key: agentKey, policy: agent.policy } })
+
+// Later, each batch:
+const sent = await relaySession({
+  relayerUrl,
+  client,
+  wallet,
+  signer: { key: agentKey, sign: (digest) => kms.sign(digest) },
+  session: agent,
+  executions: [deposit],
+})
 ```
 
 The policy is non-admin, takes one signature, and ends 30 days after `now`
 (`validUntil` overrides). Its scope allows `HandleEscrow.deposit` and
-`depositToHandle`, each with at most `native` wei, and `approve` with no value
-on each listed token. Its allowances, each a `period`, are `native` of
-`NATIVE_TOKEN` and each token's `amount`. Defaults (`AGENT_DEFAULTS`): 0.01
-ETH a day; a token's amount has no default, its units being the token's.
+`depositToHandle`, each with at most `native` wei, `approve` with no value
+on each listed token, and the refund: a plain transfer to the relayer
+(`config.relayer`, selector `0x00000000`) of at most one batch's cost,
+
+    (maxGasLimit × maxFeePerGas + l1Fee) × (100 + feePercent) / 100
+
+`maxFeePerGas` and `l1Fee` are the agent's caps, in wei (`l1Fee` is 0 on
+Ethereum); `maxGasLimit` is 2^24 by default; `feePercent` is the config's at
+grant time unless set. Its allowances, each a `period`, are `native` plus
+that refund of `NATIVE_TOKEN`, and each token's `amount`. So each period
+pays one batch at those caps, and a debt, at most one lost batch, repays by
+the next period. Deposits and refunds share the native allowance: tips that
+spend it all leave no room for the refund until the next period.
+
+Defaults (`AGENT_DEFAULTS`): 0.01 ETH a day for deposits; a token's amount has
+no default, its units being the token's.
 `approve` charges its amount to the token's allowance, whatever the spender.
 An approval outlives the session: after `revokeSession` or `validUntil`, the
 spender can still pull what the agent last approved. To revoke an agent, also
@@ -246,11 +290,27 @@ The escrow pulls a token deposit with `transferFrom`, which the session does
 not charge. A wallet with an agent session keeps no escrow allowance beyond
 what the agent approves, or the agent can deposit all of it in one batch.
 
-The agent signs its batches below quorum (`belowQuorumHash` of
-`@libid/contracts`) and sends them itself: the relayer pays only for
-sign-ins. `agent.scope.calls(executions)` gives the batch's
-`Authorization.calls`, one proof per call, and throws for a call outside the
-scope.
+Keep what `agentPolicy` returned: `relaySession` needs its `scope`, `refund`
+and `bounds`, and rebuilding it from a later config changes the scope root if
+the config's `feePercent` changed. The refund leaf names the relayer's
+sending key: a relayer that rotates it breaks every session's refund.
+
+`relaySession` signs the batch below quorum (`belowQuorumHash` of
+`@libid/contracts`) with the session's key alone, proves each call under the
+scope (a call outside it throws), and relays `executions` followed by the
+refund calls, split at the leaf's `maxValue`, which pay the quote's
+`minRefund`, `surcharge` and `debt`. It checks the quote as `onboard` does,
+with the grant's `maxGasLimit`, `maxFeePerGas`, `l1Fee` and `feePercent` in
+place of the caller's `bounds`, so a later config cannot raise the
+surcharge. It refuses to sign a refund call over the leaf's `maxValue`, and
+throws `BalanceTooLow` when the wallet's ETH is under the refund.
+
+On `DebtOwed {debt}` (HTTP 402) the identity owes the relayer for a batch
+that did not repay, and the relayer takes only a repay batch: `relaySession`
+then relays refund calls alone, split at the leaf's `maxValue`, covering the
+debt and their own cost. It returns that request with `repay: true`; the
+caller's `executions` were not sent, so send them again once it lands. A
+repay batch that fails ends the identity's sponsorship.
 
 ## Known limits
 
