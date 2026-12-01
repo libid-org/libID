@@ -879,8 +879,8 @@ is gone once two readings that each change the set follow it.
   for a submitter outage, not a key's life. The two bounds limit trust and do
   not promise it. A reading that lacks a modulus unexpired tokens still use,
   as when Google's servers serve different sets at once during a rotation,
-  leaves that modulus trusted for one previous grace, within which a reading
-  listing it restores it. The second reading that changes the set after the
+  leaves that modulus trusted for at most one previous grace, within which a
+  reading listing it restores it. The second reading that changes the set after the
   latest reading listing a modulus discards that modulus at once. Valid Google
   proofs under it are then rejected until a reading lists it again, and for
   good once Google stops listing it. That loss is the cost of keeping only two
