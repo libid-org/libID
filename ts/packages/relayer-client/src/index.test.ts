@@ -2,8 +2,8 @@ import {
   executeDigest,
   handleEscrowAbi,
   policyHashOf,
-  webWalletAbi,
   walletSalt,
+  webWalletAbi,
 } from '@libid/contracts'
 import {
   type Address,
@@ -16,6 +16,9 @@ import {
   type PublicClient,
   parseAbiParameters,
   recoverAddress,
+  size,
+  toHex,
+  toRlp,
   zeroHash,
 } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
@@ -67,7 +70,7 @@ const ID = `0x${'11'.repeat(32)}` as Hex
 const client = {
   getChainId: async () => config.chainId,
   getBlock: async () => ({ timestamp: BigInt(NOW), baseFeePerGas: 10n ** 9n }),
-  estimateMaxPriorityFeePerGas: async () => 0n,
+  estimateMaxPriorityFeePerGas: async () => 10n ** 8n,
   // No L1 fee oracle.
   getCode: async () => '0x',
   readContract: async ({ functionName }: { functionName: string }) =>
@@ -385,12 +388,13 @@ describe('onboard', () => {
       })
     })
     test('a fee over ten times the base fee and tip, or over maxFeeMultiple', async () => {
-      const dear = { ...quote(1), maxFeePerGas: `${10n ** 10n + 1n}` }
-      expect(await refused(dear)).toMatchObject({ field: 'maxFeePerGas', bound: 10n ** 10n })
+      // Base fee 1 gwei, tip 0.1 gwei.
+      const dear = { ...quote(1), maxFeePerGas: `${11n * 10n ** 9n + 1n}` }
+      expect(await refused(dear)).toMatchObject({ field: 'maxFeePerGas', bound: 11n * 10n ** 9n })
       const fair = { ...quote(1), maxFeePerGas: `${2n * 10n ** 9n}` }
       expect(await refused(fair, { maxFeeMultiple: 1.5 })).toMatchObject({
         field: 'maxFeePerGas',
-        bound: 15n * 10n ** 8n,
+        bound: 165n * 10n ** 7n,
       })
     })
     test('a refund over what its gas, fee and L1 bound price', async () => {
@@ -431,14 +435,37 @@ describe('onboard', () => {
       })
       const sent = relayer({ '/v1/quote': [[200, l1(2000)]], '/v1/relay': [[202, { id: '0xab' }]] })
       await expect(onboard(oracle)).resolves.toMatchObject({ id: '0xab' })
-      // The draft's `createAndExecute` and the transaction around it.
+      // The relayer's unsigned transaction at nonce 2^64 - 1 and fees 2^128 - 1, its
+      // data the draft's `createAndExecute`: selector, five heads, the draft's length
+      // and its padded bytes.
       const draft = (sent['/v1/quote'][0].data as string).length / 2 - 1
-      expect(sizes[1]).toBeGreaterThan(BigInt(draft + 4 + 5 * 32))
+      const most = toHex(2n ** 128n - 1n)
+      const fields = [
+        toHex(config.chainId),
+        toHex(2n ** 64n - 1n),
+        most,
+        most,
+        toHex(900_000),
+        FACTORY,
+        toHex(FEE),
+        toHex(new Uint8Array(4 + 6 * 32 + Math.ceil(draft / 32) * 32)),
+        [],
+      ]
+      expect(sizes[1]).toBe(BigInt(1 + size(toRlp(fields as Hex[]))))
       relayer({ '/v1/quote': [[200, l1(1500)]], '/v1/relay': [] })
       await expect(onboard({ ...oracle, bounds: { l1Margin: 1.3 } })).rejects.toMatchObject({
         field: 'l1FeeBound',
         bound: 1300n,
       })
+    })
+    test('any L1 bound where the chain has no oracle', async () => {
+      const l1 = {
+        ...quote(1),
+        maxFeePerGas: '1',
+        l1FeeBound: `${ETHER}`,
+        minRefund: `${900_000n + ETHER}`,
+      }
+      expect(await refused(l1)).toMatchObject({ field: 'l1FeeBound', quoted: ETHER, bound: 0n })
     })
     test('a refund, with the link fee, over maxRefund', async () => {
       expect(await refused(quote(1), { maxRefund: FEE + 999n })).toMatchObject({

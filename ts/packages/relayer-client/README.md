@@ -88,7 +88,9 @@ proof would take each payload format's layout or a second `verify` call.
      quoted draft, sized as the relayer sizes it; 0 where the oracle has no
      code. The relayer quotes 1.3 times the oracle, and the client reads it
      later, so the default leaves room for the L1 fee to fall in between;
-   - `R` at most `bounds.maxRefund`, when the page sets one;
+   - `R` at most `bounds.maxRefund`, when the page sets one. On Ethereum, the
+     default gas bounds allow about 0.17 ETH a batch at a 1 gwei market, so a
+     page there sets it;
    - one floor per call of the batch it signs.
 5. Signs the quoted floors (`callGas`, one per call) and `R`, valid until
    `validUntil` plus the queue's wait and the inclusion window. The swap sells the token amount the quoter asks for the
