@@ -103,6 +103,12 @@ its `data`, and its `data` padded with zero bytes to a whole word.
   after it decodes to entries from other bytes, and the Application and
   every Consumer must read the same entries (common REQ-COMMON-01H).
 
+An Application meets common REQ-COMMON-01O with a batch call that lets one
+call fail without reverting the rest, or with a check of common
+REQ-COMMON-01N in the same transaction before each call. It pays a shared
+verification with `verify` on the Proof Verifier at its payload quotation,
+immediately before the entries.
+
 Conformance vector for an Operation List, with `platformCeremonyVersion =
 1`, `authorizationNonce = 0x5555…5555`, and two entries: a bind entry
 (platform §2.1c) for target `0x1111…1111`, and an entry under the test
@@ -145,7 +151,7 @@ Each of these lists, derived from the vector, is canonical and is rejected
 under common REQ-COMMON-01I by the Consumer named:
 
 ```text
-two entries   w8 = entry 0 domain  // bind Consumer: two candidates under a chain-free domain
+two entries   w8 = entry 0 domain  // bind Consumer: two candidates
 no entry      the vector itself    // Consumer owning libid.test.b
                 (0x80b4f95cb6d89708133947b68dcfcfb49b7e1e55f8b96984b151e9c446e91a1f)
 ```

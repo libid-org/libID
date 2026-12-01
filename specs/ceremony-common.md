@@ -35,6 +35,10 @@ Operation List: Authorized Transaction Data under the operation domain
    each a 32-byte operation domain and that domain's own Authorized
    Transaction Data, encoded as the Chain Profile fixes (§5).
 
+Own entry: The one entry of an Operation List that a Consumer applies,
+   selected by the operation domain of the transaction kind it applies
+   (REQ-COMMON-01I).
+
 Authorization Nonce: Fresh 32-byte randomness that makes each Authorization
    Digest unique.
 
@@ -391,9 +395,8 @@ bytes plus the Authorized Transaction Data.
   transaction-data semantics uses a new domain string, not another digest
   field. Under an Operation List these rules apply to the domain of the
   Consumer's own entry (REQ-COMMON-01G). `libid.operations` itself selects
-  no effect. Every Consumer fixes it (REQ-COMMON-01K). The Consumer MUST
-  NOT assign it to any transaction kind but applying its own entry of a
-  list.
+  no effect (REQ-COMMON-01K). The Consumer MUST NOT assign it to any
+  transaction kind but applying its own entry of a list.
 
 The operation domain table lists every operation-domain string starting
 with `libid.`. Each row names the protocol that owns the domain and where
@@ -408,9 +411,6 @@ Transaction Submitter or is harmless when anyone applies it first.
 | `libid.bind-identity` | libID identity binding | [platform ceremonies](platform-ceremonies.md) §2.1c; EVM: [chain profiles](chain-profiles.md) §3.3 |
 | `libid.claim-identity` | conformance tests: the §5 digest vector | the §5 vector |
 | `libid.test.a`, `libid.test.b` | conformance tests: the Operation List vectors | [chain profiles](chain-profiles.md) §3.3 |
-
-The conformance-test domains are owned by test Consumers only; no
-production Consumer deploys them.
 
 `platformCeremonyVersion` identifies the complete platform ceremony boundary:
 this Authorization Digest layout, the platform's OAuth construction, its
@@ -482,9 +482,9 @@ One ceremony can authorize operations at several Consumers by committing an
 Operation List under `operationDomain =
 keccak256(UTF8("libid.operations"))`. The list is an ordered sequence of
 entries. Each entry is a 32-byte operation domain and the `data` that
-domain fixes as its Authorized Transaction Data. The digest layout is
-unchanged: the list is the Authorized Transaction Data, so the digest
-commits every entry's domain and `data`. A Consumer reads its own entry's
+domain fixes as its Authorized Transaction Data. The list is the
+Authorized Transaction Data, so the digest commits every entry's domain
+and `data`. A Consumer reads its own entry's
 `data` from the list.
 
 The Chain Profile fixes the list's encoding; the EVM encoding and its
@@ -494,13 +494,13 @@ profiles share that encoding. Entries for Consumers of a family that encodes
 lists differently go in a separate ceremony.
 
 - REQ-COMMON-01G (upholds SP-BIND-01):
-  Where the returned operation domain is `libid.operations`, the domain of
-  the Consumer's own entry is the operation domain for every per-Consumer
-  rule of this specification and of the platform and chain profiles, and
-  the `data` selected under REQ-COMMON-01I is the Authorized Transaction
-  Data those rules name. Necessity: each effect is still decided by its own
-  domain, now carried in its entry, and the digest commits that entry and
-  its `data` with the rest of the list.
+  Where the returned operation domain is `libid.operations`, the Consumer
+  MUST apply every per-Consumer rule of this specification and of the
+  platform and chain profiles with the domain of its own entry as the
+  operation domain and that entry's `data` as the Authorized Transaction
+  Data. Necessity: each effect is decided by its own domain, carried in its
+  entry, and the digest commits that entry and its `data` with the rest of
+  the list.
 - REQ-COMMON-01H (upholds SP-BIND-01):
   The Consumer MUST decode an Operation List under the Chain Profile's list
   encoding and reject any bytes other than the one canonical encoding of
@@ -521,16 +521,15 @@ lists differently go in a separate ceremony.
 - REQ-COMMON-01J (upholds SP-BIND-01):
   The Consumer MUST apply only its own entry. The Consumer decodes the
   whole list only to check its encoding under REQ-COMMON-01H and to read
-  the domains, and its candidates' `data`, that REQ-COMMON-01I needs. The
+  the domains that REQ-COMMON-01I needs. The
   Consumer MUST NOT interpret or act on any other entry. Necessity: an entry's `data` and its meaning belong to the
   Consumer that owns its domain.
 - REQ-COMMON-01K (upholds SP-BIND-01):
   The Consumer MUST accept both its own domain with its data and an
   Operation List. Every Consumer fixes `libid.operations`. The Consumer
-  MUST apply REQ-COMMON-01G through REQ-COMMON-01J and REQ-COMMON-01N. The rule holds
-  from libID-contracts v0.24.0, the first release whose `IdentityRegistry`
-  accepts an Operation List. Necessity: an
-  Application that had to know which Consumers take lists could compose a
+  MUST apply REQ-COMMON-01G through REQ-COMMON-01J and REQ-COMMON-01N.
+  Necessity: an Application that had to know which Consumers take lists
+  could compose a
   list one of them never applies, and two implementations could read one
   proof two ways.
 - REQ-COMMON-01L (upholds SP-BIND-01):
@@ -561,14 +560,12 @@ lists differently go in a separate ceremony.
   each Consumer.
 - REQ-COMMON-01O:
   The Application that applies several entries of one Operation List
-  SHOULD submit them so that an entry another party already spent counts
-  as done and does not stop the others (EVM: a batch call that lets one
-  call fail without reverting the rest, or a check of REQ-COMMON-01N in
-  the same transaction before each call). A read of REQ-COMMON-01N made
+  MUST submit them so that an entry another party already spent counts
+  as done and does not stop the others. A read of REQ-COMMON-01N made
   off-chain before the submission does not meet this rule. Where the
   entries share one verification under REQ-COMMON-06F, the Application
-  pays it in a call no spent entry can reject (EVM: `verify` on the Proof
-  Verifier at its payload quotation, immediately before the entries). The rule binds
+  MUST pay it in a call no spent entry can reject. The Chain Profile names
+  the mechanisms (EVM: chain profiles §3.3). The rule binds
   the Application operator, as platform REQ-PLAT-03A does. Necessity: an
   entry whose `data` is public can be spent by anyone first, for example
   from a copy of the Application's pending transaction, and a batch that
@@ -682,7 +679,7 @@ in §7.
 
 ### 5.1 Verification path
 
-An Consumer never verifies a libID proof itself. Verification is four roles
+A Consumer never verifies a libID proof itself. Verification is four roles
 on the Consumer Chain, each answering to the one above it:
 
 ```text
@@ -1097,7 +1094,7 @@ and returns the readable value rather than a digest of it.
   client-identifier representation; accepting percent-encoded bytes would
   return the serialization rather than the identifier.
 
-An Consumer that wants a fixed-size key derives one itself, as the keccak256 of
+A Consumer that wants a fixed-size key derives one itself, as the keccak256 of
 the returned bytes. Deriving is cheap and lossless; returning only a digest is
 not, because the readable value cannot be recovered from it.
 - REQ-COMMON-17 (upholds SP-CLIENT-01):
@@ -1821,8 +1818,8 @@ the constructions that role implements.
 - TEST-COMMON-21 (exercises REQ-COMMON-41, REQ-COMMON-42):
   A profile publishing no attestation list is ineligible; a Submission on a
   zero-count profile is quoted nothing, charged nothing, and reaches no
-  Notary Service; a Submission on a two-count profile is quoted and charged
-  exactly two fees; and a Submission whose second attestation verification
+  Notary Service; a Submission on a two-count profile is quoted two fees,
+  and each verification of it is charged exactly two fees; and a Submission whose second attestation verification
   rejects leaves no fee delivered for the first.
 - TEST-COMMON-22 (exercises REQ-COMMON-45):
   A Submission whose proof does not verify under the artifact selected for
