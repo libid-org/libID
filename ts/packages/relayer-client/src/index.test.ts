@@ -445,6 +445,13 @@ describe('onboard', () => {
         bound: 165n * 10n ** 7n,
       })
     })
+    test('a fee over ten times the market, when bounds.maxFeePerGas is higher', async () => {
+      const between = { ...quote(1), maxFeePerGas: `${11n * 10n ** 9n + 1n}` }
+      expect(await refused(between, { maxFeePerGas: 20n * 10n ** 9n })).toMatchObject({
+        field: 'maxFeePerGas',
+        bound: 11n * 10n ** 9n,
+      })
+    })
     test('a refund over what its gas, fee and L1 bound price', async () => {
       const inflated = { ...quote(1), maxFeePerGas: '1', l1FeeBound: '5', minRefund: '900006' }
       expect(await refused(inflated)).toMatchObject({
@@ -559,6 +566,21 @@ describe('onboard', () => {
       const most = 2n ** 24n * 11n * 10n ** 9n
       expect(await refused({ ...quote(1), debt: `${most + 1n}` })).toMatchObject({
         name: 'QuoteOutOfBounds',
+        field: 'debt',
+        quoted: most + 1n,
+        bound: most,
+      })
+    })
+    test("a debt over one batch, its L1 bound twice the chain's oracle", async () => {
+      const oracle = {
+        ...ethOnly.client,
+        getCode: async () => '0x01',
+        readContract: async (c: { functionName: string }) =>
+          c.functionName === 'getL1FeeUpperBound' ? 1000n : ethOnly.client.readContract(c as never),
+      } as unknown as PublicClient
+      const most = 2n ** 24n * 11n * 10n ** 9n + 2000n
+      relayer({ '/v1/quote': [[200, { ...quote(1), debt: `${most + 1n}` }]], '/v1/relay': [] })
+      await expect(onboard({ ...ethOnly, client: oracle })).rejects.toMatchObject({
         field: 'debt',
         quoted: most + 1n,
         bound: most,
