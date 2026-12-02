@@ -440,6 +440,18 @@ it('reports witness failure promptly and destroys a late backend once [LIBID-PRO
   expect(w.has('result')).toBe(false)
 })
 
+it('logs the Noir call stack of a witness failure from a debug-symbol circuit', async () => {
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const w = await worker()
+  const noirCallStack = ['main.nr:12:5']
+  mocks.execute.mockRejectedValueOnce(Object.assign(new Error('Witness failed'), { noirCallStack }))
+  await expect.poll(() => w.has('witness-ready')).toBe(true)
+  w.prove({})
+  await expect.poll(() => w.has('error')).toBe(true)
+  expect(log).toHaveBeenCalledExactlyOnceWith('[ceremony] Noir call stack', noirCallStack)
+  log.mockRestore()
+})
+
 it('backend failure cannot wait for or revive a pending witness [LIBID-PROVER-014]', async () => {
   const backend = Promise.withResolvers<void>()
   const pending = Promise.withResolvers<{ witness: Uint8Array }>()
@@ -455,6 +467,20 @@ it('backend failure cannot wait for or revive a pending witness [LIBID-PROVER-01
   expect(w.errors()).toHaveLength(1)
   expect(mocks.prove).not.toHaveBeenCalled()
   expect(w.has('result')).toBe(false)
+})
+
+it('inflates a SharedArrayBuffer-backed witness without failing Response construction', async () => {
+  const w = await worker()
+  const gz = gzipSync(Uint8Array.of(4, 5, 6))
+  const shared = new Uint8Array(new SharedArrayBuffer(gz.length))
+  shared.set(gz)
+  mocks.execute.mockResolvedValueOnce({ witness: shared })
+  await expect.poll(() => w.has('witness-ready')).toBe(true)
+  w.prove({ fixture: 1 })
+  await expect.poll(() => w.has('result')).toBe(true)
+  expect(mocks.prove).toHaveBeenCalledWith(
+    expect.objectContaining({ witness: Uint8Array.of(4, 5, 6) }),
+  )
 })
 
 it('a duplicate request fails once and cannot deliver a late proof [LIBID-PROVER-014]', async () => {

@@ -1,6 +1,7 @@
 import { type FakeConnection, fakeConnection } from '@libid/popup/testing'
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { CEREMONY_ID, type FakeDocumentUi, fakeDocumentUi } from '../../testing/index.js'
+import { messages } from '../uiMessages.js'
 import { startPrefetch } from './prefetch.js'
 
 vi.hoisted(() => vi.stubGlobal('document', {}))
@@ -97,22 +98,24 @@ it('a failed mandatory readiness send reports failure instead of silently contin
   ])
 })
 it('tells the Application when the Worker serves no requests for the profile', async () => {
-  const stop = vi.spyOn(ui, 'stop')
   dispatchPrefetch.mockRejectedValue(new Error('Asset profile not served'))
   await startPrefetch(fragment('x'))
   expect(connection.sent).toEqual([
     { type: 'ceremony-failed', event: 'prefetch-dispatch', message: 'Asset profile not served' },
   ])
-  expect(ui.events).toContainEqual(
-    expect.objectContaining({ status: 'failed', message: 'Asset profile not served' }),
-  )
-  expect(stop).toHaveBeenCalledOnce()
+  expect(ui.failures).toEqual([messages.returnToApplication('Asset profile not served')])
 })
 
 it('forwards the Worker journal before readiness and locates the startup wait [LIBID-BROWSER-029]', async () => {
   vi.spyOn(performance, 'now').mockReturnValue(40)
   vi.spyOn(performance, 'getEntriesByType').mockReturnValue([
-    { workerStart: 5, fetchStart: 30, responseStart: 35 } as PerformanceNavigationTiming,
+    {
+      workerStart: 5,
+      fetchStart: 30,
+      responseStart: 35,
+      responseEnd: 37,
+      domInteractive: 39,
+    } as PerformanceNavigationTiming,
   ])
   dispatchPrefetch.mockResolvedValue(undefined)
   drainJournal.mockResolvedValue([
@@ -145,7 +148,47 @@ it('forwards the Worker journal before readiness and locates the startup wait [L
         'navigation-worker-ms': 5,
         'navigation-fetch-ms': 30,
         'navigation-response-ms': 35,
+        'navigation-response-end-ms': 37,
+        'navigation-dom-interactive-ms': 39,
       },
     },
   })
+})
+
+it('aborts worker registration, prefetch dispatch and journal drain when the connection ends', async () => {
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+  let regSignal!: AbortSignal
+  registerRootWorker.mockImplementationOnce(
+    (_url: string, signal: AbortSignal) =>
+      new Promise<void>((_resolve, reject) => {
+        regSignal = signal
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      }),
+  )
+  const run = startPrefetch(fragment())
+  await vi.waitFor(() => expect(registerRootWorker).toHaveBeenCalledOnce())
+  expect(regSignal.aborted).toBe(false)
+  connection.end()
+  await run
+  expect(regSignal.aborted).toBe(true)
+  expect(dispatchPrefetch).not.toHaveBeenCalled()
+  expect(connection.sent).toEqual([])
+  expect(ui.failures).toEqual([messages.returnToApplication(messages.connectionEnded)])
+  expect(log).toHaveBeenCalledOnce()
+
+  // Failing dispatchPrefetch also aborts the sibling drainJournal wait immediately.
+  vi.clearAllMocks()
+  connection = fakeConnection({ peerOrigin: 'https://app.test' })
+  ui = fakeDocumentUi()
+  let journalSignal!: AbortSignal
+  dispatchPrefetch.mockRejectedValueOnce(new Error('Asset profile not served'))
+  drainJournal.mockImplementationOnce(
+    (_worker: unknown, signal: AbortSignal) =>
+      new Promise<never[]>((resolve) => {
+        journalSignal = signal
+        signal.addEventListener('abort', () => resolve([]), { once: true })
+      }),
+  )
+  await startPrefetch(fragment('x'))
+  expect(journalSignal.aborted).toBe(true)
 })

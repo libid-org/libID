@@ -197,6 +197,7 @@ and [Platforms](https://github.com/libid-org/libID/blob/66096eb1d31ea7007c2749ab
 | TEST-BRIDGE-04/06 | KIT-010/011/021; artifact insertion is checked here; refresh, forwarding and last-good cache semantics require real Bridge qualification. TEST-BRIDGE-05 is withdrawn. |
 | TEST-BRIDGE-07 | `platforms/telegram/1/telegram.test.ts` and the OIDC conformance suite check the swap and key-list requests the client sends; the Telegram routes themselves are the Bridge's own tests. |
 | TEST-COMMON-01/04/07, TEST-PLAT-01 | LIBID-MOD-015, LIBID-OAUTH-016 and authorization vectors; exact digest/PKCE, and [client tests](../src/ccdp/client/ceremony.test.ts) show two identical ceremonies request different nonces. Verifier rejection of altered submissions remains external. |
+| TEST-COMMON-02B | [Authorization vectors](../src/platforms/authorization.test.ts) reproduce the Operation List vector's 384-byte `transactionData` and digest, the one-entry bind list's digest and the `libid.operations` domain. Each Consumer's acceptance, binding and replay rejection are Consumer tests. |
 | TEST-COMMON-05 | LIBID-PROVER-009; token-form vectors check canonical escaping and reject altered serializations. [Authorization vectors](../src/platforms/authorization.test.ts) assert the exact §6 native serializer output; downstream non-UTF-8 byte grammar remains a verifier test. |
 | TEST-COMMON-06/09/10/10A/11 | LIBID-PROVER-003/004/009, LIBID-OAUTH-007; request/JSON/identity vectors and composition tests, including appended fields and [3xx response rejection](../src/notary/http.test.ts). Following redirects inside the released SDK is not independently fault-injected. Downstream parser/verifier conformance is separate. |
 | TEST-COMMON-08 | LIBID-OAUTH-011, LIBID-BROWSER-004 check private handoff, but no complete pre-exchange artifact/log/parameter audit asserts absence of the raw PKCE nonce. No runnable tag claims that audit. |
@@ -215,8 +216,8 @@ and [Platforms](https://github.com/libid-org/libID/blob/66096eb1d31ea7007c2749ab
 | TEST-PLAT-17/17A | LIBID-ASSET-004/005, LIBID-MOD-019/020, LIBID-PROVER-021; closed catalog and identity extracted from synthetic transcript fixtures. Multi-chain/verifier authority is external. |
 | TEST-PLAT-20 | The [identity tests](../src/identity.test.ts) run the platform-ceremonies §2.1 vectors and the token check; the platform table and its full vector table come from `@libid/contracts`, which runs them. Circuit refusal and caller-supplied-node rejection are circuit and Consumer tests. |
 
-Outside this package: TEST-COMMON-02/02A/03/13/16/17/21/23 belong to
-Consumer, runtime or ledger verification; TEST-COMMON-15 is production OAuth
+Outside this package: TEST-COMMON-02/02A/02C/02E/02F/03/13/16/16A/17/21/23
+belong to Consumer, runtime or ledger verification; TEST-COMMON-15 is production OAuth
 registration audit. TEST-PLAT-07/08/20 belong to expiry/JWKS governance and handle
 derivation; TEST-PLAT-19 requires recurring live-provider duplicate-field probes.
 Popup transport tests are owned by [Popup's test plan](../../popup/TEST_PLAN.md).
