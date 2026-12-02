@@ -41,7 +41,13 @@ import {
 } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 
-import { type agentPolicy, MAX_GAS_LIMIT, type ScopeLeaf, surchargeCap } from './agent.js'
+import {
+  type agentPolicy,
+  feePercentOf,
+  MAX_GAS_LIMIT,
+  type ScopeLeaf,
+  surchargeCap,
+} from './agent.js'
 import {
   ClaimTooSmall,
   escrowHoldings,
@@ -88,7 +94,7 @@ export type Quote = {
   minRefund: bigint
   /// What the relayer adds while it is behind; 0 otherwise.
   surcharge: bigint
-  /// The identity's debt; 0 when none.
+  /// The identity's debt, at most one batch's cost; 0 when none.
   debt: bigint
   validUntil: number
 }
@@ -106,8 +112,8 @@ export type QuoteBounds = {
   maxFeePerGas?: bigint
   /// The most `gasLimit` may be; `MAX_GAS_LIMIT` by default.
   maxGasLimit?: number
-  /// The most `surcharge` may be, in percent of `minRefund`; the relayer's
-  /// `feePercent` by default.
+  /// The most `surcharge` may be, in percent of `minRefund`; by default the
+  /// relayer's `feePercent`, at most `FEE_PERCENT`.
   feePercent?: number
   /// The most `l1FeeBound` may be, in wei. Unset, only `l1Margin` holds.
   l1Fee?: bigint
@@ -128,6 +134,7 @@ export class QuoteOutOfBounds extends Error {
       | 'minRefund'
       | 'l1FeeBound'
       | 'surcharge'
+      | 'debt'
       | 'refund'
       | 'callGas',
     readonly quoted: bigint,
@@ -627,8 +634,7 @@ export async function relaySession(o: SessionBatch): Promise<SessionRelayed> {
     return await relayed(priced(o.executions, 1), send(o.executions, false))
   } catch (e) {
     if (!(e instanceof RelayerError) || e.name !== 'DebtOwed') throw e
-    const owed = refundCalls(leaf, BigInt(e.args.debt as string))
-    return relayed(priced([], owed), send([], true))
+    return relayed(priced([], 1), send([], true))
   }
 }
 
@@ -953,10 +959,11 @@ async function l1Cap(
   return (bound * BigInt(Math.round((bounds.l1Margin ?? 2) * 100))) / 100n
 }
 
-/// Refuses a quote whose gas limit or fee exceeds `bounds`, whose `minRefund` is
-/// more than its gas, fee and L1 bound price, whose L1 bound is over `l1` or
-/// `bounds.l1Fee`, whose surcharge is over `bounds.feePercent` (else
-/// `feePercent`) of `minRefund`, or whose refund with `fee` exceeds `bounds.maxRefund`.
+/// Refuses a quote outside what a relayer may ask for: a gas limit, fee or L1
+/// bound over `bounds`, over the defaults at the `market` fee, or over the
+/// oracle's `l1`; a `minRefund` over what its gas, fee and L1 bound price; a
+/// debt over one batch at those bounds; a surcharge over the surcharge bound
+/// (`feePercentOf`) of `minRefund`; or a refund with `fee` over `bounds.maxRefund`.
 function checkQuote(
   quote: Quote,
   fee: bigint,
@@ -968,16 +975,19 @@ function checkQuote(
   const over = (field: QuoteOutOfBounds['field'], quoted: bigint, bound: bigint) => {
     if (quoted > bound) throw new QuoteOutOfBounds(field, quoted, bound)
   }
-  const gasLimit = BigInt(quote.gasLimit)
+  const least = (bound: bigint, set?: bigint) => (set !== undefined && set < bound ? set : bound)
+  const maxGasLimit = BigInt(bounds.maxGasLimit ?? MAX_GAS_LIMIT)
   const multiple = BigInt(Math.round((bounds.maxFeeMultiple ?? 10) * 100))
-  over('gasLimit', gasLimit, BigInt(bounds.maxGasLimit ?? MAX_GAS_LIMIT))
-  over('maxFeePerGas', quote.maxFeePerGas, (market * multiple) / 100n)
-  if (bounds.maxFeePerGas !== undefined)
-    over('maxFeePerGas', quote.maxFeePerGas, bounds.maxFeePerGas)
+  const maxFeePerGas = least((market * multiple) / 100n, bounds.maxFeePerGas)
+  const l1Fee = least(l1, bounds.l1Fee)
+  const gasLimit = BigInt(quote.gasLimit)
+  over('gasLimit', gasLimit, maxGasLimit)
+  over('maxFeePerGas', quote.maxFeePerGas, maxFeePerGas)
   over('minRefund', quote.minRefund, gasLimit * quote.maxFeePerGas + quote.l1FeeBound)
-  over('l1FeeBound', quote.l1FeeBound, l1)
-  if (bounds.l1Fee !== undefined) over('l1FeeBound', quote.l1FeeBound, bounds.l1Fee)
-  const ceiling = surchargeCap(quote.minRefund, bounds.feePercent ?? feePercent)
+  over('l1FeeBound', quote.l1FeeBound, l1Fee)
+  // The relayer books at most one unpaid batch before a repay.
+  over('debt', quote.debt, maxGasLimit * maxFeePerGas + l1Fee)
+  const ceiling = surchargeCap(quote.minRefund, feePercentOf(feePercent, bounds.feePercent))
   over('surcharge', quote.surcharge, ceiling)
   if (bounds.maxRefund !== undefined) over('refund', refundOf(fee, quote), bounds.maxRefund)
 }

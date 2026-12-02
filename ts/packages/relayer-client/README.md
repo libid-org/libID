@@ -88,17 +88,20 @@ proof would take each payload format's layout or a second `verify` call.
    - `minRefund` at most `gasLimit × maxFeePerGas + l1FeeBound`;
    - `surcharge`, what the relayer adds while it is behind, at most
      `bounds.feePercent` percent of `minRefund`; by default the config's
-     `feePercent`, 10 by default on the relayer;
+     `feePercent`, at most `FEE_PERCENT` (10). Only `bounds.feePercent`
+     allows more;
    - `l1FeeBound` at most `bounds.l1Margin` (2 by default) times the chain's
      `GasPriceOracle.getL1FeeUpperBound` for the relayer's transaction of the
      quoted draft, sized as the relayer sizes it; 0 where the oracle has no
      code. The relayer quotes 1.3 times the oracle, and the client reads it
      later, so the default leaves room for the L1 fee to fall in between;
      and at most `bounds.l1Fee` wei, when set;
+   - `debt` at most one batch at those bounds: the gas limit bound times the
+     `maxFeePerGas` bound, plus the `l1FeeBound` bound. The relayer books at
+     most one unpaid batch before a repay;
    - `R` at most `bounds.maxRefund`, when the page sets one. On Ethereum, the
-     default gas bounds allow about 0.17 ETH a batch at a 1 gwei market, so a
-     page there sets it. `debt` is the relayer's word: without `maxRefund`
-     nothing bounds it;
+     default gas bounds allow about 0.17 ETH a batch at a 1 gwei market, and
+     as much again of debt, so a page there sets it;
    - one floor per call of the batch it signs.
 5. Signs the quoted floors (`callGas`, one per call) and `R`, valid until
    `validUntil` plus the queue's wait and the inclusion window. The swap sells the token amount the quoter asks for the
@@ -272,7 +275,8 @@ on each listed token, and the refund: a plain transfer to the relayer
 
 `maxFeePerGas` and `l1Fee` are the agent's caps, in wei (`l1Fee` is 0 on
 Ethereum); `maxGasLimit` and `feePercent` are the config's
-`sessionGasLimit` and `feePercent` at grant time unless set. Its
+`sessionGasLimit`, at most 2^24, and `feePercent`, at most `FEE_PERCENT`, at
+grant time unless set. Its
 allowances, each a `period`, are `native` plus that refund of
 `NATIVE_TOKEN`, and each token's `amount`. So each period
 pays one batch at those caps, and a debt, at most one lost batch, repays by

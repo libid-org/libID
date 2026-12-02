@@ -509,6 +509,34 @@ describe('onboard', () => {
         bound: 50n,
       })
     })
+    test('a surcharge over 10% of minRefund, whatever the config, unless bounds.feePercent raises it', async () => {
+      const raised = { ...config, feePercent: 50 }
+      const dear = { ...quote(1), surcharge: '101' }
+      relayer({ '/v1/config': [[200, raised]], '/v1/quote': [[200, dear]], '/v1/relay': [] })
+      await expect(onboard(ethOnly)).rejects.toMatchObject({
+        name: 'QuoteOutOfBounds',
+        field: 'surcharge',
+        quoted: 101n,
+        bound: 100n,
+      })
+      relayer({
+        '/v1/config': [[200, raised]],
+        '/v1/quote': [[200, dear]],
+        '/v1/relay': [[202, { id: '0xab' }]],
+      })
+      const bounds = { feePercent: 50 }
+      await expect(onboard({ ...ethOnly, bounds })).resolves.toMatchObject({ id: '0xab' })
+    })
+    test('a debt over one batch at the gas, fee and L1 bounds', async () => {
+      // 2^24 gas at ten times the 1.1 gwei market, no L1 fee.
+      const most = 2n ** 24n * 11n * 10n ** 9n
+      expect(await refused({ ...quote(1), debt: `${most + 1n}` })).toMatchObject({
+        name: 'QuoteOutOfBounds',
+        field: 'debt',
+        quoted: most + 1n,
+        bound: most,
+      })
+    })
   })
 
   test('posts the same relay again after a 502 or a network error', async () => {
@@ -906,20 +934,44 @@ describe('relaySession', () => {
     expect(sent['/v1/quote']).toBeUndefined()
   })
 
-  test('on DebtOwed, relays refunds alone, split at the leaf, covering the debt and their cost', async () => {
-    const owed = [402, { error: { name: 'DebtOwed', message: 'repay', args: { debt: '2500000' } } }]
+  test("caps the grant's gas at 2^24, whatever the relayer's sessionGasLimit", async () => {
+    const relayer2 = { ...config, sessionGasLimit: 2 ** 24 + 1 }
+    const session = agentPolicy({
+      escrow: ESCROW,
+      now: NOW,
+      relayer: relayer2,
+      maxFeePerGas: 1n,
+      l1Fee: 0n,
+    })
+    const big = { ...quote(1), gasLimit: 2 ** 24 + 1 }
     const sent = relayer({
-      '/v1/quote': [owed as [number, unknown], [200, { ...quote(1), debt: '2500000' }]],
+      '/v1/config': [[200, relayer2]],
+      '/v1/quote': [[200, big]],
+      '/v1/relay': [],
+    })
+    await expect(relaySession({ ...batch, session })).rejects.toMatchObject({
+      name: 'QuoteOutOfBounds',
+      field: 'gasLimit',
+      quoted: 2n ** 24n + 1n,
+      bound: 2n ** 24n,
+    })
+    expect(sent['/v1/relay']).toBeUndefined()
+  })
+
+  test('on DebtOwed, relays refunds alone, split at the leaf, covering the debt and their cost', async () => {
+    const owed = [402, { error: { name: 'DebtOwed', message: 'repay', args: { debt: '1000000' } } }]
+    const owing: [number, unknown] = [200, { ...quote(1, '900000'), debt: '1000000' }]
+    const sent = relayer({
+      '/v1/quote': [owed as [number, unknown], owing, owing],
       '/v1/relay': [[202, { id: '0xcd' }]],
     })
     const done = await relaySession(batch)
     expect(done).toMatchObject({ id: '0xcd', repay: true })
-    expect(decoded(sent['/v1/quote'][1].data as Hex, 5n, 3n, SALT).executions).toHaveLength(3)
+    expect(decoded(sent['/v1/quote'][2].data as Hex, 5n, 3n, SALT).executions).toHaveLength(2)
     const signed = decoded(sent['/v1/relay'][0].data as Hex, 5n, 3n, SALT)
     expect(signed.executions.map((e) => [e.target, e.value, e.callData])).toEqual([
       [RELAYER, LEAF, '0x'],
-      [RELAYER, LEAF, '0x'],
-      [RELAYER, 301_000n, '0x'],
+      [RELAYER, 800_000n, '0x'],
     ])
   })
 })

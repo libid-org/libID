@@ -33,6 +33,15 @@ export const AGENT_DEFAULTS = {
   lifetime: 30 * 86_400,
 } as const
 
+/// The most surcharge, in percent of `minRefund`, the client accepts unless
+/// its caller sets one.
+export const FEE_PERCENT = 10
+
+/// The surcharge bound: `explicit`, else the relayer's `reported` up to `FEE_PERCENT`.
+export function feePercentOf(reported: number, explicit?: number): number {
+  return explicit ?? Math.min(reported, FEE_PERCENT)
+}
+
 /// The most surcharge the relayer may add to `minRefund` at `feePercent`.
 export function surchargeCap(minRefund: bigint, feePercent: number): bigint {
   return (minRefund * BigInt(Math.round(feePercent * 100))) / 10_000n
@@ -44,15 +53,17 @@ export type ScopeLeaf = { target: Address; selector: Hex; maxValue: bigint }
 export type AgentPolicyOptions = {
   escrow: Address
   /// The relayer's config at grant time: the refunds' address, the most
-  /// surcharge in percent, unless `feePercent` sets it, and the most gas of a
-  /// session batch, unless `maxGasLimit` sets it.
+  /// surcharge in percent, up to `FEE_PERCENT` unless `feePercent` sets it,
+  /// and the most gas of a session batch, up to `MAX_GAS_LIMIT` unless
+  /// `maxGasLimit` sets it.
   relayer: { relayer: Address; feePercent: number; sessionGasLimit: number }
   feePercent?: number
   /// The most a sponsored batch may pay a gas, in wei.
   maxFeePerGas: bigint
   /// The most L1 fee bound a sponsored batch may carry, in wei; 0 on Ethereum.
   l1Fee: bigint
-  /// The most gas a sponsored batch may take; `relayer.sessionGasLimit` by default.
+  /// The most gas a sponsored batch may take; `relayer.sessionGasLimit`, at
+  /// most `MAX_GAS_LIMIT`, by default.
   maxGasLimit?: number
   /// Unix seconds; the session ends `AGENT_DEFAULTS.lifetime` after it.
   /// A `now` or `validUntil` at or above 1e11, a time in milliseconds, throws.
@@ -76,8 +87,9 @@ export type AgentPolicyOptions = {
 /// the agent's calls; and the `bounds` its batches' quotes must keep.
 export function agentPolicy(o: AgentPolicyOptions) {
   const { native = AGENT_DEFAULTS.native, period = AGENT_DEFAULTS.period, tokens = [] } = o
-  const { maxFeePerGas, l1Fee, maxGasLimit = o.relayer.sessionGasLimit } = o
-  const feePercent = o.feePercent ?? o.relayer.feePercent
+  const { maxFeePerGas, l1Fee } = o
+  const maxGasLimit = o.maxGasLimit ?? Math.min(o.relayer.sessionGasLimit, MAX_GAS_LIMIT)
+  const feePercent = feePercentOf(o.relayer.feePercent, o.feePercent)
   // One batch's most refund. The native allowance adds it to `native`, so each
   // period pays one batch; a debt, one lost batch, repays by the next period.
   const cost = BigInt(maxGasLimit) * maxFeePerGas + l1Fee
