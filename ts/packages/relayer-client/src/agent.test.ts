@@ -12,12 +12,12 @@ const RELAYER = a(0x7e1)
 const grant = {
   escrow: ESCROW,
   now: NOW,
-  relayer: { relayer: RELAYER, feePercent: 10 },
+  relayer: { relayer: RELAYER, feePercent: 10, sessionGasLimit: 1_000_000 },
   maxFeePerGas: 10n ** 9n,
   l1Fee: 10n ** 14n,
 }
-/// (2^24 gas at 1 gwei + 10^14) × 110%.
-const REFUND = ((2n ** 24n * 10n ** 9n + 10n ** 14n) * 110n) / 100n
+/// (10^6 gas, the relayer's session limit, at 1 gwei + 10^14) × 110%.
+const REFUND = ((10n ** 6n * 10n ** 9n + 10n ** 14n) * 110n) / 100n
 
 describe('scope', () => {
   // `StandardMerkleTree.of(leaves, ['address', 'bytes4', 'uint256'])` of
@@ -79,7 +79,7 @@ test('agentPolicy: deposits, approvals and refunds within the allowances, for 30
   const { policy, scope: s, refund, bounds } = agentPolicy({ ...grant, tokens })
   expect(refund).toEqual({ target: RELAYER, selector: '0x00000000', maxValue: REFUND })
   expect(bounds).toEqual({
-    maxGasLimit: 2 ** 24,
+    maxGasLimit: 1_000_000,
     maxFeePerGas: 10n ** 9n,
     l1Fee: 10n ** 14n,
     feePercent: 10,

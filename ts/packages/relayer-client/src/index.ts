@@ -71,6 +71,9 @@ export type RelayerConfig = {
   queueWaitSeconds: number
   /// The most surcharge a quote may add, in percent of `minRefund`.
   feePercent: number
+  /// The most gas of a session batch, and of a repay batch.
+  sessionGasLimit: number
+  repayGasLimit: number
 }
 
 /// `POST /v1/quote`: sign `callGas` and a refund of at least the batch's value

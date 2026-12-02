@@ -271,9 +271,10 @@ on each listed token, and the refund: a plain transfer to the relayer
     (maxGasLimit × maxFeePerGas + l1Fee) × (100 + feePercent) / 100
 
 `maxFeePerGas` and `l1Fee` are the agent's caps, in wei (`l1Fee` is 0 on
-Ethereum); `maxGasLimit` is 2^24 by default, so pass the relayer's gas limit
-for session batches; `feePercent` is the config's at grant time unless set. Its allowances, each a `period`, are `native` plus
-that refund of `NATIVE_TOKEN`, and each token's `amount`. So each period
+Ethereum); `maxGasLimit` and `feePercent` are the config's
+`sessionGasLimit` and `feePercent` at grant time unless set. Its
+allowances, each a `period`, are `native` plus that refund of
+`NATIVE_TOKEN`, and each token's `amount`. So each period
 pays one batch at those caps, and a debt, at most one lost batch, repays by
 the next period. Deposits and refunds share the native allowance: tips that
 spend it all leave no room for the refund until the next period, and the

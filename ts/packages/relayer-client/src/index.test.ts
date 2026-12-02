@@ -59,6 +59,8 @@ const config = {
   quoteValiditySeconds: 10,
   queueWaitSeconds: 60,
   feePercent: 10,
+  sessionGasLimit: 1_000_000,
+  repayGasLimit: 300_000,
 }
 /// A quote whose first call's floor is `callGas`, the others' 1, 2, 3 and so on,
 /// at the least fee that prices `minRefund` at its gas limit.
@@ -799,14 +801,14 @@ describe('relaySession', () => {
   const k3 = privateKeyToAccount(generatePrivateKey())
   const SALT = `0x${'5a'.repeat(32)}` as Hex
   const ESCROW = a(6)
-  /// A grant at the fixture quote's 1 wei a gas: each refund call at most 1.1M wei.
+  /// A grant at the fixture quote's 1 wei a gas and the config's 10^6 session gas:
+  /// each refund call at most 1.1M wei.
   const agent = agentPolicy({
     escrow: ESCROW,
     now: NOW,
     relayer: config,
     maxFeePerGas: 1n,
     l1Fee: 0n,
-    maxGasLimit: 1_000_000,
   })
   const LEAF = 1_100_000n
   const wallet = {

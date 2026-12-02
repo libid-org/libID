@@ -26,13 +26,11 @@ export const NATIVE_TOKEN: Address = '0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE
 /// EIP-7825's transaction gas cap.
 export const MAX_GAS_LIMIT = 2 ** 24
 
-/// `agentPolicy`'s defaults: 0.01 ETH a day, for 30 days, and a batch's gas
-/// at most `MAX_GAS_LIMIT`.
+/// `agentPolicy`'s defaults: 0.01 ETH a day, for 30 days.
 export const AGENT_DEFAULTS = {
   native: parseEther('0.01'),
   period: 86_400,
   lifetime: 30 * 86_400,
-  maxGasLimit: MAX_GAS_LIMIT,
 } as const
 
 /// The most surcharge the relayer may add to `minRefund` at `feePercent`.
@@ -45,15 +43,16 @@ export type ScopeLeaf = { target: Address; selector: Hex; maxValue: bigint }
 
 export type AgentPolicyOptions = {
   escrow: Address
-  /// The relayer's config at grant time: the refunds' address, and the most
-  /// surcharge in percent, unless `feePercent` sets it.
-  relayer: { relayer: Address; feePercent: number }
+  /// The relayer's config at grant time: the refunds' address, the most
+  /// surcharge in percent, unless `feePercent` sets it, and the most gas of a
+  /// session batch, unless `maxGasLimit` sets it.
+  relayer: { relayer: Address; feePercent: number; sessionGasLimit: number }
   feePercent?: number
   /// The most a sponsored batch may pay a gas, in wei.
   maxFeePerGas: bigint
   /// The most L1 fee bound a sponsored batch may carry, in wei; 0 on Ethereum.
   l1Fee: bigint
-  /// The most gas a sponsored batch may take; `AGENT_DEFAULTS.maxGasLimit` by default.
+  /// The most gas a sponsored batch may take; `relayer.sessionGasLimit` by default.
   maxGasLimit?: number
   /// Unix seconds; the session ends `AGENT_DEFAULTS.lifetime` after it.
   /// A `now` or `validUntil` at or above 1e11, a time in milliseconds, throws.
@@ -77,7 +76,7 @@ export type AgentPolicyOptions = {
 /// the agent's calls; and the `bounds` its batches' quotes must keep.
 export function agentPolicy(o: AgentPolicyOptions) {
   const { native = AGENT_DEFAULTS.native, period = AGENT_DEFAULTS.period, tokens = [] } = o
-  const { maxFeePerGas, l1Fee, maxGasLimit = AGENT_DEFAULTS.maxGasLimit } = o
+  const { maxFeePerGas, l1Fee, maxGasLimit = o.relayer.sessionGasLimit } = o
   const feePercent = o.feePercent ?? o.relayer.feePercent
   // One batch's most refund. The native allowance adds it to `native`, so each
   // period pays one batch; a debt, one lost batch, repays by the next period.
