@@ -615,7 +615,8 @@ export type SessionRelayed = {
 /// `maxValue`. When the quote has a debt, or the relay is `DebtOwed`, relays the
 /// repay batch instead: refunds alone, covering the debt and their own cost.
 /// Throws `QuoteOutOfBounds`, before signing, for a quote outside the session's
-/// bounds or a refund call over the leaf; `DebtTooLarge` for a debt that, with
+/// bounds, a debt over one batch's cost at `MAX_GAS_LIMIT` or a refund call
+/// over the leaf; `DebtTooLarge` for a debt that, with
 /// the repay's own refund, is over the grant's native allowance a period;
 /// `ZeroRefundLeaf` for a leaf of 0 wei; and `BalanceTooLow`, before relaying.
 export async function relaySession(o: SessionBatch): Promise<SessionRelayed> {
@@ -1035,7 +1036,7 @@ async function l1Cap(
 
 /// What `checkQuote` holds a quote to: the batch's `fee`, the relayer's
 /// `feePercent`, the caller's `bounds` and, for a session, its native
-/// `allowance` a period, which bounds a debt in place of one batch's cost.
+/// `allowance` a period, which also bounds a debt.
 type QuoteLimits = {
   fee: bigint
   feePercent: number
@@ -1047,9 +1048,9 @@ type QuoteLimits = {
 /// bound over `bounds`, over the defaults at the `market` fee, or over the
 /// oracle's `l1`; a `minRefund` over what its gas, fee and L1 bound price; a
 /// surcharge over the surcharge bound (`feePercentOf`) of `minRefund`; a debt
-/// over one batch's cost at those bounds, or with `allowance`, a debt that with
-/// the quote's own refund is over it, as `DebtTooLarge`; or a refund with `fee`
-/// over `bounds.maxRefund`.
+/// over one batch's cost at those bounds, a session's at `MAX_GAS_LIMIT`, or
+/// with `allowance`, a debt that with the quote's own refund is over it, as
+/// `DebtTooLarge`; or a refund with `fee` over `bounds.maxRefund`.
 function checkQuote(quote: Quote, limits: QuoteLimits, market: bigint, l1: bigint) {
   const { fee, feePercent, bounds = {}, allowance } = limits
   const over = (field: QuoteOutOfBounds['field'], quoted: bigint, bound: bigint) => {
@@ -1067,8 +1068,10 @@ function checkQuote(quote: Quote, limits: QuoteLimits, market: bigint, l1: bigin
   over('l1FeeBound', quote.l1FeeBound, l1Fee)
   const ceiling = surchargeCap(quote.minRefund, feePercentOf(feePercent, bounds.feePercent))
   over('surcharge', quote.surcharge, ceiling)
-  if (allowance === undefined) over('debt', quote.debt, maxGasLimit * maxFeePerGas + l1Fee)
-  else if (quote.debt > 0n) {
+  // A session's debt may be a lost onboarding's, over the grant's gas.
+  const batchGas = allowance === undefined ? maxGasLimit : BigInt(MAX_GAS_LIMIT)
+  over('debt', quote.debt, batchGas * maxFeePerGas + l1Fee)
+  if (allowance !== undefined && quote.debt > 0n) {
     const cap = allowance - quote.minRefund - quote.surcharge
     if (quote.debt > cap) throw new DebtTooLarge(quote.debt, cap)
   }

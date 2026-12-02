@@ -1020,6 +1020,19 @@ describe('relaySession', () => {
     expect(signed.executions.map((e) => e.value)).toEqual([LEAF, 900_000n])
   })
 
+  test("refuses a debt over one batch at 2^24 gas and the grant's fee, before relaying", async () => {
+    const most = 2n ** 24n
+    const owing: Answer = [200, { ...quote(1), debt: `${most + 1n}` }]
+    const sent = relayer({ '/v1/quote': [owing, owing], '/v1/relay': [] })
+    await expect(relaySession(batch)).rejects.toMatchObject({
+      name: 'QuoteOutOfBounds',
+      field: 'debt',
+      quoted: most + 1n,
+      bound: most,
+    })
+    expect(sent['/v1/relay']).toBeUndefined()
+  })
+
   test('a quote with a debt repays it, without signing the batch it was drafted for', async () => {
     // A 10^6 wei leaf; the batch's own cost would leave the wallet short.
     const session = grant({ feePercent: 0 })

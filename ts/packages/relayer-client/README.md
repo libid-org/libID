@@ -327,11 +327,12 @@ lands.
 
 The debt is the identity's, from any of its batches: a lost onboarding or
 sign-in costs up to the relayer's `max_gas_limit` of gas, plus the value it
-fronted. The session pays it from its native allowance, so `relaySession`
-bounds the debt by the grant alone, not by one batch: it throws
-`DebtTooLarge {debt, cap}` when the debt plus the repay's own refund is over
-the native allowance a period, `cap` being that allowance less the repay's
-own refund. What is left of the allowance this period is the wallet's to
+fronted. `relaySession` refuses a debt over one batch's cost at
+`MAX_GAS_LIMIT` gas and the grant's fee and L1 bounds, as `QuoteOutOfBounds`,
+so a lost onboarding can still be repaid. The session pays the debt from its
+native allowance: it throws `DebtTooLarge {debt, cap}` when the debt plus the
+repay's own refund is over the native allowance a period, `cap` being that
+allowance less the repay's own refund. What is left of the allowance this period is the wallet's to
 enforce; the relayer simulates each batch before sending it and refuses one
 the wallet would revert. A debt too large for a session is repaid by signing
 in: `signIn`'s refund includes it. A grant whose refund leaf is 0
