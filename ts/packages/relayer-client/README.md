@@ -296,8 +296,8 @@ The escrow pulls a token deposit with `transferFrom`, which the session does
 not charge. A wallet with an agent session keeps no escrow allowance beyond
 what the agent approves, or the agent can deposit all of it in one batch.
 
-Keep what `agentPolicy` returned: `relaySession` needs its `scope`, `refund`
-and `bounds`, and rebuilding it from a later config changes the scope root if
+Keep what `agentPolicy` returned: `relaySession` needs its `policy`, `scope`,
+`refund` and `bounds`, and rebuilding it from a later config changes the scope root if
 the config's `feePercent` changed. The refund leaf names the relayer's
 sending key: a relayer that rotates it breaks every session's refund.
 
@@ -323,11 +323,14 @@ lands.
 
 The debt is the identity's, from any of its batches: a lost onboarding or
 sign-in costs up to the relayer's `max_gas_limit` of gas, plus the value it
-fronted. The session pays it from its native allowance, which the wallet
-enforces, so `relaySession` bounds the debt by what is left of that
-allowance this period (`allowanceOf`), not by one batch, and throws
-`DebtTooLarge {debt, cap}` over it. A debt under the full allowance clears
-in a later period; one over it only an admin key can repay. A grant whose refund leaf is 0
+fronted. The session pays it from its native allowance, so `relaySession`
+bounds the debt by the grant alone, not by one batch: it throws
+`DebtTooLarge {debt, cap}` when the debt plus the repay's own refund is over
+the native allowance a period, `cap` being that allowance less the repay's
+own refund. What is left of the allowance this period is the wallet's to
+enforce; the relayer simulates each batch before sending it and refuses one
+the wallet would revert. One over the full allowance only an admin key can
+repay. A grant whose refund leaf is 0
 wei throws `ZeroRefundLeaf`; `agentPolicy` refuses a `maxFeePerGas`,
 `maxGasLimit` or `sessionGasLimit` of 0.
 `waitFor(relayerUrl, sent.id)` follows either request; it has no chain

@@ -845,25 +845,15 @@ describe('relaySession', () => {
     l1Fee: 0n,
   })
   const LEAF = 1_100_000n
-  /// The session's native allowance: 0.01 ETH and the leaf a day, none spent.
-  const allowance = { amount: 10n ** 16n + LEAF, period: 86_400, periodStart: 0, spent: 0n }
   const wallet = {
     ...client,
     readContract: async ({ functionName }: { functionName: string }) =>
       ({
         eip712Domain: ['0x0f', 'WebWallet', '3', 31337n, WALLET, SALT, []],
         getNonce: 5n,
-        allowanceOf: allowance,
       })[functionName],
     getBalance: async () => ETHER,
   } as unknown as PublicClient
-  /// `wallet`, its session's native allowance `a`.
-  const allowing = (a: typeof allowance) =>
-    ({
-      ...wallet,
-      readContract: async (c: { functionName: string }) =>
-        c.functionName === 'allowanceOf' ? a : wallet.readContract(c as never),
-    }) as unknown as PublicClient
   /// A batch of refund calls only.
   const repays = (body: Record<string, unknown>) =>
     decoded(body.data as Hex, 5n, 3n, SALT).executions.every(
@@ -1024,25 +1014,33 @@ describe('relaySession', () => {
     expect(sent['/v1/relay']).toBeUndefined()
   })
 
-  test('refuses a debt over the native allowance left this period, before relaying', async () => {
+  test("refuses a debt that, with the repay's own refund, is over the native allowance, before relaying", async () => {
+    // 0.9M for deposits and the 1.1M leaf: 2M a period.
+    const session = agentPolicy({
+      escrow: ESCROW,
+      now: NOW,
+      relayer: config,
+      native: 900_000n,
+      maxFeePerGas: 1n,
+      l1Fee: 0n,
+    })
     const owing = (debt: bigint): Answer => [200, { ...quote(1, '900000'), debt: `${debt}` }]
-    // 2M a period, 0.5M of it spent in the period of `NOW`.
-    const spent = { amount: 2_000_000n, period: 86_400, periodStart: 0, spent: 500_000n }
-    const sent = relayer({ '/v1/quote': [owing(1n), owing(1_500_001n)], '/v1/relay': [] })
-    await expect(relaySession({ ...batch, client: allowing(spent) })).rejects.toMatchObject({
+    const sent = relayer({ '/v1/quote': [owing(1n), owing(1_100_001n)], '/v1/relay': [] })
+    await expect(relaySession({ ...batch, session })).rejects.toMatchObject({
       name: 'DebtTooLarge',
-      debt: 1_500_001n,
-      cap: 1_500_000n,
+      debt: 1_100_001n,
+      cap: 1_100_000n,
     })
     expect(sent['/v1/relay']).toBeUndefined()
 
-    // A new period: what was spent in the last one is back.
-    const rolled = { ...spent, period: 600 }
-    relayer({ '/v1/quote': [owing(1n), owing(2_000_001n)], '/v1/relay': [] })
-    await expect(relaySession({ ...batch, client: allowing(rolled) })).rejects.toMatchObject({
-      debt: 2_000_001n,
-      cap: 2_000_000n,
+    const atCap = owing(1_100_000n)
+    const paid = relayer({
+      '/v1/quote': [atCap, atCap, atCap],
+      '/v1/relay': [[202, { id: '0xcd' }]],
     })
+    await expect(relaySession({ ...batch, session })).resolves.toMatchObject({ repay: true })
+    const signed = decoded(paid['/v1/relay'][0].data as Hex, 5n, 3n, SALT)
+    expect(signed.executions.map((e) => e.value)).toEqual([LEAF, 900_000n])
   })
 
   test('a quote with a debt repays it, without signing the batch it was drafted for', async () => {

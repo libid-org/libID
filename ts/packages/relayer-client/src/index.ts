@@ -474,15 +474,17 @@ export class BalanceTooLow extends Error {
   }
 }
 
-/// A debt over what the session may pay this period: `debt` and `cap` in wei.
-/// An admin key must repay it.
+/// A debt over what a session's repay may pay, `cap`: its native allowance a
+/// period less the repay's own refund. Both in wei.
 export class DebtTooLarge extends Error {
   override readonly name = 'DebtTooLarge'
   constructor(
     readonly debt: bigint,
     readonly cap: bigint,
   ) {
-    super(`the identity owes ${debt} wei, the session may pay ${cap}: an admin key must repay it`)
+    super(
+      `the identity owes ${debt} wei, the session may repay ${cap}: a sign-in carrying the debt in its refund must repay it`,
+    )
   }
 }
 
@@ -567,7 +569,10 @@ export async function signIn(o: SignIn): Promise<SignedIn> {
 }
 
 /// What `agentPolicy` granted a limited session.
-export type SessionGrant = Pick<ReturnType<typeof agentPolicy>, 'scope' | 'refund' | 'bounds'>
+export type SessionGrant = Pick<
+  ReturnType<typeof agentPolicy>,
+  'policy' | 'scope' | 'refund' | 'bounds'
+>
 
 export type SessionBatch = {
   relayerUrl: string
@@ -601,9 +606,9 @@ export type SessionRelayed = {
 /// `maxValue`. When the quote has a debt, or the relay is `DebtOwed`, relays the
 /// repay batch instead: refunds alone, covering the debt and their own cost.
 /// Throws `QuoteOutOfBounds`, before signing, for a quote outside the session's
-/// bounds or a refund call over the leaf; `DebtTooLarge` for a debt over the
-/// native allowance the session has left this period; `ZeroRefundLeaf` for a
-/// leaf of 0 wei; and `BalanceTooLow`, before relaying.
+/// bounds or a refund call over the leaf; `DebtTooLarge` for a debt that, with
+/// the repay's own refund, is over the grant's native allowance a period;
+/// `ZeroRefundLeaf` for a leaf of 0 wei; and `BalanceTooLow`, before relaying.
 export async function relaySession(o: SessionBatch): Promise<SessionRelayed> {
   const http = relayerHttp(o.relayerUrl)
   const { config, chainId } = await sameChain(o)
@@ -614,22 +619,13 @@ export async function relaySession(o: SessionBatch): Promise<SessionRelayed> {
   }
   if (leaf.maxValue <= 0n) throw new ZeroRefundLeaf('maxValue')
   const read = { address: wallet, abi: webWalletAbi } as const
-  const [block, [, , version, , , salt], nonce, held, allowance] = await Promise.all([
+  const [block, [, , version, , , salt], nonce, held] = await Promise.all([
     o.client.getBlock(),
     o.client.readContract({ ...read, functionName: 'eip712Domain' }),
     o.client.readContract({ ...read, functionName: 'getNonce', args: [DIRECT_NONCE_KEY] }),
     o.client.getBalance({ address: wallet }),
-    o.client.readContract({
-      ...read,
-      functionName: 'allowanceOf',
-      args: [o.signer.key, NATIVE_TOKEN],
-    }),
   ])
   const at = Number(block.timestamp)
-  // The native allowance left at `at`; a new period starts unspent.
-  const { amount, period, periodStart, spent } = allowance
-  const current = period === 0 ? periodStart : at - (at % period)
-  const left = amount - (current === periodStart ? spent : 0n)
   const domain = { chainId, wallet, version: BigInt(version), salt }
   const authorize = (
     batch: Execution[],
@@ -647,7 +643,9 @@ export async function relaySession(o: SessionBatch): Promise<SessionRelayed> {
   }
   const bounds = { ...o.bounds, ...session.bounds }
   const q = { ...o, bounds, http, chainId, block, fee: 0n, feePercent: config.feePercent }
-  const quote = await quoter({ ...q, body: { wallet }, maxDebt: left }, executeOn(wallet))
+  const allowance =
+    session.policy.rules.allowances.find((a) => isAddressEqual(a.token, NATIVE_TOKEN))?.amount ?? 0n
+  const quote = await quoter({ ...q, body: { wallet }, allowance }, executeOn(wallet))
   // The caller's batch is not signed while the identity owes a debt.
   const owes = (quote: Quote) => {
     if (quote.debt > 0n) throw new Owed()
@@ -754,7 +752,8 @@ async function quoter(
     fee: bigint
     feePercent: number
     body: Record<string, unknown>
-    maxDebt?: bigint
+    /// A session's native allowance a period, which bounds a debt in place of one batch's cost.
+    allowance?: bigint
   },
   outer: (data: Hex) => { to: Address; data: Hex },
 ) {
@@ -765,7 +764,7 @@ async function quoter(
     screen?.(quote)
     const call = { ...outer(draft), value: q.fee }
     const l1 = await l1Cap(q.client, q.chainId, call, quote.gasLimit, q.bounds)
-    checkQuote(quote, q.fee, market, l1, q.feePercent, q.bounds, q.maxDebt)
+    checkQuote(quote, q.fee, market, l1, q.feePercent, q.bounds, q.allowance)
     return quote
   }
 }
@@ -1020,9 +1019,10 @@ async function l1Cap(
 /// Refuses a quote outside what a relayer may ask for: a gas limit, fee or L1
 /// bound over `bounds`, over the defaults at the `market` fee, or over the
 /// oracle's `l1`; a `minRefund` over what its gas, fee and L1 bound price; a
-/// debt over one batch's cost at those bounds, or with `maxDebt` over it, as
-/// `DebtTooLarge`; a surcharge over the surcharge bound (`feePercentOf`) of
-/// `minRefund`; or a refund with `fee` over `bounds.maxRefund`.
+/// surcharge over the surcharge bound (`feePercentOf`) of `minRefund`; a debt
+/// over one batch's cost at those bounds, or with `allowance`, a debt that with
+/// the quote's own refund is over it, as `DebtTooLarge`; or a refund with `fee`
+/// over `bounds.maxRefund`.
 function checkQuote(
   quote: Quote,
   fee: bigint,
@@ -1030,7 +1030,7 @@ function checkQuote(
   l1: bigint,
   feePercent: number,
   bounds: QuoteBounds = {},
-  maxDebt?: bigint,
+  allowance?: bigint,
 ) {
   const over = (field: QuoteOutOfBounds['field'], quoted: bigint, bound: bigint) => {
     if (quoted > bound) throw new QuoteOutOfBounds(field, quoted, bound)
@@ -1045,10 +1045,13 @@ function checkQuote(
   over('maxFeePerGas', quote.maxFeePerGas, maxFeePerGas)
   over('minRefund', quote.minRefund, gasLimit * quote.maxFeePerGas + quote.l1FeeBound)
   over('l1FeeBound', quote.l1FeeBound, l1Fee)
-  if (maxDebt === undefined) over('debt', quote.debt, maxGasLimit * maxFeePerGas + l1Fee)
-  else if (quote.debt > maxDebt) throw new DebtTooLarge(quote.debt, maxDebt)
   const ceiling = surchargeCap(quote.minRefund, feePercentOf(feePercent, bounds.feePercent))
   over('surcharge', quote.surcharge, ceiling)
+  if (allowance === undefined) over('debt', quote.debt, maxGasLimit * maxFeePerGas + l1Fee)
+  else if (quote.debt > 0n) {
+    const cap = allowance - quote.minRefund - quote.surcharge
+    if (quote.debt > cap) throw new DebtTooLarge(quote.debt, cap)
+  }
   if (bounds.maxRefund !== undefined) over('refund', refundOf(fee, quote), bounds.maxRefund)
 }
 
