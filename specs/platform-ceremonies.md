@@ -1988,10 +1988,19 @@ keys to the Prover and could substitute them, so only the Platform
 Verifier's list decides which key is trusted.
 
 `TelegramJwtRoots` holds the latest notarized reading of the key set and the
-one before it. A reading's keys stay trusted for 30 days after the notary's
-time of that reading, and a later reading of the same set extends them. A
-reading of a different set moves the latest reading to the previous one and
-drops what the previous one held. Nothing else adds or removes a key.
+one before it. A key the latest reading lists stays trusted for 30 days after
+the notary's time of that reading, and a later reading of the same set
+extends it. A reading of a different set moves the latest reading to the
+previous one and drops what the previous one held. A key only the previous
+reading lists stays trusted until the earlier of 30 days after that reading's
+notary time and 2 hours after the block that made it previous. A later
+reading of the same set leaves that end unchanged. Where the previous reading
+has no recorded end, as after an upgrade from a layout without one, a key
+only it lists is not trusted. Nothing else adds or removes a key.
+
+The 2 hours cover a proof's hour (REQ-PLAT-77) and the next reading, and end
+trust in a dropped key within hours rather than 30 days. They count from the
+block because a reading may land up to an hour after its notary time.
 
 - REQ-PLAT-81 (upholds SP-CLIENT-01):
   The Platform Verifier MUST reject a proof whose RSA modulus
@@ -2353,7 +2362,9 @@ Platform Verifier, Google Key List, Notary Service, Consumer.
   deployment names the keeper that submits notarized readings of Telegram's
   key set. Once Telegram publishes a new key, that keeper's next reading
   lists it within one hour. A reading holding an RSA key with an exponent
-  other than 65537 is refused.
+  other than 65537 is refused. A proof under a modulus only the previous
+  reading lists is rejected from the earlier of 30 days after that reading's
+  notary time and 2 hours after the block that made it previous.
 
 ## 9. Security Considerations
 
