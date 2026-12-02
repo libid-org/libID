@@ -934,6 +934,43 @@ describe('relaySession', () => {
     expect(sent['/v1/quote']).toBeUndefined()
   })
 
+  test('refuses a grant whose refund leaf names another address, before quoting', async () => {
+    const sent = relayer({ '/v1/quote': [], '/v1/relay': [] })
+    const other = agentPolicy({
+      escrow: ESCROW,
+      now: NOW,
+      relayer: { ...config, relayer: a(12) },
+      maxFeePerGas: 1n,
+      l1Fee: 0n,
+    })
+    await expect(relaySession({ ...batch, session: other })).rejects.toThrow(
+      `the session refunds ${a(12)}, the relayer is ${RELAYER}`,
+    )
+    expect(sent['/v1/quote']).toBeUndefined()
+  })
+
+  test("bounds the surcharge by the grant's feePercent over the caller's", async () => {
+    const session = agentPolicy({
+      escrow: ESCROW,
+      now: NOW,
+      relayer: config,
+      feePercent: 5,
+      maxFeePerGas: 1n,
+      l1Fee: 0n,
+    })
+    const sent = relayer({
+      '/v1/quote': [[200, { ...quote(1), surcharge: '51' }]],
+      '/v1/relay': [],
+    })
+    const bounds = { feePercent: 50 }
+    await expect(relaySession({ ...batch, session, bounds })).rejects.toMatchObject({
+      field: 'surcharge',
+      quoted: 51n,
+      bound: 50n,
+    })
+    expect(sent['/v1/relay']).toBeUndefined()
+  })
+
   test("caps the grant's gas at 2^24, whatever the relayer's sessionGasLimit", async () => {
     const relayer2 = { ...config, sessionGasLimit: 2 ** 24 + 1 }
     const session = agentPolicy({
@@ -954,6 +991,31 @@ describe('relaySession', () => {
       field: 'gasLimit',
       quoted: 2n ** 24n + 1n,
       bound: 2n ** 24n,
+    })
+    expect(sent['/v1/relay']).toBeUndefined()
+  })
+
+  test('drafts again with two refund calls when the refund spans two leaves', async () => {
+    const owing: [number, unknown] = [200, { ...quote(1, '900000'), debt: '1000000' }]
+    const sent = relayer({ '/v1/quote': [owing, owing], '/v1/relay': [[202, { id: '0xab' }]] })
+    await relaySession(batch)
+    const drafts = sent['/v1/quote'].map((q) => decoded(q.data as Hex, 5n, 3n, SALT).executions)
+    expect(drafts.map((d) => d.length)).toEqual([2, 3])
+    const signed = decoded(sent['/v1/relay'][0].data as Hex, 5n, 3n, SALT)
+    expect(signed.executions.map((e) => [e.target, e.value])).toEqual([
+      [ESCROW, 10n],
+      [RELAYER, LEAF],
+      [RELAYER, 800_000n],
+    ])
+  })
+
+  test('refuses a wallet whose ETH is under the refund, before relaying', async () => {
+    const sent = relayer({ '/v1/quote': [[200, quote(1)]], '/v1/relay': [] })
+    const poor = { ...wallet, getBalance: async () => 999n } as unknown as PublicClient
+    await expect(relaySession({ ...batch, client: poor })).rejects.toMatchObject({
+      name: 'BalanceTooLow',
+      held: 999n,
+      required: 1000n,
     })
     expect(sent['/v1/relay']).toBeUndefined()
   })
