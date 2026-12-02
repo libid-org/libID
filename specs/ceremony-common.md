@@ -520,7 +520,9 @@ lists differently go in a separate ceremony.
   second entry it would apply would never be applied though the user
   approved it; with no entry of its own the list authorizes nothing at that
   Consumer; and an entry under `libid.operations` selects no effect
-  (REQ-COMMON-01A).
+  (REQ-COMMON-01A). Chain profiles REQ-CHAIN-07E makes one exception: a
+  Consumer that serves every chain from one domain selects its entry by
+  chain.
 - REQ-COMMON-01J (upholds SP-BIND-01):
   The Consumer MUST apply only its own entry. The Consumer decodes the
   whole list only to check its encoding under REQ-COMMON-01H and to read
