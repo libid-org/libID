@@ -55,16 +55,18 @@ same import and the same build work on every chain:
 | Pair | Chains (chain id) | IdentityRegistry | HandleEscrow |
 |---|---|---|---|
 | Testnet | Sepolia (11155111), Arbitrum Sepolia (421614), Eden testnet (3735928814) | `0x58Ac0CD5eC19C850A75D6183b3C3B2DE692FB20D` | `0xE7eb0c675B757C12B1312dF652242b863624Bfab` |
-| Production | Ethereum, Arbitrum One, Base, BNB Smart Chain, Eden | `0xF39343fEbdA25cAa8C3861954E33F8a0189D4FDA` | `0xf2731aB2c9451A9191e0Ef64D7fd5352068eB1b5` |
+| Production | Ethereum, Arbitrum One, Base, BNB Smart Chain, Eden, Avalanche C-Chain, OP Mainnet, Monad, Arc, Polygon PoS | `0xF39343fEbdA25cAa8C3861954E33F8a0189D4FDA` | `0xf2731aB2c9451A9191e0Ef64D7fd5352068eB1b5` |
 
-They are chain-configurations' addresses: libID-contracts v0.19's
-IdentityRegistry and v0.21's HandleEscrow, deployed on every chain in the
-table. Every chain without a testnet chain id gets the production pair,
-including a testnet not listed here and a local chain such as anvil's 31337.
-Where that pair has no code, `isAvailable()` and `isEscrowAvailable()` are
-false and the calls revert `LibIDUnavailable`. `isAvailable` checks only
-that the registry address has code. `LibID.registry()` and `LibID.escrow()`
-return this chain's pair.
+They are chain-configurations' addresses, the same on every chain in the
+table. The production chains are the mainnets in its
+[mainnet table](https://github.com/libid-org/chain-configurations#factory-first-deterministic-addresses).
+`LibID` was written against libID-contracts v0.19's IdentityRegistry and
+v0.21's HandleEscrow. Every chain without a testnet chain id gets the
+production pair, including a testnet not listed here and a local chain such
+as anvil's 31337. Where that pair has no code, `isAvailable()` and
+`isEscrowAvailable()` are false and the calls revert `LibIDUnavailable`.
+`isAvailable` checks only that the registry address has code.
+`LibID.registry()` and `LibID.escrow()` return this chain's pair.
 
 The testnet chain ids are compiled into your contract: a new testnet chain
 needs a release of this library, and a rebuild against it, before your

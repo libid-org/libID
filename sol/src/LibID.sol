@@ -11,8 +11,8 @@ pragma solidity ^0.8.20;
 ///      IdentityRegistry and the v0.21 HandleEscrow. Each call picks its pair
 ///      by `block.chainid`: Sepolia, Arbitrum Sepolia and Eden testnet get the
 ///      testnet pair, and every other chain gets the production pair, that of
-///      Ethereum, Arbitrum One, Base, BNB Smart Chain and Eden. Any other
-///      testnet gets the production pair too, until a release lists it.
+///      the mainnets chain-configurations lists. Any other testnet gets the
+///      production pair too, until a release lists it.
 ///      Every function is `internal`: it is compiled into the calling
 ///      contract, and there is nothing to deploy or link. Where a contract has
 ///      no code, the functions that need it revert `LibIDUnavailable`: check
