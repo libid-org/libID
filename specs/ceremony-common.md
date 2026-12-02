@@ -35,6 +35,10 @@ Operation List: Authorized Transaction Data under the operation domain
    each a 32-byte operation domain and that domain's own Authorized
    Transaction Data, encoded as the Chain Profile fixes (§5).
 
+Own entry: The one entry of an Operation List that a Consumer applies,
+   selected by the operation domain of the transaction kind it applies
+   (REQ-COMMON-01I).
+
 Authorization Nonce: Fresh 32-byte randomness that makes each Authorization
    Digest unique.
 
@@ -382,7 +386,8 @@ bytes plus the Authorized Transaction Data.
   `operationDomain = keccak256(UTF8(domainString))`. The Consumer MUST NOT assign the same
   operation domain to transaction kinds that can produce different
   authoritative effects. A domain string names one Consumer protocol. The
-  Consumers of two different protocols MUST NOT fix the same domain string;
+  Consumers of two different protocols MUST NOT fix the same domain string,
+  apart from `libid.operations`;
   deployments of one protocol on several Consumer Chains share it. The
   Consumer MUST NOT fix an operation-domain string starting with `libid.`
   unless the operation domain table below lists it for the Consumer's
@@ -390,9 +395,8 @@ bytes plus the Authorized Transaction Data.
   transaction-data semantics uses a new domain string, not another digest
   field. Under an Operation List these rules apply to the domain of the
   Consumer's own entry (REQ-COMMON-01G). `libid.operations` itself selects
-  no effect. Every Consumer owns it (REQ-COMMON-01K), and MUST
-  NOT assign it to any transaction kind but applying its own entry of a
-  list.
+  no effect (REQ-COMMON-01K). The Consumer MUST NOT assign it to any
+  transaction kind but applying its own entry of a list.
 
 The operation domain table lists every operation-domain string starting
 with `libid.`. Each row names the protocol that owns the domain and where
@@ -410,9 +414,6 @@ Transaction Submitter or is harmless when anyone applies it first.
 | `libid.webwallet.remove-sessions` | libID WebWallet (`WalletRegistry`) | [chain profiles](chain-profiles.md) §3.4 |
 | `libid.claim-identity` | conformance tests: the §5 digest vector | the §5 vector |
 | `libid.test.a`, `libid.test.b` | conformance tests: the Operation List vectors | [chain profiles](chain-profiles.md) §3.3 |
-
-The conformance-test domains are owned by test Consumers only; no
-production Consumer deploys them.
 
 `platformCeremonyVersion` identifies the complete platform ceremony boundary:
 this Authorization Digest layout, the platform's OAuth construction, its
@@ -484,9 +485,9 @@ One ceremony can authorize operations at several Consumers by committing an
 Operation List under `operationDomain =
 keccak256(UTF8("libid.operations"))`. The list is an ordered sequence of
 entries. Each entry is a 32-byte operation domain and the `data` that
-domain fixes as its Authorized Transaction Data. The digest layout is
-unchanged: the list is the Authorized Transaction Data, so the digest
-commits every entry's domain and `data`. A Consumer reads its own entry's
+domain fixes as its Authorized Transaction Data. The list is the
+Authorized Transaction Data, so the digest commits every entry's domain
+and `data`. A Consumer reads its own entry's
 `data` from the list.
 
 The Chain Profile fixes the list's encoding; the EVM encoding and its
@@ -496,13 +497,13 @@ profiles share that encoding. Entries for Consumers of a family that encodes
 lists differently go in a separate ceremony.
 
 - REQ-COMMON-01G (upholds SP-BIND-01):
-  Where the returned operation domain is `libid.operations`, the domain of
-  the Consumer's own entry is the operation domain for every per-Consumer
-  rule of this specification and of the platform and chain profiles, and
-  the `data` selected under REQ-COMMON-01I is the Authorized Transaction
-  Data those rules name. Necessity: each effect is still decided by its own
-  domain, now carried in its entry, and the digest commits that entry and
-  its `data` with the rest of the list.
+  Where the returned operation domain is `libid.operations`, the Consumer
+  MUST apply every per-Consumer rule of this specification and of the
+  platform and chain profiles with the domain of its own entry as the
+  operation domain and that entry's `data` as the Authorized Transaction
+  Data. Necessity: each effect is decided by its own domain, carried in its
+  entry, and the digest commits that entry and its `data` with the rest of
+  the list.
 - REQ-COMMON-01H (upholds SP-BIND-01):
   The Consumer MUST decode an Operation List under the Chain Profile's list
   encoding and reject any bytes other than the one canonical encoding of
@@ -512,13 +513,9 @@ lists differently go in a separate ceremony.
 - REQ-COMMON-01I (upholds SP-BIND-01, SP-REPLAY-01):
   The Consumer's candidates are the list's entries under the operation
   domain of the transaction kind it applies. An entry under
-  `libid.operations` is no Consumer's own entry. Where that domain fixes
-  data that commits no chain identifier, the Consumer MUST reject the list
-  unless it holds exactly one candidate; that candidate is its own entry.
-  Where that domain fixes data that commits a chain identifier under
-  REQ-COMMON-01C, the Consumer MUST reject the list unless exactly one
-  candidate's `data` names the Consumer's own chain; that candidate is its
-  own entry, and the others are for deployments on other Consumer Chains.
+  `libid.operations` is no Consumer's own entry. The Consumer MUST reject
+  the list unless it holds exactly one candidate; that candidate is its own
+  entry.
   Necessity: the Consumer accepts a digest once (REQ-COMMON-03A), so a
   second entry it would apply would never be applied though the user
   approved it; with no entry of its own the list authorizes nothing at that
@@ -527,25 +524,23 @@ lists differently go in a separate ceremony.
 - REQ-COMMON-01J (upholds SP-BIND-01):
   The Consumer MUST apply only its own entry. The Consumer decodes the
   whole list only to check its encoding under REQ-COMMON-01H and to read
-  the domains, and its candidates' `data`, that REQ-COMMON-01I needs. The
+  the domains that REQ-COMMON-01I needs. The
   Consumer MUST NOT interpret or act on any other entry. Necessity: an entry's `data` and its meaning belong to the
   Consumer that owns its domain.
 - REQ-COMMON-01K (upholds SP-BIND-01):
   The Consumer MUST accept both its own domain with its data and an
-  Operation List. Every Consumer owns `libid.operations` and MUST apply
-  REQ-COMMON-01G through REQ-COMMON-01J and REQ-COMMON-01N. Necessity: an
-  Application that had to know which Consumers take lists could compose a
+  Operation List. Every Consumer fixes `libid.operations`. The Consumer
+  MUST apply REQ-COMMON-01G through REQ-COMMON-01J and REQ-COMMON-01N.
+  Necessity: an Application that had to know which Consumers take lists
+  could compose a
   list one of them never applies, and two implementations could read one
   proof two ways.
 - REQ-COMMON-01L (upholds SP-BIND-01):
   The Application that composes an Operation List MUST place at most one
-  entry under the domains one Consumer deployment owns,
-  apart from entries under domains whose data commits a chain identifier.
-  Under those domains, the Application MUST place at most one entry per
-  Consumer Chain for one Consumer protocol. The Application MUST NOT place
-  an entry under `libid.operations`. The Application MUST NOT place in an
-  entry `data` it needs kept private, or `data` whose application by
-  another party first would harm the user. The rule binds the Application
+  entry under the domains one Consumer deployment owns. The Application
+  MUST NOT place an entry under `libid.operations`. The Application MUST
+  NOT place in an entry `data` it needs kept private, or `data` whose
+  application by another party first would harm the user. The rule binds the Application
   operator, as platform REQ-PLAT-03A does. Necessity: an entry under
   `libid.operations` is never applied; a second entry one Consumer would
   apply under the same domain makes it reject the list, and one under
@@ -568,14 +563,12 @@ lists differently go in a separate ceremony.
   each Consumer.
 - REQ-COMMON-01O:
   The Application that applies several entries of one Operation List
-  SHOULD submit them so that an entry another party already spent counts
-  as done and does not stop the others (EVM: a batch call that lets one
-  call fail without reverting the rest, or a check of REQ-COMMON-01N in
-  the same transaction before each call). A read of REQ-COMMON-01N made
+  MUST submit them so that an entry another party already spent counts
+  as done and does not stop the others. A read of REQ-COMMON-01N made
   off-chain before the submission does not meet this rule. Where the
   entries share one verification under REQ-COMMON-06F, the Application
-  pays it in a call no spent entry can reject (EVM: `verify` on the Proof
-  Verifier at its payload quotation, immediately before the entries). The rule binds
+  MUST pay it in a call no spent entry can reject. The Chain Profile names
+  the mechanisms (EVM: chain profiles §3.3). The rule binds
   the Application operator, as platform REQ-PLAT-03A does. Necessity: an
   entry whose `data` is public can be spent by anyone first, for example
   from a copy of the Application's pending transaction, and a batch that
@@ -691,7 +684,7 @@ in §7.
 
 ### 5.1 Verification path
 
-An Consumer never verifies a libID proof itself. Verification is four roles
+A Consumer never verifies a libID proof itself. Verification is four roles
 on the Consumer Chain, each answering to the one above it:
 
 ```text
@@ -1106,7 +1099,7 @@ and returns the readable value rather than a digest of it.
   client-identifier representation; accepting percent-encoded bytes would
   return the serialization rather than the identifier.
 
-An Consumer that wants a fixed-size key derives one itself, as the keccak256 of
+A Consumer that wants a fixed-size key derives one itself, as the keccak256 of
 the returned bytes. Deriving is cheap and lossless; returning only a digest is
 not, because the readable value cannot be recovered from it.
 - REQ-COMMON-17 (upholds SP-CLIENT-01):
@@ -1634,13 +1627,6 @@ the constructions that role implements.
   Each derived list of the Chain Profile's vector set (EVM: chain profiles §3.3) is rejected by the
   Consumer named with it. A Consumer owning `libid.test.b`, which has no
   entry in the vector, rejects the vector's Submission.
-- TEST-COMMON-02D (exercises REQ-COMMON-01C, REQ-COMMON-01I):
-  A Consumer owning a domain whose `data`
-  commits a chain identifier, is deployed on two Consumer Chains A and B.
-  A list with two entries under that domain, naming A and B, is accepted
-  once at each chain, which applies the entry naming it. At A, a list
-  whose only entry under that domain names B is rejected, and so is a list
-  with two entries naming A.
 - TEST-COMMON-02E (exercises REQ-COMMON-01A, REQ-COMMON-01L, REQ-COMMON-01M, REQ-COMMON-01O):
   An Application composing an Operation List shows every entry, with its
   Consumer and effect, before the ceremony starts, and starts no ceremony
@@ -1837,8 +1823,8 @@ the constructions that role implements.
 - TEST-COMMON-21 (exercises REQ-COMMON-41, REQ-COMMON-42):
   A profile publishing no attestation list is ineligible; a Submission on a
   zero-count profile is quoted nothing, charged nothing, and reaches no
-  Notary Service; a Submission on a two-count profile is quoted and charged
-  exactly two fees; and a Submission whose second attestation verification
+  Notary Service; a Submission on a two-count profile is quoted two fees,
+  and each verification of it is charged exactly two fees; and a Submission whose second attestation verification
   rejects leaves no fee delivered for the first.
 - TEST-COMMON-22 (exercises REQ-COMMON-45):
   A Submission whose proof does not verify under the artifact selected for
@@ -1896,9 +1882,8 @@ rejects the list (REQ-COMMON-01I), a Consumer with one spends the digest
 once in its own set, and a chain-free entry, such as the bind entry that
 platform TEST-PLAT-20E requires to carry no chain, is spendable on every
 Consumer Chain as it would be alone. One entry cannot be read as another: a
-Consumer selects exactly one entry, by its transaction kind's domain and,
-where that domain's data commits a chain, by the chain it names, from bytes
-with one decoding, and an entry under `libid.operations` is no Consumer's
+Consumer selects exactly one entry, by its transaction kind's domain, from
+bytes with one decoding, and an entry under `libid.operations` is no Consumer's
 own (REQ-COMMON-01H, REQ-COMMON-01I, REQ-COMMON-01J). There is no downgrade: a list's digest
 commits `libid.operations`, so no single-operation digest equals it, and
 no Consumer assigns `libid.operations` to any transaction kind but applying

@@ -102,6 +102,9 @@ describe('[TEST-COMMON-02B] operation list digest', () => {
     )
 
   it('names the domains the spec names', () => {
+    expect(keccakUtf8('libid.operations')).toBe(
+      '60b329d7366897b03545eb9f63f4a707253258ee2e1cd0ba3a8973aa4959e967',
+    )
     expect(words[4]).toBe(keccakUtf8('libid.bind-identity'))
     expect(words[8]).toBe(keccakUtf8('libid.test.a'))
   })

@@ -1,16 +1,15 @@
 import { type Message, PopupConnection, PopupWindow } from '@libid/popup'
 import { profileKey, route } from '../../assets/keys.js'
 import { claimRootWorker, remainingDownloads } from '../../assets/registration.js'
-import { isCoreEvent, now, type OperationEvent } from '../../events.js'
+import { EventFeed, failureEvent, isCoreEvent, now, type OperationEvent } from '../../events.js'
 import { ceremonyFor } from '../../platforms/index.js'
 import { acceptReturn } from '../../platforms/oauthReturn.js'
 import { type ProverResult, proverFor } from '../../platforms/provers.js'
-import { ccdpError, reportFailure } from '../failure.js'
+import { ccdpError, endError, reportFailure } from '../failure.js'
 import { EventMessage, IdentityProof, ProveIdentity } from '../index.js'
 import { readProver } from '../navigation.js'
 import { messages, popupErrorMessages } from '../uiMessages.js'
-import { CeremonyDocument } from './document.js'
-import { view } from './ui.js'
+import { eventView, view } from './ui.js'
 
 type ProverState =
   | { phase: 'connecting' | 'ready'; input: ReturnType<typeof readProver> }
@@ -38,18 +37,28 @@ export async function startProver(fragment: string): Promise<void> {
   }
 }
 
-/** Owns readiness, the one-shot OAuth capture and its admission, and proof delivery. */
-class ProverDocument extends CeremonyDocument {
-  private state: ProverState
+/** Owns readiness, the one-shot OAuth capture and its admission, local UI/feed, and proof delivery. */
+class ProverDocument {
+  private readonly feed = new EventFeed()
+  private readonly ui = eventView(this.feed)
   private readonly controller = new AbortController()
+  private state: ProverState
 
   constructor(
-    protected readonly connection: PopupConnection<Message>,
+    private readonly connection: PopupConnection<Message>,
     input: ReturnType<typeof readProver>,
     private readonly hop: { readonly leaving: boolean },
   ) {
-    super('prover')
     this.state = { phase: 'connecting', input }
+  }
+
+  /** Aborted once the run ends, retiring the work it started. */
+  private get signal(): AbortSignal {
+    return this.controller.signal
+  }
+
+  private get ended(): boolean {
+    return this.signal.aborted
   }
 
   async start(): Promise<void> {
@@ -58,22 +67,27 @@ class ProverDocument extends CeremonyDocument {
       this.connection.on(ProveIdentity, (request) => {
         void this.prove(request).catch((error) => this.fail(error))
       })
-      // The fallback document continues this ceremony; this page is only leaving.
-      this.failOnEnd(messages.proverClosed, (end) => end.outcome === 'closed' && this.hop.leaving)
-      // Leaving still ends this run, releasing its capture.
-      void this.connection.closed.then(() => {
-        if (!this.ended) this.cleanup()
+      // The fallback document continues this ceremony; leaving still ends this run, releasing its capture.
+      void this.connection.closed.then((end) => {
+        if (end.outcome === 'closed' && this.hop.leaving) {
+          if (!this.ended) this.cleanup()
+        } else {
+          this.fail(endError(end, messages.proverClosed))
+        }
       })
+      const isolated =
+        crossOriginIsolated &&
+        typeof SharedArrayBuffer !== 'undefined' &&
+        typeof Worker !== 'undefined'
+      // When already isolated this document will not hop to fallback; claim root control while
+      // connecting, deferring any rejection until the connection is ready to report it.
+      const claiming = isolated ? claimRootWorker(this.signal) : undefined
+      claiming?.catch(() => {})
       await this.connection.ready
-      if (this.controller.signal.aborted) return
-      if (
-        !crossOriginIsolated ||
-        typeof SharedArrayBuffer === 'undefined' ||
-        typeof Worker === 'undefined'
-      )
-        throw new Error(popupErrorMessages['isolation-unavailable'])
-      await claimRootWorker()
-      if (this.controller.signal.aborted) return
+      if (this.ended) return
+      if (!isolated) throw new Error(popupErrorMessages['isolation-unavailable'])
+      await claiming
+      if (this.ended) return
       if (this.state.phase !== 'connecting') throw new Error(messages.invalidProvingRequest)
       this.state.phase = 'ready'
       if (location.pathname === route('prover/fallback'))
@@ -100,11 +114,11 @@ class ProverDocument extends CeremonyDocument {
       /* Presentation cannot prevent proof execution. */
     }
     const module = await prover.load()
-    this.controller.signal.throwIfAborted()
+    this.signal.throwIfAborted()
     const result = await module.prove({
       request,
       ...accepted,
-      signal: this.controller.signal,
+      signal: this.signal,
       emit: (event) => this.emit(event),
     })
     await this.deliver(result)
@@ -118,7 +132,7 @@ class ProverDocument extends CeremonyDocument {
   private async observeDownloads(profile: string): Promise<void> {
     const started = performance.now()
     try {
-      const { pending, missing } = await remainingDownloads(profile)
+      const { pending, missing } = await remainingDownloads(profile, this.signal)
       const remaining = pending ? performance.now() - started : 0
       this.emit({
         event: 'asset-download',
@@ -140,14 +154,14 @@ class ProverDocument extends CeremonyDocument {
   }
 
   private async deliver(result: ProverResult): Promise<void> {
-    if (this.controller.signal.aborted) return
+    if (this.ended) return
     const message = IdentityProof.decode({ type: 'identity-proof', ...result })
     try {
       await this.ui.finishProof()
     } catch {
       /* Presentation cannot prevent proof delivery. */
     }
-    if (this.controller.signal.aborted) return
+    if (this.ended) return
     this.connection.send(message)
     this.cleanup()
     this.ui.delivered()
@@ -168,11 +182,19 @@ class ProverDocument extends CeremonyDocument {
     this.feed.emit({ ...event, status: 'active' })
   }
 
-  /** Ending also aborts the prover; its later observations are dropped. */
-  protected override cleanup(): void {
+  private fail(error: unknown): void {
+    if (this.ended) return
+    const failure = ccdpError(error, 'prover')
+    this.feed.emit(failureEvent(failure))
+    this.cleanup()
+    reportFailure(this.connection, failure)
+  }
+
+  /** Ending also aborts the prover and stops its UI; later observations are dropped. */
+  private cleanup(): void {
     // Failure or leaving before ProveIdentity must release the OAuth capture just as execution does.
     this.state = { phase: 'ended' }
-    super.cleanup()
+    this.ui.stop()
     this.controller.abort()
   }
 }
