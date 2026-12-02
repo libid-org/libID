@@ -773,6 +773,22 @@ describe('signIn', () => {
     expect(sent['/v1/relay']).toBeUndefined()
   })
 
+  test("repays the identity's debt in its refund, bounded by one batch at the gas bounds", async () => {
+    const owing = (debt: bigint): Answer => [
+      200,
+      { ...quote(1), callGas: [40_000, 1], debt: `${debt}` },
+    ]
+    const sent = relayer({ '/v1/quote': [owing(50n)], '/v1/relay': [[202, { id: '0xab' }]] })
+    await expect(signIn(login(ETHER))).resolves.toMatchObject({ debt: 50n })
+    const signed = decoded(sent['/v1/relay'][0].data as Hex, 5n, 3n, SALT)
+    expect(signed.executions[1]).toMatchObject({ target: RELAYER, value: FEE + 1050n })
+
+    // 2^24 gas at ten times the 1.1 gwei market, no L1 fee.
+    const most = 2n ** 24n * 11n * 10n ** 9n
+    relayer({ '/v1/quote': [owing(most + 1n)], '/v1/relay': [] })
+    await expect(signIn(login(ETHER))).rejects.toMatchObject({ field: 'debt', bound: most })
+  })
+
   test('refuses a refund over maxRefund, before relaying', async () => {
     const sent = relayer({ '/v1/quote': [priced], '/v1/relay': [] })
     const bounds = { maxRefund: FEE + 999n }

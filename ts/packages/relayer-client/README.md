@@ -146,7 +146,7 @@ session-only batch of an existing wallet; `onboard`'s link of a new wallet is
 a sign-in. `OnboardingUnsponsored` (HTTP 400), its own subclass of
 `RelayerError`, means the relayer sponsors no onboarding on its network, as
 on Ethereum. An identity with a debt may still onboard: the quote's `debt` is
-part of `R`. `waitFor` throws on a reverted inclusion, a failure or a
+part of `R`, so the onboarding repays it. `waitFor` throws on a reverted inclusion, a failure or a
 cancellation.
 
 Assumption: the claim page knows the X user id before the ceremony (from the
@@ -185,7 +185,10 @@ relayed. `signIn` checks the quote against `bounds` as `onboard` does, and
 throws `BalanceTooLow {held, required}`, in wei,
 before relaying when the wallet's ETH is under the refund. It posts again and
 quotes again as `onboard` does, and returns the request `id`, `key`, `quote`,
-`deadline`, `loginFee`, `gasRefund`, `surcharge` and `debt`. Once the request is dropped, `waitFor`
+`deadline`, `loginFee`, `gasRefund`, `surcharge` and `debt`. As the refund
+carries the identity's `debt`, a sign-in repays it; the relayer admits a
+sign-in of an identity with a debt when its refund covers it.
+Once the request is dropped, `waitFor`
 with `signedIn` settles when the key has a login's session.
 The relayer holds one request per identity: right after the wallet's
 onboarding or an earlier sign-in, `signIn` is `IdentityBusy` until that
@@ -312,8 +315,9 @@ surcharge. It refuses to sign a refund call over the leaf's `maxValue`, and
 throws `BalanceTooLow` when the wallet's ETH is under the refund.
 
 When the identity owes the relayer for a batch that did not repay, the
-relayer takes only a repay batch: it answers a quote or a relay of any other
-batch `DebtOwed {debt}` (HTTP 402). On that answer, or on a quote with a
+relayer takes only a batch that repays it: a session's repay batch, or a
+sign-in or onboarding whose refund covers the debt. It answers a quote or a
+relay of any other batch `DebtOwed {debt}` (HTTP 402). On that answer, or on a quote with a
 `debt`, `relaySession` relays refund calls alone instead, split at the leaf's
 `maxValue`, covering the debt and their own cost, and signs nothing for the
 caller's `executions`. It quotes again while the refund needs more calls than
@@ -329,8 +333,8 @@ bounds the debt by the grant alone, not by one batch: it throws
 the native allowance a period, `cap` being that allowance less the repay's
 own refund. What is left of the allowance this period is the wallet's to
 enforce; the relayer simulates each batch before sending it and refuses one
-the wallet would revert. One over the full allowance only an admin key can
-repay. A grant whose refund leaf is 0
+the wallet would revert. A debt too large for a session is repaid by signing
+in: `signIn`'s refund includes it. A grant whose refund leaf is 0
 wei throws `ZeroRefundLeaf`; `agentPolicy` refuses a `maxFeePerGas`,
 `maxGasLimit` or `sessionGasLimit` of 0.
 `waitFor(relayerUrl, sent.id)` follows either request; it has no chain

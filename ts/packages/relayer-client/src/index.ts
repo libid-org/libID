@@ -516,7 +516,8 @@ export type SignedIn = {
 }
 
 /// Quote, sign with the new key alone and relay the sign-in; `waitFor` with
-/// `signedIn` follows it. Throws `BalanceTooLow`, before relaying, when the
+/// `signedIn` follows it. Its refund carries the identity's debt, so it repays
+/// one. Throws `BalanceTooLow`, before relaying, when the
 /// wallet's ETH is under the refund, and `QuoteOutOfBounds`, before signing, for
 /// a quote outside `bounds`.
 export async function signIn(o: SignIn): Promise<SignedIn> {
