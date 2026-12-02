@@ -11,7 +11,7 @@ has its own factory. So a contract has one address on every testnet and
 another on every production network. Upgrades keep a contract at the same
 address.
 
-| Contract | Testnets | Ethereum mainnet |
+| Contract | Testnets | Mainnets |
 | --- | --- | --- |
 | `IdentityRegistry` | `0x58Ac0CD5eC19C850A75D6183b3C3B2DE692FB20D` | `0xF39343fEbdA25cAa8C3861954E33F8a0189D4FDA` |
 | `HandleEscrow` | `0xE7eb0c675B757C12B1312dF652242b863624Bfab` | `0xf2731aB2c9451A9191e0Ef64D7fd5352068eB1b5` |
@@ -25,8 +25,13 @@ address.
 
 The testnets are [Sepolia](/docs/networks/sepolia/),
 [Arbitrum Sepolia](/docs/networks/arbitrum-sepolia/) and the
-[Eden testnet](/docs/networks/eden/). All four networks run
-libID-contracts v0.21.0, the version these docs describe.
+[Eden testnet](/docs/networks/eden/). The mainnets are the ones
+chain-configurations lists in its
+[mainnet table](https://github.com/libid-org/chain-configurations#factory-first-deterministic-addresses):
+[Ethereum](/docs/networks/ethereum/), Arbitrum One, Base, BNB Smart Chain,
+Eden, Avalanche C-Chain, OP Mainnet, Monad, Arc and Polygon PoS.
+These docs describe libID-contracts v0.21.0, which the testnets and
+Ethereum run.
 
 Most apps only need `IdentityRegistry`, and `HandleEscrow` to send funds to
 a handle. Your code talks to the others only if it builds proofs itself.
@@ -35,7 +40,7 @@ The same address on two networks does not by itself mean the same version:
 an upgrade on one network does not change the other. The addresses are not
 final. They follow each deployment.
 
-Before mainnet ran v0.21.0, it ran v0.17.0 at other addresses. These docs do
+Before Ethereum ran v0.21.0, it ran v0.17.0 at other addresses. These docs do
 not describe that version.
 
 These addresses come from
