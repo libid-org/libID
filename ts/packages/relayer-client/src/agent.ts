@@ -81,17 +81,30 @@ export type AgentPolicyOptions = {
   period?: number
 }
 
+/// A grant whose refund leaf is 0 wei: `field` is 0.
+export class ZeroRefundLeaf extends Error {
+  override readonly name = 'ZeroRefundLeaf'
+  constructor(readonly field: 'maxFeePerGas' | 'maxGasLimit' | 'sessionGasLimit' | 'maxValue') {
+    super(`the refund leaf is 0 wei: ${field} is 0`)
+  }
+}
+
 /// A non-admin policy, one signer, whose scope holds `HandleEscrow.deposit` and
 /// `depositToHandle`, at most `native` wei each, `approve` on each token, at no
 /// value, and `refund`, a plain transfer to the relayer; its scope, which proves
-/// the agent's calls; and the `bounds` its batches' quotes must keep.
+/// the agent's calls; and the `bounds` its batches' quotes must keep. A gas or
+/// fee cap of 0 throws `ZeroRefundLeaf`.
 export function agentPolicy(o: AgentPolicyOptions) {
   const { native = AGENT_DEFAULTS.native, period = AGENT_DEFAULTS.period, tokens = [] } = o
   const { maxFeePerGas, l1Fee } = o
   const maxGasLimit = o.maxGasLimit ?? Math.min(o.relayer.sessionGasLimit, MAX_GAS_LIMIT)
+  if (maxFeePerGas <= 0n) throw new ZeroRefundLeaf('maxFeePerGas')
+  if (maxGasLimit <= 0) {
+    throw new ZeroRefundLeaf(o.maxGasLimit === undefined ? 'sessionGasLimit' : 'maxGasLimit')
+  }
   const feePercent = feePercentOf(o.relayer.feePercent, o.feePercent)
   // One batch's most refund. The native allowance adds it to `native`, so each
-  // period pays one batch; a debt, one lost batch, repays by the next period.
+  // period pays one batch.
   const cost = BigInt(maxGasLimit) * maxFeePerGas + l1Fee
   const refund: ScopeLeaf = {
     target: o.relayer.relayer,

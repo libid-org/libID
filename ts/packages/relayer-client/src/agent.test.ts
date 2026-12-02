@@ -2,7 +2,14 @@ import { calls } from '@libid/contracts'
 import { type Address, encodeFunctionData, erc20Abi, type Hex, zeroHash } from 'viem'
 import { describe, expect, test } from 'vitest'
 
-import { AGENT_DEFAULTS, agentPolicy, NATIVE_TOKEN, type ScopeLeaf, scope } from './agent.js'
+import {
+  AGENT_DEFAULTS,
+  type AgentPolicyOptions,
+  agentPolicy,
+  NATIVE_TOKEN,
+  type ScopeLeaf,
+  scope,
+} from './agent.js'
 
 const a = (n: number) => `0x${n.toString(16).padStart(40, '0')}` as Address
 const [ESCROW, USDC, DAI] = [a(0xe5c), a(1), a(2)]
@@ -149,4 +156,14 @@ test("agentPolicy: the relayer's feePercent and sessionGasLimit count up to 10% 
   const { refund, bounds } = agentPolicy({ ...grant, relayer })
   expect(bounds).toMatchObject({ maxGasLimit: 2 ** 24, feePercent: 10 })
   expect(refund.maxValue).toBe(((2n ** 24n * 10n ** 9n + 10n ** 14n) * 110n) / 100n)
+})
+
+test('agentPolicy refuses a gas or fee cap of 0, which sizes the refund leaf to 0', () => {
+  const zero = (o: Partial<AgentPolicyOptions>, field: string) =>
+    expect(() => agentPolicy({ ...grant, ...o })).toThrow(
+      expect.objectContaining({ name: 'ZeroRefundLeaf', field }),
+    )
+  zero({ maxFeePerGas: 0n }, 'maxFeePerGas')
+  zero({ maxGasLimit: 0 }, 'maxGasLimit')
+  zero({ relayer: { ...grant.relayer, sessionGasLimit: 0 } }, 'sessionGasLimit')
 })
