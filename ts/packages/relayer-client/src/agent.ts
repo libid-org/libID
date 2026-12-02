@@ -102,6 +102,10 @@ export function agentPolicy(o: AgentPolicyOptions) {
   if (maxGasLimit <= 0) {
     throw new ZeroRefundLeaf(o.maxGasLimit === undefined ? 'sessionGasLimit' : 'maxGasLimit')
   }
+  const validUntil = o.validUntil ?? o.now + AGENT_DEFAULTS.lifetime
+  for (const t of [o.now, validUntil]) {
+    if (t >= 1e11) throw new Error(`${t} is not in Unix seconds`)
+  }
   const feePercent = feePercentOf(o.relayer.feePercent, o.feePercent)
   // One batch's most refund. The native allowance adds it to `native`, so each
   // period pays one batch.
@@ -124,16 +128,8 @@ export function agentPolicy(o: AgentPolicyOptions) {
     ...tokens.map((t) => ({ target: t.token, selector: approve, maxValue: 0n })),
   ]
   const s = scope(leaves)
-  const validUntil = o.validUntil ?? o.now + AGENT_DEFAULTS.lifetime
-  for (const t of [o.now, validUntil]) {
-    if (t >= 1e11) throw new Error(`${t} is not in Unix seconds`)
-  }
   const allowances = [{ token: NATIVE_TOKEN, amount: native + refund.maxValue }, ...tokens].map(
-    (a) => ({
-      token: a.token,
-      amount: a.amount,
-      period,
-    }),
+    ({ token, amount }) => ({ token, amount, period }),
   )
   const policy: SessionPolicy = {
     validAfter: 0,

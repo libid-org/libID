@@ -316,7 +316,6 @@ export async function onboard(o: Onboarding): Promise<Onboarded> {
   const { config, chainId } = await sameChain(o)
   const { platformId, verifierVersion, payload } = o.proof
   const salt = o.salt ?? 0n
-  const native = { address: o.escrow, abi: handleEscrowAbi, functionName: 'NATIVE' } as const
   const [wallet, [, version], fee, block, coin] = await Promise.all([
     walletAddress(o.client, config.factory, platformId, o.idNode, salt),
     o.client.readContract({
@@ -331,7 +330,7 @@ export async function onboard(o: Onboarding): Promise<Onboarded> {
       args: [platformId, verifierVersion, payload],
     }),
     o.client.getBlock(),
-    o.client.readContract(native),
+    o.client.readContract({ address: o.escrow, abi: handleEscrowAbi, functionName: 'NATIVE' }),
   ])
   const routes = (o.routes ?? SWAP_ROUTES)[chainId] ?? []
   // From the chain: an indexer misses the deposits it has not indexed.
@@ -367,7 +366,7 @@ export async function onboard(o: Onboarding): Promise<Onboarded> {
     return authorized(batch, message, domain, o.signer.key, signer)
   }
   const create = { platformId, idNode: o.idNode, salt: salt.toString() }
-  const quote = await quoter(
+  const quoteDraft = await quoter(
     { ...o, http, chainId, block, fee, feePercent: config.feePercent, body: { wallet, create } },
     (data) => ({
       to: config.factory,
@@ -381,7 +380,7 @@ export async function onboard(o: Onboarding): Promise<Onboarded> {
   // The draft: well-formed, at zero floors, signed by a throwaway key under the real
   // key bytes.
   const quoted = async (swap?: SwapPlan) =>
-    quote(await authorize(0n, undefined, at + 3600, throwaway(), swap))
+    quoteDraft(await authorize(0n, undefined, at + DRAFT_SECONDS, throwaway(), swap))
   // The swap of the best token that returns at least what the claimed ETH lacks.
   const planned = async (refund: bigint): Promise<SwapPlan | undefined> => {
     const minOut = shortfall(refund, eth)
@@ -404,19 +403,26 @@ export async function onboard(o: Onboarding): Promise<Onboarded> {
     return { quote, swap }
   }
   return relayed(priced, async ({ quote, swap }) => {
-    const refund = refundOf(fee, quote)
-    const deadline = quote.validUntil + config.queueWaitSeconds + config.inclusionWindowSeconds
-    const data = await authorize(refund, quote.callGas, deadline, o.signer, swap)
-    const body = { wallet, create, data, gasLimit: quote.gasLimit }
-    const { id } = (await posted(() => http('POST', '/v1/relay', body))) as { id: Hex }
-    const swapped = swap
-      ? [{ token: swap.route.token, amountIn: swap.amountIn, ethOutMin: swap.minOut }]
-      : []
-    const { surcharge, debt } = quote
-    const parts = { linkFee: fee, gasRefund: quote.minRefund, surcharge, debt, swapped }
-    const keys = { key: o.signer.key, session: o.session?.key }
-    const onboarded = { id, wallet, ...keys, quote, deadline, native: coin }
-    return { ...onboarded, tokens: claimed, ...parts }
+    const deadline = deadlineOf(config, quote)
+    const data = await authorize(refundOf(fee, quote), quote.callGas, deadline, o.signer, swap)
+    const id = await postRelay(http, { wallet, create, data, gasLimit: quote.gasLimit })
+    return {
+      id,
+      wallet,
+      key: o.signer.key,
+      session: o.session?.key,
+      quote,
+      deadline,
+      native: coin,
+      tokens: claimed,
+      linkFee: fee,
+      gasRefund: quote.minRefund,
+      surcharge: quote.surcharge,
+      debt: quote.debt,
+      swapped: swap
+        ? [{ token: swap.route.token, amountIn: swap.amountIn, ethOutMin: swap.minOut }]
+        : [],
+    }
   })
 }
 
@@ -525,21 +531,15 @@ export async function signIn(o: SignIn): Promise<SignedIn> {
   const { config, chainId } = await sameChain(o)
   const { wallet } = o
   const { platformId, verifierVersion, payload } = o.proof
-  const read = { address: wallet, abi: webWalletAbi } as const
-  const [fee, block, [, , version, , , salt], nonce, held] = await Promise.all([
+  const [fee, { block, at, domain, nonce, held }] = await Promise.all([
     o.client.readContract({
       address: config.registry,
       abi: walletRegistryAbi,
       functionName: 'quoteFor',
       args: [platformId, verifierVersion, payload],
     }),
-    o.client.getBlock(),
-    o.client.readContract({ ...read, functionName: 'eip712Domain' }),
-    o.client.readContract({ ...read, functionName: 'getNonce', args: [DIRECT_NONCE_KEY] }),
-    o.client.getBalance({ address: wallet }),
+    walletState(o.client, chainId, wallet),
   ])
-  const at = Number(block.timestamp)
-  const domain = { chainId, wallet, version: BigInt(version), salt }
   const b = { wallet, fee, relayer: config.relayer }
   const authorize = (
     refund: bigint,
@@ -551,21 +551,29 @@ export async function signIn(o: SignIn): Promise<SignedIn> {
     return authorized(signInBatch(o, b, refund), message, domain, o.signer.key, signer)
   }
   const { feePercent } = config
-  const quote = await quoter(
+  const quoteDraft = await quoter(
     { ...o, http, chainId, block, fee, feePercent, body: { wallet } },
     executeOn(wallet),
   )
-  const quoted = async () => quote(await authorize(0n, undefined, at + 3600, throwaway()))
+  const quoted = async () =>
+    quoteDraft(await authorize(0n, undefined, at + DRAFT_SECONDS, throwaway()))
   return relayed(quoted, async (quote) => {
     const refund = refundOf(fee, quote)
     if (held < refund) throw new BalanceTooLow(held, refund)
-    const deadline = quote.validUntil + config.queueWaitSeconds + config.inclusionWindowSeconds
+    const deadline = deadlineOf(config, quote)
     const data = await authorize(refund, quote.callGas, deadline, o.signer)
-    const body = { wallet, data, gasLimit: quote.gasLimit }
-    const { id } = (await posted(() => http('POST', '/v1/relay', body))) as { id: Hex }
-    const { surcharge, debt } = quote
-    const parts = { loginFee: fee, gasRefund: quote.minRefund, surcharge, debt }
-    return { id, wallet, key: o.signer.key, quote, deadline, ...parts }
+    const id = await postRelay(http, { wallet, data, gasLimit: quote.gasLimit })
+    return {
+      id,
+      wallet,
+      key: o.signer.key,
+      quote,
+      deadline,
+      loginFee: fee,
+      gasRefund: quote.minRefund,
+      surcharge: quote.surcharge,
+      debt: quote.debt,
+    }
   })
 }
 
@@ -619,15 +627,7 @@ export async function relaySession(o: SessionBatch): Promise<SessionRelayed> {
     throw new Error(`the session refunds ${leaf.target}, the relayer is ${config.relayer}`)
   }
   if (leaf.maxValue <= 0n) throw new ZeroRefundLeaf('maxValue')
-  const read = { address: wallet, abi: webWalletAbi } as const
-  const [block, [, , version, , , salt], nonce, held] = await Promise.all([
-    o.client.getBlock(),
-    o.client.readContract({ ...read, functionName: 'eip712Domain' }),
-    o.client.readContract({ ...read, functionName: 'getNonce', args: [DIRECT_NONCE_KEY] }),
-    o.client.getBalance({ address: wallet }),
-  ])
-  const at = Number(block.timestamp)
-  const domain = { chainId, wallet, version: BigInt(version), salt }
+  const { block, at, domain, nonce, held } = await walletState(o.client, chainId, wallet)
   const authorize = (
     batch: Execution[],
     callGas: readonly number[] | undefined,
@@ -646,49 +646,69 @@ export async function relaySession(o: SessionBatch): Promise<SessionRelayed> {
   const q = { ...o, bounds, http, chainId, block, fee: 0n, feePercent: config.feePercent }
   const allowance =
     session.policy.rules.allowances.find((a) => isAddressEqual(a.token, NATIVE_TOKEN))?.amount ?? 0n
-  const quote = await quoter({ ...q, body: { wallet }, allowance }, executeOn(wallet))
-  // The caller's batch is not signed while the identity owes a debt.
-  const owes = (quote: Quote) => {
-    if (quote.debt > 0n) throw new Owed()
-  }
-  type Screen = (quote: Quote) => void
-  const draft = async (head: readonly Execution[], n: number, screen?: Screen) => {
-    const batch = [...head, ...refunds(leaf, 0n, n)]
-    return quote(await authorize(batch, undefined, at + 3600, throwaway()), screen)
-  }
-  // Quoted with one refund call, and again with as many as its refund needs.
-  const priced = (head: readonly Execution[], screen?: Screen) => async () => {
+  const quoteDraft = await quoter({ ...q, body: { wallet }, allowance }, executeOn(wallet))
+  // Quotes `head` with one refund call, and again with as many as its refund
+  // needs. Only a repay may carry a debt.
+  const priced = (head: readonly Execution[], repay: boolean) => async () => {
+    const screen = (quote: Quote) => {
+      if (!repay && quote.debt > 0n) throw new Owed()
+    }
     let n = 1
     for (let round = 1; ; round++) {
-      const quote = await draft(head, n, screen)
+      const batch = [...head, ...refunds(leaf, 0n, n)]
+      const draft = await authorize(batch, undefined, at + DRAFT_SECONDS, throwaway())
+      const quote = await quoteDraft(draft, screen)
       const needed = refundCalls(leaf, refundOf(0n, quote))
       if (needed <= n) return { quote, n }
       if (round === REDRAFTS) throw new RefundCallsUnsettled(n, needed)
       n = needed
     }
   }
-  const send =
-    (head: readonly Execution[], repay: boolean) => async (p: { quote: Quote; n: number }) => {
-      const refund = refundOf(0n, p.quote)
-      if (held < refund) throw new BalanceTooLow(held, refund)
-      const batch = [...head, ...refunds(leaf, refund, p.n)]
-      const deadline = p.quote.validUntil + config.queueWaitSeconds + config.inclusionWindowSeconds
-      const data = await authorize(batch, p.quote.callGas, deadline, o.signer)
-      const body = { wallet, data, gasLimit: p.quote.gasLimit }
-      const { id } = (await posted(() => http('POST', '/v1/relay', body))) as { id: Hex }
-      return { id, wallet, key: o.signer.key, quote: p.quote, deadline, executions: batch, repay }
-    }
+  const send = async (head: readonly Execution[], repay: boolean, quote: Quote, n: number) => {
+    const refund = refundOf(0n, quote)
+    if (held < refund) throw new BalanceTooLow(held, refund)
+    const batch = [...head, ...refunds(leaf, refund, n)]
+    const deadline = deadlineOf(config, quote)
+    const data = await authorize(batch, quote.callGas, deadline, o.signer)
+    const id = await postRelay(http, { wallet, data, gasLimit: quote.gasLimit })
+    return { id, wallet, key: o.signer.key, quote, deadline, executions: batch, repay }
+  }
+  const relay = (head: readonly Execution[], repay: boolean) =>
+    relayed(priced(head, repay), (p) => send(head, repay, p.quote, p.n))
   try {
-    return await relayed(priced(o.executions, owes), send(o.executions, false))
+    return await relay(o.executions, false)
   } catch (e) {
     const owed = e instanceof Owed || (e instanceof RelayerError && e.name === 'DebtOwed')
     if (!owed) throw e
-    return relayed(priced([]), send([], true))
+    return relay([], true)
   }
 }
 
 /// The most quotes of one batch while its refund calls grow.
 const REDRAFTS = 3
+
+/// How long after the chain's time a draft's deadline is.
+const DRAFT_SECONDS = 3600
+
+/// The latest a batch signed under `quote` may land: the quote's validity, then
+/// the queue's wait and the inclusion window.
+function deadlineOf(config: RelayerConfig, quote: Quote): number {
+  return quote.validUntil + config.queueWaitSeconds + config.inclusionWindowSeconds
+}
+
+/// The latest block and its time, and an existing wallet's EIP-712 domain,
+/// direct nonce and ETH.
+async function walletState(client: PublicClient, chainId: number, wallet: Address) {
+  const read = { address: wallet, abi: webWalletAbi } as const
+  const [block, [, , version, , , salt], nonce, held] = await Promise.all([
+    client.getBlock(),
+    client.readContract({ ...read, functionName: 'eip712Domain' }),
+    client.readContract({ ...read, functionName: 'getNonce', args: [DIRECT_NONCE_KEY] }),
+    client.getBalance({ address: wallet }),
+  ])
+  const domain = { chainId, wallet, version: BigInt(version), salt }
+  return { block, at: Number(block.timestamp), domain, nonce, held }
+}
 
 /// A session quote with a debt: the repay batch goes instead.
 class Owed extends Error {}
@@ -744,17 +764,12 @@ async function relayed<P, R>(price: () => Promise<P>, send: (priced: P) => Promi
 /// `q.bounds`, or `screen`'s, before anything is signed. `outer` is the
 /// relayer's call of a batch's data, whose L1 fee the bound prices.
 async function quoter(
-  q: {
+  q: QuoteLimits & {
     client: PublicClient
-    bounds?: QuoteBounds
     http: ReturnType<typeof relayerHttp>
     chainId: number
     block: { baseFeePerGas: bigint | null }
-    fee: bigint
-    feePercent: number
     body: Record<string, unknown>
-    /// A session's native allowance a period, which bounds a debt in place of one batch's cost.
-    allowance?: bigint
   },
   outer: (data: Hex) => { to: Address; data: Hex },
 ) {
@@ -765,7 +780,7 @@ async function quoter(
     screen?.(quote)
     const call = { ...outer(draft), value: q.fee }
     const l1 = await l1Cap(q.client, q.chainId, call, quote.gasLimit, q.bounds)
-    checkQuote(quote, q.fee, market, l1, q.feePercent, q.bounds, q.allowance)
+    checkQuote(quote, q, market, l1)
     return quote
   }
 }
@@ -900,15 +915,16 @@ function transient(e: unknown): boolean {
   return e.status === 408 || e.status >= 500
 }
 
-/// How often, and how far apart, `onboard` posts the same relay again.
+/// How often, and how far apart, the same relay is posted.
 const POSTS = 3
 const REPOST_MS = 1_000
 
-/// `post` again while it fails [`transient`]ly, at most `POSTS` times in all.
-async function posted<T>(post: () => Promise<T>): Promise<T> {
+/// Posts `body` to `/v1/relay`, again while it fails [`transient`]ly, at most
+/// `POSTS` times in all; the request's id.
+async function postRelay(http: ReturnType<typeof relayerHttp>, body: object): Promise<Hex> {
   for (let n = 1; ; n++) {
     try {
-      return await post()
+      return ((await http('POST', '/v1/relay', body)) as { id: Hex }).id
     } catch (e) {
       if (n >= POSTS || !transient(e)) throw e
       await new Promise((r) => setTimeout(r, REPOST_MS))
@@ -1017,6 +1033,16 @@ async function l1Cap(
   return (bound * BigInt(Math.round((bounds.l1Margin ?? 2) * 100))) / 100n
 }
 
+/// What `checkQuote` holds a quote to: the batch's `fee`, the relayer's
+/// `feePercent`, the caller's `bounds` and, for a session, its native
+/// `allowance` a period, which bounds a debt in place of one batch's cost.
+type QuoteLimits = {
+  fee: bigint
+  feePercent: number
+  bounds?: QuoteBounds
+  allowance?: bigint
+}
+
 /// Refuses a quote outside what a relayer may ask for: a gas limit, fee or L1
 /// bound over `bounds`, over the defaults at the `market` fee, or over the
 /// oracle's `l1`; a `minRefund` over what its gas, fee and L1 bound price; a
@@ -1024,15 +1050,8 @@ async function l1Cap(
 /// over one batch's cost at those bounds, or with `allowance`, a debt that with
 /// the quote's own refund is over it, as `DebtTooLarge`; or a refund with `fee`
 /// over `bounds.maxRefund`.
-function checkQuote(
-  quote: Quote,
-  fee: bigint,
-  market: bigint,
-  l1: bigint,
-  feePercent: number,
-  bounds: QuoteBounds = {},
-  allowance?: bigint,
-) {
+function checkQuote(quote: Quote, limits: QuoteLimits, market: bigint, l1: bigint) {
+  const { fee, feePercent, bounds = {}, allowance } = limits
   const over = (field: QuoteOutOfBounds['field'], quoted: bigint, bound: bigint) => {
     if (quoted > bound) throw new QuoteOutOfBounds(field, quoted, bound)
   }
