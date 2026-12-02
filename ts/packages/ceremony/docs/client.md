@@ -2,7 +2,9 @@
 
 Create one client per Bridge configuration lifetime. It fetches the Bridge's
 public configuration once, then the version list of the CCDP Distribution that
-configuration names, once; create a new client to pick up a changed deployment.
+configuration names, once; pass an optional `signal` to cancel either fetch
+(for example with `AbortSignal.timeout(...)`), and create a new client to pick
+up a changed deployment.
 Bridge selects the CCDP origin. Both reads are cross-origin `fetch` calls, so an
 application whose Content-Security-Policy has `connect-src` lists the Bridge and
 CCDP origins there. `client.connect(popup, options)` configures
@@ -91,8 +93,8 @@ is synchronous and snapshots its inputs before OAuth. It reads
 byte inputs before returning, without retaining those buffers. The digest commits
 no chain, so one ceremony's proof serves every ledger whose Consumer accepts its
 operation domain.
-Invalid selection, ledger values or inputs fail before OAuth. A client cannot reuse a live connection ID; a connection cannot run two
-ceremonies simultaneously. Full signatures and lifecycle JSDoc live in
+Invalid selection, ledger values or inputs fail before OAuth. A live connection ID cannot be reused, by this client or another: creating a
+second run for it throws, so a connection never runs two ceremonies simultaneously. Full signatures and lifecycle JSDoc live in
 [client.ts](../src/ccdp/client/client.ts) and [ceremony.ts](../src/ccdp/client/ceremony.ts).
 
 `proveUserIdentity()` starts the run once and owns its protocol navigation. Called

@@ -1,4 +1,4 @@
-/** bb.js 6.0.0-rc.2 settings for verifierTarget: 'evm' (ZK-Honk/Keccak), shared with build checks. */
+/** bb.js 6.0.0 settings for verifierTarget: 'evm' (ZK-Honk/Keccak), shared with build checks. */
 export const PROVING_SETTINGS = {
   ipaAccumulation: false,
   oracleHashType: 'keccak',
@@ -36,8 +36,4 @@ export const halves = (value: Uint8Array): bigint[] => [
 export const G1_POINT_BYTES = 32
 export const CRS_CHUNK_BYTES = 4 * 1024 * 1024
 export const MIN_SRS_POINTS = CRS_CHUNK_BYTES / G1_POINT_BYTES
-// One shared SRS covers both released circuits; build/circuits.ts checks their capacity.
-export const SRS_POINTS = 2 ** 18
 export const G2_BYTES = 128
-export const GRUMPKIN_POINT_BYTES = 64
-export const GRUMPKIN_SRS_POINTS = 2 ** 16

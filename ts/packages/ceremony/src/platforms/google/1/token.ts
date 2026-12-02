@@ -1,6 +1,9 @@
 import { PLATFORM_GOOGLE_KEY } from '@libid/contracts/platforms'
 import type { OidcGoogleToken } from '../../../barretenberg/circuits/oidc_google/inputs.js'
-import { MAX_AUD_BYTES } from '../../../barretenberg/circuits/oidc_google/parameters.js'
+import {
+  MAX_AUD_BYTES,
+  MAX_EXP_DIGITS,
+} from '../../../barretenberg/circuits/oidc_google/parameters.js'
 import { CeremonyError } from '../../../errors.js'
 import { isAccountId, isHandle } from '../../../identity.js'
 import { b64urlDecode, isRecord, isUint } from '../../../primitives.js'
@@ -36,7 +39,7 @@ function googleClaims(p: Record<string, unknown> | null): OidcGoogleToken['claim
   return isClaim(aud) &&
     isClaim(sub) &&
     isClaim(email) &&
-    isUint(exp, Number.MAX_SAFE_INTEGER) &&
+    isUint(exp, 10 ** MAX_EXP_DIGITS - 1) &&
     isClaim(nonce)
     ? { aud, sub, email, exp, nonce }
     : null
@@ -74,8 +77,10 @@ function parseGoogleIdToken(idToken: string): ParsedGoogleIdToken {
 /** Accept a token only for this ceremony's client and before its signed expiry. */
 export function acceptGoogleIdToken(idToken: string, clientId: string): ParsedGoogleIdToken {
   const token = parseGoogleIdToken(idToken)
-  if (token.claims.aud !== clientId || token.claims.exp <= Date.now() / 1000)
-    throw new CeremonyError('authorization', 'Invalid Google token')
+  if (token.claims.aud !== clientId)
+    throw new CeremonyError('authorization', 'Google token was issued for another client')
+  if (token.claims.exp <= Date.now() / 1000)
+    throw new CeremonyError('authorization', 'Google token expired')
   return token
 }
 

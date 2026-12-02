@@ -257,6 +257,18 @@ redaction. Proofs and other proving inputs never enter
 navigation fragments. The OAuth-platform-mandated query on `redirectUri`
 remains the sole credential-bearing HTTP-request URL.
 
+CCDP version 1 bounds these URL inputs. Browsers serialize URL components as
+ASCII, so each character in the first three rows is one byte.
+
+| Input | Bound | Enforced by |
+|---|---|---|
+| Captured OAuth return: query and fragment together, `?` and `#` included | 32768 characters | Callback before connecting; the selected profile's OAuth parser |
+| Prefetch or Prover navigation fragment, `#` included | 65536 characters | the receiving document; Callback before navigating to Prover |
+| OAuth return field name | 64 characters | the selected profile's OAuth parser |
+| OAuth return field value, once decoded | 8192 UTF-16 code units | the selected profile's OAuth parser |
+
+Each listed participant refuses an input beyond its bound.
+
 CCDP is connection-neutral. It defines which document runs at each location,
 which participant initiates each navigation, what each message means, and their
 order. Each recipient validates its permitted inbound messages and enforces
@@ -523,6 +535,14 @@ arbitrary objects. There is no required code, reason enum, code-to-text mapping,
 or automatic credential-redaction guarantee: dependency error text may contain
 sensitive details. Recipients render it as text, never markup or control data,
 and exclude it from telemetry exports. The Application rejects the live ceremony.
+
+`CeremonyFailed` itself never carries a reason. The one reason a Client may
+expose is `authorization-expired`: the Prover reports it in the `platform-refusal`
+extension event's `reason` attribute before failing the same operation, when the
+platform refused the token request with its measured answer to an expired
+authorization code after that code's measured lifetime. A Client that understands
+it sets it on the failure it raises for that operation; one that does not ignores
+the event as any unknown extension.
 
 Failure before connection acceptance has no CCDP path. Its display text may be
 rendered locally; an undeliverable report records a fixed local diagnostic,
@@ -961,6 +981,11 @@ cryptographic properties delegated to the common and platform specifications.
   Worker hash updates that registration rather than creating another scope.
 - TEST-CCDP-03 (exercises REQ-CCDP-03):
   Separate query/fragment bytes survive private navigation and isolation replacement, are cleared before use, and never appear in Application/control/signaling records. Duplicate or malformed fields fail.
+  Each fragment-model bound passes at its value and fails one past it:
+  Callback captures a 32768-character return and refuses 32769; Prefetch and
+  Prover read a 65536-character fragment and refuse 65537; the OAuth parser
+  accepts a 64-character field name and an 8192-unit decoded value and
+  refuses 65 and 8193.
 - TEST-CCDP-04 (exercises REQ-CCDP-04):
   Application admits the exact Bridge and CCDP origins and uses the ceremony ID
   as Connection ID. A different ID cannot bind that ceremony. When the Bridge
