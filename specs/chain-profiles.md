@@ -205,6 +205,19 @@ only through its own call.
   any caller. The rule
   binds the Application operator, as platform REQ-PLAT-03A does. Necessity:
   a contract that relays any caller makes every caller the submitter.
+- REQ-CHAIN-07E (upholds SP-BIND-01, SP-REPLAY-01):
+  `WalletRegistry` selects its own entry of an Operation List by chain, as
+  an exception to common REQ-COMMON-01I. Its candidates are the entries
+  under the domain of the operation it applies. It MUST reject the list
+  unless exactly one candidate's `chainId` is its own chain; that candidate
+  is its own entry. It reads the first word of each candidate's `data` to
+  find it, as an exception to common REQ-COMMON-01J. The Application MAY
+  place one entry under the `libid.webwallet.*` domains for each Consumer
+  Chain, as an exception to common REQ-COMMON-01L, and MUST NOT place two
+  that name the same chain, under one domain or under two. Necessity: one
+  ceremony can log one identity into its wallets on several chains, and
+  each `WalletRegistry` deployment applies only the entry for its own
+  chain.
 
 Conformance vector, on chain 8453, wallet `0x…1234`, submitter `0x…5678`:
 
@@ -261,3 +274,9 @@ The policy behind `policyHash` and the same vector are in libID-contracts
   entry with an empty `key` and a nonzero `policyHash`, and one whose
   `policyHash` differs from the wallet's policy for `key`, are rejected.
   The §3.4 vector's transaction data reproduces.
+- TEST-CHAIN-08 (exercises REQ-CHAIN-07E):
+  `WalletRegistry` is deployed on two Consumer Chains A and B. A list with
+  two entries under `libid.webwallet.link-identity`, naming A and B, is
+  accepted once at each chain, which applies the entry naming it. At A, a
+  list whose only such entry names B is rejected, and so is a list with
+  two such entries naming A.
