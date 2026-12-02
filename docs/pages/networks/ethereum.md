@@ -9,8 +9,9 @@ sidebar:
 | --- | --- |
 | Chain id | `1` |
 
-Ethereum mainnet is libID's production network. It runs libID-contracts
-v0.21.0, at the mainnet [addresses](/docs/reference/addresses/).
+Ethereum mainnet is one of libID's mainnets. It runs libID-contracts
+v0.21.0, at the mainnet [addresses](/docs/reference/addresses/), which
+also lists the other mainnets.
 
 To run a guide against mainnet, set:
 
