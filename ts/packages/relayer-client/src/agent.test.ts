@@ -143,3 +143,10 @@ test("agentPolicy: the grant's feePercent and maxGasLimit size the refund", () =
   expect(refund.maxValue).toBe(((100_000n * 10n ** 9n + 10n ** 14n) * 105n) / 100n)
   expect(bounds).toMatchObject({ maxGasLimit: 100_000, feePercent: 5 })
 })
+
+test("agentPolicy: the relayer's feePercent and sessionGasLimit count up to 10% and 2^24", () => {
+  const relayer = { relayer: RELAYER, feePercent: 50, sessionGasLimit: 2 ** 24 + 1 }
+  const { refund, bounds } = agentPolicy({ ...grant, relayer })
+  expect(bounds).toMatchObject({ maxGasLimit: 2 ** 24, feePercent: 10 })
+  expect(refund.maxValue).toBe(((2n ** 24n * 10n ** 9n + 10n ** 14n) * 110n) / 100n)
+})

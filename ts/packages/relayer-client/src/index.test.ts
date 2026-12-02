@@ -995,6 +995,18 @@ describe('relaySession', () => {
     expect(sent['/v1/relay']).toBeUndefined()
   })
 
+  test("refuses a debt over one batch at the grant's bounds, before relaying", async () => {
+    const owing = { ...quote(1, '900000'), debt: '1000001' }
+    const sent = relayer({ '/v1/quote': [[200, owing]], '/v1/relay': [] })
+    await expect(relaySession(batch)).rejects.toMatchObject({
+      name: 'QuoteOutOfBounds',
+      field: 'debt',
+      quoted: 1_000_001n,
+      bound: 1_000_000n,
+    })
+    expect(sent['/v1/relay']).toBeUndefined()
+  })
+
   test('drafts again with two refund calls when the refund spans two leaves', async () => {
     const owing: [number, unknown] = [200, { ...quote(1, '900000'), debt: '1000000' }]
     const sent = relayer({ '/v1/quote': [owing, owing], '/v1/relay': [[202, { id: '0xab' }]] })
