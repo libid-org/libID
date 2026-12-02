@@ -96,9 +96,10 @@ proof would take each payload format's layout or a second `verify` call.
      code. The relayer quotes 1.3 times the oracle, and the client reads it
      later, so the default leaves room for the L1 fee to fall in between;
      and at most `bounds.l1Fee` wei, when set;
-   - `debt` at most one batch at those bounds: the gas limit bound times the
-     `maxFeePerGas` bound, plus the `l1FeeBound` bound. The relayer books at
-     most one unpaid batch before a repay;
+   - `debt` at most one batch's cost at those bounds: the gas limit bound
+     times the `maxFeePerGas` bound, plus the `l1FeeBound` bound, the most a
+     lost batch's gas costs. A debt also holds the value a batch fronted when
+     its refund was skipped; `bounds.maxRefund` bounds the refund with it;
    - `R` at most `bounds.maxRefund`, when the page sets one. On Ethereum, the
      default gas bounds allow about 0.17 ETH a batch at a 1 gwei market, and
      as much again of debt, so a page there sets it;
@@ -279,8 +280,7 @@ Ethereum); `maxGasLimit` and `feePercent` are the config's
 grant time unless set. Its
 allowances, each a `period`, are `native` plus that refund of
 `NATIVE_TOKEN`, and each token's `amount`. So each period
-pays one batch at those caps, and a debt, at most one lost batch, repays by
-the next period. Deposits and refunds share the native allowance: tips that
+pays one batch at those caps. Deposits and refunds share the native allowance: tips that
 spend it all leave no room for the refund until the next period, and the
 agent may deposit up to `native` plus the refund in a period.
 
@@ -311,11 +311,25 @@ place of the caller's `bounds`, so a later config cannot raise the
 surcharge. It refuses to sign a refund call over the leaf's `maxValue`, and
 throws `BalanceTooLow` when the wallet's ETH is under the refund.
 
-On `DebtOwed {debt}` (HTTP 402) the identity owes the relayer for a batch
-that did not repay, and the relayer takes only a repay batch: `relaySession`
-then relays refund calls alone, split at the leaf's `maxValue`, covering the
-debt and their own cost. It returns that request with `repay: true`; the
-caller's `executions` were not sent, so send them again once it lands.
+When the identity owes the relayer for a batch that did not repay, the
+relayer takes only a repay batch: it answers a quote or a relay of any other
+batch `DebtOwed {debt}` (HTTP 402). On that answer, or on a quote with a
+`debt`, `relaySession` relays refund calls alone instead, split at the leaf's
+`maxValue`, covering the debt and their own cost, and signs nothing for the
+caller's `executions`. It quotes again while the refund needs more calls than
+it drafted, three quotes at most, then throws `RefundCallsUnsettled`. It
+returns that request with `repay: true`; send `executions` again once it
+lands.
+
+The debt is the identity's, from any of its batches: a lost onboarding or
+sign-in costs up to the relayer's `max_gas_limit` of gas, plus the value it
+fronted. The session pays it from its native allowance, which the wallet
+enforces, so `relaySession` bounds the debt by what is left of that
+allowance this period (`allowanceOf`), not by one batch, and throws
+`DebtTooLarge {debt, cap}` over it. A debt under the full allowance clears
+in a later period; one over it only an admin key can repay. A grant whose refund leaf is 0
+wei throws `ZeroRefundLeaf`; `agentPolicy` refuses a `maxFeePerGas`,
+`maxGasLimit` or `sessionGasLimit` of 0.
 `waitFor(relayerUrl, sent.id)` follows either request; it has no chain
 fallback for them. A
 repay batch that fails ends the identity's sponsorship.

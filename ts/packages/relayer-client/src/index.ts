@@ -45,8 +45,10 @@ import {
   type agentPolicy,
   feePercentOf,
   MAX_GAS_LIMIT,
+  NATIVE_TOKEN,
   type ScopeLeaf,
   surchargeCap,
+  ZeroRefundLeaf,
 } from './agent.js'
 import {
   ClaimTooSmall,
@@ -94,7 +96,7 @@ export type Quote = {
   minRefund: bigint
   /// What the relayer adds while it is behind; 0 otherwise.
   surcharge: bigint
-  /// The identity's debt, at most one batch's cost; 0 when none.
+  /// The identity's debt; 0 when none.
   debt: bigint
   validUntil: number
 }
@@ -472,6 +474,29 @@ export class BalanceTooLow extends Error {
   }
 }
 
+/// A debt over what the session may pay this period: `debt` and `cap` in wei.
+/// An admin key must repay it.
+export class DebtTooLarge extends Error {
+  override readonly name = 'DebtTooLarge'
+  constructor(
+    readonly debt: bigint,
+    readonly cap: bigint,
+  ) {
+    super(`the identity owes ${debt} wei, the session may pay ${cap}: an admin key must repay it`)
+  }
+}
+
+/// The refund calls a batch needs kept growing as it was quoted again.
+export class RefundCallsUnsettled extends Error {
+  override readonly name = 'RefundCallsUnsettled'
+  constructor(
+    readonly drafted: number,
+    readonly needed: number,
+  ) {
+    super(`drafted ${drafted} refund calls, the quote needs ${needed}`)
+  }
+}
+
 /// A relayed sign-in: the request, the quote it was signed under, and the
 /// refund's parts, `loginFee` and `gasRefund`.
 export type SignedIn = {
@@ -573,10 +598,12 @@ export type SessionRelayed = {
 
 /// Quote, sign below quorum with the session's key alone and relay
 /// `executions`, then refunds of the quote split at the refund leaf's
-/// `maxValue`. On `DebtOwed`, relays the repay batch instead: refunds alone,
-/// covering the debt and their own cost. Throws `QuoteOutOfBounds`, before
-/// signing, for a quote outside the session's bounds or a refund call over the
-/// leaf, and `BalanceTooLow`, before relaying.
+/// `maxValue`. When the quote has a debt, or the relay is `DebtOwed`, relays the
+/// repay batch instead: refunds alone, covering the debt and their own cost.
+/// Throws `QuoteOutOfBounds`, before signing, for a quote outside the session's
+/// bounds or a refund call over the leaf; `DebtTooLarge` for a debt over the
+/// native allowance the session has left this period; `ZeroRefundLeaf` for a
+/// leaf of 0 wei; and `BalanceTooLow`, before relaying.
 export async function relaySession(o: SessionBatch): Promise<SessionRelayed> {
   const http = relayerHttp(o.relayerUrl)
   const { config, chainId } = await sameChain(o)
@@ -585,14 +612,24 @@ export async function relaySession(o: SessionBatch): Promise<SessionRelayed> {
   if (!isAddressEqual(leaf.target, config.relayer)) {
     throw new Error(`the session refunds ${leaf.target}, the relayer is ${config.relayer}`)
   }
+  if (leaf.maxValue <= 0n) throw new ZeroRefundLeaf('maxValue')
   const read = { address: wallet, abi: webWalletAbi } as const
-  const [block, [, , version, , , salt], nonce, held] = await Promise.all([
+  const [block, [, , version, , , salt], nonce, held, allowance] = await Promise.all([
     o.client.getBlock(),
     o.client.readContract({ ...read, functionName: 'eip712Domain' }),
     o.client.readContract({ ...read, functionName: 'getNonce', args: [DIRECT_NONCE_KEY] }),
     o.client.getBalance({ address: wallet }),
+    o.client.readContract({
+      ...read,
+      functionName: 'allowanceOf',
+      args: [o.signer.key, NATIVE_TOKEN],
+    }),
   ])
   const at = Number(block.timestamp)
+  // The native allowance left at `at`; a new period starts unspent.
+  const { amount, period, periodStart, spent } = allowance
+  const current = period === 0 ? periodStart : at - (at % period)
+  const left = amount - (current === periodStart ? spent : 0n)
   const domain = { chainId, wallet, version: BigInt(version), salt }
   const authorize = (
     batch: Execution[],
@@ -610,14 +647,26 @@ export async function relaySession(o: SessionBatch): Promise<SessionRelayed> {
   }
   const bounds = { ...o.bounds, ...session.bounds }
   const q = { ...o, bounds, http, chainId, block, fee: 0n, feePercent: config.feePercent }
-  const quote = await quoter({ ...q, body: { wallet } }, executeOn(wallet))
-  const draft = async (head: readonly Execution[], n: number) =>
-    quote(await authorize([...head, ...refunds(leaf, 0n, n)], undefined, at + 3600, throwaway()))
-  // Quoted with `n` refund calls, and again with more when its refund needs them.
-  const priced = (head: readonly Execution[], n: number) => async () => {
-    const first = await draft(head, n)
-    const needed = refundCalls(leaf, refundOf(0n, first))
-    return needed > n ? { quote: await draft(head, needed), n: needed } : { quote: first, n }
+  const quote = await quoter({ ...q, body: { wallet }, maxDebt: left }, executeOn(wallet))
+  // The caller's batch is not signed while the identity owes a debt.
+  const owes = (quote: Quote) => {
+    if (quote.debt > 0n) throw new Owed()
+  }
+  type Screen = (quote: Quote) => void
+  const draft = async (head: readonly Execution[], n: number, screen?: Screen) => {
+    const batch = [...head, ...refunds(leaf, 0n, n)]
+    return quote(await authorize(batch, undefined, at + 3600, throwaway()), screen)
+  }
+  // Quoted with one refund call, and again with as many as its refund needs.
+  const priced = (head: readonly Execution[], screen?: Screen) => async () => {
+    let n = 1
+    for (let round = 1; ; round++) {
+      const quote = await draft(head, n, screen)
+      const needed = refundCalls(leaf, refundOf(0n, quote))
+      if (needed <= n) return { quote, n }
+      if (round === REDRAFTS) throw new RefundCallsUnsettled(n, needed)
+      n = needed
+    }
   }
   const send =
     (head: readonly Execution[], repay: boolean) => async (p: { quote: Quote; n: number }) => {
@@ -631,12 +680,19 @@ export async function relaySession(o: SessionBatch): Promise<SessionRelayed> {
       return { id, wallet, key: o.signer.key, quote: p.quote, deadline, executions: batch, repay }
     }
   try {
-    return await relayed(priced(o.executions, 1), send(o.executions, false))
+    return await relayed(priced(o.executions, owes), send(o.executions, false))
   } catch (e) {
-    if (!(e instanceof RelayerError) || e.name !== 'DebtOwed') throw e
-    return relayed(priced([], 1), send([], true))
+    const owed = e instanceof Owed || (e instanceof RelayerError && e.name === 'DebtOwed')
+    if (!owed) throw e
+    return relayed(priced([]), send([], true))
   }
 }
+
+/// The most quotes of one batch while its refund calls grow.
+const REDRAFTS = 3
+
+/// A session quote with a debt: the repay batch goes instead.
+class Owed extends Error {}
 
 /// A plain transfer to the refund leaf's target.
 function isRefund(e: Execution, leaf: ScopeLeaf): boolean {
@@ -686,8 +742,8 @@ async function relayed<P, R>(price: () => Promise<P>, send: (priced: P) => Promi
 }
 
 /// Posts a draft to `/v1/quote` and returns its quote, refusing one outside
-/// `q.bounds` before anything is signed. `outer` is the relayer's call of a
-/// batch's data, whose L1 fee the bound prices.
+/// `q.bounds`, or `screen`'s, before anything is signed. `outer` is the
+/// relayer's call of a batch's data, whose L1 fee the bound prices.
 async function quoter(
   q: {
     client: PublicClient
@@ -698,16 +754,18 @@ async function quoter(
     fee: bigint
     feePercent: number
     body: Record<string, unknown>
+    maxDebt?: bigint
   },
   outer: (data: Hex) => { to: Address; data: Hex },
 ) {
   const tip = await q.client.estimateMaxPriorityFeePerGas()
   const market = (q.block.baseFeePerGas ?? 0n) + tip
-  return async (draft: Hex): Promise<Quote> => {
+  return async (draft: Hex, screen?: (quote: Quote) => void): Promise<Quote> => {
     const quote = parseQuote(await q.http('POST', '/v1/quote', { ...q.body, data: draft }))
+    screen?.(quote)
     const call = { ...outer(draft), value: q.fee }
     const l1 = await l1Cap(q.client, q.chainId, call, quote.gasLimit, q.bounds)
-    checkQuote(quote, q.fee, market, l1, q.feePercent, q.bounds)
+    checkQuote(quote, q.fee, market, l1, q.feePercent, q.bounds, q.maxDebt)
     return quote
   }
 }
@@ -962,8 +1020,9 @@ async function l1Cap(
 /// Refuses a quote outside what a relayer may ask for: a gas limit, fee or L1
 /// bound over `bounds`, over the defaults at the `market` fee, or over the
 /// oracle's `l1`; a `minRefund` over what its gas, fee and L1 bound price; a
-/// debt over one batch at those bounds; a surcharge over the surcharge bound
-/// (`feePercentOf`) of `minRefund`; or a refund with `fee` over `bounds.maxRefund`.
+/// debt over one batch's cost at those bounds, or with `maxDebt` over it, as
+/// `DebtTooLarge`; a surcharge over the surcharge bound (`feePercentOf`) of
+/// `minRefund`; or a refund with `fee` over `bounds.maxRefund`.
 function checkQuote(
   quote: Quote,
   fee: bigint,
@@ -971,6 +1030,7 @@ function checkQuote(
   l1: bigint,
   feePercent: number,
   bounds: QuoteBounds = {},
+  maxDebt?: bigint,
 ) {
   const over = (field: QuoteOutOfBounds['field'], quoted: bigint, bound: bigint) => {
     if (quoted > bound) throw new QuoteOutOfBounds(field, quoted, bound)
@@ -985,8 +1045,8 @@ function checkQuote(
   over('maxFeePerGas', quote.maxFeePerGas, maxFeePerGas)
   over('minRefund', quote.minRefund, gasLimit * quote.maxFeePerGas + quote.l1FeeBound)
   over('l1FeeBound', quote.l1FeeBound, l1Fee)
-  // The relayer books at most one unpaid batch before a repay.
-  over('debt', quote.debt, maxGasLimit * maxFeePerGas + l1Fee)
+  if (maxDebt === undefined) over('debt', quote.debt, maxGasLimit * maxFeePerGas + l1Fee)
+  else if (quote.debt > maxDebt) throw new DebtTooLarge(quote.debt, maxDebt)
   const ceiling = surchargeCap(quote.minRefund, feePercentOf(feePercent, bounds.feePercent))
   over('surcharge', quote.surcharge, ceiling)
   if (bounds.maxRefund !== undefined) over('refund', refundOf(fee, quote), bounds.maxRefund)

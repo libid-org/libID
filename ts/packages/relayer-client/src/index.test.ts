@@ -127,19 +127,25 @@ const onboarding = (held: Holding[]): Onboarding => ({
 })
 const ethOnly = onboarding([{ token: NATIVE, amount: ETHER }])
 
-/// Answers each request with the next `[status, body]` its path has, status 0 as a
-/// network error, and records the bodies.
-function relayer(answers: Record<string, [number, unknown][]>) {
+type Answer = [number, unknown]
+
+/// Answers each request with the next `[status, body]` its path has, or what the
+/// next function makes of the request's body, status 0 as a network error, and
+/// records the bodies.
+function relayer(
+  answers: Record<string, (Answer | ((body: Record<string, unknown>) => Answer))[]>,
+) {
   const sent: Record<string, Record<string, unknown>[]> = {}
   vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
     const path = url.pathname
     if (init.body) {
       sent[path] = [...(sent[path] ?? []), JSON.parse(init.body as string)]
     }
-    const [status, answer] =
+    const next =
       path === '/v1/config' && !answers[path]
-        ? [200, config]
+        ? ([200, config] as Answer)
         : (answers[path].shift() ?? [500, 'no answer left'])
+    const [status, answer] = typeof next === 'function' ? next(sent[path].at(-1) ?? {}) : next
     // A quote has one floor per drafted call: the answer's, then 4, 5 and so on.
     const draft = path === '/v1/quote' && sent[path]?.at(-1)?.data
     const floors = (answer as { callGas?: number[] })?.callGas
@@ -839,14 +845,37 @@ describe('relaySession', () => {
     l1Fee: 0n,
   })
   const LEAF = 1_100_000n
+  /// The session's native allowance: 0.01 ETH and the leaf a day, none spent.
+  const allowance = { amount: 10n ** 16n + LEAF, period: 86_400, periodStart: 0, spent: 0n }
   const wallet = {
     ...client,
     readContract: async ({ functionName }: { functionName: string }) =>
-      ({ eip712Domain: ['0x0f', 'WebWallet', '3', 31337n, WALLET, SALT, []], getNonce: 5n })[
-        functionName
-      ],
+      ({
+        eip712Domain: ['0x0f', 'WebWallet', '3', 31337n, WALLET, SALT, []],
+        getNonce: 5n,
+        allowanceOf: allowance,
+      })[functionName],
     getBalance: async () => ETHER,
   } as unknown as PublicClient
+  /// `wallet`, its session's native allowance `a`.
+  const allowing = (a: typeof allowance) =>
+    ({
+      ...wallet,
+      readContract: async (c: { functionName: string }) =>
+        c.functionName === 'allowanceOf' ? a : wallet.readContract(c as never),
+    }) as unknown as PublicClient
+  /// A batch of refund calls only.
+  const repays = (body: Record<string, unknown>) =>
+    decoded(body.data as Hex, 5n, 3n, SALT).executions.every(
+      (e) => e.target === RELAYER && e.callData === '0x',
+    )
+  /// The relayer's admission: while `debt` is owed, only a repay batch.
+  const admit =
+    (debt: bigint, id: Hex) =>
+    (body: Record<string, unknown>): Answer =>
+      debt === 0n || repays(body)
+        ? [202, { id }]
+        : [402, { error: { name: 'DebtOwed', message: 'repay', args: { debt: `${debt}` } } }]
   const call = calls.handleEscrow.deposit(ESCROW, 10n, ID, ID, NATIVE, 10n)
   const deposit = { target: ESCROW, value: 10n, callData: call.data }
   const batch = {
@@ -995,30 +1024,103 @@ describe('relaySession', () => {
     expect(sent['/v1/relay']).toBeUndefined()
   })
 
-  test("refuses a debt over one batch at the grant's bounds, before relaying", async () => {
-    const owing = { ...quote(1, '900000'), debt: '1000001' }
-    const sent = relayer({ '/v1/quote': [[200, owing]], '/v1/relay': [] })
-    await expect(relaySession(batch)).rejects.toMatchObject({
-      name: 'QuoteOutOfBounds',
-      field: 'debt',
-      quoted: 1_000_001n,
-      bound: 1_000_000n,
+  test('refuses a debt over the native allowance left this period, before relaying', async () => {
+    const owing = (debt: bigint): Answer => [200, { ...quote(1, '900000'), debt: `${debt}` }]
+    // 2M a period, 0.5M of it spent in the period of `NOW`.
+    const spent = { amount: 2_000_000n, period: 86_400, periodStart: 0, spent: 500_000n }
+    const sent = relayer({ '/v1/quote': [owing(1n), owing(1_500_001n)], '/v1/relay': [] })
+    await expect(relaySession({ ...batch, client: allowing(spent) })).rejects.toMatchObject({
+      name: 'DebtTooLarge',
+      debt: 1_500_001n,
+      cap: 1_500_000n,
     })
     expect(sent['/v1/relay']).toBeUndefined()
+
+    // A new period: what was spent in the last one is back.
+    const rolled = { ...spent, period: 600 }
+    relayer({ '/v1/quote': [owing(1n), owing(2_000_001n)], '/v1/relay': [] })
+    await expect(relaySession({ ...batch, client: allowing(rolled) })).rejects.toMatchObject({
+      debt: 2_000_001n,
+      cap: 2_000_000n,
+    })
   })
 
-  test('drafts again with two refund calls when the refund spans two leaves', async () => {
-    const owing: [number, unknown] = [200, { ...quote(1, '900000'), debt: '1000000' }]
-    const sent = relayer({ '/v1/quote': [owing, owing], '/v1/relay': [[202, { id: '0xab' }]] })
-    await relaySession(batch)
+  test('a quote with a debt repays it, without signing the batch it was drafted for', async () => {
+    // A 10^6 wei leaf; the batch's own cost would leave the wallet short.
+    const session = agentPolicy({
+      escrow: ESCROW,
+      now: NOW,
+      relayer: config,
+      feePercent: 0,
+      maxFeePerGas: 1n,
+      l1Fee: 0n,
+    })
+    const owed = (body: Record<string, unknown>): Answer => [
+      200,
+      { ...quote(1, repays(body) ? '600000' : '900000'), debt: '1000000' },
+    ]
+    const sent = relayer({
+      '/v1/quote': [owed, owed, owed, owed],
+      '/v1/relay': [admit(1_000_000n, '0xcd')],
+    })
+    const poor = { ...wallet, getBalance: async () => 1_700_000n } as unknown as PublicClient
+    const done = await relaySession({ ...batch, client: poor, session })
+    expect(done).toMatchObject({ id: '0xcd', repay: true })
     const drafts = sent['/v1/quote'].map((q) => decoded(q.data as Hex, 5n, 3n, SALT).executions)
-    expect(drafts.map((d) => d.length)).toEqual([2, 3])
+    expect(drafts.map((d) => d.length)).toEqual([2, 1, 2])
     const signed = decoded(sent['/v1/relay'][0].data as Hex, 5n, 3n, SALT)
     expect(signed.executions.map((e) => [e.target, e.value])).toEqual([
-      [ESCROW, 10n],
-      [RELAYER, LEAF],
-      [RELAYER, 800_000n],
+      [RELAYER, 1_000_000n],
+      [RELAYER, 600_000n],
     ])
+  })
+
+  test('quotes again while the refund calls it needs grow, up to three times', async () => {
+    const owing = (minRefund: string, debt: string): Answer => [
+      200,
+      { ...quote(1, minRefund), debt },
+    ]
+    // The repay's second quote needs a third refund call.
+    const sent = relayer({
+      '/v1/quote': [
+        owing('100000', '2000000'),
+        owing('100000', '2000000'),
+        owing('300000', '2000000'),
+        owing('300000', '2000000'),
+      ],
+      '/v1/relay': [[202, { id: '0xcd' }]],
+    })
+    await relaySession(batch)
+    const drafts = sent['/v1/quote'].map((q) => decoded(q.data as Hex, 5n, 3n, SALT).executions)
+    expect(drafts.map((d) => d.length)).toEqual([2, 1, 2, 3])
+    const signed = decoded(sent['/v1/relay'][0].data as Hex, 5n, 3n, SALT)
+    expect(signed.executions.map((e) => e.value)).toEqual([LEAF, LEAF, 100_000n])
+
+    const growing = relayer({
+      '/v1/quote': [
+        owing('900000', '1000000'),
+        owing('900000', '1000000'),
+        owing('900000', '2000000'),
+        owing('900000', '3000000'),
+      ],
+      '/v1/relay': [],
+    })
+    await expect(relaySession(batch)).rejects.toMatchObject({
+      name: 'RefundCallsUnsettled',
+      drafted: 3,
+      needed: 4,
+    })
+    expect(growing['/v1/relay']).toBeUndefined()
+  })
+
+  test('refuses a refund leaf of 0 wei, before quoting', async () => {
+    const sent = relayer({ '/v1/quote': [], '/v1/relay': [] })
+    const session = { ...agent, refund: { ...agent.refund, maxValue: 0n } }
+    await expect(relaySession({ ...batch, session })).rejects.toMatchObject({
+      name: 'ZeroRefundLeaf',
+      field: 'maxValue',
+    })
+    expect(sent['/v1/quote']).toBeUndefined()
   })
 
   test('refuses a wallet whose ETH is under the refund, before relaying', async () => {
@@ -1046,6 +1148,22 @@ describe('relaySession', () => {
     expect(signed.executions.map((e) => [e.target, e.value, e.callData])).toEqual([
       [RELAYER, LEAF, '0x'],
       [RELAYER, 800_000n, '0x'],
+    ])
+  })
+
+  test('on a DebtOwed relay, a debt since the quote, relays the repay batch', async () => {
+    const owing: Answer = [200, { ...quote(1, '900000'), debt: '1000000' }]
+    const sent = relayer({
+      '/v1/quote': [[200, quote(1)], owing, owing],
+      '/v1/relay': [admit(1_000_000n, '0xab'), admit(1_000_000n, '0xcd')],
+    })
+    const done = await relaySession(batch)
+    expect(done).toMatchObject({ id: '0xcd', repay: true })
+    const signed = sent['/v1/relay'].map((r) => decoded(r.data as Hex, 5n, 3n, SALT).executions)
+    expect(signed[0][0].target).toBe(ESCROW)
+    expect(signed[1].map((e) => [e.target, e.value])).toEqual([
+      [RELAYER, LEAF],
+      [RELAYER, 800_000n],
     ])
   })
 })
