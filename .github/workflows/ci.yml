@@ -350,8 +350,31 @@ jobs:
       - name: Build workspace and dependencies
         run: pnpm -C ts --filter '@libid/${{ matrix.workspace }}...' build
 
+      # Playwright installs the engine's Ubuntu packages with apt. The runner's Azure mirror sometimes
+      # serves them at under 200 kB/s (WebKit's 151 MB then takes 14 minutes), so the Actions cache
+      # keeps them; apt fetches only what changed since the cached runner image.
+      - name: Note the runner image
+        id: runner-image
+        run: echo "version=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the browser's Ubuntu packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/browser-debs
+          key: browser-debs-${{ matrix.engine }}-${{ steps.runner-image.outputs.version }}
+          restore-keys: browser-debs-${{ matrix.engine }}-
+
       - name: Install browser
-        run: pnpm -C ts --filter '@libid/${{ matrix.workspace }}' exec playwright install --with-deps ${{ matrix.engine }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/browser-debs
+          sudo cp ~/browser-debs/*.deb /var/cache/apt/archives/ 2>/dev/null || true
+          pnpm -C ts --filter '@libid/${{ matrix.workspace }}' exec playwright install --with-deps ${{ matrix.engine }}
+          # Keep only packages the mirror still offers, so the cache doesn't grow across images.
+          sudo apt-get autoclean -qq
+          rm -f ~/browser-debs/*.deb
+          cp /var/cache/apt/archives/*.deb ~/browser-debs/ 2>/dev/null || true
+          echo "Cached $(find ~/browser-debs -name '*.deb' | wc -l) packages for the next run"
 
       - name: Check browser test types
         run: pnpm -C ts --filter '@libid/${{ matrix.workspace }}' --if-present run typecheck:e2e
