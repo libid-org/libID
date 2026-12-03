@@ -306,9 +306,23 @@ jobs:
       - name: Build the ceremony and its dependencies
         run: pnpm -C ts --filter '@libid/ceremony...' build
 
+      # Quality-11 Brotli takes about 30 s per build, here and again for each browser job's runtime
+      # page, which gets these entries with the assets. Entries are named by the content's hash, so
+      # any earlier run's are safe to reuse; each is redone a week after it was written, so the cache
+      # holds only recent content.
+      - name: Restore the Brotli cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ts/packages/ceremony/.cache/brotli-q11-w24
+          key: ceremony-brotli-${{ github.run_id }}
+          restore-keys: ceremony-brotli-
+
       - name: Build the qualification Distribution
         working-directory: ts/packages/ceremony
-        run: node build/distribution.ts --out-dir .cache/qualification-assets
+        run: |
+          mkdir -p .cache/brotli-q11-w24
+          find .cache/brotli-q11-w24 -type f -mtime +7 -delete
+          node build/distribution.ts --out-dir .cache/qualification-assets
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -316,6 +330,7 @@ jobs:
           path: |
             ts/packages/ceremony/.cache/qualification-assets
             ts/packages/ceremony/.cache/downloads
+            ts/packages/ceremony/.cache/brotli-q11-w24
           include-hidden-files: true
           retention-days: 1
           if-no-files-found: error
