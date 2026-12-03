@@ -58,6 +58,9 @@ deployment, build the site first, then run `pnpm -C site run deploy:preview`.
 `public/robots.txt` allows crawling and AI training; the zone's managed
 robots.txt and AI-crawler settings must not override it.
 
+For `Accept: text/markdown`, `worker.js` answers `/` with `public/llms.txt`
+and each spec page with its built `.md` twin; other pages stay HTML.
+
 All website text uses self-hosted
 [Libron v0.31](https://github.com/nicoverbruggen/libron/releases/tag/v0.31),
 with its license in `../brand/libron/LICENSE`, published as `/fonts/libron/LICENSE`.
