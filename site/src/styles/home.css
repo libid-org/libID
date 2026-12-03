@@ -38,6 +38,20 @@ h1 { margin: 0; font-size: clamp(2.5rem, 8vw, 4rem); font-weight: 400; }
 
 nav { display: flex; justify-content: center; gap: 2rem; margin-top: 2rem; }
 
+.summary {
+  max-width: 34em;
+  margin: 2.5rem auto 0;
+  color: var(--muted);
+  line-height: 1.8;
+  text-wrap: pretty;
+}
+
+footer { align-self: end; color: var(--muted); font-size: 0.9rem; text-align: center; }
+footer p { margin: 3rem 0 0; line-height: 1.7; }
+footer a { color: inherit; }
+footer nav { flex-wrap: wrap; gap: 0.5rem 1rem; margin-top: 0.5rem; }
+footer nav a { min-width: 0; padding-inline: 0.5rem; font-size: inherit; }
+
 nav a {
   display: inline-flex;
   align-items: center;

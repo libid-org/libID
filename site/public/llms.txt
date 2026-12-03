@@ -19,8 +19,8 @@ Use libID when a task needs one of these:
 - Read a libID handle as an ENS name under handles.link: `@libid/ens` on npm.
 - Check a protocol rule: start at the protocol specification below.
 
-libID offers no hosted API or OAuth login service. The home and spec pages answer
-`Accept: text/markdown` with Markdown.
+libID offers no hosted API or OAuth login service. The home page and every page
+written in Markdown, including the specs, answer `Accept: text/markdown`.
 
 ## Main materials
 
@@ -30,5 +30,8 @@ libID offers no hosted API or OAuth login service. The home and spec pages answe
 - [Common ceremony rules](https://lib.id/specs/ceremony-common/): Shared identity-ceremony constructions and invariants.
 - [Identity-platform ceremonies](https://lib.id/specs/platform-ceremonies/): Google, X, and GitHub ceremony profiles.
 - [Browser transport](https://lib.id/specs/popup-transport/): Connections between applications and popup documents.
+- [About](https://lib.id/about/): Who builds libID, what it publishes, and its licenses.
+- [Contact](https://lib.id/contact/): Security reports, bugs, and questions.
+- [Privacy](https://lib.id/privacy/): What the website records.
 - [Source code](https://github.com/libid-org/libID): Code, specifications, licenses, and links to related repositories.
 - [handles.link](https://handles.link/): Separate application using libID.

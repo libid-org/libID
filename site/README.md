@@ -59,7 +59,7 @@ deployment, build the site first, then run `pnpm -C site run deploy:preview`.
 robots.txt and AI-crawler settings must not override it.
 
 For `Accept: text/markdown`, `worker.js` answers `/` with `public/llms.txt`
-and each spec page with its built `.md` twin; other pages stay HTML.
+and each Markdown page with its built `.md` twin; MDX pages stay HTML.
 
 All website text uses self-hosted
 [Libron v0.31](https://github.com/nicoverbruggen/libron/releases/tag/v0.31),
