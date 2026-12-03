@@ -406,7 +406,7 @@ test('aggregate Callback insertion preserves executable hashes and rejects malfo
 
 test('documents paint the logo, their first label and the bar before any script runs', () => {
   const firstPaint =
-    /^<main id="libid-root"><div class="libid-logo"[^>]*>libID<\/div><p role="status">[^<]+<\/p><progress [^>]*><\/progress><\/main><script/
+    /^<main id="libid-root"><a class="libid-logo" href="https:\/\/lib\.id\/" target="_blank" rel="noopener noreferrer"[^>]*>libID<\/a><p role="status">[^<]+<\/p><progress [^>]*><\/progress><\/main><script/
   for (const path of [
     '/ccdp/v1/prefetch',
     '/ccdp/v1/prover',

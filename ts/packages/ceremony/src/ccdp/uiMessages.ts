@@ -4,6 +4,9 @@ import type { CeremonyStage as Stage } from '../events.js'
 /** Package-owned CCDP display text: document UI, client stages, failure text and the build's inline fallbacks. */
 export const messages = {
   brand: 'libID',
+  /** The logo opens this in a new tab, so the popup document never navigates. */
+  brandUrl: 'https://lib.id/',
+  brandLink: 'libID (opens in a new tab)',
   preparation: 'Preparing your ceremony',
   authorization: (platform: string) => `Authorize with ${platform}`,
   proofPreparation: 'Preparing your identity proof',

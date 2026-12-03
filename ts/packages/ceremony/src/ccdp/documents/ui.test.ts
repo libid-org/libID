@@ -72,7 +72,7 @@ afterEach(() => {
 
 it('adopts a pre-rendered shell in place without tearing down DOM or restarting progress', () => {
   const root = element('main')
-  const logo = element('div', { 'aria-label': messages.brand }, messages.brand)
+  const logo = element('a', { 'aria-label': messages.brandLink }, messages.brand)
   const label = element('p', { role: 'status' }, messages.proofPreparation)
   const bar = element('progress', { 'aria-label': messages.progress })
   root.append(logo, label, bar)
@@ -98,7 +98,13 @@ it('builds the shell when #libid-root is empty and throws when it is missing', (
   const root = element('main')
   stubDocument(root)
   const shell = adoptShell(messages.preparation)
-  expect(root.children.map((c) => c.tag)).toEqual(['div', 'p', 'progress'])
+  expect(root.children.map((c) => c.tag)).toEqual(['a', 'p', 'progress'])
+  // The logo opens lib.id in a new tab; the popup document itself never navigates.
+  expect(root.children[0]?.attributes).toMatchObject({
+    href: messages.brandUrl,
+    target: '_blank',
+    rel: 'noopener noreferrer',
+  })
   expect(shell.label.textContent).toBe(messages.preparation)
 
   stubDocument(null)

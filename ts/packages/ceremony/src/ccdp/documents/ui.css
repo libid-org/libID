@@ -27,10 +27,18 @@ body {
 }
 
 .libid-logo {
-  margin-bottom: 2rem;
+  display: block;
+  width: fit-content;
+  margin: 0 auto 2rem;
   color: var(--logo);
   font-size: clamp(3rem, 15vw, 5rem);
   line-height: 1.15;
+  text-decoration: none;
+}
+
+.libid-logo:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 6px;
 }
 
 #libid-root p {

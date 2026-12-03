@@ -45,9 +45,12 @@ const body = (item: Rollup.OutputChunk | Rollup.OutputAsset) =>
 /** Inline code cannot end its script element early. */
 const inlineScript = (code: string) => code.replace(/<\/script/gi, '<\\/script')
 
+/** The wordmark; like `view` in ui.ts, it opens lib.id in a new tab, never in the popup. */
+const logo = `<a class="libid-logo" href="${messages.brandUrl}" target="_blank" rel="noopener noreferrer" aria-label="${messages.brandLink}">${messages.brand}</a>`
+
 /** A document's first paint, before its script runs; mirrors `view` and `eventView` in ui.ts. */
 const shell = (label: string) =>
-  `<main id="libid-root"><div class="libid-logo" aria-label="${messages.brand}">${messages.brand}</div><p role="status">${label}</p><progress aria-label="${messages.progress}"></progress></main>`
+  `<main id="libid-root">${logo}<p role="status">${label}</p><progress aria-label="${messages.progress}"></progress></main>`
 
 // Fetch the font alongside the document, before the stylesheet's first use asks for it.
 const fontPreload = `<link rel="preload" href="${documentFontPath}" as="font" type="font/woff2" crossorigin>`
@@ -268,10 +271,7 @@ async function buildDistribution({
   // The page every 404 serves; requested directly it declares the same error policy.
   tree.put(
     '/404.html',
-    page(
-      messages.notFoundTitle,
-      `<main id="libid-root"><div class="libid-logo">${messages.brand}</div><p>${messages.notFound}</p></main>`,
-    ),
+    page(messages.notFoundTitle, `<main id="libid-root">${logo}<p>${messages.notFound}</p></main>`),
     {
       'Content-Type': 'text/html; charset=utf-8',
       ...errorHeaders,

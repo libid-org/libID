@@ -11,9 +11,12 @@ export function view(title: string) {
   const root = document.getElementById('libid-root')
   if (!root) throw new Error(messages.missingRoot)
   root.replaceChildren()
-  const logo = document.createElement('div')
+  const logo = document.createElement('a')
   logo.textContent = messages.brand
-  logo.setAttribute('aria-label', messages.brand)
+  logo.setAttribute('href', messages.brandUrl)
+  logo.setAttribute('target', '_blank')
+  logo.setAttribute('rel', 'noopener noreferrer')
+  logo.setAttribute('aria-label', messages.brandLink)
   logo.className = 'libid-logo'
   const label = document.createElement('p')
   label.textContent = title
