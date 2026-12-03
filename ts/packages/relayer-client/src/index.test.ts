@@ -30,6 +30,7 @@ import {
   type AgentPolicyOptions,
   agentPolicy,
   type Holding,
+  MIN_FEE_CAP,
   type Onboarding,
   OnboardingUnsponsored,
   onboard,
@@ -450,6 +451,48 @@ describe('onboard', () => {
       expect(await refused(between, { maxFeePerGas: 20n * 10n ** 9n })).toMatchObject({
         field: 'maxFeePerGas',
         bound: 11n * 10n ** 9n,
+      })
+    })
+    /// `ethOnly` on a chain whose base fee is `base` and tip `tip`.
+    const market = (base: bigint, tip: bigint): Onboarding => ({
+      ...ethOnly,
+      client: {
+        ...ethOnly.client,
+        getBlock: async () => ({ timestamp: BigInt(NOW), baseFeePerGas: base }),
+        estimateMaxPriorityFeePerGas: async () => tip,
+      } as unknown as PublicClient,
+    })
+    test('a fee over MIN_FEE_CAP where ten times the market is less, or over maxFeePerGas', async () => {
+      // Eden testnet: a 7 wei base fee, no tip, quoted as grown over 12 s of 100 ms blocks.
+      const eden = market(7n, 0n)
+      const grown = { ...quote(1), maxFeePerGas: '14482410' }
+      relayer({ '/v1/quote': [[200, grown]], '/v1/relay': [[202, { id: '0xab' }]] })
+      await expect(onboard(eden)).resolves.toMatchObject({ id: '0xab' })
+      const sent = relayer({
+        '/v1/quote': [[200, { ...quote(1), maxFeePerGas: `${MIN_FEE_CAP + 1n}` }]],
+        '/v1/relay': [],
+      })
+      await expect(onboard(eden)).rejects.toMatchObject({
+        field: 'maxFeePerGas',
+        bound: MIN_FEE_CAP,
+      })
+      expect(sent['/v1/relay']).toBeUndefined()
+      relayer({ '/v1/quote': [[200, grown]], '/v1/relay': [] })
+      const lower = { ...eden, bounds: { maxFeePerGas: 10n ** 7n } }
+      await expect(onboard(lower)).rejects.toMatchObject({
+        field: 'maxFeePerGas',
+        bound: 10n ** 7n,
+      })
+    })
+    test('a fee over ten times the market where that is over MIN_FEE_CAP', async () => {
+      // Base: a 0.01 gwei base fee and a 0.001 gwei tip.
+      relayer({
+        '/v1/quote': [[200, { ...quote(1), maxFeePerGas: `${11n * 10n ** 7n + 1n}` }]],
+        '/v1/relay': [],
+      })
+      await expect(onboard(market(10n ** 7n, 10n ** 6n))).rejects.toMatchObject({
+        field: 'maxFeePerGas',
+        bound: 11n * 10n ** 7n,
       })
     })
     test('a refund over what its gas, fee and L1 bound price', async () => {

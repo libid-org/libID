@@ -43,6 +43,7 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 
 import {
   type agentPolicy,
+  feeCapOf,
   feePercentOf,
   MAX_GAS_LIMIT,
   NATIVE_TOKEN,
@@ -108,7 +109,7 @@ export type QuoteBounds = {
   /// surcharge and debt included. Unset, only the other bounds hold.
   maxRefund?: bigint
   /// The most `maxFeePerGas` may be, as a multiple of the latest base fee plus
-  /// the node's priority fee estimate; 10 by default.
+  /// the node's priority fee estimate; 10 by default, at least `MIN_FEE_CAP`.
   maxFeeMultiple?: number
   /// The most `maxFeePerGas` may be, in wei. Unset, only `maxFeeMultiple` holds.
   maxFeePerGas?: bigint
@@ -1045,8 +1046,8 @@ type QuoteLimits = {
 }
 
 /// Refuses a quote outside what a relayer may ask for: a gas limit, fee or L1
-/// bound over `bounds`, over the defaults at the `market` fee, or over the
-/// oracle's `l1`; a `minRefund` over what its gas, fee and L1 bound price; a
+/// bound over `bounds`, over the fee cap at the `market` fee (`feeCapOf`), or
+/// over the oracle's `l1`; a `minRefund` over what its gas, fee and L1 bound price; a
 /// surcharge over the surcharge bound (`feePercentOf`) of `minRefund`; a debt
 /// over one batch's cost at those bounds, a session's at `MAX_GAS_LIMIT`, or
 /// with `allowance`, a debt that with the quote's own refund is over it, as
@@ -1058,8 +1059,7 @@ function checkQuote(quote: Quote, limits: QuoteLimits, market: bigint, l1: bigin
   }
   const least = (bound: bigint, set?: bigint) => (set !== undefined && set < bound ? set : bound)
   const maxGasLimit = BigInt(bounds.maxGasLimit ?? MAX_GAS_LIMIT)
-  const multiple = BigInt(Math.round((bounds.maxFeeMultiple ?? 10) * 100))
-  const maxFeePerGas = least((market * multiple) / 100n, bounds.maxFeePerGas)
+  const maxFeePerGas = least(feeCapOf(market, bounds.maxFeeMultiple), bounds.maxFeePerGas)
   const l1Fee = least(l1, bounds.l1Fee)
   const gasLimit = BigInt(quote.gasLimit)
   over('gasLimit', gasLimit, maxGasLimit)

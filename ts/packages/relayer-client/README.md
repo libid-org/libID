@@ -83,7 +83,10 @@ proof would take each payload format's layout or a second `verify` call.
    quoted, bound}`:
    - `gasLimit` at most `bounds.maxGasLimit`, 2^24 (EIP-7825) by default;
    - `maxFeePerGas` at most `bounds.maxFeeMultiple` (10 by default) times the
-     latest base fee plus the node's priority fee estimate;
+     latest base fee plus the node's priority fee estimate, or `MIN_FEE_CAP`
+     (0.1 gwei) when that is less (`feeCapOf`). A cap under 0.1 gwei limits
+     nothing worth protecting, and on a chain whose base fee is a few wei the
+     relayer's quote, grown over its validity, is far over ten times it;
    - `maxFeePerGas` at most `bounds.maxFeePerGas` wei, when set;
    - `minRefund` at most `gasLimit × maxFeePerGas + l1FeeBound`;
    - `surcharge`, what the relayer adds while it is behind, at most
@@ -278,7 +281,8 @@ on each listed token, and the refund: a plain transfer to the relayer
     (maxGasLimit × maxFeePerGas + l1Fee) × (100 + feePercent) / 100
 
 `maxFeePerGas` and `l1Fee` are the agent's caps, in wei (`l1Fee` is 0 on
-Ethereum); `maxGasLimit` and `feePercent` are the config's
+Ethereum); `feeCapOf(baseFee + tip)` is the fee cap `onboard` holds a quote
+to by default; `maxGasLimit` and `feePercent` are the config's
 `sessionGasLimit`, at most 2^24, and `feePercent`, at most `FEE_PERCENT`, at
 grant time unless set. Its
 allowances, each a `period`, are `native` plus that refund of

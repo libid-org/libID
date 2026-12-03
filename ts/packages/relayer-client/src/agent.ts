@@ -37,6 +37,18 @@ export const AGENT_DEFAULTS = {
 /// its caller sets one.
 export const FEE_PERCENT = 10
 
+/// The least `maxFeePerGas` bound, in wei: 0.1 gwei. A fee cap under it limits
+/// nothing worth protecting, and a near-zero chain's quotes outgrow ten times
+/// its market fee.
+export const MIN_FEE_CAP = 10n ** 8n
+
+/// The `maxFeePerGas` bound at the `market` fee: `multiple` times it, at least
+/// `MIN_FEE_CAP`.
+export function feeCapOf(market: bigint, multiple = 10): bigint {
+  const cap = (market * BigInt(Math.round(multiple * 100))) / 100n
+  return cap > MIN_FEE_CAP ? cap : MIN_FEE_CAP
+}
+
 /// The surcharge bound: `explicit`, else the relayer's `reported` up to `FEE_PERCENT`.
 export function feePercentOf(reported: number, explicit?: number): number {
   return explicit ?? Math.min(reported, FEE_PERCENT)
