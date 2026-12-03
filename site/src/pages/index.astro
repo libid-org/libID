@@ -5,6 +5,7 @@ import { description, tagline } from '../tagline.mjs';
 import libronFont from '../../../brand/libron/Libron-Regular.woff2?url';
 import '../styles/home.css';
 import StructuredData from '../components/StructuredData.astro';
+import { Icon } from '@astrojs/starlight/components';
 ---
 
 <!doctype html>
@@ -34,12 +35,17 @@ import StructuredData from '../components/StructuredData.astro';
     <script src="../page.js"></script>
   </head>
   <body>
-    <button class="theme-toggle" type="button" aria-label="Light theme" aria-pressed="false" hidden>
-      <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
-        <circle cx="12" cy="12" r="4"></circle>
-        <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"></path>
-      </svg>
-    </button>
+    <div class="corner">
+      <a class="github" href="https://github.com/libid-org/libID" aria-label="GitHub">
+        <Icon name="github" size="20px" />
+      </a>
+      <button class="theme-toggle" type="button" aria-label="Light theme" aria-pressed="false" hidden>
+        <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+          <circle cx="12" cy="12" r="4"></circle>
+          <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"></path>
+        </svg>
+      </button>
+    </div>
     <main>
       <h1 class="wordmark">libID</h1>
       <p class="description">{tagline}</p>
@@ -58,7 +64,6 @@ import StructuredData from '../components/StructuredData.astro';
         <a href="/about/">About</a>
         <a href="/contact/">Contact</a>
         <a href="/privacy/">Privacy</a>
-        <a href="https://github.com/libid-org/libID">GitHub</a>
       </nav>
     </footer>
   </body>
