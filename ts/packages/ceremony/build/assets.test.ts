@@ -3,7 +3,6 @@ import { readFileSync } from 'node:fs'
 import { findPackageJSON } from 'node:module'
 import { test } from 'node:test'
 import { executionWorker } from '../src/assets/headers.ts'
-import { hash } from './sources.ts'
 import {
   assetHeaders,
   checkDeclaredHeaders,
@@ -11,6 +10,7 @@ import {
   loadAssetCatalog,
   resolveAssets,
 } from './assets.ts'
+import { hash } from './sources.ts'
 
 test('asset resolution publishes only declared files and archive members and strips circuit debug tables by default [LIBID-ASSET-024]', async () => {
   const { local, urls, mirrors } = await resolveAssets()
