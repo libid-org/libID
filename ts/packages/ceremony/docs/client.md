@@ -274,3 +274,33 @@ A Ceremony is one-shot. Loss, reload or retry requires fresh OAuth and a new
 ceremony ID; there is no resume API. Discard subscriptions when the consuming
 view is removed. Optional opener-independent fallback requires matching popup
 adapters in the application and [distribution build](distribution.md#bridge-and-popup-integration).
+
+## Embedded browsers
+
+Wallet in-app browsers cannot run the popup: `PopupWindow.supported` is false
+there, and a connection fails `popup-unsupported`. Hand the ceremony to the
+system browser instead ([Ceremony handoff](../../../../specs/ceremony-handoff.md)).
+The application supplies a `HandoffStore` both pages reach (write-once,
+expiring; it only sees ciphertext) and a Handoff page on an origin its Bridge
+admits.
+
+```ts
+// In the embedded browser, instead of client.new:
+const handoff = await client.handoff(store, 'https://app.example/handoff', 'google', domain, data)
+saveWithAppState(handoff.url) // after a reload: client.resumeHandoff(store, url)
+openButton.hidden = !handoff.canOpen // within a click: handoff.open()
+showCopyable(handoff.url) // where the embedding cannot open the system browser
+const result = await handoff.proveUserIdentity() // as a popup run would deliver it
+
+// On the Handoff page, in the system browser, before anything else runs:
+const received = await client.receiveHandoff(store, ledger)
+// Show what received.operationDomain and transactionData authorize. If
+// received.embedded, offer received.url for copying; otherwise, on the anchor's click:
+received.start(event).proveUserIdentity()
+```
+
+`receiveHandoff` clears the link from the address bar. `start` owns its popup
+connection and closes it once the run settles; a failed run stores nothing, so
+the person can start again. The requesting page rebuilds the result under its
+own digest and Bridge client, so a result from another request is rejected.
+Never send `handoff.url` anywhere but to the person: it holds the handoff's key.
