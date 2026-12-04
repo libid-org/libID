@@ -105,6 +105,8 @@ const acvm = assets.file(
 const crs = assets.external('https://crs.aztec-cdn.foundation/g1_compressed.dat', {
   range: 'bytes=0-8388607',
   fallback: ['https://crs.aztec-labs.com/g1_compressed.dat'],
+  // Optional: the build mirrors these exact bytes on the CCDP origin.
+  sha256: 'sha256:5107a7926d504236331b4872b7218a1ca18921b5358d894822576e1aeb684934',
 })
 
 // Execution resolves the same handle synchronously; this does not fetch.
@@ -135,11 +137,16 @@ page show each asset's digest. Developers own release URLs and immutable mounts.
 Browsers do no asset hashing.
 
 External declarations retain their URL, range, optional exact byte count and
-fallback URLs. They emit no local body or response headers. They contribute to
-the request lists, the fetch allowlist and generated CSP. Native bb.js chooses
-its fallback on failure; Prefetch does not speculatively download both mirrors.
-The [pinned browser loader limitation](proving.md#dependency-asset-resolution)
-means current CRS resources must remain external.
+fallback URLs. They contribute to the request lists, the fetch allowlist and
+generated CSP. Native bb.js chooses its fallback on failure; Prefetch does not
+speculatively download both hosts. The
+[pinned browser loader limitation](proving.md#dependency-asset-resolution)
+means current CRS resources keep their external URLs. A declaration with a
+`sha256` pin is also mirrored: the build downloads exactly its range, refuses
+other bytes, and publishes them at `/ccdp/assets/mirror/<sha256>/<name>`. Its
+requests, and the allowlist's fallback entries, name that path as `mirror`, and
+the root worker fetches it whole in the request's place, storing the response
+under the request itself.
 
 Each platform/version composes shared handles and its circuit/key in an asset
 leaf; X and GitHub share the bearer-link leaf.

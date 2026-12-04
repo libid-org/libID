@@ -10,10 +10,20 @@ import {
   loadAssetCatalog,
   resolveAssets,
 } from './assets.ts'
+import { hash } from './sources.ts'
 
 test('asset resolution publishes only declared files and archive members and strips circuit debug tables by default [LIBID-ASSET-024]', async () => {
-  const { local, urls } = await resolveAssets()
-  assert.deepEqual(new Set(local.keys()), new Set(Object.values(urls)))
+  const { local, urls, mirrors } = await resolveAssets()
+  assert.deepEqual(
+    new Set(local.keys()),
+    new Set([...Object.values(urls), ...Object.values(mirrors)]),
+  )
+  // A pinned external request publishes its pinned bytes at a path named by the pin.
+  assert.ok(Object.keys(mirrors).length > 0)
+  for (const path of Object.values(mirrors)) {
+    const [, pin] = /\/ccdp\/assets\/mirror\/([0-9a-f]{64})\/[^/]+\.dat$/.exec(path) ?? []
+    assert.equal(hash(local.get(path)!.bytes), pin, path)
+  }
   for (const [key, url] of Object.entries(urls)) {
     if (!key.endsWith('.json')) continue
     assert.match(url, /\/[0-9a-f]{12}\/[^/]+\.json$/, url)

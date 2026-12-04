@@ -291,11 +291,12 @@ test('released TLSNotary initializes concurrently from mounted assets [CSP-010] 
   expect(await assetCount(snippet)).toBeGreaterThan(before)
 })
 
-test('Prefetch loads every CRS request its profile declares through the Service Worker [LIBID-ASSET-021]', async ({
+test("Prefetch loads every CRS request its profile declares from the CCDP origin's copy, never Aztec's hosts [LIBID-ASSET-021]", async ({
   bridge,
   ccdp,
   context,
   request,
+  assetCount,
   googleProvider,
   launch,
 }) => {
@@ -306,11 +307,12 @@ test('Prefetch loads every CRS request its profile declares through the Service 
       counts: Record<string, number>
     }
   const before = await crs()
-  const declared = artifactRequests('google/1')
-    .filter(({ url }) => url.startsWith('https:'))
-    .map(({ url, range }) => `${url} ${range ?? ''}`.trim())
+  const declared = artifactRequests('google/1').filter(({ url }) => url.startsWith('https:'))
   expect(declared.length).toBeGreaterThan(0)
-  expect(before.expected).toEqual(expect.arrayContaining(declared))
+  const keys = declared.map(({ url, range }) => `${url} ${range ?? ''}`.trim())
+  expect(before.expected).toEqual(expect.arrayContaining(keys))
+  const mirrors = declared.map(({ mirror }) => mirror!)
+  const served = await Promise.all(mirrors.map(assetCount))
   // Consent stays pending, and a CCDP document stays open: WebKit stops a Service Worker's
   // in-flight fetches once no document of its origin remains.
   const keepalive = await context.newPage()
@@ -322,11 +324,11 @@ test('Prefetch loads every CRS request its profile declares through the Service 
   await launch()
   await expect
     .poll(
-      async () => {
-        const { counts } = await crs()
-        return declared.filter((key) => (counts[key] ?? 0) > (before.counts[key] ?? 0))
-      },
+      async () =>
+        (await Promise.all(mirrors.map(assetCount))).filter((count, i) => count > served[i]).length,
       { timeout: 30_000 },
     )
-    .toEqual(declared)
+    .toBe(mirrors.length)
+  const { counts } = await crs()
+  expect(keys.map((key) => counts[key] ?? 0)).toEqual(keys.map((key) => before.counts[key] ?? 0))
 })

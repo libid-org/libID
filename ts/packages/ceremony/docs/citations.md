@@ -56,7 +56,7 @@ with `pnpm exec vitest run src/testing/traceability.test.ts -u`.
 | LIBID-ASSET-018 | [build/loaders.test.ts](../build/loaders.test.ts) |
 | LIBID-ASSET-019 | [src/assets/cache.test.ts](../src/assets/cache.test.ts) |
 | LIBID-ASSET-020 | [e2e/assets.spec.ts](../e2e/assets.spec.ts), [src/assets/registration.test.ts](../src/assets/registration.test.ts) |
-| LIBID-ASSET-021 | [e2e/assets.spec.ts](../e2e/assets.spec.ts), [src/assets/cache.test.ts](../src/assets/cache.test.ts) |
+| LIBID-ASSET-021 | [build/distribution.test.ts](../build/distribution.test.ts), [e2e/assets.spec.ts](../e2e/assets.spec.ts), [src/assets/cache.test.ts](../src/assets/cache.test.ts) |
 | LIBID-ASSET-022 | [build/assetPlugin.test.ts](../build/assetPlugin.test.ts), [build/assets.test.ts](../build/assets.test.ts) |
 | LIBID-ASSET-023 | [build/distribution.test.ts](../build/distribution.test.ts) |
 | LIBID-ASSET-024 | [build/archive.test.ts](../build/archive.test.ts), [build/assets.test.ts](../build/assets.test.ts), [build/sws.test.ts](../build/sws.test.ts) |

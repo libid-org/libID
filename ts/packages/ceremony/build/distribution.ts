@@ -112,6 +112,12 @@ function assetManifest(
     if (!record) throw new Error(`Unindexed dependency: ${url}`)
     return { url, bytes: record.bytes.length, mime: record.headers['content-type'].split(';')[0] }
   }
+  // An external request the build copied is fetched from that copy.
+  const remote = (asset: ExternalAsset): AssetRequest => {
+    const request = externalRequest(asset)
+    const mirror = data.mirrors[requestKey(request)]
+    return mirror ? { ...request, mirror } : request
+  }
   const requestsByProfile: Record<string, AssetRequest[]> = {}
   for (const [profile, assets] of Object.entries(data.profiles)) {
     const entry = entries.get(profile)
@@ -119,9 +125,7 @@ function assetManifest(
     const files = closure(profile, entry)
     // The Prover document inlines its entry, so everything that entry imports loads first.
     for (const file of documentImports) closure(profile, file, files)
-    const declared = assets.map((a) =>
-      a.isExternal ? externalRequest(a) : local(data.urls[assetKey(a)]),
-    )
+    const declared = assets.map((a) => (a.isExternal ? remote(a) : local(data.urls[assetKey(a)])))
     // Its other declared assets wait for those marked first; the code is small and goes along.
     const first = assets.map((a) => !a.isExternal && a.first === true)
     const later = new Set(
@@ -136,7 +140,7 @@ function assetManifest(
     ...Object.values(requestsByProfile)
       .flat()
       .map(({ later: _, ...request }) => request),
-    ...external.flatMap((a) => (a.fallback ?? []).map((url) => ({ ...externalRequest(a), url }))),
+    ...external.flatMap((a) => (a.fallback ?? []).map((url) => ({ ...remote(a), url }))),
   ])
   return { requestsByProfile, allowedRequests }
 }

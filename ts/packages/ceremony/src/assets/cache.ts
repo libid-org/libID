@@ -6,12 +6,16 @@ const CACHE = 'libid-ceremony-assets-v1'
 const PREFIX = '/__libid_ceremony_cache__/'
 
 /** Validate status and exposed metadata before accepting an asset response. */
-function validateResponse(response: Response, spec: AssetRequest): void {
+function validateResponse(
+  response: Response,
+  spec: AssetRequest,
+  status = spec.range ? 206 : 200,
+): void {
   if (
     response.redirected ||
     response.type === 'opaque' ||
     response.type === 'opaqueredirect' ||
-    response.status !== (spec.range ? 206 : 200)
+    response.status !== status
   )
     throw new Error('Invalid asset response')
   if (spec.mime && response.headers.get('content-type')?.split(';')[0].trim() !== spec.mime)
@@ -80,7 +84,8 @@ async function fetchedBody(
   spec: AssetRequest,
   onRead: (length: number) => void,
 ): Promise<{ bytes: Uint8Array<ArrayBuffer>; headers: Headers }> {
-  validateResponse(received, spec)
+  // A mirror holds exactly the requested range, so it answers whole.
+  validateResponse(received, spec, spec.mirror ? 200 : undefined)
   const bytes = await readBody(
     received,
     spec.bytes ?? Number.MAX_SAFE_INTEGER,
@@ -260,11 +265,11 @@ export class AssetCache {
       stage = 'retrieving'
       dispatched.resolve('network')
       if (after) await Promise.race([after, held.promise])
-      const fetching = fetch(spec.url, {
+      const fetching = fetch(spec.mirror ?? spec.url, {
         credentials: 'omit',
         mode: 'cors',
         redirect: 'error',
-        headers: spec.range ? { Range: spec.range } : {},
+        headers: spec.range && !spec.mirror ? { Range: spec.range } : {},
         cache: 'force-cache',
       })
       const { bytes, headers } = await fetchedBody(await fetching, spec, (length) => {
