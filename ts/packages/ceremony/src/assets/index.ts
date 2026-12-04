@@ -24,7 +24,7 @@ export type LocalAsset = {
   /** Resolved built path injected per module by `assetPlugin`; undefined in tests. */
   url?: string
   isExternal?: false
-  /** A profile that declares it prefetches its other declared assets after it. */
+  /** A profile that declares it so prefetches its other declared assets after it. */
   first?: true
 }
 
