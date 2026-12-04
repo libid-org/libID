@@ -1,10 +1,11 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 
-const { load, prefetch, reconcile, remaining, record, drain } = vi.hoisted(() => ({
+const { load, prefetch, reconcile, remaining, received, record, drain } = vi.hoisted(() => ({
   load: vi.fn(),
   prefetch: vi.fn(),
   reconcile: vi.fn(),
   remaining: vi.fn(),
+  received: vi.fn(),
   record: vi.fn(),
   drain: vi.fn(),
 }))
@@ -23,6 +24,7 @@ vi.mock('./cache.js', async (original) => ({
     prefetch = prefetch
     reconcile = reconcile
     remaining = remaining
+    received = received
   },
 }))
 
@@ -33,7 +35,10 @@ vi.mock('virtual:ceremony-assets', () => ({
     'google/1': [{ url: '/asset' }],
     'github/1': [{ url: '/a' }, { url: '/b' }],
     'x/1': [{ url: '/g1.dat', range: 'bytes=0-1', bytes: 2 }],
-    'x/2': [{ url: '/proof', later: true }, { url: '/notary' }],
+    'x/2': [
+      { url: '/proof', later: true, bytes: 7 },
+      { url: '/notary', bytes: 5 },
+    ],
   },
   allowedRequests: [{ url: '/asset' }, { url: '/g1.dat', range: 'bytes=0-1' }],
 }))
@@ -45,6 +50,7 @@ beforeEach(() => {
   prefetch.mockReset()
   reconcile.mockReset()
   remaining.mockReset()
+  received.mockReset()
   record.mockReset()
   drain.mockReset()
 })
@@ -183,8 +189,8 @@ it('prefetches later requests once the others arrive, acknowledging all at once 
     waitUntil: (p: Promise<unknown>) => waits.push(p),
   })
   expect(prefetch.mock.calls).toEqual([
-    [{ url: 'https://ccdp.example/notary' }],
-    [{ url: 'https://ccdp.example/proof', later: true }, expect.any(Promise)],
+    [{ url: 'https://ccdp.example/notary', bytes: 5 }],
+    [{ url: 'https://ccdp.example/proof', later: true, bytes: 7 }, expect.any(Promise)],
   ])
   await waits[0]
   expect(reply.postMessage).toHaveBeenCalledExactlyOnceWith({
@@ -253,6 +259,48 @@ it('reports running and missing profile retrievals once the running ones settle 
   await waits[0]
   expect(reply.postMessage).toHaveBeenCalledExactlyOnceWith({ pending: 2, missing: 1 })
   expect(reply.close).toHaveBeenCalledOnce()
+})
+
+it("reports the first wave's bytes until it arrives, and arrives at once without one [LIBID-BROWSER-029]", async () => {
+  vi.useFakeTimers()
+  const settled = Promise.withResolvers<{ pending: number; missing: number }>()
+  remaining.mockReturnValueOnce(settled.promise).mockResolvedValueOnce({ pending: 0, missing: 0 })
+  received.mockReturnValueOnce(0).mockReturnValueOnce(3)
+  const dispatch = start()
+  const ask = (profile: string) => {
+    const reply = port()
+    const waits: Promise<unknown>[] = []
+    dispatch('message', {
+      data: { type: 'ceremony-first', profile },
+      ports: [reply],
+      source: { url: PREFETCH },
+      waitUntil: (p: Promise<unknown>) => waits.push(p),
+    })
+    return { reply, waits }
+  }
+  const x = ask('x/2')
+  const first = [{ url: 'https://ccdp.example/notary', bytes: 5 }]
+  expect(remaining).toHaveBeenCalledExactlyOnceWith(first)
+  expect(received).toHaveBeenCalledWith(first)
+  await vi.advanceTimersByTimeAsync(250)
+  expect(x.reply.postMessage.mock.calls).toEqual([
+    [{ received: 0, total: 5 }],
+    [{ received: 3, total: 5 }],
+  ])
+  settled.resolve({ pending: 1, missing: 0 })
+  await x.waits[0]
+  expect(x.reply.postMessage).toHaveBeenLastCalledWith({ received: 5, total: 5, arrived: true })
+  expect(x.reply.close).toHaveBeenCalledOnce()
+  // Without later requests there is no first wave to wait for.
+  const google = ask('google/1')
+  expect(remaining).toHaveBeenLastCalledWith([])
+  await google.waits[0]
+  expect(google.reply.postMessage).toHaveBeenLastCalledWith({
+    received: 0,
+    total: 0,
+    arrived: true,
+  })
+  vi.useRealTimers()
 })
 
 it('claims a same-origin client before acknowledging on its port', async () => {

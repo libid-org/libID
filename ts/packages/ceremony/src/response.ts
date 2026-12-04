@@ -7,6 +7,7 @@ export async function readBody(
   response: Response,
   maximum: number,
   exact = false,
+  onRead?: (length: number) => void,
 ): Promise<Uint8Array<ArrayBuffer>> {
   const reader = response.body?.getReader()
   if (!reader) throw new Error('Missing response body')
@@ -22,6 +23,7 @@ export async function readBody(
       if (target) target.set(value, length)
       else chunks!.push(value)
       length = next
+      onRead?.(length)
     }
   } catch (error) {
     await reader.cancel().catch(() => {})

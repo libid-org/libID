@@ -6,10 +6,11 @@ import { startPrefetch } from './prefetch.js'
 
 vi.hoisted(() => vi.stubGlobal('document', {}))
 afterAll(() => vi.unstubAllGlobals())
-const { registerRootWorker, dispatchPrefetch, drainJournal } = vi.hoisted(() => ({
+const { registerRootWorker, dispatchPrefetch, drainJournal, firstWave } = vi.hoisted(() => ({
   registerRootWorker: vi.fn(),
   dispatchPrefetch: vi.fn(),
   drainJournal: vi.fn(),
+  firstWave: vi.fn(),
 }))
 vi.mock('@libid/popup', async (original) => ({
   ...(await original<typeof import('@libid/popup')>()),
@@ -20,6 +21,7 @@ vi.mock('../../assets/registration.js', () => ({
   registerRootWorker,
   dispatchPrefetch,
   drainJournal,
+  firstWave,
 }))
 vi.mock('./ui.js', async () => (await import('../../testing/index.js')).documentUi(() => ui))
 let connection: FakeConnection
@@ -29,6 +31,7 @@ const fragment = (platformId = 'google') =>
 beforeEach(() => {
   registerRootWorker.mockResolvedValue(undefined)
   drainJournal.mockResolvedValue([])
+  firstWave.mockResolvedValue(undefined)
   connection = fakeConnection({ peerOrigin: 'https://app.test' })
   ui = fakeDocumentUi()
 })
@@ -80,11 +83,52 @@ it('permits OAuth only after authenticated worker dispatch, reporting cache coun
           'connection-ms': 2000,
           'worker-ready-ms': 75,
           'dispatch-ms': 30,
+          'first-wave-ms': 0,
           'assets-cached': 3,
           'assets-fetched': 1,
         },
       },
     },
+  ])
+})
+
+it("holds readiness until the profile's first wave arrives, showing its progress once the wait shows [LIBID-BROWSER-029]", async () => {
+  let elapsed = 0
+  vi.spyOn(performance, 'now').mockImplementation(() => elapsed)
+  dispatchPrefetch.mockResolvedValueOnce({ cached: 0, fetched: 22 })
+  let report!: (received: number, total: number) => void
+  let arrive!: () => void
+  firstWave.mockImplementationOnce((_worker, profile, progress) => {
+    expect(profile).toBe('x/1')
+    report = progress
+    return new Promise<void>((resolve) => {
+      arrive = resolve
+    })
+  })
+  const run = startPrefetch(fragment('x'))
+  await vi.waitFor(() => expect(firstWave).toHaveBeenCalledOnce())
+  // A short wait keeps the indeterminate bar.
+  elapsed = 200
+  report(100, 1000)
+  expect(ui.progress).toEqual([])
+  elapsed = 400
+  report(600, 1000)
+  report(1000, 1000)
+  expect(ui.progress).toEqual([[600, 1000]])
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(connection.sent).toEqual([])
+  elapsed = 2500
+  arrive()
+  await run
+  expect(connection.sent).toEqual([
+    expect.objectContaining({
+      event: 'prefetch-dispatch',
+      phase: 'finished',
+      timestamp: performance.timeOrigin + 2500,
+      instrumentation: {
+        attributes: expect.objectContaining({ 'dispatch-ms': 0, 'first-wave-ms': 2500 }),
+      },
+    }),
   ])
 })
 it('a failed mandatory readiness send reports failure instead of silently continuing', async () => {

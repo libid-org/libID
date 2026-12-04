@@ -128,6 +128,26 @@ test("moves a returning browser to the next release's worker and joins a pending
   await expectApplicationContinues(page)
 })
 
+test("holds X's authorization until its notary client arrives, showing the download [LIBID-BROWSER-029]", async ({
+  page,
+  request,
+  assetControl,
+  authorize,
+  launch,
+}) => {
+  const wasm = artifactRequests('x/1').find((r) => r.url.endsWith('/tlsn_wasm_bg.wasm'))!.url
+  const control = assetControl(wasm)
+  await request.get(`${control}&hold=1`)
+  const authorizations = await authorize('x', { error: 'access_denied' })
+  const popup = await launch('?platform=x')
+  // Past 300 ms the bar counts the first wave's bytes, while X's authorization waits.
+  await expect(popup.locator('progress[value]')).toBeAttached()
+  expect(authorizations).toHaveLength(0)
+  await request.get(`${control}&release=1`)
+  await expect.poll(() => page.evaluate(() => window.result)).toEqual({ status: 'denied' })
+  expect(authorizations).toHaveLength(1)
+})
+
 test('immutable assets reuse the HTTP cache after Cache Storage eviction [LIBID-ASSET-017] [LIBID-PROVER-016]', async ({
   ccdp,
   browser,

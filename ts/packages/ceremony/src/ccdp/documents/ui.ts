@@ -48,6 +48,11 @@ export function adoptShell(fallbackTitle: string) {
     message(text: string) {
       label.textContent = text
     },
+    /** Show determinate progress, as the proof's bar does. */
+    progress(value: number, max: number) {
+      bar.max = max
+      bar.value = value
+    },
     fail(text: string) {
       bar.remove()
       label.textContent = text

@@ -1,12 +1,20 @@
 import { rootWorkerUrl } from 'virtual:ceremony-worker'
 import { type Message, PopupConnection, PopupWindow } from '@libid/popup'
 import { profileKey } from '../../assets/keys.js'
-import { dispatchPrefetch, drainJournal, registerRootWorker } from '../../assets/registration.js'
+import {
+  dispatchPrefetch,
+  drainJournal,
+  firstWave,
+  registerRootWorker,
+} from '../../assets/registration.js'
 import { ccdpError, endError, reportFailure } from '../failure.js'
 import type { EventMessage } from '../index.js'
 import { readPrefetch } from '../navigation.js'
 import { messages } from '../uiMessages.js'
 import { adoptShell } from './ui.js'
+
+/** A first-wave wait shorter than this keeps the bar indeterminate, so fast links see no flash. */
+const SHOW_PROGRESS_MS = 300
 
 /** Authenticate the Prefetch page and acknowledge selected fetch dispatch before OAuth navigation. */
 export async function startPrefetch(fragment: string): Promise<void> {
@@ -47,12 +55,25 @@ export async function startPrefetch(fragment: string): Promise<void> {
       }
       connection.send(kept)
     }
+    // X's code lasts 25 s and waits only for the notary client, the profile's first wave, so
+    // authorization waits for it instead; other profiles have none.
+    await firstWave(
+      worker,
+      profile,
+      (received, total) => {
+        if (received < total && performance.now() - dispatched >= SHOW_PROGRESS_MS)
+          shell.progress(received, total)
+      },
+      controller.signal,
+    )
+    controller.signal.throwIfAborted()
+    const arrived = performance.now()
     const [navigation] = performance.getEntriesByType('navigation') as PerformanceNavigationTiming[]
     const ready: EventMessage = {
       type: 'event',
       event: 'prefetch-dispatch',
       phase: 'finished',
-      timestamp: performance.timeOrigin + dispatched,
+      timestamp: performance.timeOrigin + arrived,
       instrumentation: {
         attributes: {
           // Navigation to entry execution includes document and module loading.
@@ -73,6 +94,7 @@ export async function startPrefetch(fragment: string): Promise<void> {
           'connection-ms': connected - started,
           'worker-ready-ms': workerReady - connected,
           'dispatch-ms': dispatched - workerReady,
+          'first-wave-ms': arrived - dispatched,
           // Requests served from Cache Storage, and those fetched or joined to a fetch.
           ...(assets && { 'assets-cached': assets.cached, 'assets-fetched': assets.fetched }),
         },

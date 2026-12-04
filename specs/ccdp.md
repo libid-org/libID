@@ -600,7 +600,7 @@ inapplicable operation emits nothing.
 
 | Event | Start | Finish or observation |
 |---|---|---|
-| `prefetch-dispatch` | Application, locally before the first Prefetch navigation | Prefetch, after authenticating the connection, registering the Worker, and dispatching selected-profile fetches. Permits Authorization navigation; downloads need not be complete. |
+| `prefetch-dispatch` | Application, locally before the first Prefetch navigation | Prefetch, after authenticating the connection, registering the Worker, and dispatching selected-profile fetches. Permits Authorization navigation; downloads need not be complete, apart from the profile's first wave. |
 | `authorization` | Application, locally when initiating Authorization navigation | Callback, after capturing the OAuth return and authenticating the Application, before navigating to Prover. Includes the return and connection setup; asserts neither approval nor pure user-consent duration. |
 | `prover` | Prover, after isolated connection readiness and installation of its CCDP handlers. Permits `ProveIdentity`; does not assert OAuth acceptance or ZK execution. | Application, locally after accepting `IdentityProof` under the selected profile's browser checks and assembling its result. Prover never sends this finish over CCDP. |
 | `prover-fallback` | — | Prover, once after an isolation replacement, with the replacement navigation's start timestamp and no `phase`. See [Fallback timing](#fallback-timing). |
@@ -784,7 +784,9 @@ navigates it directly to Prefetch.
 
 Prefetch clears and validates its fragment, accepts the connection, registers
 its build-pinned [Worker](ccdp-distribution.md#worker-selection), and awaits that
-Worker's acknowledgement of selected-profile dispatch. It then sends
+Worker's acknowledgement of selected-profile dispatch. When the profile has a
+[first wave](ccdp-distribution.md#worker-selection), Prefetch also waits for it to
+arrive, showing its progress. It then sends
 [`Event(prefetch-dispatch, finished)`](#event). Only after accepting that event
 from Prefetch, the Application records `authorization.started` locally and
 navigates the retained popup to
