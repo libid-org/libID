@@ -36,7 +36,10 @@ keyboard. Unless the activation's target is an anchor without `noopener` or
 suppresses that navigation and throws
 `TypeError`. `PopupWindow.open(features?)`
 opens a named popup the same way for an activation without an anchor, with no
-fallback. Both return a wrapper even when the browser returns no handle. The popup is always requested as a separate
+fallback. Both return a wrapper even when the browser returns no handle.
+`PopupWindow.supported` is false in an embedded browser (a wallet's in-app
+browser), where neither creates anything, the anchor navigates nowhere, and
+the connection fails with `popup-unsupported`. The popup is always requested as a separate
 window; `features` may add size or position (`width=480,height=720`) and must
 not contain `noopener` or `noreferrer`. Without a caller position (`left`, `top`,
 `screenX`, or `screenY`), successful launches from that application document are

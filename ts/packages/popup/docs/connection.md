@@ -324,6 +324,17 @@ same target and create one script-closable top-level traversable, using the
 retained handle for direct operations and unavailable-window detection. Before native-anchor binding no handle exists to
 observe. Closure is never delivery, cancellation, or another caller-protocol outcome.
 
+In an embedded browser (a wallet's or social app's in-app browser) neither
+path works: `window.open` returns `null` and loads the destination over the
+application page, opens an invisible window, or unloads the opener. There
+`PopupWindow.supported` is false, `open` and `fromAnchor` call nothing and
+suppress the anchor's navigation, and the connection fails with
+`popup-unsupported` at once. Detection reads two signals measured in Rabby and
+OKX on iOS and Android: the `Android WebView` client hints brand, which an app
+cannot rewrite with its user agent, and an iOS `window.webkit.messageHandlers`,
+which a native bridge exposes and Safari does not. Check `supported` before
+rendering the activation, to offer another path.
+
 The application lifecycle object and both connection endpoints expose:
 
 ```ts

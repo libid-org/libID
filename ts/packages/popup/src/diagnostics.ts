@@ -20,6 +20,7 @@ export type PopupErrorCode =
   | 'claim-failed'
   | 'isolation-unavailable'
   | 'popup-unavailable'
+  | 'popup-unsupported'
   | 'send-unavailable'
   | 'connection-closed'
 

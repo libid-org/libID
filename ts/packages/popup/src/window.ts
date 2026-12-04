@@ -29,6 +29,22 @@ function usable(handle: WindowProxy | null): handle is WindowProxy {
   }
 }
 
+/**
+ * A browser embedded in another app (a webview), where a new window is no separate top-level
+ * traversable (ASM-POPUP-05). Android System WebView names itself in the client hints brands,
+ * even when the app rewrites its user agent; an iOS WKWebView with a native bridge, as every
+ * wallet has, exposes `window.webkit.messageHandlers`, which Safari does not.
+ * ponytail: two signals measured in Rabby and OKX on both platforms; add one per new host.
+ */
+function embedded(): boolean {
+  const hints = (globalThis.navigator as { userAgentData?: { brands?: { brand: string }[] } })
+    ?.userAgentData
+  if (hints?.brands?.some(({ brand }) => brand === 'Android WebView')) return true
+  const webkit = (globalThis.window as { webkit?: { messageHandlers?: unknown } } | undefined)
+    ?.webkit
+  return typeof webkit?.messageHandlers === 'object' && webkit.messageHandlers !== null
+}
+
 // Placement is a sequence of launch hints, not a registry of live windows:
 // COOP can make a still-open popup's retained handle report closed.
 let nextLeft = 0
@@ -44,6 +60,8 @@ function openWindow(name: string, features: string): OpenedWindow {
   if (/\b(noopener|noreferrer)\b/i.test(features)) {
     throw new TypeError('popup features must not sever the opener')
   }
+  // Opening there replaces or blanks the application page, or opens nothing visible.
+  if (embedded()) return new OpenedWindow(null, window, true)
   let windowFeatures = features === '' ? 'popup' : `popup,${features}`
   const positioned = /(?:^|[\s,])(?:left|top|screenx|screeny)(?:[\s,=]|$)/i.test(features)
   let left = nextLeft
@@ -105,7 +123,7 @@ export class PopupWindow {
       const name = windowName()
       const popup = openWindow(name, features)
       anchor.target = name
-      if (popup.opened) event.preventDefault()
+      if (popup.opened || popup.unsupported) event.preventDefault()
       else popup.anchor = { element: anchor, event }
       return popup
     } catch (error) {
@@ -150,6 +168,15 @@ export class PopupWindow {
     return new CurrentWindow(window, registrations, fragment ?? window.location.hash)
   }
 
+  /**
+   * False in a browser embedded in another app (a webview), whose new windows replace or blank
+   * the application page or never show. There `open` and `fromAnchor` create nothing, the
+   * anchor navigates nowhere, and the connection fails with `popup-unsupported`.
+   */
+  static get supported(): boolean {
+    return !embedded()
+  }
+
   get opened(): boolean {
     return false
   }
@@ -166,6 +193,8 @@ export class OpenedWindow extends PopupWindow {
   constructor(
     handle: WindowProxy | null,
     readonly view: View,
+    /** Never attempted: an embedded browser (`PopupWindow.supported` is false). */
+    readonly unsupported = false,
   ) {
     super()
     this.handle = handle

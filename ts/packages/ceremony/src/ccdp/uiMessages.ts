@@ -39,6 +39,8 @@ export const messages = {
 export const popupErrorMessages = {
   'popup-unavailable':
     'Popup is unavailable. It may have been closed or isolated by the provider (COOP). If you did not close it, the popup connection was lost.',
+  'popup-unsupported':
+    'This in-app browser cannot open the sign-in window. Open this page in Safari or Chrome to continue.',
   'fallback-unavailable':
     'Unable to reconnect to the application. The sign-in provider may have isolated this window, preventing the ceremony from continuing.',
   'fallback-failed': 'This popup could not establish a fallback connection to the application.',
