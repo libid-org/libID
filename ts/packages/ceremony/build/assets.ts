@@ -4,7 +4,7 @@ import { dirname, extname, join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import * as headers from '../src/assets/headers.ts'
 import type { Asset, AssetRequest, ExternalAsset, LocalAsset } from '../src/assets/index.ts'
-import { ASSETS_PREFIX, assetKey, profileKey } from '../src/assets/keys.ts'
+import { ASSETS_PREFIX, assetKey, profileKey, requestKey } from '../src/assets/keys.ts'
 import { G1_POINT_BYTES } from '../src/barretenberg/parameters.ts'
 import { readArchive, safePath, selectMember } from './archive.ts'
 import { assetPlugin } from './assetPlugin.ts'
@@ -158,6 +158,7 @@ export async function resolveAssets({
   const moduleUrls: Record<string, string> = {}
   const bodyHashes: Record<string, string> = {}
   const local = new Map<string, PublicRecord>()
+  const mirrors: Record<string, string> = {}
   const mounts = new Map<string, string>()
   const register = (path: string, bytes: Buffer, policy: Record<string, string>) => {
     const old = local.get(path)
@@ -168,9 +169,18 @@ export async function resolveAssets({
     if (old && !old.bytes.equals(bytes)) throw new Error(`Conflicting asset body: ${path}`)
     local.set(path, { bytes, headers: policy })
   }
+  /** Publish a pinned external request's bytes at a path its pin names, so a new pin moves it. */
+  const mirror = async (asset: ExternalAsset) => {
+    const request = externalRequest(asset)
+    if (asset.sha256 === undefined) return
+    const name = asset.source.slice(asset.source.lastIndexOf('/') + 1)
+    const path = `${ASSETS_PREFIX}mirror/${asset.sha256.slice('sha256:'.length)}/${safePath(name)}`
+    register(path, await readSource(asset.source, asset.sha256, asset.range), assetHeaders(path))
+    mirrors[requestKey(request)] = path
+  }
   for (const asset of declarations) {
     if (asset.isExternal) {
-      externalRequest(asset)
+      await mirror(asset)
       continue
     }
     let path: string
@@ -234,6 +244,7 @@ export async function resolveAssets({
     profiles,
     local,
     bodyHashes,
+    mirrors,
   }
 }
 

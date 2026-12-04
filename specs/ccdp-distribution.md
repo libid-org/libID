@@ -31,8 +31,11 @@ and `127.0.0.1` hosts. It contains:
 - their bundled JavaScript, workers, WASM, circuits, and libID-owned assets.
 
 The resource graph distinguishes distributed assets from external assets.
-Browsers prefetch and fetch external resources at their declared absolute
-URLs; the static build does not download or mirror them. External asset availability and readable CORS remain release-qualified
+Loaders request external resources at their declared absolute URLs. An
+external asset declared with a content pin is mirrored: the build downloads
+those exact bytes, refuses others, and serves them under `/ccdp/assets/mirror/`,
+and the Worker fetches that copy in the external request's place. Unpinned
+external asset availability and readable CORS remain release-qualified
 dependencies rather than guarantees supplied by this host.
 
 The OAuth Bridge separately serves ceremony configuration and the registered
@@ -436,7 +439,7 @@ separate popup-transport concern.
 `GET /ccdp/assets/*` is the Distribution's static proving-resource namespace,
 not a CCDP API or versioned protocol route. Locally served proving resources
 other than the protocol resources resolve there; Aztec CRS requests
-retain their upstream URLs. CCDP
+retain their upstream URLs, and the Worker answers them from their mirrors there. CCDP
 assigns no structure to the suffix: versioned code pins each exact path, while
 protocol code neither enumerates nor parses the namespace.
 
@@ -491,9 +494,9 @@ protocol resource or Worker is retrievable with its final bytes and response
 metadata before that update becomes reachable. The version list becomes
 reachable no earlier than all named CCDP resources, their compatible shared
 Worker, and the resources of every platform/version pair it names.
-The external Aztec request set is qualified before promotion; CDN availability
-cannot be made atomic with local deployment, and a later outage still fails
-proving if no usable cache is present.
+The external Aztec request set is mirrored, so promotion does not depend on
+its CDN. A loader that runs without the Worker still requests the upstream
+URLs, which an Aztec outage fails.
 
 An origin serves one release at a time; activation switches it whole. An
 unchanged asset retains its URL across compatible releases. Changed bytes or

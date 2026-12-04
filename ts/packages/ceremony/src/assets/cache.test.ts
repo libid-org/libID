@@ -84,6 +84,39 @@ it('checks the exposed length only where the encoding is visible too [LIBID-ASSE
   await expect(served(cors, declared)).resolves.toBeInstanceOf(Response)
 })
 
+it('fetches a ranged request from its mirror whole, serving and storing it under the request [LIBID-ASSET-021]', async () => {
+  const stored = new Map<string, Response>()
+  vi.stubGlobal('caches', {
+    open: async () => ({
+      match: async (k: string) => stored.get(k)?.clone(),
+      put: async (k: string, r: Response) => {
+        stored.set(k, r)
+      },
+    }),
+  })
+  const fetching = vi.fn(async () => new Response(new Uint8Array([4, 5])))
+  vi.stubGlobal('fetch', fetching)
+  const cache = new AssetCache('https://ccdp.example')
+  const mirrored = { ...spec, mirror: '/ccdp/assets/mirror/g1' }
+  const response = await cache.load(mirrored).response
+  expect(fetching).toHaveBeenCalledExactlyOnceWith('/ccdp/assets/mirror/g1', {
+    credentials: 'omit',
+    mode: 'cors',
+    redirect: 'error',
+    headers: {},
+    cache: 'force-cache',
+  })
+  expect(response.status).toBe(206)
+  expect(new Uint8Array(await response.arrayBuffer())).toEqual(new Uint8Array([4, 5]))
+  await vi.waitFor(() => expect(stored.size).toBe(1))
+  // The stored copy answers the request itself.
+  const hit = await new AssetCache('https://ccdp.example').load(spec).response
+  expect(new Uint8Array(await hit.arrayBuffer())).toEqual(new Uint8Array([4, 5]))
+  expect(fetching).toHaveBeenCalledOnce()
+  // A mirror answers whole: a partial answer is refused.
+  await expect(served(body(2, { status: 206 }), mirrored)).rejects.toThrow('Invalid asset response')
+})
+
 it('rejects a malformed Content-Range even without a requested range [LIBID-ASSET-021]', async () => {
   for (const range of ['bytes 0-1/0x10', 'bytes 0-1', 'items 0-1/2'])
     await expect(

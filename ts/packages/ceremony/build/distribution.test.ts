@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { test } from 'node:test'
 import { brotliDecompressSync, gunzipSync } from 'node:zlib'
@@ -556,5 +556,19 @@ test('browser metadata contains resolved locations only [LIBID-MOD-021]', () => 
     if (!existsSync(file)) continue // Embedded protocol entries have no separate script resource.
     const code = readFileSync(file, 'utf8')
     assert.doesNotMatch(code, /libid-circuits-|tlsn-wasm-|releases\/download\/|npm:@/)
+  }
+})
+
+test('every CRS request names a published copy of exactly its bytes [LIBID-ASSET-021]', () => {
+  // The root worker fetches it in the request's place, as for a fallback URL the allowlist carries.
+  const requests = [
+    ...Object.values(metadata.requestsByProfile).flat(),
+    ...metadata.allowedRequests,
+  ].filter((request) => request.url.startsWith('https:'))
+  assert.ok(requests.length > 0)
+  for (const { mirror, bytes } of requests) {
+    assert.match(mirror ?? '', /^\/ccdp\/assets\/mirror\/[0-9a-f]{64}\/[^/]+\.dat$/)
+    assert.equal(statSync(join(out, 'public', mirror!)).size, bytes)
+    assert.ok(metadata.files[mirror!])
   }
 })

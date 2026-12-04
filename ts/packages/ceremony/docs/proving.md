@@ -65,12 +65,15 @@ cannot safely infer their original sibling paths. Noir reuses those initialized
 module instances. The build emits decoded bb WASM and removes unused embedded
 WASM copies through the compiler plugin. HTTP compression belongs to SWS.
 
-**CRS requests go to Aztec's CDN.** The engine already passes the declared CRS
-base as `crsPath`, but the pinned bb.js browser loaders ignore it until a pending
-upstream patch lands, and request Aztec's primary and fallback URLs. So the CRS
-is declared external at exactly those URLs and ranges, and Prefetch and execution
-request the same bytes. Distributing the CRS needs that patched release, proven
-by the loader probe before the declarations change.
+**CRS requests name Aztec's CDN, and the CCDP origin answers them.** The engine
+already passes the declared CRS base as `crsPath`, but the pinned bb.js browser
+loaders ignore it until a pending upstream patch lands, and request Aztec's
+primary and fallback URLs. So the CRS is declared external at exactly those URLs
+and ranges, with the pin of each response. The build mirrors those bytes under
+`/ccdp/assets/mirror/<sha256>/`, and the root worker fills each request's cache
+entry from its mirror, on the connection the rest of the profile already uses.
+bb.js's requests then hit that cache. Without a controlling worker, bb.js still
+reaches Aztec's hosts, which CSP keeps admitting.
 
 **Only the BN254 SRS loads.** bb.js's own setup also fetches 4 MiB of Grumpkin
 points, which these ZK-Honk/Keccak proofs never read. The engine starts bb.js

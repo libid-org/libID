@@ -11,6 +11,8 @@ export interface AssetRequest {
   mime?: string
   /** Prefetched once the profile's other requests have arrived. */
   later?: true
+  /** A same-origin copy of exactly these bytes, which the root worker fetches instead. */
+  mirror?: string
 }
 
 export type LocalAsset = {
@@ -34,6 +36,8 @@ export type ExternalAsset = {
   range?: string
   bytes?: number
   fallback?: readonly string[]
+  /** The response's `sha256:<hex>` digest; the build then serves a copy from the CCDP origin. */
+  sha256?: string
 }
 
 export type Asset = LocalAsset | ExternalAsset
@@ -67,7 +71,10 @@ export function file(
   return { source, mount, headers, ...(sha256 && { sha256 }) }
 }
 
-/** Retain a native external loader URL and its request shape; the build does not rehost it. */
+/**
+ * Retain a native external loader URL and its request shape. With a pin, the build serves a copy
+ * that the root worker fetches in its place; the loader still asks for the external URL.
+ */
 export function external(
   source: string,
   options: Omit<ExternalAsset, 'source' | 'isExternal'> = {},

@@ -11,7 +11,8 @@ function validateResponse(response: Response, spec: AssetRequest): void {
     response.redirected ||
     response.type === 'opaque' ||
     response.type === 'opaqueredirect' ||
-    response.status !== (spec.range ? 206 : 200)
+    // A mirror holds exactly the requested range, so it answers whole.
+    response.status !== (spec.range && !spec.mirror ? 206 : 200)
   )
     throw new Error('Invalid asset response')
   if (spec.mime && response.headers.get('content-type')?.split(';')[0].trim() !== spec.mime)
@@ -242,11 +243,11 @@ export class AssetCache {
       stage = 'retrieving'
       dispatched.resolve('network')
       if (after) await Promise.race([after, held.promise])
-      const fetching = fetch(spec.url, {
+      const fetching = fetch(spec.mirror ?? spec.url, {
         credentials: 'omit',
         mode: 'cors',
         redirect: 'error',
-        headers: spec.range ? { Range: spec.range } : {},
+        headers: spec.range && !spec.mirror ? { Range: spec.range } : {},
         cache: 'force-cache',
       })
       const { bytes, headers } = await fetchedBody(await fetching, spec)
