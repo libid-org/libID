@@ -4,7 +4,7 @@ const SERVICE_WORKER_TIMEOUT_MS = 15000
 const ACTIVATION_POLL_INTERVAL_MS = 50
 /** Forwarding the journal is diagnostic; it never holds the ceremony longer than this. */
 const JOURNAL_TIMEOUT_MS = 1000
-/** Worker silence that ends the wait for a first wave; the Worker reports four times a second. */
+/** Time without first-wave progress that ends its wait; the Worker reports four times a second. */
 const FIRST_WAVE_SILENCE_MS = 10000
 
 /**
@@ -172,8 +172,8 @@ export async function dispatchPrefetch(
 
 /**
  * Wait until the profile's first wave has arrived, passing its received and total bytes to
- * `progress`. No deadline: downloads take what they take. A Worker silent for 10 seconds ends the
- * wait, as does one that cannot be asked; the Prover fetches what is still missing.
+ * `progress`. No deadline: downloads take what they take. Ten seconds without progress ends the
+ * wait, as does a Worker that cannot be asked; the Prover fetches what is still missing.
  */
 export async function firstWave(
   worker: ServiceWorker,
@@ -185,13 +185,21 @@ export async function firstWave(
     null,
     (done, settled) => {
       let silence = setTimeout(done, FIRST_WAVE_SILENCE_MS)
+      let last = -1
       settled.addEventListener('abort', () => clearTimeout(silence))
       try {
         postPort(worker, { type: 'ceremony-first', profile }, settled, ({ data }) => {
-          clearTimeout(silence)
-          silence = setTimeout(done, FIRST_WAVE_SILENCE_MS)
           const { received, total, arrived } = data ?? {}
-          if (isCount(received) && isCount(total)) progress(received, total)
+          if (isCount(received) && isCount(total)) {
+            progress(received, total)
+            // Only new bytes keep the wait: a Worker reporting without receiving, as when its
+            // Cache Storage stalls, ends it like a silent one.
+            if (received > last) {
+              last = received
+              clearTimeout(silence)
+              silence = setTimeout(done, FIRST_WAVE_SILENCE_MS)
+            }
+          }
           if (arrived === true) done()
         })
       } catch {

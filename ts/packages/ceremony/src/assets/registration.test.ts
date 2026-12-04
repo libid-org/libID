@@ -347,7 +347,7 @@ it("waits for the profile's first wave, passing its progress, without a deadline
   ])
 })
 
-it('ends the first-wave wait after ten seconds of Worker silence, or at once on abort', async () => {
+it('ends the first-wave wait after ten seconds without progress, or at once on abort', async () => {
   vi.useFakeTimers()
   const silent = serviceWorker('activated')
   let arrived = false
@@ -358,6 +358,24 @@ it('ends the first-wave wait after ten seconds of Worker silence, or at once on 
   expect(arrived).toBe(false)
   await vi.advanceTimersByTimeAsync(1)
   await waiting
+  // A Worker that keeps reporting the same bytes, as when its Cache Storage stalls, is no
+  // different from a silent one.
+  const stalled = serviceWorker('activated')
+  let reply!: MessagePort
+  stalled.postMessage.mockImplementation((_message, [port]) => {
+    reply = port
+  })
+  arrived = false
+  const stalling = firstWave(stalled as unknown as ServiceWorker, 'x/1', () => {}).then(() => {
+    arrived = true
+  })
+  for (let tick = 0; tick < 39; tick++) {
+    reply.postMessage({ received: 4, total: 4 })
+    await vi.advanceTimersByTimeAsync(250)
+  }
+  expect(arrived).toBe(false)
+  await vi.advanceTimersByTimeAsync(250)
+  await stalling
   const controller = new AbortController()
   const aborted = firstWave(silent as unknown as ServiceWorker, 'x/1', () => {}, controller.signal)
   const reason = new Error('closed')

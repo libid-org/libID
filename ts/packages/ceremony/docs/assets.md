@@ -50,7 +50,7 @@ Prefetch then holds authorization until that first wave arrives, so the code's 2
 seconds never include its download. The Worker reports the wave's received bytes
 four times a second; after 300 ms of waiting, Prefetch shows them on its progress
 bar, the one the Prover's proof progress uses. A cached wave arrives at once, and
-ten seconds without a report end the wait, leaving what is missing to the Prover.
+ten seconds without new bytes end the wait, leaving what is missing to the Prover.
 A profile without later requests has no first wave.
 
 ## Delivery and lifetime

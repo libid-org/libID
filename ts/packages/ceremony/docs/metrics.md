@@ -44,7 +44,7 @@ phase-less core event.
 
 ### Prefetch breakdown
 
-`prefetch-dispatch.finished` carries four durations, two counts and, where the browser
+`prefetch-dispatch.finished` carries five durations, two counts and, where the browser
 exposes the document's navigation timing, five offsets in `instrumentation.attributes`:
 
 - `document-startup-ms`: navigation start to Prefetch entry execution, including
