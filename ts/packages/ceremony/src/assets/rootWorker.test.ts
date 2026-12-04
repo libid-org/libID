@@ -33,6 +33,7 @@ vi.mock('virtual:ceremony-assets', () => ({
     'google/1': [{ url: '/asset' }],
     'github/1': [{ url: '/a' }, { url: '/b' }],
     'x/1': [{ url: '/g1.dat', range: 'bytes=0-1', bytes: 2 }],
+    'x/2': [{ url: '/proof', later: true }, { url: '/notary' }],
   },
   allowedRequests: [{ url: '/asset' }, { url: '/g1.dat', range: 'bytes=0-1' }],
 }))
@@ -160,6 +161,46 @@ it('counts stored and fetched profile requests in the acknowledgement [LIBID-BRO
     fetched: 1,
   })
   expect(load).not.toHaveBeenCalled()
+})
+
+it('prefetches later requests once the others arrive, acknowledging all at once [LIBID-BROWSER-029]', async () => {
+  const notary = Promise.withResolvers<void>()
+  let gate: Promise<unknown> | undefined
+  prefetch.mockImplementation((_, after?: Promise<unknown>) => {
+    gate ??= after
+    return {
+      dispatched: Promise.resolve('network'),
+      received: after ? Promise.resolve() : notary.promise,
+      complete: Promise.resolve(),
+    }
+  })
+  const reply = port()
+  const waits: Promise<unknown>[] = []
+  start()('message', {
+    data: { type: 'ceremony-prefetch', profile: 'x/2' },
+    ports: [reply],
+    source: { url: PREFETCH },
+    waitUntil: (p: Promise<unknown>) => waits.push(p),
+  })
+  expect(prefetch.mock.calls).toEqual([
+    [{ url: 'https://ccdp.example/notary' }],
+    [{ url: 'https://ccdp.example/proof', later: true }, expect.any(Promise)],
+  ])
+  await waits[0]
+  expect(reply.postMessage).toHaveBeenCalledExactlyOnceWith({
+    dispatched: true,
+    cached: 0,
+    fetched: 2,
+  })
+  let opened = false
+  void gate!.then(() => {
+    opened = true
+  })
+  await Promise.resolve()
+  expect(opened).toBe(false)
+  notary.resolve()
+  await gate
+  expect(opened).toBe(true)
 })
 
 it('dispatches ranged CRS prefetch through cache.prefetch without calling load', async () => {

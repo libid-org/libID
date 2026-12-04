@@ -12,9 +12,12 @@ import type { PlatformId, SupportedCeremonyVersion } from './index.js'
 /** Every X/GitHub v1 resource: the proof engine, the notary client and the bearer-link circuit with its SRS. */
 const notarizedAssets = [...proofAssets, ...crs, ...notaryAssets, circuit, verificationKey] as const
 
+/** X's code lasts 25 s and waits only for the notary client, so it goes first. */
+const first = (asset: LocalAsset): LocalAsset => ({ ...asset, first: true })
+
 export const assetsByPlatform = {
   google: { 1: googleAssets },
-  x: { 1: notarizedAssets },
+  x: { 1: [...notaryAssets.map(first), ...proofAssets, ...crs, circuit, verificationKey] },
   github: { 1: notarizedAssets },
 } as const satisfies { [P in PlatformId]: { [V in SupportedCeremonyVersion<P>]: readonly Asset[] } }
 

@@ -186,7 +186,10 @@ describe.each(supportedPlatforms)('%s catalog contract', (platformId) => {
     for (const event of events) expect(isCoreEvent(event)).toBe(true)
     const assets: readonly Asset[] = assetsByPlatform[platformId][1]
     const proverAssets = fixture.proverKind === 'notarized' ? notaryAssets : []
-    expect(assets).toEqual(expect.arrayContaining([...proofAssets, ...proverAssets]))
+    // Ordering marks aside, it ships the shared declarations.
+    expect(assets.map((a) => ({ ...a, first: undefined }))).toEqual(
+      expect.arrayContaining([...proofAssets, ...proverAssets]),
+    )
     expect(circuits.filter((circuit) => assets.includes(circuit))).toHaveLength(1)
   })
 })

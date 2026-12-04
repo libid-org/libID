@@ -181,8 +181,10 @@ test('static artifact has complete bodies, immutable policies, exact subsets and
     assert.ok(keys[0].url.endsWith(`/${name}/vk`))
     assert.equal(keys[0].bytes, 1888)
   }
+  // Without X's ordering marks.
+  const plain = (list: typeof x) => list.map(({ later: _, ...r }) => r)
   assert.deepEqual(
-    x.filter((r) => r.url.endsWith('/vk')),
+    plain(x).filter((r) => r.url.endsWith('/vk')),
     github.filter((r) => r.url.endsWith('/vk')),
   )
   const wasm = google.find((r) => r.url.endsWith('/barretenberg-threads.wasm'))
@@ -190,9 +192,19 @@ test('static artifact has complete bodies, immutable policies, exact subsets and
   assert.equal(wasm.mime, 'application/wasm')
   for (const list of [x, github])
     assert.deepEqual(
-      list.filter((r) => r.url.endsWith('/barretenberg-threads.wasm')),
+      list
+        .filter((r) => r.url.endsWith('/barretenberg-threads.wasm'))
+        .map(({ later: _, ...r }) => r),
       [wasm],
     )
+  // X prefetches the proof's declared assets after the notary client and code; the others at once.
+  const later = (pattern: RegExp) => x.filter((r) => pattern.test(r.url)).map((r) => r.later)
+  assert.deepEqual(later(/\/tlsn\//), [undefined, undefined, undefined])
+  assert.ok(!later(/\/chunks\//).some(Boolean))
+  for (const name of ['barretenberg-threads.wasm', 'acvm_js_bg.wasm', 'g1_compressed.dat'])
+    assert.deepEqual(later(new RegExp(`/${name}$`)), [true])
+  for (const list of [google, github]) assert.ok(!list.some((r) => r.later))
+  assert.ok(!metadata.allowedRequests.some((r) => 'later' in r))
   for (const extension of ['br', 'gz'])
     assert.ok(existsSync(join(out, 'public', `${wasm.url}.${extension}`)))
   assert.ok(!google.some((r) => r.url.includes('tlsn')))
@@ -225,7 +237,7 @@ test('static artifact has complete bodies, immutable policies, exact subsets and
   assert.ok(!google.some((r) => r.url.endsWith('/bearer_link.json')))
   assert.ok(!x.some((r) => r.url.endsWith('/oidc_google.json')))
   assert.deepEqual(
-    x.filter((r) => r.url.startsWith('https:')),
+    plain(x).filter((r) => r.url.startsWith('https:')),
     github.filter((r) => r.url.startsWith('https:')),
   )
   for (const list of Object.values(metadata.requestsByProfile)) {

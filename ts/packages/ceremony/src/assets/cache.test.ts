@@ -538,6 +538,37 @@ it('joins single-flight fetches between prefetch and load and cleans up failed p
   expect(failing).toHaveBeenCalledTimes(2)
 })
 
+it('holds a prefetch miss until its predecessor arrives, joined by loads and counted as running [LIBID-BROWSER-029]', async () => {
+  vi.stubGlobal('caches', {
+    open: async () => ({ match: async () => undefined, put: async () => {} }),
+  })
+  const ranged = { status: 206, headers: { 'Content-Range': 'bytes 0-1/100' } }
+  const fetching = vi.fn(async () => body(2, ranged))
+  vi.stubGlobal('fetch', fetching)
+  const cache = new AssetCache('https://ccdp.example')
+  const before = Promise.withResolvers<void>()
+  const job = cache.prefetch(spec, before.promise)
+  // Dispatched at once, so the popup moves on; the fetch waits.
+  expect(await job.dispatched).toBe('network')
+  const loaded = cache.load(spec)
+  const running = cache.remaining([spec])
+  await new Promise((r) => setTimeout(r))
+  expect(fetching).not.toHaveBeenCalled()
+  before.resolve()
+  await job.received
+  expect(fetching).toHaveBeenCalledOnce()
+  expect((await loaded.response).status).toBe(206)
+  expect(await running).toEqual({ pending: 1, missing: 0 })
+  await job.complete
+  // An unordered prefetch, such as another profile's, needs a held asset now.
+  const other = { ...spec, url: 'https://assets.example/g2' }
+  const held = cache.prefetch(other, new Promise(() => {}))
+  await held.dispatched
+  cache.prefetch(other)
+  await held.received
+  expect(fetching).toHaveBeenCalledTimes(2)
+})
+
 it('awaits in-flight cache lookups before classifying remaining loads and checks idle specs via keys [LIBID-BROWSER-029]', async () => {
   const origin = 'https://ccdp.example'
   const cachedSpec = { url: 'https://assets.example/cached', bytes: 1 }
