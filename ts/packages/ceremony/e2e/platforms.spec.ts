@@ -276,6 +276,7 @@ for (const platform of platformIds) {
       assetControl,
       authorize,
       launch,
+      browserName,
     }) => {
       test.setTimeout(480000)
       const verify = await arrange(platform, corrupt, {
@@ -318,6 +319,9 @@ for (const platform of platformIds) {
         expect(typeof downloads[0]?.['remaining-ms']).toBe(
           downloads[0]?.missing === 0 ? 'number' : 'undefined',
         )
+        // The worker that ran the downloads says how long they took.
+        if (browserName === 'chromium' && Number(prefetched?.['assets-fetched']) > 0)
+          expect(downloads[0]).toMatchObject({ 'download-ms': expect.any(Number) })
         return verify(page)
       }
       expect(events.at(-1)).toMatchObject({ message: expect.stringContaining(failure.message) })

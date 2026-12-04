@@ -405,6 +405,24 @@ it('asks the controlling worker how many downloads were still running, without a
 })
 
 it.each([
+  [
+    { pending: 0, missing: 0, took: 1500 },
+    { pending: 0, missing: 0, took: 1500 },
+  ],
+  [
+    { pending: 0, missing: 0, took: -1 },
+    { pending: 0, missing: 0 },
+  ],
+  [
+    { pending: 0, missing: 0, took: '1' },
+    { pending: 0, missing: 0 },
+  ],
+])('keeps only a valid download time from the report %j', async (reply, report) => {
+  install(undefined).controller = serviceWorker('activated', reply)
+  expect(await remainingDownloads('google/1')).toEqual(report)
+})
+
+it.each([
   [{ pending: -1, missing: 0 }, 'Invalid download report'],
   [{ pending: 1 }, 'Invalid download report'],
   [{}, 'Invalid download report'],

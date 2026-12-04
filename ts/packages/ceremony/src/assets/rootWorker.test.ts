@@ -261,6 +261,50 @@ it('reports running and missing profile retrievals once the running ones settle 
   expect(reply.close).toHaveBeenCalledOnce()
 })
 
+it('reports how long a prefetch that fetched took until its downloads settled [LIBID-BROWSER-029]', async () => {
+  vi.useFakeTimers()
+  const download = Promise.withResolvers<void>()
+  prefetch.mockReturnValue({
+    dispatched: Promise.resolve('network'),
+    received: download.promise,
+    complete: Promise.resolve(),
+  })
+  remaining.mockResolvedValue({ pending: 1, missing: 0 })
+  const dispatch = start()
+  const ask = (type: string, url: string) => {
+    const reply = port()
+    const waits: Promise<unknown>[] = []
+    dispatch('message', {
+      data: { type, profile: 'github/1' },
+      ports: [reply],
+      source: { url },
+      waitUntil: (p: Promise<unknown>) => waits.push(p),
+    })
+    return { reply, waits }
+  }
+  ask('ceremony-prefetch', PREFETCH)
+  await vi.advanceTimersByTimeAsync(1500)
+  const report = ask('ceremony-downloads', 'https://ccdp.example/ccdp/v1/prover')
+  download.resolve()
+  await report.waits[0]
+  expect(report.reply.postMessage).toHaveBeenCalledExactlyOnceWith({
+    pending: 1,
+    missing: 0,
+    took: 1500,
+  })
+  // A later ceremony served from the cache reports no download, not the earlier one's.
+  prefetch.mockReturnValue({
+    dispatched: Promise.resolve('cache'),
+    received: Promise.resolve(),
+    complete: Promise.resolve(),
+  })
+  await ask('ceremony-prefetch', PREFETCH).waits[0]
+  const warm = ask('ceremony-downloads', 'https://ccdp.example/ccdp/v1/prover')
+  await warm.waits[0]
+  expect(warm.reply.postMessage).toHaveBeenCalledExactlyOnceWith({ pending: 1, missing: 0 })
+  vi.useRealTimers()
+})
+
 it("reports the first wave's bytes until it arrives, and arrives at once without one [LIBID-BROWSER-029]", async () => {
   vi.useFakeTimers()
   const settled = Promise.withResolvers<{ pending: number; missing: number }>()

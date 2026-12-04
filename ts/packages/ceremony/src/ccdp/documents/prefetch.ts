@@ -69,6 +69,9 @@ export async function startPrefetch(fragment: string): Promise<void> {
     controller.signal.throwIfAborted()
     const arrived = performance.now()
     const [navigation] = performance.getEntriesByType('navigation') as PerformanceNavigationTiming[]
+    // Chromium's estimate of the link: downlink capped at 10 Mbit/s, both rounded.
+    const { downlink, rtt } =
+      (navigator as { connection?: { downlink?: number; rtt?: number } }).connection ?? {}
     const ready: EventMessage = {
       type: 'event',
       event: 'prefetch-dispatch',
@@ -97,6 +100,8 @@ export async function startPrefetch(fragment: string): Promise<void> {
           'first-wave-ms': arrived - dispatched,
           // Requests served from Cache Storage, and those fetched or joined to a fetch.
           ...(assets && { 'assets-cached': assets.cached, 'assets-fetched': assets.fetched }),
+          ...(Number.isFinite(downlink) && { 'downlink-mbps': downlink }),
+          ...(Number.isFinite(rtt) && { 'rtt-ms': rtt }),
         },
       },
     }
