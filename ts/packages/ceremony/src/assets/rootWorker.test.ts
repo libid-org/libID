@@ -292,6 +292,16 @@ it('reports how long a prefetch that fetched took until its downloads settled [L
     missing: 0,
     took: 1500,
   })
+  // A later ceremony served from the cache reports no download, not the earlier one's.
+  prefetch.mockReturnValue({
+    dispatched: Promise.resolve('cache'),
+    received: Promise.resolve(),
+    complete: Promise.resolve(),
+  })
+  await ask('ceremony-prefetch', PREFETCH).waits[0]
+  const warm = ask('ceremony-downloads', 'https://ccdp.example/ccdp/v1/prover')
+  await warm.waits[0]
+  expect(warm.reply.postMessage).toHaveBeenCalledExactlyOnceWith({ pending: 1, missing: 0 })
   vi.useRealTimers()
 })
 

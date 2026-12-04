@@ -54,7 +54,7 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
       requests.map(absolute),
     ]),
   )
-  /** Per profile, how long its last dispatch that fetched anything took until every request settled. */
+  /** Per profile, how long its last dispatch took until every request settled, if it fetched any. */
   const downloads = new Map<string, Promise<number>>()
   const sameOriginClient = (source: ExtendableMessageEvent['source']) =>
     !!source && 'url' in source && new URL(source.url).origin === scope.location.origin
@@ -111,7 +111,7 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
           profile,
           settled.then(() => performance.now() - started),
         )
-      }
+      } else downloads.delete(profile)
       reply.postMessage({ dispatched: true, cached, fetched: sources.length - cached })
       reply.close()
     })

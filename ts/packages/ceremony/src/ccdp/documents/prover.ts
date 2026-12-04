@@ -144,7 +144,7 @@ class ProverDocument {
             pending,
             missing,
             ...(missing ? {} : { 'remaining-ms': remaining }),
-            ...(took !== undefined && { 'download-ms': took }),
+            ...(!missing && took !== undefined && { 'download-ms': took }),
           },
         },
       })

@@ -142,8 +142,8 @@ profile's retrievals and emits it when the running ones settle:
   when none were). Proving overlaps them, so it bounds rather than measures the wait
   they caused.
 - `download-ms`: how long the root worker took from Prefetch's dispatch until every
-  download of the profile settled. Absent when that dispatch fetched nothing, or a
-  restarted worker no longer knows.
+  download of the profile settled. Absent when that dispatch fetched nothing, a
+  request is missing, or a restarted worker no longer knows.
 - `missing`: requests neither running nor stored, such as retrievals lost with a stopped
   worker. WebKit stops a worker's fetches while no CCDP document is open, as during
   OAuth. The Prover fetches these itself, untimed, so `remaining-ms` is absent.

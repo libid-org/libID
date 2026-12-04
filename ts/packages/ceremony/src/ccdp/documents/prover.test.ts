@@ -477,9 +477,9 @@ it.each([
     { pending: 1, missing: 0, took: 9000 },
     { pending: 1, missing: 0, 'remaining-ms': 3000, 'download-ms': 9000 },
   ],
-  // A lost retrieval leaves the wait unknown, never zero.
+  // A lost or failed retrieval leaves the wait and the download time unknown, never zero.
   [
-    { pending: 0, missing: 2 },
+    { pending: 0, missing: 2, took: 150 },
     { pending: 0, missing: 2 },
   ],
   [new Error('Missing controlling Service Worker'), undefined],
