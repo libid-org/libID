@@ -78,12 +78,14 @@ async function cachedResponse(
 async function fetchedBody(
   received: Response,
   spec: AssetRequest,
+  onRead: (length: number) => void,
 ): Promise<{ bytes: Uint8Array<ArrayBuffer>; headers: Headers }> {
   validateResponse(received, spec)
   const bytes = await readBody(
     received,
     spec.bytes ?? Number.MAX_SAFE_INTEGER,
     spec.bytes !== undefined,
+    onRead,
   )
   if (spec.bytes !== undefined && bytes.length !== spec.bytes)
     throw new Error('Incomplete asset body')
@@ -104,6 +106,8 @@ interface PendingLoad {
   stage: () => 'lookup' | 'retrieving' | 'settled'
   /** Start a fetch still waiting for `after`. */
   release: () => void
+  /** Decoded body bytes received so far. */
+  read: () => number
 }
 
 /** Single-flight delivery of immutable bytes. Storage failure falls back to the same fetch. */
@@ -166,6 +170,19 @@ export class AssetCache {
     return { pending: retrieving.length, missing }
   }
 
+  /**
+   * Decoded bytes of `specs` received so far; a settled, stored or never requested spec counts
+   * whole. It measures the progress of a wave whose arrival `remaining` awaits.
+   */
+  received(specs: Iterable<AssetRequest>): number {
+    let bytes = 0
+    for (const spec of specs) {
+      const load = this.pending.get(requestKey(spec))
+      bytes += !load || load.stage() === 'settled' ? (spec.bytes ?? 0) : load.read()
+    }
+    return bytes
+  }
+
   /** How many `specs` Cache Storage lacks; inaccessible storage lacks all of them. */
   private async unstored(specs: AssetRequest[]): Promise<number> {
     if (!specs.length) return 0
@@ -224,6 +241,7 @@ export class AssetCache {
     if (existing) return existing
     const dispatched = Promise.withResolvers<AssetSource>()
     let stage: ReturnType<PendingLoad['stage']> = 'lookup'
+    let read = 0
     let writing = Promise.resolve()
     const held = Promise.withResolvers<void>()
     const response = (async () => {
@@ -249,7 +267,9 @@ export class AssetCache {
         headers: spec.range ? { Range: spec.range } : {},
         cache: 'force-cache',
       })
-      const { bytes, headers } = await fetchedBody(await fetching, spec)
+      const { bytes, headers } = await fetchedBody(await fetching, spec, (length) => {
+        read = length
+      })
       const stored = new Response(bytes, { headers })
       // A valid response remains usable when storage is full.
       if (cache) writing = cache.put(cacheKey, stored.clone()).catch(() => {})
@@ -270,6 +290,7 @@ export class AssetCache {
       complete,
       stage: () => stage,
       release: () => held.resolve(),
+      read: () => read,
     }
     this.pending.set(key, load)
     return load

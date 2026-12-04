@@ -6,6 +6,9 @@ import { AssetCache } from './cache.js'
 import { Journal } from './journal.js'
 import { requestKey } from './keys.js'
 
+/** How often a first-wave report repeats; Prefetch ends its wait after far longer silence. */
+const PROGRESS_INTERVAL_MS = 250
+
 /** Page loads bypass this Worker, which serves only allowlisted assets (Static Routing API). */
 function routeNavigations(event: ExtendableEvent): Promise<void> {
   const install = event as ExtendableEvent & { addRoutes?: (rule: object) => Promise<void> }
@@ -121,6 +124,31 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
     return true
   }
 
+  /**
+   * Report the bytes of the profile's first wave, the requests its later ones wait for, until
+   * they have arrived. Prefetch holds authorization on it; a profile without later requests has
+   * no first wave and arrives at once.
+   */
+  function onFirst(event: ExtendableMessageEvent, value: Record<string, unknown>): boolean {
+    const profile = profileOf(event, value)
+    const requests = profile === undefined ? undefined : profiles.get(profile)
+    if (!requests) return false
+    const [reply] = event.ports
+    const first = requests.some((r) => r.later) ? requests.filter((r) => !r.later) : []
+    const total = first.reduce((sum, r) => sum + (r.bytes ?? 0), 0)
+    const report = () => reply.postMessage({ received: cache.received(first), total })
+    report()
+    const timer = setInterval(report, PROGRESS_INTERVAL_MS)
+    event.waitUntil(
+      cache.remaining(first).then(() => {
+        clearInterval(timer)
+        reply.postMessage({ received: total, total, arrived: true })
+        reply.close()
+      }),
+    )
+    return true
+  }
+
   /** Hand over the kept lifecycle marks, removing them; the asker forwards them. */
   function onJournal(event: ExtendableMessageEvent, value: Record<string, unknown>): boolean {
     if (!hasExactKeys(value, ['type']) || event.ports.length !== 1) return false
@@ -138,6 +166,7 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
     'ceremony-claim': onClaim,
     'ceremony-prefetch': onPrefetch,
     'ceremony-downloads': onDownloads,
+    'ceremony-first': onFirst,
     'ceremony-journal': onJournal,
   }
 

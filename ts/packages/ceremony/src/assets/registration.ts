@@ -4,6 +4,8 @@ const SERVICE_WORKER_TIMEOUT_MS = 15000
 const ACTIVATION_POLL_INTERVAL_MS = 50
 /** Forwarding the journal is diagnostic; it never holds the ceremony longer than this. */
 const JOURNAL_TIMEOUT_MS = 1000
+/** Worker silence that ends the wait for a first wave; the Worker reports four times a second. */
+const FIRST_WAVE_SILENCE_MS = 10000
 
 /**
  * Settle through `done` within `ms` (15 seconds by default), rejecting with `timeout` past it;
@@ -166,6 +168,38 @@ export async function dispatchPrefetch(
     { abort: signal },
   )
   return counts
+}
+
+/**
+ * Wait until the profile's first wave has arrived, passing its received and total bytes to
+ * `progress`. No deadline: downloads take what they take. A Worker silent for 10 seconds ends the
+ * wait, as does one that cannot be asked; the Prover fetches what is still missing.
+ */
+export async function firstWave(
+  worker: ServiceWorker,
+  profile: string,
+  progress: (received: number, total: number) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  await within(
+    null,
+    (done, settled) => {
+      let silence = setTimeout(done, FIRST_WAVE_SILENCE_MS)
+      settled.addEventListener('abort', () => clearTimeout(silence))
+      try {
+        postPort(worker, { type: 'ceremony-first', profile }, settled, ({ data }) => {
+          clearTimeout(silence)
+          silence = setTimeout(done, FIRST_WAVE_SILENCE_MS)
+          const { received, total, arrived } = data ?? {}
+          if (isCount(received) && isCount(total)) progress(received, total)
+          if (arrived === true) done()
+        })
+      } catch {
+        done()
+      }
+    },
+    { abort: signal },
+  )
 }
 
 /**

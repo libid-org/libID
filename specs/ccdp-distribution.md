@@ -397,7 +397,11 @@ to accept dispatch before Prefetch proceeds; a timeout cannot select the old
 Worker instead.
 
 Only the matching Worker's dispatch acknowledgement permits
-`Event(prefetch-dispatch, finished)`; downloads need not finish. Failure follows
+`Event(prefetch-dispatch, finished)`; downloads need not finish. The exception is
+a profile's first wave: the requests its other requests are fetched after, X's
+notary client, which a code that lasts 25 seconds waits for. Prefetch waits until
+the Worker reports that wave arrived, showing its progress from the Worker's
+reports; ten seconds without a report ends the wait. Failure follows
 [Prefetch to Authorization](ccdp.md#1-prefetch-to-authorization), before OAuth.
 This adds no CCDP message or runtime content-hash verification. Immutable paths
 identify release bytes; they do not guarantee retention of earlier releases.

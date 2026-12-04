@@ -569,6 +569,28 @@ it('holds a prefetch miss until its predecessor arrives, joined by loads and cou
   expect(fetching).toHaveBeenCalledTimes(2)
 })
 
+it('counts the bytes each flight has received, and settled, stored or absent requests whole', async () => {
+  vi.stubGlobal('caches', {
+    open: async () => ({ match: async () => undefined, put: async () => {} }),
+  })
+  const body = new TransformStream<Uint8Array, Uint8Array>()
+  const writer = body.writable.getWriter()
+  vi.stubGlobal('fetch', async () => new Response(body.readable, { status: 200 }))
+  const cache = new AssetCache('https://ccdp.example')
+  const streamed = { url: 'https://ccdp.example/streamed', bytes: 4 }
+  const absent = { url: 'https://ccdp.example/absent', bytes: 9 }
+  const job = cache.prefetch(streamed)
+  await job.dispatched
+  expect(cache.received([streamed, absent])).toBe(9)
+  await writer.write(new Uint8Array([1, 2, 3]))
+  await vi.waitFor(() => expect(cache.received([streamed])).toBe(3))
+  await writer.write(new Uint8Array([4]))
+  await writer.close()
+  await job.received
+  expect(cache.received([streamed, absent])).toBe(13)
+  await job.complete
+})
+
 it('awaits in-flight cache lookups before classifying remaining loads and checks idle specs via keys [LIBID-BROWSER-029]', async () => {
   const origin = 'https://ccdp.example'
   const cachedSpec = { url: 'https://assets.example/cached', bytes: 1 }

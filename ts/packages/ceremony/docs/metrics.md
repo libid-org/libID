@@ -54,6 +54,8 @@ exposes the document's navigation timing, five offsets in `instrumentation.attri
   registration, which starts at readiness.
 - `dispatch-ms`: request to Worker dispatch acknowledgement, including cache lookups
   and cached metadata validation without reading cached bodies.
+- `first-wave-ms`: dispatch acknowledgement until the profile's first wave arrived,
+  which authorization waits for (X's notary client); near 0 when cached or absent.
 - `assets-cached` and `assets-fetched`: the profile's requests served from Cache Storage,
   and those fetched or joined to a running fetch. Any fetched request marks a cold or
   partly cold start. A fetch can still be answered by the HTTP cache, so this is not a
@@ -67,7 +69,7 @@ exposes the document's navigation timing, five offsets in `instrumentation.attri
 
 These consecutive intervals use the Prefetch document's monotonic clock. They
 exclude Application work before navigation, and do not measure asset download
-completion or proving initialization. The dev app displays them in the existing
+completion, beyond the first wave, or proving initialization. The dev app displays them in the existing
 Prefetch operation's collapsed details. The durations identify the wait's location
 without claiming whether it came from disk, worker startup or network activity; the
 counts say only which requests Cache Storage served.
