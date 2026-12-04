@@ -125,7 +125,10 @@ finish when the session is prepared: the notary WebSocket is open and TLSNotary
 setup with the notary is done. Their `finished` events carry `connect-ms`, the
 worker-measured time for the WebSocket to open; the rest of the interval is
 setup, which needs many round trips to the notary. Both sessions set up at
-once. A failed setup leaves its operation unfinished and fails as the session's
+once, unless the authorization code expires within a minute, as X's does: each
+setup uploads a fixed ~1.25 MB, so on a slow uplink two at once would each take
+about twice as long, and the identity session sets up once the token session is
+set up. A failed setup leaves its operation unfinished and fails as the session's
 fetch.
 
 ## Attestation measurements

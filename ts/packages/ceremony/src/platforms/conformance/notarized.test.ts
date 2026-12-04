@@ -94,10 +94,17 @@ function formChanges(original: string, code: string) {
 
 const proofLifetime = { x: PROOF_LIFETIME_SECONDS_X, github: PROOF_LIFETIME_SECONDS_GITHUB }
 
+/** Platforms whose code expires too soon to share the uplink: identity setup follows the token's. */
+const tokenSetupFirst = { x: true, github: false } as const satisfies Record<
+  (typeof notarizedPlatforms)[number],
+  boolean
+>
+
 describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
   const fixture = fixtures[platformId]
   const { requests, config, evidence, identity, longest, rejectedIdentity } = fixture
   const tags = `${proverKinds.notarized.tags} ${fixture.specTests.prover}`
+  const setups = tokenSetupFirst[platformId] ? 1 : 2
 
   it.each([
     ['a space', 'a+b'],
@@ -687,6 +694,32 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
       },
     )
 
+    it(
+      tagged(
+        'sets up the identity session beside the token session, or after it for a short-lived code',
+        tags,
+      ),
+      async () => {
+        const staged = stageNotarized(platformId, 'accepted')
+        const session = prepare.getMockImplementation()!
+        const tokenSetup = Promise.withResolvers<void>()
+        prepare.mockImplementationOnce((...args) => {
+          const prepared = session(...args)
+          return tokenSetup.promise.then(() => prepared)
+        })
+        const result = (await proverOf(platformId)).prove(staged.context)
+        await vi.waitFor(() => expect(prepare).toHaveBeenCalled())
+        await new Promise((resolve) => setTimeout(resolve))
+        expect(prepare).toHaveBeenCalledTimes(setups)
+        tokenSetup.resolve()
+        await expect(result).resolves.toMatchObject({ identity })
+        expect(prepare.mock.calls.map(([url]) => url)).toEqual([
+          fixture.tokenRequest.url,
+          fixture.identityRequest.url,
+        ])
+      },
+    )
+
     it.each(['closed', 'identity setup failed'])(
       tagged('retires both sessions and proving when %s during setup', tags),
       async (failure) => {
@@ -698,14 +731,19 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
             signal.addEventListener('abort', () => reject(signal.reason), { once: true })
           })
         const identitySetup = Promise.withResolvers<never>()
-        prepare.mockImplementationOnce(pending).mockReturnValueOnce(identitySetup.promise)
+        // An identity setup that follows the token's needs the token session set up to fail.
+        const closed = failure === 'closed'
+        const heldInSetup = closed || !tokenSetupFirst[platformId]
+        prepare
+          .mockImplementationOnce(heldInSetup ? pending : prepare.getMockImplementation()!)
+          .mockReturnValueOnce(identitySetup.promise)
         const result = (await proverOf(platformId)).prove(staged.context)
         const checked = expect(result).rejects.toMatchObject({
-          event: failure === 'closed' ? 'token-fetch' : 'identity-fetch',
+          event: closed ? 'token-fetch' : 'identity-fetch',
           message: failure,
         })
-        await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(2))
-        if (failure === 'closed') staged.abort(new Error(failure))
+        await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(closed ? setups : 2))
+        if (closed) staged.abort(new Error(failure))
         identitySetup.reject(new Error(failure))
         await checked
         expect(notarization.mock.calls[0][1].aborted).toBe(true)
@@ -720,7 +758,7 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
         const staged = stageNotarized(platformId, 'accepted')
         const backend = Promise.withResolvers<void>()
         engineOutcome.mockReturnValueOnce(backend.promise)
-        // Both sessions stay in setup until the notary signal aborts.
+        // Sessions stay in setup until the notary signal aborts.
         prepare.mockImplementation(
           () =>
             new Promise<never>((_, reject) => {
@@ -734,7 +772,7 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
           'Multithreaded backend unavailable',
         )
         const checked = expect(result).rejects.toBe(failure)
-        await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(2))
+        await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(setups))
         backend.reject(failure)
         await checked
         expect(notarization.mock.calls[0][1].aborted).toBe(true)

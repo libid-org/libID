@@ -70,8 +70,18 @@ const failsAs = <T>(p: Promise<T>, event: string) =>
   })
 
 /**
+ * Codes that expire within this many seconds keep the uplink for the token session: its setup
+ * uploads a fixed ~1.25 MB, as does the identity session's, so on a slow uplink two setups at once
+ * each take about twice as long. Measured 2026-12-04 against the pinned notary through a shaped
+ * link, X's token request reached X after 13.5 s instead of 22 s at 1 Mbit/s up, and 24.4 s
+ * instead of 42 s at 0.5 Mbit/s; at 20 Mbit/s and 80 ms, notarization ended 0.6–1 s later.
+ */
+const SHORT_CODE_SECONDS = 60
+
+/**
  * Notarize the token request, then the identity request that spends its bearer. Both
- * sessions are prepared at once, before the bearer exists, and each reveal starts as soon as
+ * sessions are prepared before the bearer exists: at once, or, for a short-lived code, the
+ * identity session once the token session is set up. Each reveal starts as soon as
  * its selection is known. This resolves with both sessions' openings while their final
  * attestations are still pending. `observe` hands every provisional branch to the caller,
  * which retires sibling work when one fails.
@@ -111,12 +121,15 @@ export async function notarizeOAuth(options: {
     }),
     'token-fetch',
   )
-  const identityPrepared = branch(
+  const prepareIdentity = () =>
     notary.prepare(options.identity.url, {
       setup: 'identity-setup',
       fetch: 'identity-fetch',
       attestation: 'identity-attestation',
-    }),
+    })
+  const lifetime = options.token.expiredCode?.lifetimeSeconds ?? Infinity
+  const identityPrepared = branch(
+    lifetime < SHORT_CODE_SECONDS ? tokenPrepared.then(prepareIdentity) : prepareIdentity(),
     'identity-fetch',
   )
   const token = await operation(emit, 'token-fetch', async () => {
