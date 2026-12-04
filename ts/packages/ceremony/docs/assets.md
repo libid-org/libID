@@ -37,13 +37,14 @@ for response bodies or persistence. Only after that acknowledgement and popup
 authentication may Prefetch emit `prefetch-dispatch.finished` and Client navigate
 to Authorization.
 
-X's profile declares the notary client first, which marks its other declared
-assets later: the proof engine, circuit and SRS start once the notary client and
-the code have arrived. X's code lasts 25 seconds and waits only for those, and the
-proof needs the rest only after notarization, so on a slow link the notary client
-no longer shares it with about 7 MB of proof assets. A load of a queued asset joins
-its flight and waits with it. GitHub's code lasts 10 minutes, so its profile
-fetches everything at once, keeping parallel connections on lossy links.
+X's profile declares the notary client first, which marks its other declared assets
+later: the proof engine, circuit and SRS start once the notary client and the code
+have arrived. X's code lasts 25 seconds and waits only for those, and the proof
+needs the rest only after notarization, so on a slow link the notary client no
+longer shares it with about 7 MB of proof assets. A load of a queued asset joins its
+flight and waits with it; another profile's prefetch of it starts it at once.
+GitHub's code lasts 10 minutes, so its profile fetches everything at once, keeping
+parallel connections on lossy links.
 
 ## Delivery and lifetime
 

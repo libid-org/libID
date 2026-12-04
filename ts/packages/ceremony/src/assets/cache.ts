@@ -102,6 +102,8 @@ interface PendingLoad {
   complete: Promise<void>
   /** A cache lookup, a network retrieval, then a settled response while persistence finishes. */
   stage: () => 'lookup' | 'retrieving' | 'settled'
+  /** Start a fetch still waiting for `after`. */
+  release: () => void
 }
 
 /** Single-flight delivery of immutable bytes. Storage failure falls back to the same fetch. */
@@ -186,6 +188,8 @@ export class AssetCache {
     after?: Promise<unknown>,
   ): { dispatched: Promise<AssetSource>; received: Promise<void>; complete: Promise<void> } {
     const load = this.flight(spec, after)
+    // An unordered prefetch, such as another profile's, needs the asset now.
+    if (!after) load.release()
     return {
       dispatched:
         load.stage() === 'settled' ? Promise.resolve<AssetSource>('cache') : load.dispatched,
@@ -211,7 +215,8 @@ export class AssetCache {
 
   /**
    * Return the existing flight for `spec` or start one backed by Cache Storage then `fetch`. A
-   * miss waits for `after` before fetching, already dispatched and retrieving.
+   * miss waits for `after`, or a prefetch without one, before fetching, already dispatched and
+   * retrieving.
    */
   private flight(spec: AssetRequest, after?: Promise<unknown>): PendingLoad {
     const key = requestKey(spec)
@@ -220,6 +225,7 @@ export class AssetCache {
     const dispatched = Promise.withResolvers<AssetSource>()
     let stage: ReturnType<PendingLoad['stage']> = 'lookup'
     let writing = Promise.resolve()
+    const held = Promise.withResolvers<void>()
     const response = (async () => {
       const cacheKey = this.storageKey(spec)
       let cache: Cache | undefined
@@ -235,7 +241,7 @@ export class AssetCache {
       }
       stage = 'retrieving'
       dispatched.resolve('network')
-      if (after) await after
+      if (after) await Promise.race([after, held.promise])
       const fetching = fetch(spec.url, {
         credentials: 'omit',
         mode: 'cors',
@@ -263,6 +269,7 @@ export class AssetCache {
       response,
       complete,
       stage: () => stage,
+      release: () => held.resolve(),
     }
     this.pending.set(key, load)
     return load

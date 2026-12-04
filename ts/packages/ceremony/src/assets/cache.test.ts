@@ -560,6 +560,13 @@ it('holds a prefetch miss until its predecessor arrives, joined by loads and cou
   expect((await loaded.response).status).toBe(206)
   expect(await running).toEqual({ pending: 1, missing: 0 })
   await job.complete
+  // An unordered prefetch, such as another profile's, needs a held asset now.
+  const other = { ...spec, url: 'https://assets.example/g2' }
+  const held = cache.prefetch(other, new Promise(() => {}))
+  await held.dispatched
+  cache.prefetch(other)
+  await held.received
+  expect(fetching).toHaveBeenCalledTimes(2)
 })
 
 it('awaits in-flight cache lookups before classifying remaining loads and checks idle specs via keys [LIBID-BROWSER-029]', async () => {
