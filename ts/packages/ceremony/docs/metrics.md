@@ -56,6 +56,8 @@ exposes the document's navigation timing, five offsets in `instrumentation.attri
   and cached metadata validation without reading cached bodies.
 - `first-wave-ms`: dispatch acknowledgement until the profile's first wave arrived,
   which authorization waits for (X's notary client); near 0 when cached or absent.
+- `downlink-mbps` and `rtt-ms`: Chromium's estimate of the link (`navigator.connection`),
+  rounded, with the downlink capped at 10 Mbit/s. Absent in other browsers.
 - `assets-cached` and `assets-fetched`: the profile's requests served from Cache Storage,
   and those fetched or joined to a running fetch. Any fetched request marks a cold or
   partly cold start. A fetch can still be answered by the HTTP cache, so this is not a
@@ -139,6 +141,9 @@ profile's retrievals and emits it when the running ones settle:
 - `pending`: retrievals still running, and `remaining-ms`, how long they ran on (`0`
   when none were). Proving overlaps them, so it bounds rather than measures the wait
   they caused.
+- `download-ms`: how long the root worker took from Prefetch's dispatch until every
+  download of the profile settled. Absent when that dispatch fetched nothing, or a
+  restarted worker no longer knows.
 - `missing`: requests neither running nor stored, such as retrievals lost with a stopped
   worker. WebKit stops a worker's fetches while no CCDP document is open, as during
   OAuth. The Prover fetches these itself, untimed, so `remaining-ms` is absent.

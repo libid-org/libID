@@ -230,15 +230,15 @@ export async function drainJournal(worker: ServiceWorker, signal?: AbortSignal):
 }
 
 /**
- * The profile's retrievals still running, once they settle, and those neither running nor
- * stored. No deadline: downloads take what they take. Aborting `signal` closes the reply port
+ * The profile's retrievals still running, once they settle, those neither running nor stored,
+ * and how long its downloads took when this Worker ran them. No deadline: downloads take what they take. Aborting `signal` closes the reply port
  * and rejects; without an abort, a Worker that never answers leaves this pending.
  */
 export async function remainingDownloads(
   profile: string,
   signal?: AbortSignal,
-): Promise<{ pending: number; missing: number }> {
-  let report: { pending: number; missing: number } | undefined
+): Promise<{ pending: number; missing: number; took?: number }> {
+  let report: { pending: number; missing: number; took?: number } | undefined
   await within(
     null,
     (done, settled) => {
@@ -246,7 +246,11 @@ export async function remainingDownloads(
       if (!worker) throw new Error('Missing controlling Service Worker')
       postPort(worker, { type: 'ceremony-downloads', profile }, settled, ({ data }) => {
         if (isCount(data?.pending) && isCount(data?.missing))
-          report = { pending: data.pending, missing: data.missing }
+          report = {
+            pending: data.pending,
+            missing: data.missing,
+            ...(Number.isFinite(data.took) && data.took >= 0 && { took: data.took }),
+          }
         done(report ? undefined : new Error('Invalid download report'))
       })
     },

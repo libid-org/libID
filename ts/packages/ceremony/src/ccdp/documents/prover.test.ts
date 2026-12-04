@@ -473,6 +473,10 @@ it.each([
     { pending: 0, missing: 0 },
     { pending: 0, missing: 0, 'remaining-ms': 0 },
   ],
+  [
+    { pending: 1, missing: 0, took: 9000 },
+    { pending: 1, missing: 0, 'remaining-ms': 3000, 'download-ms': 9000 },
+  ],
   // A lost retrieval leaves the wait unknown, never zero.
   [
     { pending: 0, missing: 2 },

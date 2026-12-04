@@ -54,6 +54,8 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
       requests.map(absolute),
     ]),
   )
+  /** Per profile, how long its last dispatch that fetched anything took until every request settled. */
+  const downloads = new Map<string, Promise<number>>()
   const sameOriginClient = (source: ExtendableMessageEvent['source']) =>
     !!source && 'url' in source && new URL(source.url).origin === scope.location.origin
 
@@ -93,6 +95,7 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
       reply.close()
       return true
     }
+    const started = performance.now()
     // Requests marked later start once the rest have arrived, without delaying this reply.
     const first = requests.filter((r) => !r.later).map((r) => cache.prefetch(r))
     const arrived = Promise.all(first.map((j) => j.received))
@@ -102,6 +105,13 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
     ]
     const dispatch = Promise.all(jobs.map((j) => j.dispatched)).then((sources) => {
       const cached = sources.filter((source) => source === 'cache').length
+      if (cached < sources.length) {
+        const settled = Promise.all(jobs.map((j) => j.received))
+        downloads.set(
+          profile,
+          settled.then(() => performance.now() - started),
+        )
+      }
       reply.postMessage({ dispatched: true, cached, fetched: sources.length - cached })
       reply.close()
     })
@@ -109,15 +119,18 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
     return true
   }
 
-  /** Report the profile's still-running and missing retrievals, once the running ones settle. */
+  /**
+   * Report the profile's still-running and missing retrievals, once the running ones settle, and
+   * how long its downloads took when this Worker ran them.
+   */
   function onDownloads(event: ExtendableMessageEvent, value: Record<string, unknown>): boolean {
     const profile = profileOf(event, value)
     const requests = profile === undefined ? undefined : profiles.get(profile)
     if (!requests) return false
     const [reply] = event.ports
     event.waitUntil(
-      cache.remaining(requests).then((report) => {
-        reply.postMessage(report)
+      Promise.all([cache.remaining(requests), downloads.get(profile!)]).then(([report, took]) => {
+        reply.postMessage({ ...report, ...(took !== undefined && { took }) })
         reply.close()
       }),
     )

@@ -105,6 +105,7 @@ it("holds readiness until the profile's first wave arrives, showing its progress
       arrive = resolve
     })
   })
+  vi.stubGlobal('navigator', { connection: { downlink: 1.45, rtt: 300 } })
   const run = startPrefetch(fragment('x'))
   await vi.waitFor(() => expect(firstWave).toHaveBeenCalledOnce())
   // A short wait keeps the indeterminate bar.
@@ -126,10 +127,17 @@ it("holds readiness until the profile's first wave arrives, showing its progress
       phase: 'finished',
       timestamp: performance.timeOrigin + 2500,
       instrumentation: {
-        attributes: expect.objectContaining({ 'dispatch-ms': 0, 'first-wave-ms': 2500 }),
+        attributes: expect.objectContaining({
+          'dispatch-ms': 0,
+          'first-wave-ms': 2500,
+          // Chromium's link estimate, where the browser has one.
+          'downlink-mbps': 1.45,
+          'rtt-ms': 300,
+        }),
       },
     }),
   ])
+  vi.unstubAllGlobals()
 })
 it('a failed mandatory readiness send reports failure instead of silently continuing', async () => {
   vi.spyOn(connection, 'send').mockImplementationOnce(() => {

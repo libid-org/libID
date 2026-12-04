@@ -127,19 +127,25 @@ class ProverDocument {
   /**
    * How long Prefetch's downloads ran on after proving began. Proving overlaps them, so this
    * bounds, not measures, the wait they caused. Retrievals lost before proving, as with a
-   * stopped worker, are `missing`; the Prover fetches them itself, untimed.
+   * stopped worker, are `missing`; the Prover fetches them itself, untimed. `download-ms` is how
+   * long the root worker took from Prefetch's dispatch until every download settled.
    */
   private async observeDownloads(profile: string): Promise<void> {
     const started = performance.now()
     try {
-      const { pending, missing } = await remainingDownloads(profile, this.signal)
+      const { pending, missing, took } = await remainingDownloads(profile, this.signal)
       const remaining = pending ? performance.now() - started : 0
       this.emit({
         event: 'asset-download',
         timestamp: now(),
         instrumentation: {
           // With anything missing the wait is unknown, never zero.
-          attributes: { pending, missing, ...(missing ? {} : { 'remaining-ms': remaining }) },
+          attributes: {
+            pending,
+            missing,
+            ...(missing ? {} : { 'remaining-ms': remaining }),
+            ...(took !== undefined && { 'download-ms': took }),
+          },
         },
       })
     } catch {
