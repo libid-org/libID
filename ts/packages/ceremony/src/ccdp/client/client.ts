@@ -11,6 +11,16 @@ import {
   supportedPlatforms,
 } from '../../platforms/index.js'
 import { hasExactKeys, isFixedBytes, isOrigin } from '../../primitives.js'
+import {
+  type Handoff,
+  type HandoffClient,
+  type HandoffStore,
+  type ReceivedHandoff,
+  receiveHandoff,
+  requestHandoff,
+  resumeHandoff,
+  type Selection,
+} from '../handoff/handoff.js'
 import { isCeremonyId } from '../navigation.js'
 import { type Ceremony, ClientCeremony } from './ceremony.js'
 import { type CeremonyConfig, fetchCeremonyConfig } from './config.js'
@@ -51,6 +61,31 @@ export interface CCDPClient {
     transactionData: Uint8Array,
     ceremonyVersion?: SupportedCeremonyVersion<P>,
   ) => Ceremony<P>
+  /**
+   * Request this ceremony to run in the system browser, for an embedded browser where
+   * `PopupWindow.supported` is false (ceremony-handoff.md). Validates as `new` does, stores the
+   * encrypted request in `store`, and resolves once the link works. `page` is the application's
+   * Handoff Document, an origin the Bridge admits, which calls `receiveHandoff`.
+   */
+  handoff<P extends PlatformId>(
+    store: HandoffStore,
+    page: string,
+    platformId: P,
+    operationDomain: Uint8Array,
+    transactionData: Uint8Array,
+    ceremonyVersion?: SupportedCeremonyVersion<P>,
+  ): Promise<Handoff<P>>
+  /** The handoff behind a saved `Handoff.url`, after the requesting page reloaded. */
+  resumeHandoff(store: HandoffStore, url: string): Promise<Handoff>
+  /**
+   * In the Handoff Document: capture and clear the link's fragment (or take one a bootstrap
+   * captured), then read and validate its request. The run uses this client and `ledgerId`.
+   */
+  receiveHandoff(
+    store: HandoffStore,
+    ledgerId: LedgerId,
+    fragment?: string,
+  ): Promise<ReceivedHandoff>
 }
 
 /** Ceremony IDs with a live run, across every client: a run is refused where it is created. */
@@ -104,18 +139,12 @@ function ccdpClientFromConfig(config: CeremonyConfig, versions: PlatformVersions
     new(conn, platformId, ledgerId, operationDomain, transactionData, ceremonyVersion) {
       // A connection constructed elsewhere may carry any value; only a canonical UUID runs.
       const id = conn.connectionId
-      if (typeof id !== 'string' || !isCeremonyId(id) || !enabledPlatforms.includes(platformId))
+      if (typeof id !== 'string' || !isCeremonyId(id))
         throw new TypeError('Invalid ceremony selection')
-      const version = selectVersion(enabledVersions(platformId), ceremonyVersion)
+      const selection = select(platformId, operationDomain, transactionData, ceremonyVersion)
       const notaryAddress = snapshotNotaryAddress(ledgerId)
-      if (!isFixedBytes(operationDomain, OPERATION_DOMAIN_BYTES))
-        throw new TypeError('Operation domain must be 32 bytes')
-      if (
-        !(transactionData instanceof Uint8Array) ||
-        transactionData.length > MAX_TRANSACTION_DATA_BYTES
-      )
-        throw new TypeError('Invalid transaction bytes')
       if (liveIds.has(id)) throw new TypeError('Ceremony ID is already live')
+      const { version } = selection
       const input = { notaryAddress, platformId, version, operationDomain, transactionData }
       const run = new ClientCeremony(id, conn, input, config, () => {
         liveIds.delete(id)
@@ -123,6 +152,52 @@ function ccdpClientFromConfig(config: CeremonyConfig, versions: PlatformVersions
       liveIds.add(id)
       return run
     },
+    handoff(store, page, platformId, operationDomain, transactionData, ceremonyVersion) {
+      const selection = select(platformId, operationDomain, transactionData, ceremonyVersion)
+      return requestHandoff(lend(), store, page, selection)
+    },
+    resumeHandoff: (store, url) => resumeHandoff(lend(), store, url),
+    receiveHandoff(store, ledgerId, fragment) {
+      snapshotNotaryAddress(ledgerId)
+      return receiveHandoff(lend(ledgerId), store, fragment)
+    },
+  }
+  /** Platform admission, version selection and input bounds, as `new` applies them. */
+  function select<P extends PlatformId>(
+    platformId: P,
+    operationDomain: Uint8Array,
+    transactionData: Uint8Array,
+    ceremonyVersion?: SupportedCeremonyVersion<P>,
+  ): Selection<P> {
+    if (!enabledPlatforms.includes(platformId)) throw new TypeError('Invalid ceremony selection')
+    const version = selectVersion(enabledVersions(platformId), ceremonyVersion)
+    if (!isFixedBytes(operationDomain, OPERATION_DOMAIN_BYTES))
+      throw new TypeError('Operation domain must be 32 bytes')
+    if (
+      !(transactionData instanceof Uint8Array) ||
+      transactionData.length > MAX_TRANSACTION_DATA_BYTES
+    )
+      throw new TypeError('Invalid transaction bytes')
+    return { platformId, version, operationDomain, transactionData }
+  }
+  /** The handoff's view of this client; only the Handoff Document runs ceremonies. */
+  function lend(ledgerId?: LedgerId): HandoffClient {
+    return {
+      select,
+      clientId: (platform) => config.platforms[platform].clientId,
+      connect: (popup) => client.connect(popup),
+      run(conn, s) {
+        if (!ledgerId) throw new TypeError('Missing notary address')
+        return client.new(
+          conn,
+          s.platformId,
+          ledgerId,
+          s.operationDomain,
+          s.transactionData,
+          s.version,
+        )
+      },
+    }
   }
   return Object.freeze(client)
 }

@@ -51,7 +51,7 @@ and proving artifacts.
 See [npm releases](../../RELEASING.md) for packaging and publication.
 
 - [Client guide](docs/client.md): launch, platform/version discovery, results,
-  events, errors and closure.
+  events, errors, closure, and the handoff from embedded browsers.
 - [Shared development app](../../apps/dev/README.md): `pnpm -C ts dev` starts the
   frontend, Bridge, notary and CCDP for manual OAuth testing.
 - [Build and deployment](docs/distribution.md): artifact commands, resource
