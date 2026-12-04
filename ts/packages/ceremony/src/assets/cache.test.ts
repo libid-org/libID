@@ -109,9 +109,12 @@ it('fetches a ranged request from its mirror whole, serving and storing it under
   expect(response.status).toBe(206)
   expect(new Uint8Array(await response.arrayBuffer())).toEqual(new Uint8Array([4, 5]))
   await vi.waitFor(() => expect(stored.size).toBe(1))
-  // The stored copy answers the request itself.
-  const hit = await new AssetCache('https://ccdp.example').load(spec).response
-  expect(new Uint8Array(await hit.arrayBuffer())).toEqual(new Uint8Array([4, 5]))
+  // The stored copy answers the request, with or without the mirror.
+  for (const request of [mirrored, spec]) {
+    const hit = await new AssetCache('https://ccdp.example').load(request).response
+    expect(hit.status).toBe(206)
+    expect(new Uint8Array(await hit.arrayBuffer())).toEqual(new Uint8Array([4, 5]))
+  }
   expect(fetching).toHaveBeenCalledOnce()
   // A mirror answers whole: a partial answer is refused.
   await expect(served(body(2, { status: 206 }), mirrored)).rejects.toThrow('Invalid asset response')

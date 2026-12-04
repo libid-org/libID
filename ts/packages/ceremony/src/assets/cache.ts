@@ -6,13 +6,16 @@ const CACHE = 'libid-ceremony-assets-v1'
 const PREFIX = '/__libid_ceremony_cache__/'
 
 /** Validate status and exposed metadata before accepting an asset response. */
-function validateResponse(response: Response, spec: AssetRequest): void {
+function validateResponse(
+  response: Response,
+  spec: AssetRequest,
+  status = spec.range ? 206 : 200,
+): void {
   if (
     response.redirected ||
     response.type === 'opaque' ||
     response.type === 'opaqueredirect' ||
-    // A mirror holds exactly the requested range, so it answers whole.
-    response.status !== (spec.range && !spec.mirror ? 206 : 200)
+    response.status !== status
   )
     throw new Error('Invalid asset response')
   if (spec.mime && response.headers.get('content-type')?.split(';')[0].trim() !== spec.mime)
@@ -80,7 +83,8 @@ async function fetchedBody(
   received: Response,
   spec: AssetRequest,
 ): Promise<{ bytes: Uint8Array<ArrayBuffer>; headers: Headers }> {
-  validateResponse(received, spec)
+  // A mirror holds exactly the requested range, so it answers whole.
+  validateResponse(received, spec, spec.mirror ? 200 : undefined)
   const bytes = await readBody(
     received,
     spec.bytes ?? Number.MAX_SAFE_INTEGER,
