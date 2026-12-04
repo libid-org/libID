@@ -90,7 +90,13 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
       reply.close()
       return true
     }
-    const jobs = requests.map((r) => cache.prefetch(r))
+    // Requests marked later start once the rest have arrived, without delaying this reply.
+    const first = requests.filter((r) => !r.later).map((r) => cache.prefetch(r))
+    const arrived = Promise.all(first.map((j) => j.received))
+    const jobs = [
+      ...first,
+      ...requests.filter((r) => r.later).map((r) => cache.prefetch(r, arrived)),
+    ]
     const dispatch = Promise.all(jobs.map((j) => j.dispatched)).then((sources) => {
       const cached = sources.filter((source) => source === 'cache').length
       reply.postMessage({ dispatched: true, cached, fetched: sources.length - cached })

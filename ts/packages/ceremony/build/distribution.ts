@@ -119,13 +119,23 @@ function assetManifest(
     const files = closure(profile, entry)
     // The Prover document inlines its entry, so everything that entry imports loads first.
     for (const file of documentImports) closure(profile, file, files)
+    const declared = assets.map((a) =>
+      a.isExternal ? externalRequest(a) : local(data.urls[assetKey(a)]),
+    )
+    // Its other declared assets wait for those marked first; the code is small and goes along.
+    const first = assets.map((a) => !a.isExternal && a.first === true)
+    const later = new Set(
+      declared.filter((_, i) => first.includes(true) && !first[i]).map(requestKey),
+    )
     requestsByProfile[profile] = unique([
-      ...assets.map((a) => (a.isExternal ? externalRequest(a) : local(data.urls[assetKey(a)]))),
+      ...declared,
       ...[...files].map((file) => local(`/${file}`)),
-    ])
+    ]).map((r) => (later.has(requestKey(r)) ? { ...r, later: true as const } : r))
   }
   const allowedRequests = unique([
-    ...Object.values(requestsByProfile).flat(),
+    ...Object.values(requestsByProfile)
+      .flat()
+      .map(({ later: _, ...request }) => request),
     ...external.flatMap((a) => (a.fallback ?? []).map((url) => ({ ...externalRequest(a), url }))),
   ])
   return { requestsByProfile, allowedRequests }

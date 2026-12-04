@@ -181,19 +181,27 @@ export class AssetCache {
    * Joins any running flight for the same URL/range; a miss starts the same single-flight fetch
    * that `load` can join.
    */
-  prefetch(spec: AssetRequest): { dispatched: Promise<AssetSource>; complete: Promise<void> } {
-    const load = this.flight(spec)
+  prefetch(
+    spec: AssetRequest,
+    after?: Promise<unknown>,
+  ): { dispatched: Promise<AssetSource>; received: Promise<void>; complete: Promise<void> } {
+    const load = this.flight(spec, after)
     return {
       dispatched:
         load.stage() === 'settled' ? Promise.resolve<AssetSource>('cache') : load.dispatched,
+      received: load.response.then(
+        () => {},
+        () => {},
+      ),
       complete: load.complete,
     }
   }
 
   /**
    * Join one URL/range fetch, with an independently consumable response for each caller.
-   * `dispatched` acknowledges a cache hit or fetch invocation, allowing OAuth navigation, and
-   * names the source; a joiner shares the first caller's, or `cache` once its bytes arrived.
+   * `dispatched` acknowledges a cache hit or a fetch invoked or queued, allowing OAuth
+   * navigation, and names the source; a joiner shares the first caller's, or `cache` once its
+   * bytes arrived.
    * `response` validates the body before delivery; `complete` keeps the worker and pending
    * entry alive through best-effort cache persistence, without delaying delivery.
    */
@@ -201,8 +209,11 @@ export class AssetCache {
     return this.share(this.flight(spec))
   }
 
-  /** Return the existing flight for `spec` or start one backed by Cache Storage then `fetch`. */
-  private flight(spec: AssetRequest): PendingLoad {
+  /**
+   * Return the existing flight for `spec` or start one backed by Cache Storage then `fetch`. A
+   * miss waits for `after` before fetching, already dispatched and retrieving.
+   */
+  private flight(spec: AssetRequest, after?: Promise<unknown>): PendingLoad {
     const key = requestKey(spec)
     const existing = this.pending.get(key)
     if (existing) return existing
@@ -222,6 +233,9 @@ export class AssetCache {
       } catch {
         /* Storage denial does not disable fetching. */
       }
+      stage = 'retrieving'
+      dispatched.resolve('network')
+      if (after) await after
       const fetching = fetch(spec.url, {
         credentials: 'omit',
         mode: 'cors',
@@ -229,8 +243,6 @@ export class AssetCache {
         headers: spec.range ? { Range: spec.range } : {},
         cache: 'force-cache',
       })
-      stage = 'retrieving'
-      dispatched.resolve('network')
       const { bytes, headers } = await fetchedBody(await fetching, spec)
       const stored = new Response(bytes, { headers })
       // A valid response remains usable when storage is full.

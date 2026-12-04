@@ -9,6 +9,8 @@ export interface AssetRequest {
   range?: string
   bytes?: number
   mime?: string
+  /** Prefetched once the profile's other requests have arrived. */
+  later?: true
 }
 
 export type LocalAsset = {
@@ -22,6 +24,8 @@ export type LocalAsset = {
   /** Resolved built path injected per module by `assetPlugin`; undefined in tests. */
   url?: string
   isExternal?: false
+  /** A profile that declares it prefetches its other declared assets after it. */
+  first?: true
 }
 
 export type ExternalAsset = {

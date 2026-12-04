@@ -190,9 +190,21 @@ test('static artifact has complete bodies, immutable policies, exact subsets and
   assert.equal(wasm.mime, 'application/wasm')
   for (const list of [x, github])
     assert.deepEqual(
-      list.filter((r) => r.url.endsWith('/barretenberg-threads.wasm')),
+      list
+        .filter((r) => r.url.endsWith('/barretenberg-threads.wasm'))
+        .map(({ later: _, ...r }) => r),
       [wasm],
     )
+  // A notarized profile prefetches the proof's declared assets after the notary client and code.
+  for (const list of [x, github]) {
+    const later = (pattern: RegExp) => list.filter((r) => pattern.test(r.url)).map((r) => r.later)
+    assert.deepEqual(later(/\/tlsn\//), [undefined, undefined, undefined])
+    assert.ok(!later(/\/chunks\//).some(Boolean))
+    for (const name of ['barretenberg-threads.wasm', 'acvm_js_bg.wasm', 'g1_compressed.dat'])
+      assert.deepEqual(later(new RegExp(`/${name}$`)), [true])
+  }
+  assert.ok(!google.some((r) => r.later))
+  assert.ok(!metadata.allowedRequests.some((r) => 'later' in r))
   for (const extension of ['br', 'gz'])
     assert.ok(existsSync(join(out, 'public', `${wasm.url}.${extension}`)))
   assert.ok(!google.some((r) => r.url.includes('tlsn')))

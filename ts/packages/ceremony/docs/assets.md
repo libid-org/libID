@@ -31,10 +31,18 @@ explicitly joins root-worker control before readiness. Failure to establish the
 required registration or control is terminal.
 
 The private Worker message accepts an asset profile, never caller-supplied URLs.
-The dispatch acknowledgement means every selected request has a cache hit or a
-fetch invocation. It does not wait for response bodies or persistence. Only after
-that acknowledgement and popup authentication may Prefetch emit
-`prefetch-dispatch.finished` and Client navigate to Authorization.
+The dispatch acknowledgement means every selected request has a cache hit, a
+fetch invocation or, for a request marked later, a queued fetch. It does not wait
+for response bodies or persistence. Only after that acknowledgement and popup
+authentication may Prefetch emit `prefetch-dispatch.finished` and Client navigate
+to Authorization.
+
+A profile that declares the notary client (X and GitHub) marks its other declared
+assets later: the proof engine, circuit and SRS start once the notary client and
+the code have arrived. A short-lived code waits only for those (X's lasts 25
+seconds), and the proof needs the rest only after notarization, so on a slow link
+the notary client no longer shares it with about 7 MB of proof assets. A load of a
+queued asset joins its flight and waits with it.
 
 ## Delivery and lifetime
 
