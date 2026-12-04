@@ -64,7 +64,8 @@ validate their returns and supply their token and identity requests to
 
 1. Start the [bearer-link circuit](../src/barretenberg/circuits/bearer-link/circuit.ts),
    then prepare token/identity sessions in one
-   ceremony-owned notary runtime. Each TLS session has its own channel.
+   ceremony-owned notary runtime; for a code that expires within a minute, the
+   identity session once the token session is set up. Each TLS session has its own channel.
 2. Send the token request and parse its bearer. Start token reveal/finalization;
    the prepared identity session can immediately send its request with the bearer.
 3. Parse identity and reveal its selected transcript ranges. Once both sets of
