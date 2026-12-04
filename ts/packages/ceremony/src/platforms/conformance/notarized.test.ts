@@ -736,7 +736,7 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
         const heldInSetup = closed || !tokenSetupFirst[platformId]
         prepare
           .mockImplementationOnce(heldInSetup ? pending : prepare.getMockImplementation()!)
-          .mockReturnValueOnce(identitySetup.promise)
+          .mockImplementationOnce(closed ? pending : () => identitySetup.promise)
         const result = (await proverOf(platformId)).prove(staged.context)
         const checked = expect(result).rejects.toMatchObject({
           event: closed ? 'token-fetch' : 'identity-fetch',
@@ -744,7 +744,7 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
         })
         await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(closed ? setups : 2))
         if (closed) staged.abort(new Error(failure))
-        identitySetup.reject(new Error(failure))
+        else identitySetup.reject(new Error(failure))
         await checked
         expect(notarization.mock.calls[0][1].aborted).toBe(true)
         expect(generate).not.toHaveBeenCalled()
