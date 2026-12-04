@@ -279,6 +279,34 @@ describe('MessagePort selection and delivery', () => {
   })
 })
 
+describe('embedded browser [POPUP-WINDOW-006]', () => {
+  it('fails at once with popup-unsupported and binds nothing later', async () => {
+    const pair = fakePair()
+    const events: PopupDiagnostic[] = []
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const connection = PopupConnection.connect<Messages>(
+        new OpenedWindow(null, pair.appView, true),
+        {
+          connectionId: ID,
+          allowedPopupOrigins: [POPUP_ORIGIN],
+          onDiagnostic: (e) => void events.push(e),
+        },
+      )
+      await expect(connection.ready).rejects.toMatchObject({ code: 'popup-unsupported' })
+      await expect(connection.closed).resolves.toEqual({
+        outcome: 'failed',
+        code: 'popup-unsupported',
+      })
+      acceptPopup(pair)
+      await tick()
+      expect(codes(events)).toEqual(['window-blocked', 'popup-unsupported', 'connection-failed'])
+    } finally {
+      error.mockRestore()
+    }
+  })
+})
+
 describe('native-anchor path [POPUP-WINDOW-002] [POPUP-CONTROL-001]', () => {
   it('performs no browser operation while binding is pending, then binds', async () => {
     const pair = fakePair()

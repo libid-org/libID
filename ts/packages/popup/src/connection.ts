@@ -410,6 +410,11 @@ class ApplicationEndpoint<Out extends Message, In extends Message> extends Endpo
         },
       },
     )
+    // An embedded browser created nothing that could ever bind (REQ-POPUP-LIFE-07).
+    if (popup.unsupported) {
+      this.fail('popup-unsupported')
+      return
+    }
 
     // Provider pages cannot report departure. A closed handle also means COOP
     // severance, so fail only when neither a carrier nor recovery is available.

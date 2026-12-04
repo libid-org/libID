@@ -32,6 +32,11 @@ Popup: The one separate top-level browsing context the Application Document
    activation's anchor. It is script-closable and remains so across
    navigation and a browsing-context-group switch.
 
+Embedded Browser: A user agent hosted inside another application, such as a
+   wallet's in-app browser, whose new windows are not separate top-level
+   traversables: creation returns no window, replaces the Application
+   Document, or yields a window that is never shown.
+
 Participating Document: A document shown in the Popup which runs a Popup
    Endpoint for the Logical Connection.
 
@@ -465,6 +470,14 @@ origins, and the fallback authentication boundary of ASM-POPUP-06 when used.
 - REQ-POPUP-LIFE-06:
   Closing the Logical Connection MUST abort every pending authentication,
   continuity, and fallback operation of that connection.
+- REQ-POPUP-LIFE-07:
+  An Application Endpoint that detects an Embedded Browser MUST NOT attempt
+  scripted creation and MUST suppress the activating anchor's navigation:
+  either can replace or blank the Application Document. It MUST fail the
+  Logical Connection with `popup-unsupported` and expose that detection
+  before any activation, so the application can offer another path.
+  Detection is best-effort; an undetected Embedded Browser keeps the
+  behavior of the other requirements.
 
 ## 10. Continuity
 
@@ -715,6 +728,12 @@ this specification.
   fragments reach no Application Endpoint, signaling, or diagnostics;
   application-selected fragments travel only in the intended Control and
   destination URL, not in durable continuity records.
+- TEST-POPUP-14 (exercises REQ-POPUP-LIFE-07):
+  With an Android System WebView brand in the client hints, including under
+  a rewritten user agent, or an iOS WebKit native message bridge, scripted
+  and anchor activations create no window and navigate nowhere, and the
+  connection fails with `popup-unsupported`. Without those signals, creation
+  proceeds.
 
 ## 13. Security Considerations
 
@@ -782,6 +801,7 @@ from; those documents keep the mechanics.
 | REQ-POPUP-LIFE-01, LIFE-02 | connection.md, Selection |
 | REQ-POPUP-CONTROL-01 to CONTROL-07 | control.md, Records; Execution; Security boundary |
 | REQ-POPUP-LIFE-03 to LIFE-06 | connection.md, navigate rules; Continuity across navigations |
+| REQ-POPUP-LIFE-07 | connection.md, Popup creation and native-anchor binding |
 | REQ-POPUP-CONT-01 to CONT-08 | connection.md, Continuity across navigations and isolation fallback; message-port.md, Continuity across navigations |
 | REQ-POPUP-FAIL-01 to FAIL-03 | connection.md, Failure and security rules; METRICS.md, Privacy and failure handling |
 

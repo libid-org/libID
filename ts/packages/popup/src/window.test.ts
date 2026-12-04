@@ -300,6 +300,70 @@ describe('PopupWindow', () => {
     })
   })
 
+  describe('embedded browsers [POPUP-WINDOW-006]', () => {
+    afterEach(() => vi.unstubAllGlobals())
+    const embed = (signal: { brands?: string[]; webkit?: unknown }) => {
+      const open = vi.fn(() => ({ closed: false }))
+      vi.stubGlobal('window', {
+        open,
+        outerWidth: 1280,
+        screen: { availWidth: 1920, availLeft: 0, availTop: 0 },
+        ...(signal.webkit !== undefined && { webkit: signal.webkit }),
+      })
+      vi.stubGlobal('navigator', {
+        ...(signal.brands && {
+          userAgentData: { brands: signal.brands.map((brand) => ({ brand })) },
+        }),
+      })
+      return open
+    }
+
+    it('detects Android System WebView by its brand and an iOS webview by its native bridge', () => {
+      for (const signal of [
+        // Rabby rewrites its user agent; the brand stays.
+        { brands: ['Chromium', 'Not.A/Brand', 'Android WebView'] },
+        { webkit: { messageHandlers: {} } },
+      ]) {
+        const open = embed(signal)
+        expect(PopupWindow.supported).toBe(false)
+        const popup = PopupWindow.open('width=480') as OpenedWindow
+        expect([popup.opened, popup.unsupported, popup.anchor]).toEqual([false, true, null])
+        expect(open).not.toHaveBeenCalled()
+      }
+    })
+
+    it('keeps an anchor activation from navigating', () => {
+      vi.stubGlobal('HTMLAnchorElement', class {})
+      const open = embed({ webkit: { messageHandlers: {} } })
+      const anchor = new (globalThis.HTMLAnchorElement as unknown as new () => object)()
+      const event = { currentTarget: anchor, preventDefault: vi.fn() }
+      const popup = PopupWindow.fromAnchor(event as unknown as MouseEvent) as OpenedWindow
+      expect([popup.opened, popup.unsupported, popup.anchor]).toEqual([false, true, null])
+      expect(event.preventDefault).toHaveBeenCalledOnce()
+      expect(open).not.toHaveBeenCalled()
+    })
+
+    it('opens in browsers and in WebKit without a native bridge', () => {
+      for (const signal of [
+        { brands: ['Google Chrome', 'Chromium', 'Not.A/Brand'] },
+        {},
+        { webkit: {} },
+        { webkit: { messageHandlers: null } },
+      ]) {
+        const open = embed(signal)
+        expect(PopupWindow.supported).toBe(true)
+        expect(PopupWindow.open().opened).toBe(true)
+        expect(open).toHaveBeenCalledOnce()
+      }
+    })
+
+    it('reports support where no window exists, as in server rendering', () => {
+      vi.stubGlobal('window', undefined)
+      vi.stubGlobal('navigator', undefined)
+      expect(PopupWindow.supported).toBe(true)
+    })
+  })
+
   it('PopupWindow.current rejects an embedded document', () => {
     const frame = { top: {} }
     vi.stubGlobal('window', frame)
