@@ -99,7 +99,8 @@ second run for it throws, so a connection never runs two ceremonies simultaneous
 
 `proveUserIdentity()` starts the run once and owns its protocol navigation. Called
 during the anchor's activation, its first navigation also points a blocked
-`fromAnchor` popup's anchor at Prefetch; `launchUrl` is that same Prefetch URL.
+`fromAnchor` popup's anchor at Prefetch; `launchUrl` is that same Prefetch URL
+(for a handoff, the link's page: see [Embedded browsers](#embedded-browsers)).
 Raw OAuth returns stay inside Callback and Prover; the application receives
 neither them nor bearer credentials or private witnesses.
 
@@ -268,9 +269,131 @@ own flow in the popup. Late CCDP traffic becomes inert after settlement.
 
 To stop a live run, call `connection.close()`. This produces a `closed` lifecycle
 update and rejects with `CeremonyError.status = closed`. An application wanting
-a separate cancellation label records its own intent.
+a separate cancellation label records its own intent. A handoff from an
+[embedded browser](#embedded-browsers) has no connection to close: the person's
+Cancel ends it, or a `handoff.render` surface calls its view's `close`.
 
 A Ceremony is one-shot. Loss, reload or retry requires fresh OAuth and a new
-ceremony ID; there is no resume API. Discard subscriptions when the consuming
+ceremony ID; there is no resume API, though a pending handoff resumes on
+its own after a reload. Discard subscriptions when the consuming
 view is removed. Optional opener-independent fallback requires matching popup
 adapters in the application and [distribution build](distribution.md#bridge-and-popup-integration).
+
+## Embedded browsers
+
+Wallet in-app browsers cannot run the popup: `PopupWindow.supported` is false
+there, and without a handoff a connection fails `popup-unsupported`. Configure
+one when creating the client, and the same code hands the ceremony to the
+system browser ([Ceremony handoff](../../../../specs/ceremony-handoff.md)):
+
+```ts
+const client = await createCCDPClient({
+  oauthBridge: bridgeOrigin,
+  handoff: {
+    store, // { put, get }, reachable from both browsers: see below
+    ledger, // the notary for runs in the system browser
+    // Words read from the operation's bytes; throwing refuses an operation you don't know.
+    describe: (operationDomain, transactionData) => {
+      if (!equalBytes(operationDomain, linkWalletDomain)) throw new Error('Unknown operation')
+      return `Link wallet ${toHex(transactionData)} to your account`
+    },
+  },
+})
+```
+
+The store is write-once: `put` refuses a key that already holds a value. Once
+`put` resolves, `get` returns the value from either browser, so a store whose
+reads can lag its writes does not fit. It accepts values of 262144 characters,
+keeps each record for an hour after writing it, and should discard it soon
+after.
+
+In an embedded browser, `client.new(...)` then returns a ceremony whose
+`launchUrl` is the link's page, and `proveUserIdentity()` shows the link to
+copy, an Open button where the wallet can open the system browser, and a wait.
+When the result returns, it shows the account and delivers the result once the
+person confirms it, as a popup run would deliver it. The connection passed to
+`new` plays no part there: it fails `popup-unsupported` at once, and closing it
+cancels nothing; Cancel rejects the run with status `closed`. There `new` requires the
+`handoff.ledger`, which the system browser runs on. A reloaded page resumes the
+pending handoff when it creates a ceremony with the same platform, version,
+inputs and page. A Request holds at most about 70 KB of transaction data; a
+larger one rejects `proveUserIdentity()`.
+
+The link opens the requesting page, or `handoff.page` when set, in the system
+browser. That page's origin must be one the Bridge admits as an application
+origin (`allowedAppOrigins`); the requesting page's own origin is recommended.
+It must create the client as it loads, without redirecting first: the client clears the link from the address bar before its first
+fetch, then shows the `describe` text and runs the ceremony from the person's
+tap. Clearing the address does not clear the page's navigation entry: the
+link stays readable for the page's life in
+`performance.getEntriesByType('navigation')[0].name` and
+`navigation.activation.entry.url`, which analytics, monitoring and session
+replay scripts read and report whenever they load. A service worker
+controlling the page gets the whole link as the navigation request's `url`. When the link opens a tab
+already showing the page, the client hides the `hashchange` that carries it from
+listeners added after the client, but not the Navigation API's `navigate` and
+`currententrychange` events. Point `handoff.page` at a
+page that loads no such scripts, outside any service worker that records request
+URLs, and keep session replay on the requesting page
+from recording the element that shows the link while the person waits
+(`libid-dialog` unless `handoff.render` draws it).
+The result is sealed to a key that stays in the requesting page's browser (in
+its origin's storage while the handoff is pending), so a leaked link does not
+reveal the person's identity. Until the ledger accepts its proof,
+treat a handed-off identity as unconfirmed.
+
+### Drawing the handoff
+
+libID draws both sides in its own dialog unless `handoff.render` draws them.
+It receives each [`HandoffView`](../src/ccdp/handoff/handoff.ts) in turn, to
+draw in place of the one before, then `null` once the handoff closes. It draws
+in the client's own document, whose window the guards below watch. A page shows
+one handoff at a time: a new one ends the one before, as its Close does, and
+replaces it at once; only a link the page cannot run, as a wallet page given
+its own run's link, leaves a waiting run in place and is dropped. A `render` that draws later,
+as after loading its code, returns a promise that settles once it has. Each call
+replaces the one before, even one still drawing: nothing draws after a later
+view, or after `null`.
+
+```ts
+import { flushSync } from 'react-dom'
+
+handoff: {
+  store, ledger, describe,
+  // Drawn before `render` returns, when the pause below starts.
+  render: (view) => flushSync(() => setHandoffView(view)),
+}
+```
+
+The client keeps the guards whoever draws: `start` and `accept` ignore an
+event other than the person's own click or key press in that window, one before
+their view is drawn, and one within half a second of that or of the window regaining focus or
+turning visible; `open` does
+nothing outside the person's activation; a framed or embedded page gets the
+`embedded` view and never `ready`; a replaced view's functions do nothing but
+cancel the event they get, and nothing shows once the handoff closes. A `render`
+that throws on a view ends the handoff, as Close does, and throws its error on:
+a run waiting on it rejects with it as `failed`, and so does creating a client
+for a link, which leaves the link to the next client. One whose promise rejects
+ends the handoff as Close does, and reports its error with `reportError`. They guard against activations the person
+did not mean and events other scripts cause, not against the renderer, which
+runs as the application.
+What only the renderer can do, since a forwarded link can bind the person's
+account to someone else's operation ([Security
+Considerations](../../../../specs/ceremony-handoff.md#security-considerations)):
+
+- `ready`: show `description`, and a warning to continue only from a handoff
+  the person started, with the control that calls `start`;
+- `confirm`: show `account` with the control that calls `accept`;
+- focus neither control as its view appears, and call every view's `close` on
+  Escape;
+- show `url` as text to copy, never as a link the embedded browser follows,
+  which would replace the waiting page.
+
+Call `start` with a native click on an `<a>` without `rel=noopener` or
+`noreferrer`, its default action left alone, so a blocked popup still opens
+through the anchor. Other events,
+such as a key press or React's `event.nativeEvent`, open it with
+`window.open` and cancel the element's own action; a blocked one then shows
+`ready` again with a failure asking to allow pop-ups. For Space, pass the
+keyup, on which Firefox admits a popup, as a button acts.

@@ -38,7 +38,10 @@ import type { CeremonyConfig } from './config.js'
 
 /** One ceremony over a caller-supplied connection; the application owns the window. */
 export interface Ceremony<P extends PlatformId = PlatformId> {
-  /** Initial CCDP Prefetch URL, including the private ceremony navigation fragment. */
+  /**
+   * Initial CCDP Prefetch URL, including the private ceremony navigation fragment; for a handoff,
+   * the Handoff Link's page.
+   */
   readonly launchUrl: string
   /** Subscribe to advisory events. Returns an unsubscribe function; listener exceptions do not fail the run. */
   onEvent(listener: (event: CeremonyEvent) => void): () => void
