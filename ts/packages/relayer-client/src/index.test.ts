@@ -1,0 +1,1215 @@
+import {
+  belowQuorumHash,
+  calls,
+  executeDigest,
+  handleEscrowAbi,
+  policyHashOf,
+  walletSalt,
+  webWalletAbi,
+} from '@libid/contracts'
+import {
+  type Address,
+  decodeAbiParameters,
+  decodeFunctionData,
+  encodeAbiParameters,
+  erc20Abi,
+  type Hex,
+  keccak256,
+  type PublicClient,
+  parseAbiParameters,
+  recoverAddress,
+  size,
+  toHex,
+  toRlp,
+  zeroHash,
+} from 'viem'
+import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
+import { afterEach, describe, expect, test, vi } from 'vitest'
+
+import {
+  type AgentPolicyOptions,
+  agentPolicy,
+  type Holding,
+  MIN_FEE_CAP,
+  type Onboarding,
+  OnboardingUnsponsored,
+  onboard,
+  type QuoteBounds,
+  RelayerError,
+  relaySession,
+  type SignIn,
+  signIn,
+  signInTransactionData,
+  swapAbi,
+  waitFor,
+} from './index.js'
+
+const a = (n: number) => `0x${n.toString(16).padStart(40, '0')}` as Address
+const [FACTORY, REGISTRY, RELAYER, WALLET, TOKEN, ROUTER] = [a(1), a(2), a(3), a(4), a(7), a(8)]
+const NATIVE: Address = '0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE'
+const FEE = 7n
+const NOW = 1_000
+/// Token units per ETH: 3000 of a 6-decimal token.
+const RATE = 3_000_000_000n
+const ETHER = 10n ** 18n
+const config = {
+  chainId: 31337,
+  relayer: RELAYER,
+  factory: FACTORY,
+  registry: REGISTRY,
+  inclusionWindowSeconds: 5,
+  quoteValiditySeconds: 10,
+  queueWaitSeconds: 60,
+  feePercent: 10,
+  sessionGasLimit: 1_000_000,
+  repayGasLimit: 300_000,
+}
+/// A quote whose first call's floor is `callGas`, the others' 1, 2, 3 and so on,
+/// at the least fee that prices `minRefund` at its gas limit.
+const quote = (callGas: number, minRefund = '1000') => ({
+  relayer: RELAYER,
+  callGas: [callGas, 1, 2, 3],
+  gasLimit: 900_000,
+  maxFeePerGas: `${(BigInt(minRefund) + 899_999n) / 900_000n}`,
+  l1FeeBound: '0',
+  minRefund,
+  surcharge: '0',
+  debt: '0',
+  validUntil: NOW + 10,
+})
+
+const ID = `0x${'11'.repeat(32)}` as Hex
+const client = {
+  getChainId: async () => config.chainId,
+  getBlock: async () => ({ timestamp: BigInt(NOW), baseFeePerGas: 10n ** 9n }),
+  estimateMaxPriorityFeePerGas: async () => 10n ** 8n,
+  // No L1 fee oracle.
+  getCode: async () => '0x',
+  readContract: async ({ functionName }: { functionName: string }) =>
+    ({ walletAddress: WALLET, latest: [a(9), 1n], quoteFor: FEE, NATIVE, proofVerifier: a(10) })[
+      functionName
+    ],
+  simulateContract: async (c: { functionName: string; args: [Record<string, bigint>] }) => {
+    const [p] = c.args
+    const answers: Record<string, () => unknown> = {
+      quoteExactInputSingle: () => [(p.amountIn * ETHER) / RATE],
+      quoteExactOutputSingle: () => [(p.amount * RATE + ETHER - 1n) / ETHER],
+    }
+    return { result: answers[c.functionName]() }
+  },
+} as unknown as PublicClient
+
+const k = privateKeyToAccount(generatePrivateKey())
+/// `client`, its escrow holding `held` for the handle.
+const holding = (held: Holding[]) =>
+  ({
+    ...client,
+    readContract: async (c: { functionName: string; args: [Hex, Address] }) =>
+      c.functionName === 'escrowed'
+        ? (held.find((h) => h.token === c.args[1])?.amount ?? 0n)
+        : client.readContract(c as never),
+  }) as unknown as PublicClient
+const onboarding = (held: Holding[]): Onboarding => ({
+  relayerUrl: 'http://relayer.test',
+  client: holding(held),
+  proof: { platformId: zeroHash, verifierVersion: 1, payload: '0x01' },
+  idNode: ID,
+  signer: { key: k.address, sign: (hash) => k.sign({ hash }) },
+  policy: {
+    validAfter: 0,
+    validUntil: 0,
+    admin: true,
+    signers: 0,
+    rules: { scopeRoot: zeroHash, domainsRoot: zeroHash, paymastersRoot: zeroHash, allowances: [] },
+  },
+  identityRegistry: a(5),
+  escrow: a(6),
+  handleNode: zeroHash,
+  routes: { 31337: [{ token: TOKEN, fee: 500, router: ROUTER, quoter: ROUTER, weth: a(11) }] },
+})
+const ethOnly = onboarding([{ token: NATIVE, amount: ETHER }])
+
+type Answer = [number, unknown]
+
+/// Answers each request with the next `[status, body]` its path has, or what the
+/// next function makes of the request's body, status 0 as a network error, and
+/// records the bodies.
+function relayer(
+  answers: Record<string, (Answer | ((body: Record<string, unknown>) => Answer))[]>,
+) {
+  const sent: Record<string, Record<string, unknown>[]> = {}
+  vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
+    const path = url.pathname
+    if (init.body) {
+      sent[path] = [...(sent[path] ?? []), JSON.parse(init.body as string)]
+    }
+    const next =
+      path === '/v1/config' && !answers[path]
+        ? ([200, config] as Answer)
+        : (answers[path].shift() ?? [500, 'no answer left'])
+    const [status, answer] = typeof next === 'function' ? next(sent[path].at(-1) ?? {}) : next
+    // A quote has one floor per drafted call: the answer's, then 4, 5 and so on.
+    const draft = path === '/v1/quote' && sent[path]?.at(-1)?.data
+    const floors = (answer as { callGas?: number[] })?.callGas
+    const body =
+      draft && floors
+        ? {
+            ...(answer as object),
+            callGas: decoded(draft as Hex).executions.map((_, i) => floors[i] ?? i),
+          }
+        : answer
+    if (status === 0) throw new TypeError('fetch failed')
+    return new Response(JSON.stringify(body), {
+      status,
+      headers: { 'content-type': 'application/json' },
+    })
+  })
+  return sent
+}
+
+const DATA = parseAbiParameters('bytes, uint256, uint48, uint256[], bytes')
+const EXECUTIONS = parseAbiParameters('(address target, uint256 value, bytes callData)[]')
+const AUTH = parseAbiParameters(
+  '((bytes key, bytes signature)[] signatures, uint48 at, (uint256 maxValue, bytes32[] proof)[] calls, bytes32[] domainProof, bytes32[] paymasterProof)',
+)
+/// `data` decoded, and its digest under a wallet domain, by default a new wallet's.
+function decoded(data: Hex, nonce = 0n, version = 1n, salt = walletSalt(zeroHash, 0)) {
+  const [calldata, value, deadline, callGas, auth] = decodeAbiParameters(DATA, data)
+  const [executions] = decodeAbiParameters(EXECUTIONS, calldata)
+  const [{ signatures, at, calls }] = decodeAbiParameters(AUTH, auth)
+  const message = { executionCalldata: calldata, value, at, nonce, deadline, callGas }
+  const digest = executeDigest(message, config.chainId, WALLET, version, salt)
+  return { executions, value, deadline, callGas, signatures, calls, digest }
+}
+
+/// The swap a batch carries: what it approves, buys and unwraps.
+function swapOf(executions: readonly { callData: Hex }[]) {
+  const approve = decodeFunctionData({ abi: erc20Abi, data: executions[3].callData })
+  const multicall = decodeFunctionData({ abi: swapAbi, data: executions[4].callData })
+  const [buy, unwrap] = (multicall.args[1] as Hex[]).map((data) =>
+    decodeFunctionData({ abi: swapAbi, data }),
+  )
+  const bought = buy.args[0] as { amountIn: bigint }
+  return { approve: approve.args, buy: bought, unwrap: unwrap.args }
+}
+
+const SALT = `0x${'5a'.repeat(32)}` as Hex
+/// An existing wallet at nonce 5 under release 3, holding `held` wei.
+const existingWallet = (held: bigint) =>
+  ({
+    ...client,
+    readContract: async ({ functionName }: { functionName: string }) =>
+      ({
+        quoteFor: FEE,
+        eip712Domain: ['0x0f', 'WebWallet', '3', 31337n, WALLET, SALT, []],
+        getNonce: 5n,
+      })[functionName],
+    getBalance: async () => held,
+  }) as unknown as PublicClient
+/// A body's `data` decoded under `existingWallet`'s domain.
+const signedByExisting = (body: Record<string, unknown>) => decoded(body.data as Hex, 5n, 3n, SALT)
+
+const GAS_LIMIT_TOO_LOW: Answer = [
+  400,
+  { error: { name: 'GasLimitTooLow', message: 'm', args: { required: 1 } } },
+]
+const UNKNOWN_REQUEST: Answer = [
+  404,
+  { error: { name: 'UnknownRequest', message: 'no such request' } },
+]
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+describe('onboard', () => {
+  test('drafts at no call gas and no refund, then signs the quote', async () => {
+    const sent = relayer({
+      '/v1/quote': [[200, quote(50_000)]],
+      '/v1/relay': [[202, { id: '0xab', status: 'queued' }]],
+    })
+    const done = await onboard(ethOnly)
+    expect(done).toMatchObject({ id: '0xab', wallet: WALLET, linkFee: FEE, gasRefund: 1000n })
+    expect(done.deadline).toBe(NOW + 75)
+    expect(done.swapped).toEqual([])
+
+    const draft = decoded(sent['/v1/quote'][0].data as Hex)
+    expect(draft.callGas).toEqual([0n, 0n, 0n, 0n])
+    expect(draft.executions.map((e) => [e.target, e.value])).toEqual([
+      [WALLET, FEE],
+      [a(5), 0n],
+      [a(6), 0n],
+      [RELAYER, 0n],
+    ])
+    const claim = decodeFunctionData({ abi: handleEscrowAbi, data: draft.executions[2].callData })
+    expect(claim.args).toEqual([zeroHash, [NATIVE], WALLET])
+    expect(draft.signatures[0].key).toBe(k.address.toLowerCase())
+    const stranger = await recoverAddress({
+      hash: draft.digest,
+      signature: draft.signatures[0].signature,
+    })
+    expect(stranger).not.toBe(k.address)
+
+    const relay = sent['/v1/relay'][0]
+    expect(relay.gasLimit).toBe(900_000)
+    expect(relay.create).toEqual({ platformId: zeroHash, idNode: ID, salt: '0' })
+    const signed = decoded(relay.data as Hex)
+    expect([signed.value, signed.callGas, signed.deadline]).toEqual([
+      FEE,
+      [50_000n, 1n, 2n, 3n],
+      NOW + 75,
+    ])
+    expect(signed.executions[3]).toEqual({ target: RELAYER, value: FEE + 1000n, callData: '0x' })
+    const signer = await recoverAddress({
+      hash: signed.digest,
+      signature: signed.signatures[0].signature,
+    })
+    expect(signer).toBe(k.address)
+  })
+
+  test('signs a refund of the link fee, minRefund, surcharge and debt', async () => {
+    const owed = { ...quote(1), surcharge: '100', debt: '50' }
+    const sent = relayer({ '/v1/quote': [[200, owed]], '/v1/relay': [[202, { id: '0xab' }]] })
+    const done = await onboard(ethOnly)
+    expect(done).toMatchObject({ linkFee: FEE, gasRefund: 1000n, surcharge: 100n, debt: 50n })
+    const signed = decoded(sent['/v1/relay'][0].data as Hex)
+    expect(signed.executions.at(-1)).toMatchObject({ target: RELAYER, value: FEE + 1150n })
+  })
+
+  test('adds the extra session after the link, for the genesis identity', async () => {
+    const sent = relayer({
+      '/v1/quote': [[200, quote(50_000)]],
+      '/v1/relay': [[202, { id: '0xab', status: 'queued' }]],
+    })
+    const k3 = privateKeyToAccount(generatePrivateKey())
+    const limited = { ...ethOnly.policy, admin: false, validUntil: NOW + 3600 }
+    const done = await onboard({ ...ethOnly, session: { key: k3.address, policy: limited } })
+    expect(done.session).toBe(k3.address)
+
+    const { executions } = decoded(sent['/v1/relay'][0].data as Hex)
+    expect(executions.map((e) => e.target)).toEqual([WALLET, WALLET, a(5), a(6), RELAYER])
+    const add = decodeFunctionData({ abi: webWalletAbi, data: executions[1].callData })
+    const identity = keccak256(
+      encodeAbiParameters(parseAbiParameters('bytes32, bytes32'), [zeroHash, ID]),
+    )
+    expect([add.functionName, add.args]).toEqual([
+      'addSession',
+      [identity, k3.address.toLowerCase(), limited],
+    ])
+  })
+
+  test('swaps the approved token for at least what the claimed ETH lacks', async () => {
+    const priced: [number, unknown] = [200, quote(50_000, `${10n ** 15n}`)]
+    const sent = relayer({
+      '/v1/quote': [priced, priced],
+      '/v1/relay': [[202, { id: '0xab', status: 'queued' }]],
+    })
+    const held = [
+      { token: NATIVE, amount: 4n * 10n ** 14n },
+      { token: TOKEN, amount: 5_000_000n },
+    ]
+    const done = await onboard(onboarding(held))
+
+    // Quoted without a swap, then with the one the shortfall needs.
+    const [plain, swapping] = sent['/v1/quote'].map((q) => decoded(q.data as Hex).executions)
+    expect(plain.map((e) => e.target)).toEqual([WALLET, a(5), a(6), RELAYER])
+    expect(swapping.map((e) => e.target)).toEqual([WALLET, a(5), a(6), TOKEN, ROUTER, RELAYER])
+
+    // R = 7 + 10^15 wei, 4·10^14 claimed: sell 1800001 tokens and 1% for at
+    // least 600000000000007 wei, approving exactly what the swap spends.
+    const signed = swapOf(decoded(sent['/v1/relay'][0].data as Hex).executions)
+    expect(signed.approve).toEqual([ROUTER, 1_818_002n])
+    expect(signed.buy).toMatchObject({
+      tokenIn: TOKEN,
+      recipient: a(2),
+      amountIn: 1_818_002n,
+      amountOutMinimum: 600_000_000_000_007n,
+    })
+    expect(signed.unwrap).toEqual([600_000_000_000_007n, WALLET])
+    expect(done.swapped).toEqual([
+      { token: TOKEN, amountIn: 1_818_002n, ethOutMin: 600_000_000_000_007n },
+    ])
+    expect(done.tokens).toEqual([NATIVE, TOKEN])
+  })
+
+  test('refuses a claim that cannot repay, before relaying', async () => {
+    const priced: [number, unknown] = [200, quote(50_000, `${10n ** 15n}`)]
+    relayer({ '/v1/quote': [priced, priced], '/v1/relay': [] })
+    await expect(onboard(onboarding([]))).rejects.toMatchObject({
+      name: 'ClaimTooSmall',
+      held: 0n,
+      required: FEE,
+    })
+    const short = [
+      { token: NATIVE, amount: 4n * 10n ** 14n },
+      { token: TOKEN, amount: 1_000_000n },
+    ]
+    await expect(onboard(onboarding(short))).rejects.toMatchObject({
+      name: 'ClaimTooSmall',
+      held: 4n * 10n ** 14n + 333_333_333_333_333n,
+      required: 10n ** 15n + FEE,
+    })
+    await expect(onboard(onboarding(short.slice(0, 1)))).rejects.toMatchObject({
+      name: 'ClaimTooSmall',
+      held: 4n * 10n ** 14n,
+      required: 10n ** 15n + FEE,
+    })
+  })
+
+  test("a proof of another identity is the quote's LinkSessionRefused", async () => {
+    const reverted = { name: 'LinkSessionRefused', message: 'the batch reverts', args: {} }
+    relayer({ '/v1/quote': [[400, { error: { ...reverted, contract: 'WebWallet' } }]] })
+    const refused = await onboard(ethOnly).catch((e) => e)
+    expect(refused).toBeInstanceOf(RelayerError)
+    expect(refused).toMatchObject({ status: 400, name: 'LinkSessionRefused' })
+  })
+
+  test('quotes again once on GasLimitTooLow', async () => {
+    const sent = relayer({
+      '/v1/quote': [
+        [200, quote(50_000)],
+        [200, quote(60_000)],
+      ],
+      '/v1/relay': [GAS_LIMIT_TOO_LOW, [202, { id: '0xcd', status: 'queued' }]],
+    })
+    const { quote: used } = await onboard(ethOnly)
+    expect(used.callGas).toEqual([60_000, 1, 2, 3])
+    expect(decoded(sent['/v1/relay'][1].data as Hex).callGas).toEqual([60_000n, 1n, 2n, 3n])
+
+    relayer({
+      '/v1/quote': [
+        [200, quote(50_000)],
+        [200, quote(60_000)],
+      ],
+      '/v1/relay': [GAS_LIMIT_TOO_LOW, GAS_LIMIT_TOO_LOW],
+    })
+    await expect(onboard(ethOnly)).rejects.toMatchObject({ name: 'GasLimitTooLow' })
+  })
+
+  test('the retry prices from scratch, so a refund the swap no longer needs signs no swap', async () => {
+    const dear: [number, unknown] = [200, quote(50_000, `${10n ** 15n}`)]
+    const sent = relayer({
+      '/v1/quote': [dear, dear, [200, quote(60_000)]],
+      '/v1/relay': [GAS_LIMIT_TOO_LOW, [202, { id: '0xcd', status: 'queued' }]],
+    })
+    const held = [
+      { token: NATIVE, amount: 4n * 10n ** 14n },
+      { token: TOKEN, amount: 5_000_000n },
+    ]
+    const done = await onboard(onboarding(held))
+    const [first, retried] = sent['/v1/relay'].map((r) => decoded(r.data as Hex))
+    expect(first.callGas).toHaveLength(6)
+    expect(retried.executions.map((e) => e.target)).toEqual([WALLET, a(5), a(6), RELAYER])
+    expect(retried.callGas).toEqual([60_000n, 1n, 2n, 3n])
+    expect(done.swapped).toEqual([])
+  })
+
+  test('refuses floors that are not one per call, before relaying', async () => {
+    // Not `relayer`, which answers one floor per drafted call.
+    const relayed: string[] = []
+    vi.stubGlobal('fetch', async (url: URL) => {
+      relayed.push(url.pathname)
+      const body = url.pathname === '/v1/config' ? config : { ...quote(1), callGas: [1, 2, 3] }
+      return new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } })
+    })
+    await expect(onboard(ethOnly)).rejects.toMatchObject({
+      name: 'QuoteOutOfBounds',
+      field: 'callGas',
+      quoted: 3n,
+      bound: 4n,
+    })
+    expect(relayed).not.toContain('/v1/relay')
+  })
+
+  describe('refuses a quote outside its bounds, before relaying', () => {
+    const refused = async (q: object, bounds?: QuoteBounds) => {
+      const sent = relayer({ '/v1/quote': [[200, q]], '/v1/relay': [] })
+      const error = await onboard({ ...ethOnly, bounds }).catch((e) => e)
+      expect(sent['/v1/relay']).toBeUndefined()
+      return error
+    }
+    test('a gas limit over 2^24, or over maxGasLimit', async () => {
+      const big = { ...quote(1), gasLimit: 2 ** 24 + 1 }
+      expect(await refused(big)).toMatchObject({ field: 'gasLimit', bound: 2n ** 24n })
+      expect(await refused(quote(1), { maxGasLimit: 899_999 })).toMatchObject({
+        field: 'gasLimit',
+        quoted: 900_000n,
+      })
+    })
+    test('a fee over ten times the base fee and tip, or over maxFeeMultiple', async () => {
+      // Base fee 1 gwei, tip 0.1 gwei.
+      const dear = { ...quote(1), maxFeePerGas: `${11n * 10n ** 9n + 1n}` }
+      expect(await refused(dear)).toMatchObject({ field: 'maxFeePerGas', bound: 11n * 10n ** 9n })
+      const fair = { ...quote(1), maxFeePerGas: `${2n * 10n ** 9n}` }
+      expect(await refused(fair, { maxFeeMultiple: 1.5 })).toMatchObject({
+        field: 'maxFeePerGas',
+        bound: 165n * 10n ** 7n,
+      })
+    })
+    test('a fee over ten times the market, when bounds.maxFeePerGas is higher', async () => {
+      const between = { ...quote(1), maxFeePerGas: `${11n * 10n ** 9n + 1n}` }
+      expect(await refused(between, { maxFeePerGas: 20n * 10n ** 9n })).toMatchObject({
+        field: 'maxFeePerGas',
+        bound: 11n * 10n ** 9n,
+      })
+    })
+    /// `ethOnly` on a chain whose base fee is `base` and tip `tip`.
+    const market = (base: bigint, tip: bigint): Onboarding => ({
+      ...ethOnly,
+      client: {
+        ...ethOnly.client,
+        getBlock: async () => ({ timestamp: BigInt(NOW), baseFeePerGas: base }),
+        estimateMaxPriorityFeePerGas: async () => tip,
+      } as unknown as PublicClient,
+    })
+    test('a fee over MIN_FEE_CAP where ten times the market is less, or over maxFeePerGas', async () => {
+      // Eden testnet: a 7 wei base fee, no tip, quoted as grown over 12 s of 100 ms blocks.
+      const eden = market(7n, 0n)
+      const grown = { ...quote(1), maxFeePerGas: '14482410' }
+      relayer({ '/v1/quote': [[200, grown]], '/v1/relay': [[202, { id: '0xab' }]] })
+      await expect(onboard(eden)).resolves.toMatchObject({ id: '0xab' })
+      const sent = relayer({
+        '/v1/quote': [[200, { ...quote(1), maxFeePerGas: `${MIN_FEE_CAP + 1n}` }]],
+        '/v1/relay': [],
+      })
+      await expect(onboard(eden)).rejects.toMatchObject({
+        field: 'maxFeePerGas',
+        bound: MIN_FEE_CAP,
+      })
+      expect(sent['/v1/relay']).toBeUndefined()
+      relayer({ '/v1/quote': [[200, grown]], '/v1/relay': [] })
+      const lower = { ...eden, bounds: { maxFeePerGas: 10n ** 7n } }
+      await expect(onboard(lower)).rejects.toMatchObject({
+        field: 'maxFeePerGas',
+        bound: 10n ** 7n,
+      })
+    })
+    test('a fee over ten times the market where that is over MIN_FEE_CAP', async () => {
+      // Base: a 0.01 gwei base fee and a 0.001 gwei tip.
+      relayer({
+        '/v1/quote': [[200, { ...quote(1), maxFeePerGas: `${11n * 10n ** 7n + 1n}` }]],
+        '/v1/relay': [],
+      })
+      await expect(onboard(market(10n ** 7n, 10n ** 6n))).rejects.toMatchObject({
+        field: 'maxFeePerGas',
+        bound: 11n * 10n ** 7n,
+      })
+    })
+    test('a refund over what its gas, fee and L1 bound price', async () => {
+      const inflated = { ...quote(1), maxFeePerGas: '1', l1FeeBound: '5', minRefund: '900006' }
+      expect(await refused(inflated)).toMatchObject({
+        name: 'QuoteOutOfBounds',
+        field: 'minRefund',
+        quoted: 900_006n,
+        bound: 900_005n,
+      })
+    })
+    test("an L1 bound over twice the chain's oracle, or over l1Margin times it", async () => {
+      const sizes: bigint[] = []
+      const oracle = {
+        ...ethOnly,
+        client: {
+          ...ethOnly.client,
+          getCode: async () => '0x01',
+          readContract: async (c: { functionName: string; args: [bigint] }) => {
+            if (c.functionName !== 'getL1FeeUpperBound')
+              return ethOnly.client.readContract(c as never)
+            sizes.push(c.args[0])
+            return 1000n
+          },
+        } as unknown as PublicClient,
+      }
+      const l1 = (bound: number) => ({
+        ...quote(1),
+        maxFeePerGas: '1',
+        l1FeeBound: `${bound}`,
+        minRefund: `${900_000 + bound}`,
+      })
+      relayer({ '/v1/quote': [[200, l1(2001)]], '/v1/relay': [] })
+      await expect(onboard(oracle)).rejects.toMatchObject({
+        field: 'l1FeeBound',
+        quoted: 2001n,
+        bound: 2000n,
+      })
+      const sent = relayer({ '/v1/quote': [[200, l1(2000)]], '/v1/relay': [[202, { id: '0xab' }]] })
+      await expect(onboard(oracle)).resolves.toMatchObject({ id: '0xab' })
+      // The relayer's unsigned transaction at nonce 2^64 - 1 and fees 2^128 - 1, its
+      // data the draft's `createAndExecute`: selector, five heads, the draft's length
+      // and its padded bytes.
+      const draft = (sent['/v1/quote'][0].data as string).length / 2 - 1
+      const most = toHex(2n ** 128n - 1n)
+      const fields = [
+        toHex(config.chainId),
+        toHex(2n ** 64n - 1n),
+        most,
+        most,
+        toHex(900_000),
+        FACTORY,
+        toHex(FEE),
+        toHex(new Uint8Array(4 + 6 * 32 + Math.ceil(draft / 32) * 32)),
+        [],
+      ]
+      expect(sizes[1]).toBe(BigInt(1 + size(toRlp(fields as Hex[]))))
+      relayer({ '/v1/quote': [[200, l1(1500)]], '/v1/relay': [] })
+      await expect(onboard({ ...oracle, bounds: { l1Margin: 1.3 } })).rejects.toMatchObject({
+        field: 'l1FeeBound',
+        bound: 1300n,
+      })
+    })
+    test('any L1 bound where the chain has no oracle', async () => {
+      const l1 = {
+        ...quote(1),
+        maxFeePerGas: '1',
+        l1FeeBound: `${ETHER}`,
+        minRefund: `${900_000n + ETHER}`,
+      }
+      expect(await refused(l1)).toMatchObject({ field: 'l1FeeBound', quoted: ETHER, bound: 0n })
+    })
+    test('a refund, with the link fee, surcharge and debt, over maxRefund', async () => {
+      expect(await refused(quote(1), { maxRefund: FEE + 999n })).toMatchObject({
+        field: 'refund',
+        quoted: FEE + 1000n,
+        bound: FEE + 999n,
+      })
+      const owed = { ...quote(1), surcharge: '100', debt: '50' }
+      expect(await refused(owed, { maxRefund: FEE + 1149n })).toMatchObject({
+        field: 'refund',
+        quoted: FEE + 1150n,
+      })
+    })
+    test("a surcharge over the config's feePercent of minRefund, or over bounds.feePercent", async () => {
+      const dear = { ...quote(1), surcharge: '101' }
+      expect(await refused(dear)).toMatchObject({ field: 'surcharge', quoted: 101n, bound: 100n })
+      const fair = { ...quote(1), surcharge: '60' }
+      expect(await refused(fair, { feePercent: 5 })).toMatchObject({
+        field: 'surcharge',
+        bound: 50n,
+      })
+    })
+    test('a surcharge over 10% of minRefund, whatever the config, unless bounds.feePercent raises it', async () => {
+      const raised = { ...config, feePercent: 50 }
+      const dear = { ...quote(1), surcharge: '101' }
+      relayer({ '/v1/config': [[200, raised]], '/v1/quote': [[200, dear]], '/v1/relay': [] })
+      await expect(onboard(ethOnly)).rejects.toMatchObject({
+        name: 'QuoteOutOfBounds',
+        field: 'surcharge',
+        quoted: 101n,
+        bound: 100n,
+      })
+      relayer({
+        '/v1/config': [[200, raised]],
+        '/v1/quote': [[200, dear]],
+        '/v1/relay': [[202, { id: '0xab' }]],
+      })
+      const bounds = { feePercent: 50 }
+      await expect(onboard({ ...ethOnly, bounds })).resolves.toMatchObject({ id: '0xab' })
+    })
+    test('a debt over one batch at the gas, fee and L1 bounds', async () => {
+      // 2^24 gas at ten times the 1.1 gwei market, no L1 fee.
+      const most = 2n ** 24n * 11n * 10n ** 9n
+      expect(await refused({ ...quote(1), debt: `${most + 1n}` })).toMatchObject({
+        name: 'QuoteOutOfBounds',
+        field: 'debt',
+        quoted: most + 1n,
+        bound: most,
+      })
+    })
+    test("a debt over one batch, its L1 bound twice the chain's oracle", async () => {
+      const oracle = {
+        ...ethOnly.client,
+        getCode: async () => '0x01',
+        readContract: async (c: { functionName: string }) =>
+          c.functionName === 'getL1FeeUpperBound' ? 1000n : ethOnly.client.readContract(c as never),
+      } as unknown as PublicClient
+      const most = 2n ** 24n * 11n * 10n ** 9n + 2000n
+      relayer({ '/v1/quote': [[200, { ...quote(1), debt: `${most + 1n}` }]], '/v1/relay': [] })
+      await expect(onboard({ ...ethOnly, client: oracle })).rejects.toMatchObject({
+        field: 'debt',
+        quoted: most + 1n,
+        bound: most,
+      })
+    })
+  })
+
+  test('posts the same relay again after a 502 or a network error', async () => {
+    const sent = relayer({
+      '/v1/quote': [[200, quote(1)]],
+      '/v1/relay': [
+        [502, 'bad gateway'],
+        [0, null],
+        [202, { id: '0xab', status: 'queued' }],
+      ],
+    })
+    await expect(onboard(ethOnly)).resolves.toMatchObject({ id: '0xab' })
+    const [first, ...again] = sent['/v1/relay']
+    expect(again).toEqual([first, first])
+
+    relayer({ '/v1/quote': [[200, quote(1)]], '/v1/relay': Array(3).fill([503, {}]) })
+    await expect(onboard(ethOnly)).rejects.toMatchObject({ status: 503 })
+  }, 10_000)
+
+  test('OnboardingUnsponsored is its own RelayerError', async () => {
+    const unsponsored = { name: 'OnboardingUnsponsored', message: 'not on this network' }
+    relayer({ '/v1/quote': [[400, { error: unsponsored }]] })
+    const refused = await onboard(ethOnly).catch((e) => e)
+    expect(refused).toBeInstanceOf(OnboardingUnsponsored)
+    expect(refused).toBeInstanceOf(RelayerError)
+    expect(refused).toMatchObject({ status: 400, name: 'OnboardingUnsponsored' })
+  })
+
+  test('a refusal is a RelayerError with its status, name and args', async () => {
+    relayer({
+      '/v1/quote': [[200, quote(1)]],
+      '/v1/relay': [
+        [409, { error: { name: 'IdentityBusy', message: 'busy', args: { id: '0xef' } } }],
+      ],
+    })
+    const refused = await onboard(ethOnly).catch((e) => e)
+    expect(refused).toBeInstanceOf(RelayerError)
+    expect(refused).toMatchObject({
+      status: 409,
+      name: 'IdentityBusy',
+      message: 'busy',
+      args: { id: '0xef' },
+    })
+  })
+})
+
+describe('waitFor', () => {
+  /// A chain where the wallet has `code` and `key`'s session is `admin`.
+  const chain = (code: Hex, admin: boolean) =>
+    ({
+      getBlockNumber: async () => 42n,
+      getCode: async () => code,
+      readContract: async () => ({ admin }),
+      getBalance: async () => ETHER,
+    }) as unknown as PublicClient
+  const onboarded = {
+    wallet: WALLET,
+    key: k.address,
+    native: NATIVE,
+    tokens: [NATIVE],
+    deadline: NOW + 2,
+  }
+  const wait = (client?: PublicClient) =>
+    waitFor('http://relayer.test', ID, { intervalMs: 1, timeoutMs: 50, client, onboarded })
+  const path = `/v1/relay/${ID}`
+  const included = [200, { status: 'included', txHashes: ['0x01'], blockNumber: 7 }]
+
+  test('polls through a 502, a 408 and a network error', async () => {
+    relayer({
+      [path]: [[502, 'bad gateway'], [408, {}], [0, null], included] as [number, unknown][],
+    })
+    await expect(wait()).resolves.toEqual({ txHashes: ['0x01'], blockNumber: 7, received: [] })
+  })
+
+  test('a reverted inclusion and a failure throw', async () => {
+    const reverted = [200, { status: 'included', txHashes: [], blockNumber: 7, reverted: true }]
+    relayer({ [path]: [reverted as [number, unknown]] })
+    await expect(wait()).rejects.toMatchObject({ name: 'Reverted' })
+    const error = { name: 'RefundTooLow', message: 'm', args: { refund: '1' } }
+    relayer({ [path]: [[200, { status: 'failed', txHashes: [], error }]] })
+    await expect(wait()).rejects.toMatchObject({ name: 'RefundTooLow', args: { refund: '1' } })
+  })
+
+  test('a cancellation throws with its deadline, after it once a client reads the chain', async () => {
+    const cancelled: [number, unknown] = [200, { status: 'cancelled', txHashes: [] }]
+    relayer({ [path]: [cancelled] })
+    await expect(wait()).rejects.toMatchObject({ name: 'Cancelled', args: { deadline: NOW + 2 } })
+    // Blocks at NOW + 1, + 2, + 3: only the last is past the deadline.
+    const passing = (admin: boolean) => {
+      let time = NOW
+      const reads = { time: 0 }
+      const c = {
+        ...chain('0x01', admin),
+        getBlock: async () => {
+          reads.time = ++time
+          return { timestamp: BigInt(time) }
+        },
+      } as unknown as PublicClient
+      return { c, reads }
+    }
+    const late = passing(true)
+    relayer({ [path]: [cancelled] })
+    await expect(wait(late.c)).resolves.toMatchObject({ txHashes: [], blockNumber: 42 })
+    expect(late.reads.time).toBe(NOW + 3)
+    relayer({ [path]: [cancelled] })
+    await expect(wait(passing(false).c)).rejects.toMatchObject({ name: 'Cancelled' })
+  })
+
+  test('once dropped, settles from the chain once the genesis key is admin', async () => {
+    relayer({ [`/v1/relay/${ID}`]: [UNKNOWN_REQUEST] })
+    await expect(wait(chain('0x01', true))).resolves.toEqual({
+      txHashes: [],
+      blockNumber: 42,
+      received: [{ token: NATIVE, amount: ETHER }],
+    })
+  })
+
+  test('once dropped, throws RequestDropped while the wallet has no code or no admin key', async () => {
+    for (const client of [chain('0x', true), chain('0x01', false)]) {
+      relayer({ [`/v1/relay/${ID}`]: Array(100).fill(UNKNOWN_REQUEST) })
+      await expect(wait(client)).rejects.toMatchObject({ status: 404, name: 'RequestDropped' })
+    }
+  })
+
+  test('once dropped, an onboarding with an extra session settles once that session exists', async () => {
+    const extra = privateKeyToAccount(generatePrivateKey()).address
+    const chain = (identity: Hex) =>
+      ({
+        getBlockNumber: async () => 42n,
+        getCode: async () => '0x01',
+        readContract: async ({ args: [key] }: { args: [Hex] }) =>
+          key === extra ? { identity, admin: false } : { identity: ID, admin: true },
+        getBalance: async () => ETHER,
+      }) as unknown as PublicClient
+    const settled = (identity: Hex) => {
+      relayer({ [path]: [UNKNOWN_REQUEST] })
+      const options = {
+        timeoutMs: 50,
+        client: chain(identity),
+        onboarded: { ...onboarded, session: extra },
+      }
+      return waitFor('http://relayer.test', ID, options)
+    }
+    await expect(settled(ID)).resolves.toMatchObject({ blockNumber: 42 })
+    await expect(settled(zeroHash)).rejects.toMatchObject({ name: 'RequestDropped' })
+  })
+
+  test('without a client, UnknownRequest throws', async () => {
+    relayer({ [`/v1/relay/${ID}`]: [UNKNOWN_REQUEST] })
+    await expect(waitFor('http://relayer.test', ID)).rejects.toMatchObject({
+      name: 'UnknownRequest',
+    })
+  })
+})
+
+describe('signIn', () => {
+  const k2 = privateKeyToAccount(generatePrivateKey())
+  const login = (held: bigint): SignIn => ({
+    relayerUrl: 'http://relayer.test',
+    client: existingWallet(held),
+    wallet: WALLET,
+    proof: { platformId: zeroHash, verifierVersion: 1, payload: '0x01' },
+    signer: { key: k2.address, sign: (hash) => k2.sign({ hash }) },
+    policy: ethOnly.policy,
+  })
+  const priced: [number, unknown] = [200, { ...quote(1), callGas: [40_000, 1] }]
+
+  test('commits the login of the key, submitted by the wallet itself', () => {
+    const p = { chainId: 31337, wallet: WALLET, key: k2.address, policy: ethOnly.policy }
+    const expected = encodeAbiParameters(
+      parseAbiParameters('uint256, address, address, bytes, bytes32'),
+      [31337n, WALLET, WALLET, k2.address, policyHashOf(ethOnly.policy)],
+    )
+    expect(signInTransactionData(p)).toBe(expected)
+  })
+
+  test("the new key alone signs the login at the head and the refund, under the wallet's domain", async () => {
+    const sent = relayer({
+      '/v1/quote': [priced],
+      '/v1/relay': [
+        [502, 'bad gateway'],
+        [202, { id: '0xab', status: 'queued' }],
+      ],
+    })
+    const done = await signIn(login(ETHER))
+    expect(done).toMatchObject({ id: '0xab', key: k2.address, loginFee: FEE, gasRefund: 1000n })
+    expect(sent['/v1/relay']).toHaveLength(2)
+
+    const relay = sent['/v1/relay'][0]
+    expect([sent['/v1/quote'][0].create, relay.create]).toEqual([undefined, undefined])
+    const signed = signedByExisting(relay)
+    expect([signed.value, signed.callGas, signed.deadline]).toEqual([FEE, [40_000n, 1n], NOW + 75])
+    const [head, refund] = signed.executions
+    expect([head.target, head.value]).toEqual([WALLET, FEE])
+    const call = decodeFunctionData({ abi: webWalletAbi, data: head.callData })
+    expect(call.functionName).toBe('addSessionByLogin')
+    expect(call.args).toEqual([zeroHash, 1, '0x01', ethOnly.policy])
+    expect(refund).toEqual({ target: RELAYER, value: FEE + 1000n, callData: '0x' })
+    expect(signed.signatures.map((s) => s.key)).toEqual([k2.address.toLowerCase()])
+    const signer = await recoverAddress({
+      hash: signed.digest,
+      signature: signed.signatures[0].signature,
+    })
+    expect(signer).toBe(k2.address)
+  }, 10_000)
+
+  test('refuses a wallet whose ETH cannot repay, before relaying', async () => {
+    const sent = relayer({ '/v1/quote': [priced], '/v1/relay': [] })
+    await expect(signIn(login(FEE + 999n))).rejects.toMatchObject({
+      name: 'BalanceTooLow',
+      held: FEE + 999n,
+      required: FEE + 1000n,
+    })
+    expect(sent['/v1/relay']).toBeUndefined()
+  })
+
+  test("repays the identity's debt in its refund, bounded by one batch at the gas bounds", async () => {
+    const owing = (debt: bigint): Answer => [
+      200,
+      { ...quote(1), callGas: [40_000, 1], debt: `${debt}` },
+    ]
+    const sent = relayer({ '/v1/quote': [owing(50n)], '/v1/relay': [[202, { id: '0xab' }]] })
+    await expect(signIn(login(ETHER))).resolves.toMatchObject({ debt: 50n })
+    const signed = signedByExisting(sent['/v1/relay'][0])
+    expect(signed.executions[1]).toMatchObject({ target: RELAYER, value: FEE + 1050n })
+
+    // 2^24 gas at ten times the 1.1 gwei market, no L1 fee.
+    const most = 2n ** 24n * 11n * 10n ** 9n
+    relayer({ '/v1/quote': [owing(most + 1n)], '/v1/relay': [] })
+    await expect(signIn(login(ETHER))).rejects.toMatchObject({ field: 'debt', bound: most })
+  })
+
+  test('refuses a refund over maxRefund, before relaying', async () => {
+    const sent = relayer({ '/v1/quote': [priced], '/v1/relay': [] })
+    const bounds = { maxRefund: FEE + 999n }
+    await expect(signIn({ ...login(ETHER), bounds })).rejects.toMatchObject({
+      name: 'QuoteOutOfBounds',
+      field: 'refund',
+      quoted: FEE + 1000n,
+    })
+    expect(sent['/v1/relay']).toBeUndefined()
+  })
+
+  test('quotes again once on GasLimitTooLow', async () => {
+    const repriced = (minRefund = '1000'): [number, unknown] => [
+      200,
+      { ...quote(1, minRefund), callGas: [50_000, 1] },
+    ]
+    const sent = relayer({
+      '/v1/quote': [priced, repriced()],
+      '/v1/relay': [GAS_LIMIT_TOO_LOW, [202, { id: '0xcd', status: 'queued' }]],
+    })
+    const { quote: used } = await signIn(login(ETHER))
+    expect(used.callGas).toEqual([50_000, 1])
+    expect(signedByExisting(sent['/v1/relay'][1]).callGas).toEqual([50_000n, 1n])
+
+    relayer({
+      '/v1/quote': [priced, repriced()],
+      '/v1/relay': [GAS_LIMIT_TOO_LOW, GAS_LIMIT_TOO_LOW],
+    })
+    await expect(signIn(login(ETHER))).rejects.toMatchObject({ name: 'GasLimitTooLow' })
+
+    const short = relayer({
+      '/v1/quote': [priced, repriced('2000')],
+      '/v1/relay': [GAS_LIMIT_TOO_LOW],
+    })
+    await expect(signIn(login(FEE + 1000n))).rejects.toMatchObject({
+      name: 'BalanceTooLow',
+      held: FEE + 1000n,
+      required: FEE + 2000n,
+    })
+    expect(short['/v1/relay']).toHaveLength(1)
+  })
+
+  test("once dropped, waitFor settles once the key has a login's session", async () => {
+    const chain = (byProof: boolean) =>
+      ({
+        getBlockNumber: async () => 42n,
+        getCode: async () => '0x01',
+        readContract: async () => ({ admin: false, byProof }),
+      }) as unknown as PublicClient
+    const signedIn = { wallet: WALLET, key: k2.address, deadline: NOW }
+    const wait = (byProof: boolean) =>
+      waitFor('http://relayer.test', ID, { timeoutMs: 50, client: chain(byProof), signedIn })
+    relayer({ [`/v1/relay/${ID}`]: [UNKNOWN_REQUEST] })
+    await expect(wait(true)).resolves.toEqual({ txHashes: [], blockNumber: 42, received: [] })
+    relayer({ [`/v1/relay/${ID}`]: [UNKNOWN_REQUEST] })
+    await expect(wait(false)).rejects.toMatchObject({ name: 'RequestDropped' })
+  })
+})
+
+describe('relaySession', () => {
+  const k3 = privateKeyToAccount(generatePrivateKey())
+  const ESCROW = a(6)
+  /// A grant at the fixture quote's 1 wei a gas and, unless `o` sets them, the
+  /// config's 10^6 session gas and no L1 fee: each refund call at most 1.1M wei.
+  const grant = (o: Partial<AgentPolicyOptions> = {}) =>
+    agentPolicy({ escrow: ESCROW, now: NOW, relayer: config, maxFeePerGas: 1n, l1Fee: 0n, ...o })
+  const agent = grant()
+  const LEAF = 1_100_000n
+  const wallet = existingWallet(ETHER)
+  /// A batch of refund calls only.
+  const repays = (body: Record<string, unknown>) =>
+    signedByExisting(body).executions.every((e) => e.target === RELAYER && e.callData === '0x')
+  /// The relayer's admission: while `debt` is owed, only a repay batch.
+  const admit =
+    (debt: bigint, id: Hex) =>
+    (body: Record<string, unknown>): Answer =>
+      debt === 0n || repays(body)
+        ? [202, { id }]
+        : [402, { error: { name: 'DebtOwed', message: 'repay', args: { debt: `${debt}` } } }]
+  const call = calls.handleEscrow.deposit(ESCROW, 10n, ID, ID, NATIVE, 10n)
+  const deposit = { target: ESCROW, value: 10n, callData: call.data }
+  const batch = {
+    relayerUrl: 'http://relayer.test',
+    client: wallet,
+    wallet: WALLET,
+    signer: { key: k3.address, sign: (hash: Hex) => k3.sign({ hash }) },
+    session: agent,
+    executions: [deposit],
+  }
+
+  test('signs below quorum with the scope, the refund after the calls', async () => {
+    const sent = relayer({
+      '/v1/quote': [[200, { ...quote(1), surcharge: '100' }]],
+      '/v1/relay': [[202, { id: '0xab' }]],
+    })
+    const done = await relaySession(batch)
+    expect(done).toMatchObject({ id: '0xab', key: k3.address, repay: false })
+    const signed = signedByExisting(sent['/v1/relay'][0])
+    expect(signed.value).toBe(0n)
+    expect(signed.executions[1]).toEqual({ target: RELAYER, value: 1100n, callData: '0x' })
+    expect(signed.calls).toEqual(agent.scope.calls(signed.executions))
+    const hash = belowQuorumHash(signed.digest, NOW, k3.address)
+    const signer = await recoverAddress({ hash, signature: signed.signatures[0].signature })
+    expect(signer).toBe(k3.address)
+  })
+
+  test("bounds the surcharge by the grant's feePercent, not the config's at send time", async () => {
+    const raised = { ...config, feePercent: 50 }
+    const sent = relayer({
+      '/v1/config': [[200, raised]],
+      '/v1/quote': [[200, { ...quote(1), surcharge: '200' }]],
+      '/v1/relay': [],
+    })
+    await expect(relaySession(batch)).rejects.toMatchObject({
+      name: 'QuoteOutOfBounds',
+      field: 'surcharge',
+      quoted: 200n,
+      bound: 100n,
+    })
+    expect(sent['/v1/relay']).toBeUndefined()
+  })
+
+  test("refuses a fee or L1 bound over the grant's caps, before relaying", async () => {
+    const sent = relayer({ '/v1/quote': [[200, quote(1, '1800000')]], '/v1/relay': [] })
+    await expect(relaySession(batch)).rejects.toMatchObject({
+      field: 'maxFeePerGas',
+      quoted: 2n,
+      bound: 1n,
+    })
+    expect(sent['/v1/relay']).toBeUndefined()
+
+    // An oracle that allows 2000 at its margin; the grant allows 500.
+    const oracle = {
+      ...wallet,
+      getCode: async () => '0x01',
+      readContract: async (c: { functionName: string }) =>
+        c.functionName === 'getL1FeeUpperBound' ? 1000n : wallet.readContract(c as never),
+    } as unknown as PublicClient
+    const session = grant({ l1Fee: 500n })
+    const l1 = { ...quote(1), maxFeePerGas: '1', l1FeeBound: '501', minRefund: '900501' }
+    relayer({ '/v1/quote': [[200, l1]], '/v1/relay': [] })
+    await expect(relaySession({ ...batch, client: oracle, session })).rejects.toMatchObject({
+      field: 'l1FeeBound',
+      quoted: 501n,
+      bound: 500n,
+    })
+  })
+
+  test('refuses a refund call over the leaf, before quoting', async () => {
+    const sent = relayer({ '/v1/quote': [], '/v1/relay': [] })
+    const over = { target: RELAYER, value: LEAF + 1n, callData: '0x' as Hex }
+    await expect(relaySession({ ...batch, executions: [over] })).rejects.toMatchObject({
+      name: 'QuoteOutOfBounds',
+      field: 'refund',
+      quoted: LEAF + 1n,
+      bound: LEAF,
+    })
+    expect(sent['/v1/quote']).toBeUndefined()
+  })
+
+  test('refuses a grant whose refund leaf names another address, before quoting', async () => {
+    const sent = relayer({ '/v1/quote': [], '/v1/relay': [] })
+    const other = grant({ relayer: { ...config, relayer: a(12) } })
+    await expect(relaySession({ ...batch, session: other })).rejects.toThrow(
+      `the session refunds ${a(12)}, the relayer is ${RELAYER}`,
+    )
+    expect(sent['/v1/quote']).toBeUndefined()
+  })
+
+  test("bounds the surcharge by the grant's feePercent over the caller's", async () => {
+    const session = grant({ feePercent: 5 })
+    const sent = relayer({
+      '/v1/quote': [[200, { ...quote(1), surcharge: '51' }]],
+      '/v1/relay': [],
+    })
+    const bounds = { feePercent: 50 }
+    await expect(relaySession({ ...batch, session, bounds })).rejects.toMatchObject({
+      field: 'surcharge',
+      quoted: 51n,
+      bound: 50n,
+    })
+    expect(sent['/v1/relay']).toBeUndefined()
+  })
+
+  test("caps the grant's gas at 2^24, whatever the relayer's sessionGasLimit", async () => {
+    const relayer2 = { ...config, sessionGasLimit: 2 ** 24 + 1 }
+    const session = grant({ relayer: relayer2 })
+    const big = { ...quote(1), gasLimit: 2 ** 24 + 1 }
+    const sent = relayer({
+      '/v1/config': [[200, relayer2]],
+      '/v1/quote': [[200, big]],
+      '/v1/relay': [],
+    })
+    await expect(relaySession({ ...batch, session })).rejects.toMatchObject({
+      name: 'QuoteOutOfBounds',
+      field: 'gasLimit',
+      quoted: 2n ** 24n + 1n,
+      bound: 2n ** 24n,
+    })
+    expect(sent['/v1/relay']).toBeUndefined()
+  })
+
+  test("refuses a debt that, with the repay's own refund, is over the native allowance, before relaying", async () => {
+    // 0.9M for deposits and the 1.1M leaf: 2M a period.
+    const session = grant({ native: 900_000n })
+    const owing = (debt: bigint): Answer => [200, { ...quote(1, '900000'), debt: `${debt}` }]
+    const sent = relayer({ '/v1/quote': [owing(1n), owing(1_100_001n)], '/v1/relay': [] })
+    await expect(relaySession({ ...batch, session })).rejects.toMatchObject({
+      name: 'DebtTooLarge',
+      debt: 1_100_001n,
+      cap: 1_100_000n,
+    })
+    expect(sent['/v1/relay']).toBeUndefined()
+
+    const atCap = owing(1_100_000n)
+    const paid = relayer({
+      '/v1/quote': [atCap, atCap, atCap],
+      '/v1/relay': [[202, { id: '0xcd' }]],
+    })
+    await expect(relaySession({ ...batch, session })).resolves.toMatchObject({ repay: true })
+    const signed = signedByExisting(paid['/v1/relay'][0])
+    expect(signed.executions.map((e) => e.value)).toEqual([LEAF, 900_000n])
+  })
+
+  test("refuses a debt over one batch at 2^24 gas and the grant's fee, before relaying", async () => {
+    const most = 2n ** 24n
+    const owing: Answer = [200, { ...quote(1), debt: `${most + 1n}` }]
+    const sent = relayer({ '/v1/quote': [owing, owing], '/v1/relay': [] })
+    await expect(relaySession(batch)).rejects.toMatchObject({
+      name: 'QuoteOutOfBounds',
+      field: 'debt',
+      quoted: most + 1n,
+      bound: most,
+    })
+    expect(sent['/v1/relay']).toBeUndefined()
+  })
+
+  test('a quote with a debt repays it, without signing the batch it was drafted for', async () => {
+    // A 10^6 wei leaf; the batch's own cost would leave the wallet short.
+    const session = grant({ feePercent: 0 })
+    const owed = (body: Record<string, unknown>): Answer => [
+      200,
+      { ...quote(1, repays(body) ? '600000' : '900000'), debt: '1000000' },
+    ]
+    const sent = relayer({
+      '/v1/quote': [owed, owed, owed, owed],
+      '/v1/relay': [admit(1_000_000n, '0xcd')],
+    })
+    const poor = existingWallet(1_700_000n)
+    const done = await relaySession({ ...batch, client: poor, session })
+    expect(done).toMatchObject({ id: '0xcd', repay: true })
+    const drafts = sent['/v1/quote'].map((q) => signedByExisting(q).executions)
+    expect(drafts.map((d) => d.length)).toEqual([2, 1, 2])
+    const signed = signedByExisting(sent['/v1/relay'][0])
+    expect(signed.executions.map((e) => [e.target, e.value])).toEqual([
+      [RELAYER, 1_000_000n],
+      [RELAYER, 600_000n],
+    ])
+  })
+
+  test('quotes again while the refund calls it needs grow, up to three times', async () => {
+    const owing = (minRefund: string, debt: string): Answer => [
+      200,
+      { ...quote(1, minRefund), debt },
+    ]
+    // The repay's second quote needs a third refund call.
+    const sent = relayer({
+      '/v1/quote': [
+        owing('100000', '2000000'),
+        owing('100000', '2000000'),
+        owing('300000', '2000000'),
+        owing('300000', '2000000'),
+      ],
+      '/v1/relay': [[202, { id: '0xcd' }]],
+    })
+    await relaySession(batch)
+    const drafts = sent['/v1/quote'].map((q) => signedByExisting(q).executions)
+    expect(drafts.map((d) => d.length)).toEqual([2, 1, 2, 3])
+    const signed = signedByExisting(sent['/v1/relay'][0])
+    expect(signed.executions.map((e) => e.value)).toEqual([LEAF, LEAF, 100_000n])
+
+    const growing = relayer({
+      '/v1/quote': [
+        owing('900000', '1000000'),
+        owing('900000', '1000000'),
+        owing('900000', '2000000'),
+        owing('900000', '3000000'),
+      ],
+      '/v1/relay': [],
+    })
+    await expect(relaySession(batch)).rejects.toMatchObject({
+      name: 'RefundCallsUnsettled',
+      drafted: 3,
+      needed: 4,
+    })
+    expect(growing['/v1/relay']).toBeUndefined()
+  })
+
+  test('refuses a refund leaf of 0 wei, before quoting', async () => {
+    const sent = relayer({ '/v1/quote': [], '/v1/relay': [] })
+    const session = { ...agent, refund: { ...agent.refund, maxValue: 0n } }
+    await expect(relaySession({ ...batch, session })).rejects.toMatchObject({
+      name: 'ZeroRefundLeaf',
+      field: 'maxValue',
+    })
+    expect(sent['/v1/quote']).toBeUndefined()
+  })
+
+  test('refuses a wallet whose ETH is under the refund, before relaying', async () => {
+    const sent = relayer({ '/v1/quote': [[200, quote(1)]], '/v1/relay': [] })
+    const poor = existingWallet(999n)
+    await expect(relaySession({ ...batch, client: poor })).rejects.toMatchObject({
+      name: 'BalanceTooLow',
+      held: 999n,
+      required: 1000n,
+    })
+    expect(sent['/v1/relay']).toBeUndefined()
+  })
+
+  test('on DebtOwed, relays refunds alone, split at the leaf, covering the debt and their cost', async () => {
+    const owed = [402, { error: { name: 'DebtOwed', message: 'repay', args: { debt: '1000000' } } }]
+    const owing: [number, unknown] = [200, { ...quote(1, '900000'), debt: '1000000' }]
+    const sent = relayer({
+      '/v1/quote': [owed as [number, unknown], owing, owing],
+      '/v1/relay': [[202, { id: '0xcd' }]],
+    })
+    const done = await relaySession(batch)
+    expect(done).toMatchObject({ id: '0xcd', repay: true })
+    expect(signedByExisting(sent['/v1/quote'][2]).executions).toHaveLength(2)
+    const signed = signedByExisting(sent['/v1/relay'][0])
+    expect(signed.executions.map((e) => [e.target, e.value, e.callData])).toEqual([
+      [RELAYER, LEAF, '0x'],
+      [RELAYER, 800_000n, '0x'],
+    ])
+  })
+
+  test('on a DebtOwed relay, a debt since the quote, relays the repay batch', async () => {
+    const owing: Answer = [200, { ...quote(1, '900000'), debt: '1000000' }]
+    const sent = relayer({
+      '/v1/quote': [[200, quote(1)], owing, owing],
+      '/v1/relay': [admit(1_000_000n, '0xab'), admit(1_000_000n, '0xcd')],
+    })
+    const done = await relaySession(batch)
+    expect(done).toMatchObject({ id: '0xcd', repay: true })
+    const signed = sent['/v1/relay'].map((r) => signedByExisting(r).executions)
+    expect(signed[0][0].target).toBe(ESCROW)
+    expect(signed[1].map((e) => [e.target, e.value])).toEqual([
+      [RELAYER, LEAF],
+      [RELAYER, 800_000n],
+    ])
+  })
+})
