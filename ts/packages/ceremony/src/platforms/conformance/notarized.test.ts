@@ -572,12 +572,15 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
         tags,
       ),
       async () => {
-        // Only notary sessions carry HTTP; an ordinary fetch could leak the code or bearer.
+        // Only notary sessions carry HTTP; an ordinary fetch could leak the code or bearer. The
+        // notary's `/info`, which picks its browser bundle, carries neither.
         const fetch = vi.fn()
         vi.stubGlobal('fetch', fetch)
         const staged = stageNotarized(platformId, 'accepted')
         await (await proverOf(platformId)).prove(staged.context)
-        expect(fetch).not.toHaveBeenCalled()
+        const info = `${staged.context.request.notaryAddress}/info`
+        for (const [url, init] of fetch.mock.calls)
+          expect([url, init?.body]).toEqual([info, undefined])
         const { transcripts, selected } = staged.notarized
         const { request } = staged.context
         const form = fixture.tokenRequest.form({

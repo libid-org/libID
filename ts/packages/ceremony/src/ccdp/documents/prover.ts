@@ -2,6 +2,7 @@ import { type Message, PopupConnection, PopupWindow } from '@libid/popup'
 import { profileKey, route } from '../../assets/keys.js'
 import { claimRootWorker, remainingDownloads } from '../../assets/registration.js'
 import { EventFeed, failureEvent, isCoreEvent, now, type OperationEvent } from '../../events.js'
+import { notaryOt } from '../../notary/info.js'
 import { ceremonyFor } from '../../platforms/index.js'
 import { acceptReturn } from '../../platforms/oauthReturn.js'
 import { type ProverResult, proverFor } from '../../platforms/provers.js'
@@ -107,7 +108,7 @@ class ProverDocument {
     // Every prover starts from an admitted return, before loading it or using the network.
     const accepted = acceptReturn(prover.platformId, prover.version, request, input)
     if (accepted === null) return this.deny()
-    void this.observeDownloads(profileKey(prover.platformId, prover.version))
+    void this.observeDownloads(prover.platformId, prover.version, request.notaryAddress)
     try {
       this.ui.trackProof(ceremonyFor(prover.platformId, prover.version).progressWeights)
     } catch {
@@ -130,9 +131,16 @@ class ProverDocument {
    * stopped worker, are `missing`; the Prover fetches them itself, untimed. `download-ms` is how
    * long the root worker took from Prefetch's dispatch until every download settled.
    */
-  private async observeDownloads(profile: string): Promise<void> {
+  private async observeDownloads(
+    platformId: string,
+    version: number,
+    notaryAddress: string | null,
+  ): Promise<void> {
     const started = performance.now()
     try {
+      // The profile Prefetch chose by the same notary's answer.
+      const ot = notaryAddress === null ? undefined : await notaryOt(notaryAddress)
+      const profile = profileKey(platformId, version, ot)
       const { pending, missing, took } = await remainingDownloads(profile, this.signal)
       const remaining = pending ? performance.now() - started : 0
       this.emit({

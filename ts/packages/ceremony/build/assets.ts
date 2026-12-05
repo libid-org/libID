@@ -17,6 +17,7 @@ import type { PublicRecord } from './sws.ts'
 export function loadAssetCatalog() {
   return importSource<{
     assetsByPlatform: Record<string, Record<number, readonly Asset[]>>
+    assetsByOt: Record<string, Record<string, Record<number, readonly Asset[]>>>
     circuits: readonly LocalAsset[]
   }>(join(packageDir, 'src/platforms/platforms.assets.ts'), [assetPlugin()])
 }
@@ -147,11 +148,14 @@ export async function resolveAssets({
 } = {}) {
   const catalog = await loadAssetCatalog()
   const circuitAssets = new Set(catalog.circuits)
-  const profiles = Object.fromEntries(
-    Object.entries(catalog.assetsByPlatform).flatMap(([p, vs]) =>
-      Object.entries(vs).map(([v, as]) => [profileKey(p, v), as]),
-    ),
-  )
+  const keyed = (byPlatform: typeof catalog.assetsByPlatform, ot?: string) =>
+    Object.entries(byPlatform).flatMap(([p, vs]) =>
+      Object.entries(vs).map(([v, as]) => [profileKey(p, v, ot), as] as const),
+    )
+  const profiles = Object.fromEntries([
+    ...keyed(catalog.assetsByPlatform),
+    ...Object.entries(catalog.assetsByOt).flatMap(([ot, byPlatform]) => keyed(byPlatform, ot)),
+  ])
   const declarations = Object.values(profiles).flat()
   const archives = new Map<string, Promise<Map<string, Buffer>>>()
   const urls: Record<string, string> = {}

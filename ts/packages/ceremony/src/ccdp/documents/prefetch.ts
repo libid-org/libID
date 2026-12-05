@@ -7,6 +7,7 @@ import {
   firstWave,
   registerRootWorker,
 } from '../../assets/registration.js'
+import { notaryOt } from '../../notary/info.js'
 import { ccdpError, endError, reportFailure } from '../failure.js'
 import type { EventMessage } from '../index.js'
 import { readPrefetch } from '../navigation.js'
@@ -24,7 +25,8 @@ export async function startPrefetch(fragment: string): Promise<void> {
   let connection: PopupConnection<Message> | undefined
   try {
     const input = readPrefetch(fragment)
-    const profile = profileKey(input.platformId, input.platformCeremonyVersion)
+    // Asked now, so the notary answers while the connection and the root worker come up.
+    const ot = input.notaryAddress === undefined ? undefined : notaryOt(input.notaryAddress)
     connection = PopupConnection.accept(PopupWindow.current(fragment, { scope: '/' }), {
       connectionId: input.ceremonyId,
       allowedApplicationOrigins: '*',
@@ -38,6 +40,8 @@ export async function startPrefetch(fragment: string): Promise<void> {
     // that Worker's claim arrives first, the Worker stays redundant here though active.
     const worker = await registerRootWorker(rootWorkerUrl, controller.signal)
     const workerReady = performance.now()
+    const profile = profileKey(input.platformId, input.platformCeremonyVersion, await ot)
+    controller.signal.throwIfAborted()
     const [assets, marks] = await Promise.all([
       dispatchPrefetch(worker, profile, controller.signal),
       drainJournal(worker, controller.signal),

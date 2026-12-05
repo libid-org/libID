@@ -184,7 +184,7 @@ export class ClientCeremony<P extends PlatformId> implements Ceremony<P> {
     this.ccdpOrigin = config.ccdpOrigin
     this.bridgeOrigin = new URL(config.redirectUri).origin
     this.prefetchUrl = config.ccdpOrigin + route('prefetch')
-    this.fragment = prefetchFragment(id, this.platform, this.version)
+    this.fragment = prefetchFragment(id, this.platform, this.version, input.notaryAddress)
     this.launchUrl = `${this.prefetchUrl}#${this.fragment}`
     Object.defineProperty(this, 'launchUrl', { writable: false })
     // Subscribed at creation: an ending before start still frees the ID and informs observers.

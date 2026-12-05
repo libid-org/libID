@@ -4,6 +4,7 @@ import { basename, join } from 'node:path'
 import { test } from 'node:test'
 import { brotliDecompressSync, gunzipSync } from 'node:zlib'
 import { parse, type TomlTable } from 'smol-toml'
+import { profilePair } from '../src/assets/keys.ts'
 import type { DistributionMetadata } from './distribution.ts'
 import { cspHash, parseCsp, policyId } from './profiles.ts'
 import { hash } from './sources.ts'
@@ -83,6 +84,27 @@ test('Libron font is emitted as an immutable same-origin asset rather than inlin
     assert.ok(
       Buffer.byteLength(html) < maxBytes,
       `${path} unexpectedly large: ${Buffer.byteLength(html)}`,
+    )
+  }
+})
+
+test('a notary-client variant swaps only its profile’s tlsn bundle', () => {
+  type Requests = DistributionMetadata['requestsByProfile'][string]
+  const tlsn = (list: Requests) => list.filter((r) => r.url.includes('/tlsn/'))
+  const rest = (list: Requests) => list.filter((r) => !r.url.includes('/tlsn/')).map((r) => r.url)
+  const variants = Object.keys(metadata.requestsByProfile).filter((p) => profilePair(p) !== p)
+  assert.deepEqual(variants.sort(), [
+    'github/1+softspoken-8',
+    'google/1+softspoken-8',
+    'x/1+softspoken-8',
+  ])
+  for (const profile of variants) {
+    const [list, base] = [profile, profilePair(profile)].map((p) => metadata.requestsByProfile[p])
+    assert.deepEqual(rest(list), rest(base), profile)
+    assert.equal(tlsn(list).length, tlsn(base).length, profile)
+    assert.ok(
+      tlsn(list).every((r) => r.url.includes('/tlsn/v0.8.0-rc.1/')),
+      profile,
     )
   }
 })
@@ -223,7 +245,10 @@ test('static artifact has complete bodies, immutable policies, exact subsets and
   const modules = (list: typeof google) =>
     list.flatMap((r) => metadata.graph[r.url.slice(1)]?.modules ?? [])
   for (const [profile, list] of Object.entries(metadata.requestsByProfile))
-    assert.deepEqual([...new Set(modules(list).map(proverPair).filter(Boolean))], [profile])
+    assert.deepEqual(
+      [...new Set(modules(list).map(proverPair).filter(Boolean))],
+      [profilePair(profile)],
+    )
   assert.ok(!modules(google).some((m) => m.includes('/src/notary/session')))
   for (const list of [x, github])
     assert.ok(modules(list).some((m) => m.includes('/src/notary/session')))
@@ -276,7 +301,7 @@ test('versions.json names the bundled platform ceremony versions, readable from 
   assert.deepEqual(new Set(versionPairs(versions)), new Set(prover))
   assert.deepEqual(
     new Set(versionPairs(versions)),
-    new Set(Object.keys(metadata.requestsByProfile)),
+    new Set(Object.keys(metadata.requestsByProfile).map(profilePair)),
   )
   assert.equal(body, JSON.stringify(record))
   // Exactly the catalog's platforms and versions, in catalog order.
