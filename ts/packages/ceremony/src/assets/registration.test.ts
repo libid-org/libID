@@ -4,6 +4,7 @@ import {
   dispatchPrefetch,
   drainJournal,
   firstWave,
+  pauseDownloads,
   registerRootWorker,
   releaseDownloads,
   remainingDownloads,
@@ -434,31 +435,39 @@ it.each([
   await expect(remainingDownloads('google/1')).rejects.toThrow(error)
 })
 
-it('asks the controlling worker to release the profile, closing its port at the answer [LIBID-BROWSER-029]', async () => {
-  const container = install(undefined)
-  const worker = serviceWorker('activated', { released: true })
-  container.controller = worker
-  const close = vi.spyOn(MessagePort.prototype, 'close')
-  releaseDownloads('x/1')
-  expect(worker.postMessage).toHaveBeenCalledExactlyOnceWith(
-    { type: 'ceremony-release', profile: 'x/1' },
-    [expect.any(MessagePort)],
-  )
-  await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(2))
-  close.mockRestore()
-})
+it.each([
+  { ask: pauseDownloads, type: 'ceremony-pause', answer: { paused: true } },
+  { ask: releaseDownloads, type: 'ceremony-release', answer: { released: true } },
+])(
+  'sends $type to the controlling worker, closing its port at the answer [LIBID-BROWSER-029]',
+  async ({ ask, type, answer }) => {
+    const container = install(undefined)
+    const worker = serviceWorker('activated', answer)
+    container.controller = worker
+    const close = vi.spyOn(MessagePort.prototype, 'close')
+    ask('x/1')
+    expect(worker.postMessage).toHaveBeenCalledExactlyOnceWith({ type, profile: 'x/1' }, [
+      expect.any(MessagePort),
+    ])
+    await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(2))
+    close.mockRestore()
+  },
+)
 
-it('releases nothing without a controlling worker or a port it accepts', () => {
-  install(undefined)
-  expect(() => releaseDownloads('x/1')).not.toThrow()
-  const container = install(undefined)
-  const worker = serviceWorker('activated')
-  worker.postMessage.mockImplementation(() => {
-    throw new Error('Worker gone')
-  })
-  container.controller = worker
-  expect(() => releaseDownloads('x/1')).not.toThrow()
-})
+it.each([pauseDownloads, releaseDownloads])(
+  'asks nothing without a controlling worker or a port it accepts',
+  (ask) => {
+    install(undefined)
+    expect(() => ask('x/1')).not.toThrow()
+    const container = install(undefined)
+    const worker = serviceWorker('activated')
+    worker.postMessage.mockImplementation(() => {
+      throw new Error('Worker gone')
+    })
+    container.controller = worker
+    expect(() => ask('x/1')).not.toThrow()
+  },
+)
 
 it('forwards only well-formed marks from the journal the Worker hands over', async () => {
   const kept = { event: 'root-worker-start', timestamp: 1, operationId: 'a' }

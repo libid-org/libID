@@ -78,26 +78,71 @@ async function cachedResponse(
   }
 }
 
-/** Validate and bound a fetched body; stored headers describe the decoded bytes. */
+/** A resumed retrieval was answered with anything but the exact remaining bytes it asked for. */
+class ResumeRefused extends Error {}
+
+/** A resumed answer holds exactly the bytes from `from` to the end of a whole copy, unencoded. */
+function remainder(response: Response, spec: AssetRequest, from: number): boolean {
+  return (
+    !response.redirected &&
+    response.status === 206 &&
+    (!spec.mime || response.headers.get('content-type')?.split(';')[0].trim() === spec.mime) &&
+    !response.headers.has('content-encoding') &&
+    response.headers.get('content-range') === `bytes ${from}-${spec.bytes! - 1}/${spec.bytes}`
+  )
+}
+
+/**
+ * Validate and bound a fetched body; stored headers describe the decoded bytes. With `into`, a
+ * nonzero `from` continues a paused retrieval in the same buffer.
+ */
 async function fetchedBody(
   received: Response,
   spec: AssetRequest,
   onRead: (length: number) => void,
+  into?: { bytes: Uint8Array<ArrayBuffer>; from: number },
 ): Promise<{ bytes: Uint8Array<ArrayBuffer>; headers: Headers }> {
+  const resumed = !!into?.from
+  if (resumed && !remainder(received, spec, into!.from)) {
+    await received.body?.cancel().catch(() => {})
+    throw new ResumeRefused()
+  }
   // A mirror holds exactly the requested range, so it answers whole.
-  validateResponse(received, spec, spec.mirror ? 200 : undefined)
+  if (!resumed) validateResponse(received, spec, spec.mirror ? 200 : undefined)
   const bytes = await readBody(
     received,
     spec.bytes ?? Number.MAX_SAFE_INTEGER,
     spec.bytes !== undefined,
     onRead,
+    into,
   )
   if (spec.bytes !== undefined && bytes.length !== spec.bytes)
     throw new Error('Incomplete asset body')
   const headers = new Headers(received.headers)
   headers.delete('content-encoding')
+  // The stored copy describes the whole bytes, as an unpaused retrieval's does.
+  if (resumed) headers.delete('content-range')
   headers.set('content-length', String(bytes.length))
   return { bytes, headers }
+}
+
+/**
+ * The buffer a retrieval reads into when its source can continue it: a whole copy of known size
+ * on this origin, which answers ranges. A cross-origin range starts over instead.
+ */
+function resumable(
+  spec: AssetRequest,
+  origin: string,
+): { bytes: Uint8Array<ArrayBuffer>; from: number } | undefined {
+  if (spec.bytes === undefined || (spec.range && !spec.mirror)) return
+  if (new URL(spec.mirror ?? spec.url, origin).origin !== origin) return
+  return { bytes: new Uint8Array(spec.bytes), from: 0 }
+}
+
+/** The Range a retrieval asks for: the rest of its copy after `from` bytes, else its own range. */
+function rangeFrom(spec: AssetRequest, from: number): string | undefined {
+  if (from) return `bytes=${from}-${spec.bytes! - 1}`
+  return spec.mirror ? undefined : spec.range
 }
 
 /** Where a load's bytes come from: stored bytes, or a network retrieval (possibly joined). */
@@ -111,6 +156,10 @@ interface PendingLoad {
   stage: () => 'lookup' | 'retrieving' | 'settled'
   /** Start a fetch still waiting for `after`. */
   release: () => void
+  /** Stop the retrieval, keeping the bytes it holds, until `resume`; a settled load ignores it. */
+  pause: () => void
+  /** Continue a paused retrieval from the bytes it holds, where its source answers ranges. */
+  resume: () => void
   /** Decoded body bytes received so far. */
   read: () => number
 }
@@ -211,7 +260,10 @@ export class AssetCache {
   ): { dispatched: Promise<AssetSource>; received: Promise<void>; complete: Promise<void> } {
     const load = this.flight(spec, after)
     // An unordered prefetch, such as another profile's, needs the asset now.
-    if (!after) load.release()
+    if (!after) {
+      load.release()
+      load.resume()
+    }
     return {
       dispatched:
         load.stage() === 'settled' ? Promise.resolve<AssetSource>('cache') : load.dispatched,
@@ -232,7 +284,20 @@ export class AssetCache {
    * entry alive through best-effort cache persistence, without delaying delivery.
    */
   load(spec: AssetRequest) {
-    return this.share(this.flight(spec))
+    const load = this.flight(spec)
+    // A document fetching the asset needs it now, even if a run that paused it never resumed.
+    load.resume()
+    return this.share(load)
+  }
+
+  /** Stop the running retrievals of `specs`, keeping their bytes; one not yet fetching waits. */
+  pause(specs: Iterable<AssetRequest>): void {
+    for (const spec of specs) this.pending.get(requestKey(spec))?.pause()
+  }
+
+  /** Continue the paused retrievals of `specs` from the bytes they hold. */
+  resume(specs: Iterable<AssetRequest>): void {
+    for (const spec of specs) this.pending.get(requestKey(spec))?.resume()
   }
 
   /**
@@ -249,6 +314,8 @@ export class AssetCache {
     let read = 0
     let writing = Promise.resolve()
     const held = Promise.withResolvers<void>()
+    let paused: PromiseWithResolvers<void> | undefined
+    let running: AbortController | undefined
     const response = (async () => {
       const cacheKey = this.storageKey(spec)
       let cache: Cache | undefined
@@ -265,16 +332,33 @@ export class AssetCache {
       stage = 'retrieving'
       dispatched.resolve('network')
       if (after) await Promise.race([after, held.promise])
-      const fetching = fetch(spec.mirror ?? spec.url, {
-        credentials: 'omit',
-        mode: 'cors',
-        redirect: 'error',
-        headers: spec.range && !spec.mirror ? { Range: spec.range } : {},
-        cache: 'force-cache',
-      })
-      const { bytes, headers } = await fetchedBody(await fetching, spec, (length) => {
-        read = length
-      })
+      const source = spec.mirror ?? spec.url
+      const into = resumable(spec, this.origin)
+      let body: Awaited<ReturnType<typeof fetchedBody>> | undefined
+      while (!body) {
+        while (paused) await paused.promise
+        const controller = new AbortController()
+        running = controller
+        read = into ? read : 0
+        if (into) into.from = read
+        const range = rangeFrom(spec, read)
+        try {
+          const received = await fetch(source, {
+            credentials: 'omit',
+            mode: 'cors',
+            redirect: 'error',
+            headers: range ? { Range: range } : {},
+            cache: 'force-cache',
+            signal: controller.signal,
+          })
+          body = await fetchedBody(received, spec, (length) => (read = length), into)
+        } catch (error) {
+          if (error instanceof ResumeRefused) read = 0
+          // A pause aborted it: wait for the resume, then continue from the bytes held.
+          else if (!controller.signal.aborted) throw error
+        }
+      }
+      const { bytes, headers } = body
       const stored = new Response(bytes, { headers })
       // A valid response remains usable when storage is full.
       if (cache) writing = cache.put(cacheKey, stored.clone()).catch(() => {})
@@ -295,6 +379,15 @@ export class AssetCache {
       complete,
       stage: () => stage,
       release: () => held.resolve(),
+      pause: () => {
+        if (stage === 'settled' || paused) return
+        paused = Promise.withResolvers<void>()
+        running?.abort()
+      },
+      resume: () => {
+        paused?.resolve()
+        paused = undefined
+      },
       read: () => read,
     }
     this.pending.set(key, load)

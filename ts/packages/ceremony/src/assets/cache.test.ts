@@ -105,6 +105,7 @@ it('fetches a ranged request from its mirror whole, serving and storing it under
     redirect: 'error',
     headers: {},
     cache: 'force-cache',
+    signal: expect.any(AbortSignal),
   })
   expect(response.status).toBe(206)
   expect(new Uint8Array(await response.arrayBuffer())).toEqual(new Uint8Array([4, 5]))
@@ -186,6 +187,7 @@ it.each(['miss', 'denied'])(
       redirect: 'error',
       headers: { Range: spec.range },
       cache: 'force-cache',
+      signal: expect.any(AbortSignal),
     })
   },
 )
@@ -734,4 +736,144 @@ it('coalesces concurrent caches.open calls without retaining a handle across cac
   await cache.load(b).complete
   expect(open).toHaveBeenCalledTimes(4)
   expect(stored.size).toBe(2)
+})
+
+/** Cache Storage double keeping what it stores. */
+function memoryCaches() {
+  const stored = new Map<string, Response>()
+  vi.stubGlobal('caches', {
+    open: async () => ({
+      match: async (k: string) => stored.get(k)?.clone(),
+      put: async (k: string, r: Response) => {
+        stored.set(k, r)
+      },
+      delete: async (k: string) => stored.delete(k),
+    }),
+  })
+  return stored
+}
+
+interface Answer {
+  status?: number
+  headers?: HeadersInit
+  chunks: number[][]
+  /** The body stays open after its chunks, as a retrieval still running. */
+  open?: true
+}
+
+/** A network whose nth call streams the nth answer; an abort of the call's signal errors it. */
+function streaming(...answers: Answer[]) {
+  const fetching = vi.fn(async (_url: string, init: RequestInit) => {
+    const answer = answers[fetching.mock.calls.length - 1]
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of answer.chunks) controller.enqueue(new Uint8Array(chunk))
+        if (!answer.open) controller.close()
+        else init.signal!.addEventListener('abort', () => controller.error(init.signal!.reason))
+      },
+    })
+    return new Response(body, { status: answer.status ?? 200, headers: answer.headers })
+  })
+  vi.stubGlobal('fetch', fetching)
+  return fetching
+}
+
+const local = { url: 'https://ccdp.example/ccdp/assets/proof.wasm', bytes: 4 }
+
+/** The init of `fetching`'s nth call. */
+const initOf = (fetching: ReturnType<typeof streaming>, n: number) =>
+  fetching.mock.calls[n][1] as RequestInit
+
+it('pauses a running retrieval and continues it with the bytes it lacks [LIBID-BROWSER-029]', async () => {
+  const stored = memoryCaches()
+  const fetching = streaming(
+    { chunks: [[1, 2]], open: true },
+    { status: 206, headers: { 'Content-Range': 'bytes 2-3/4' }, chunks: [[3, 4]] },
+  )
+  const cache = new AssetCache('https://ccdp.example')
+  const load = cache.prefetch(local)
+  await vi.waitFor(() => expect(cache.received([local])).toBe(2))
+  cache.pause([local])
+  expect(initOf(fetching, 0).signal!.aborted).toBe(true)
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(fetching).toHaveBeenCalledOnce()
+  cache.resume([local])
+  await load.received
+  expect(initOf(fetching, 1).headers).toEqual({ Range: 'bytes=2-3' })
+  await load.complete
+  const [copy] = stored.values()
+  expect(new Uint8Array(await copy.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3, 4]))
+  expect(copy.headers.get('content-range')).toBeNull()
+  expect(copy.headers.get('content-length')).toBe('4')
+})
+
+it.each([
+  { status: 200, chunks: [[1, 2, 3, 4]] },
+  { status: 206, headers: { 'Content-Range': 'bytes 1-3/4' }, chunks: [[2, 3, 4]] },
+])(
+  'refetches whole when a resumed retrieval is answered with $status but not the remainder [LIBID-BROWSER-029]',
+  async (refused) => {
+    memoryCaches()
+    const fetching = streaming({ chunks: [[1, 2]], open: true }, refused, {
+      chunks: [[1, 2, 3, 4]],
+    })
+    const cache = new AssetCache('https://ccdp.example')
+    const response = cache.load(local).response
+    await vi.waitFor(() => expect(cache.received([local])).toBe(2))
+    cache.pause([local])
+    cache.resume([local])
+    expect(new Uint8Array(await (await response).arrayBuffer())).toEqual(
+      new Uint8Array([1, 2, 3, 4]),
+    )
+    expect(fetching).toHaveBeenCalledTimes(3)
+    expect(initOf(fetching, 2).headers).toEqual({})
+  },
+)
+
+it('holds a paused retrieval that has not started until it resumes [LIBID-BROWSER-029]', async () => {
+  memoryCaches()
+  const fetching = streaming({ chunks: [[1, 2, 3, 4]] })
+  const cache = new AssetCache('https://ccdp.example')
+  const after = Promise.withResolvers<void>()
+  const load = cache.prefetch(local, after.promise)
+  await load.dispatched
+  cache.pause([local])
+  after.resolve()
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(fetching).not.toHaveBeenCalled()
+  cache.resume([local])
+  await load.received
+  expect(fetching).toHaveBeenCalledOnce()
+  expect(initOf(fetching, 0).headers).toEqual({})
+})
+
+it('continues a paused retrieval for a document that loads it [LIBID-BROWSER-029]', async () => {
+  memoryCaches()
+  const fetching = streaming(
+    { chunks: [[1]], open: true },
+    { status: 206, headers: { 'Content-Range': 'bytes 1-3/4' }, chunks: [[2, 3, 4]] },
+  )
+  const cache = new AssetCache('https://ccdp.example')
+  cache.prefetch(local)
+  await vi.waitFor(() => expect(cache.received([local])).toBe(1))
+  cache.pause([local])
+  const response = await cache.load(local).response
+  expect(new Uint8Array(await response.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3, 4]))
+  expect(initOf(fetching, 1).headers).toEqual({ Range: 'bytes=1-3' })
+})
+
+it('restarts a paused cross-origin range from its start [LIBID-BROWSER-029]', async () => {
+  memoryCaches()
+  const fetching = streaming(
+    { status: 206, chunks: [[4]], open: true },
+    { status: 206, chunks: [[4, 5]] },
+  )
+  const cache = new AssetCache('https://ccdp.example')
+  const load = cache.prefetch(spec)
+  await vi.waitFor(() => expect(cache.received([spec])).toBe(1))
+  cache.pause([spec])
+  cache.resume([spec])
+  await load.received
+  expect(initOf(fetching, 1).headers).toEqual({ Range: 'bytes=0-1' })
+  expect(cache.received([spec])).toBe(2)
 })

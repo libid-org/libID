@@ -2,7 +2,14 @@ import { describe, expect, it, vi } from 'vitest'
 import { fixtures } from '../../testing/index.js'
 import { AUTHORIZATION_NONCE_BYTES } from '../authorization.js'
 import { assembleResult, supportedPlatforms } from '../index.js'
-import { destroy, engine, generate, notarization, releaseDownloads } from './mocks.js'
+import {
+  destroy,
+  engine,
+  generate,
+  notarization,
+  pauseDownloads,
+  releaseDownloads,
+} from './mocks.js'
 import {
   type EngineInputChange,
   engineInputChanges,
@@ -114,7 +121,13 @@ describe.each(supportedPlatforms)('%s prove() contract', (platformId) => {
       expect(notarization.mock.calls[0][1].aborted).toBe(true)
       expect(engine).not.toHaveBeenCalled()
       expect(generate).not.toHaveBeenCalled()
-      expect(releaseDownloads).toHaveBeenCalled()
+      // Its downloads paused before the session and continue on the way out.
+      expect(pauseDownloads.mock.invocationCallOrder[0]).toBeLessThan(
+        notarization.mock.invocationCallOrder[0],
+      )
+      expect(releaseDownloads.mock.invocationCallOrder.at(-1)).toBeGreaterThan(
+        pauseDownloads.mock.invocationCallOrder[0],
+      )
     },
   )
 })

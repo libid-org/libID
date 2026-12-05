@@ -13,14 +13,21 @@ import type { NotarizedProofV1 } from './validation.js'
  * Prove a platform identity from its PKCE code flow: start the circuit backend, notarize the
  * platform's token and identity requests, and, last, prove the bearer link and the identity's
  * nodes from their openings while the final attestations arrive. For a short-lived code the
- * backend, and the downloads it needs, start only once the token request was answered.
+ * downloads pause and the backend waits until the token request was answered.
  */
 export async function proveNotarized<P extends PlatformId>(
   context: ProverContext<P> & { codeVerifier: string },
   platformId: P,
   requests: { token: TokenRequest; identity: IdentityRequest },
 ): Promise<{ identity: Identity<P>; proof: NotarizedProofV1 }> {
-  const { emit, request, credential: code, codeVerifier, releaseDownloads } = context
+  const {
+    emit,
+    request,
+    credential: code,
+    codeVerifier,
+    pauseDownloads,
+    releaseDownloads,
+  } = context
   const { clientId, redirectUri, clientCredential, notaryAddress } = request
   if (notaryAddress === null) throw new CeremonyError('prover', 'Missing notary address')
   const input = { clientId, code, redirectUri, codeVerifier, clientCredential }
@@ -40,9 +47,11 @@ export async function proveNotarized<P extends PlatformId>(
     observe(circuit.outcome)
     return circuit
   }
-  // The backend's wasm and SRS downloads would share the uplink with the token session's setup,
-  // which a short-lived code cannot afford; otherwise the backend initializes beside it.
-  if (!shortLived(requests.token)) startCircuit()
+  // The backend's wasm and SRS downloads would share the link with the token session's setup,
+  // which a short-lived code cannot afford: they pause until its request is answered. Otherwise
+  // the backend initializes beside it.
+  if (shortLived(requests.token)) pauseDownloads()
+  else startCircuit()
   try {
     const { bearer, token, identity } = await notarizeOAuth({
       notaryAddress,

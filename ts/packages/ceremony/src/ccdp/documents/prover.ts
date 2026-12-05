@@ -1,6 +1,11 @@
 import { type Message, PopupConnection, PopupWindow } from '@libid/popup'
 import { profileKey, route } from '../../assets/keys.js'
-import { claimRootWorker, releaseDownloads, remainingDownloads } from '../../assets/registration.js'
+import {
+  claimRootWorker,
+  pauseDownloads,
+  releaseDownloads,
+  remainingDownloads,
+} from '../../assets/registration.js'
 import { EventFeed, failureEvent, isCoreEvent, now, type OperationEvent } from '../../events.js'
 import { ceremonyFor } from '../../platforms/index.js'
 import { acceptReturn } from '../../platforms/oauthReturn.js'
@@ -109,8 +114,11 @@ class ProverDocument {
     if (accepted === null) return this.deny()
     const profile = profileKey(prover.platformId, prover.version)
     void this.observeDownloads(profile)
-    // Once per run: a later release could lift the hold of the next run in the same Worker.
+    // Once per run, and no pause after it: a late call could act on the next run in the same Worker.
     let released = false
+    const pause = () => {
+      if (!released) pauseDownloads(profile)
+    }
     const release = () => {
       if (!released) releaseDownloads(profile)
       released = true
@@ -127,6 +135,7 @@ class ProverDocument {
       ...accepted,
       signal: this.signal,
       emit: (event) => this.emit(event),
+      pauseDownloads: pause,
       releaseDownloads: release,
     })
     await this.deliver(result)

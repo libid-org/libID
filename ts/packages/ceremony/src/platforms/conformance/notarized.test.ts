@@ -25,6 +25,7 @@ import {
   engineOutcome,
   generate,
   notarization,
+  pauseDownloads,
   prepare,
   releaseDownloads,
 } from './mocks.js'
@@ -657,6 +658,11 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
         if (tokenSetupFirst[platformId]) {
           expect(engine).not.toHaveBeenCalled()
           expect(releaseDownloads).not.toHaveBeenCalled()
+          // Its downloads paused before the token session's first byte.
+          expect(pauseDownloads).toHaveBeenCalledOnce()
+          expect(pauseDownloads.mock.invocationCallOrder[0]).toBeLessThan(
+            prepare.mock.invocationCallOrder[0],
+          )
         } else
           expect(engine.mock.invocationCallOrder[0]).toBeLessThan(
             prepare.mock.invocationCallOrder[0],
@@ -776,6 +782,7 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
         expect(destroy).toHaveBeenCalledTimes(engine.mock.calls.length)
         expect(engine).toHaveBeenCalledTimes(closed && tokenSetupFirst[platformId] ? 0 : 1)
         expect(releaseDownloads).toHaveBeenCalled()
+        expect(pauseDownloads).toHaveBeenCalledTimes(tokenSetupFirst[platformId] ? 1 : 0)
       },
     )
 
