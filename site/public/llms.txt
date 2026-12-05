@@ -28,7 +28,7 @@ written in Markdown, including the specs, answer `Accept: text/markdown`.
 - [Documentation](https://lib.id/docs/): Introduction; currently under construction.
 - [Protocol specification](https://lib.id/specs/): Required entry point and links to the normative chapters.
 - [Common ceremony rules](https://lib.id/specs/ceremony-common/): Shared identity-ceremony constructions and invariants.
-- [Identity-platform ceremonies](https://lib.id/specs/platform-ceremonies/): Google, X, and GitHub ceremony profiles.
+- [Identity-platform ceremonies](https://lib.id/specs/platform-ceremonies/): Google, X, GitHub, and Telegram ceremony profiles.
 - [Browser transport](https://lib.id/specs/popup-transport/): Connections between applications and popup documents.
 - [About](https://lib.id/about/): Who builds libID, what it publishes, and its licenses.
 - [Contact](https://lib.id/contact/): Security reports, bugs, and questions.
