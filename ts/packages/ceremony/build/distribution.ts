@@ -3,7 +3,14 @@ import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 import type { Rollup } from 'vite'
 import type { AssetRequest, ExternalAsset } from '../src/assets/index.ts'
-import { assetKey, CALLBACK_PATH, requestKey, route, VERSIONS_PATH } from '../src/assets/keys.ts'
+import {
+  assetKey,
+  CALLBACK_PATH,
+  profilePair,
+  requestKey,
+  route,
+  VERSIONS_PATH,
+} from '../src/assets/keys.ts'
 import { messages } from '../src/ccdp/uiMessages.ts'
 import type { AssetManifest } from './assetPlugin.ts'
 import type { ResolvedAssets } from './assets.ts'
@@ -120,11 +127,13 @@ function assetManifest(
   }
   const requestsByProfile: Record<string, AssetRequest[]> = {}
   for (const [profile, assets] of Object.entries(data.profiles)) {
-    const entry = entries.get(profile)
+    // A notary-client variant loads its platform version's code.
+    const pair = profilePair(profile)
+    const entry = entries.get(pair)
     if (!entry) throw new Error(`Missing emitted platform entry: ${profile}`)
-    const files = closure(profile, entry)
+    const files = closure(pair, entry)
     // The Prover document inlines its entry, so everything that entry imports loads first.
-    for (const file of documentImports) closure(profile, file, files)
+    for (const file of documentImports) closure(pair, file, files)
     const declared = assets.map((a) => (a.isExternal ? remote(a) : local(data.urls[assetKey(a)])))
     // Its other declared assets wait for those marked first; the code is small and goes along.
     const first = assets.map((a) => !a.isExternal && a.first === true)
@@ -234,7 +243,7 @@ async function buildDistribution({
   const versions = publishableVersions(
     await catalogVersions(),
     proverEntries.keys(),
-    Object.keys(data.profiles),
+    Object.keys(data.profiles).filter((profile) => profilePair(profile) === profile),
   )
   for (const item of prover.output) {
     if (item.type !== 'chunk' || !item.isEntry)

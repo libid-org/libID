@@ -1,6 +1,7 @@
 import { BearerLinkCircuit } from '../../barretenberg/circuits/bearer-link/circuit.js'
 import { CeremonyError } from '../../errors.js'
 import { platformTable } from '../../identity.js'
+import { notaryClientFor } from '../../notary/notary.assets.js'
 import type { IdentityRequest } from '../../notary/oauth/identity.js'
 import { notarizeOAuth } from '../../notary/oauth/sessions.js'
 import type { TokenRequest } from '../../notary/oauth/token.js'
@@ -38,6 +39,8 @@ export async function proveNotarized<P extends PlatformId>(
   try {
     const { bearer, token, identity } = await notarizeOAuth({
       notaryAddress,
+      // The Prover document asked this notary already, as Prefetch did.
+      client: await notaryClientFor(notaryAddress),
       ...requests,
       input,
       tokenRequest,

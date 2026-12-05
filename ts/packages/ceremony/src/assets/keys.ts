@@ -8,9 +8,12 @@ export const assetKey = (asset: { mount: string; member?: string }) =>
 export const requestKey = (request: { url: string; range?: string }) =>
   `${request.url}\n${request.range ?? ''}`
 
-/** A platform version's asset profile. */
-export const profileKey = (platformId: string, version: number | string) =>
-  `${platformId}/${version}`
+/** A platform version's asset profile; `ot`, a notary's OT extension, selects its notary client. */
+export const profileKey = (platformId: string, version: number | string, ot?: string) =>
+  `${platformId}/${version}${ot === undefined ? '' : `+${ot}`}`
+
+/** The `<platform>/<version>` a profile serves, whatever notary client it carries. */
+export const profilePair = (profile: string) => profile.split('+')[0]
 
 /** The CCDP version this build's documents and routes implement. */
 export const CCDP_VERSION = 1

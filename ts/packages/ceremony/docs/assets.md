@@ -46,6 +46,14 @@ flight and waits with it; another profile's prefetch of it starts it at once.
 GitHub's code lasts 10 minutes, so its profile fetches everything at once, keeping
 parallel connections on lossy links.
 
+A notary client speaks one OT extension, and a notary accepts only provers that speak its own.
+Every profile has a variant per extension the build ships a client for, keyed
+`<platform>/<version>+<ot>`. Prefetch asks the notary the client names in its fragment for
+its `/info` while the connection comes up, and fetches the variant its `ot` names. A notary
+that names none, an unknown one, an unreachable one, or a client that sends no address, gets
+the default profile, whose client is KOS's. The Prover asks the same notary and loads the
+matching client.
+
 Prefetch then holds authorization until that first wave arrives, so the code's 25
 seconds never include its download. The Worker reports the wave's received bytes
 four times a second; after 300 ms of waiting, Prefetch shows them on its progress

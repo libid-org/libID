@@ -13,12 +13,26 @@ import {
 const id = CEREMONY_ID
 
 it('reads Prefetch input with or without its hash, bounded and exact [CSP-006]', () => {
-  const fragment = String(prefetchFragment(id, 'google', 1))
+  const fragment = String(prefetchFragment(id, 'google', 1, 'https://notary.test'))
   expect(readPrefetch(`#${fragment}`)).toEqual({
     ceremonyId: id,
     platformId: 'google',
     platformCeremonyVersion: 1,
+    notaryAddress: 'https://notary.test',
   })
+  // A client from before the notary address still reads, without one.
+  expect(
+    readPrefetch(
+      String(new URLSearchParams({ ceremonyId: id, platformId: 'x', ceremonyVersion: '1' })),
+    ),
+  ).toEqual({ ceremonyId: id, platformId: 'x', platformCeremonyVersion: 1 })
+  for (const notaryAddress of ['https://notary.test/', 'http://notary.test', 'notary.test'])
+    expect(() => readPrefetch(String(prefetchFragment(id, 'x', 1, notaryAddress)))).toThrow(
+      'Invalid Prefetch input',
+    )
+  expect(() => readPrefetch(`${fragment}&notaryAddress=https://other.test`)).toThrow(
+    'Invalid navigation fields',
+  )
   expect(() => readPrefetch(`${fragment}&padding=${'x'.repeat(65536)}`)).toThrow('too large')
   for (const [ceremonyId, platformId, version] of [
     [id.toUpperCase(), 'google', '1'],

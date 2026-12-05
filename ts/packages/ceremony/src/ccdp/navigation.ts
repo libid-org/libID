@@ -19,7 +19,11 @@ export function readOAuthState(state: string): { ccdpVersion: string; ceremonyId
   return match && isCeremonyId(match[2]) ? { ccdpVersion: match[1], ceremonyId: match[2] } : null
 }
 
-function fields<K extends string>(fragment: string, keys: readonly K[]): Record<K, string> {
+function fields<K extends string, O extends string = never>(
+  fragment: string,
+  keys: readonly K[],
+  optional: readonly O[] = [],
+): Record<K, string> & Partial<Record<O, string>> {
   const raw = fragment.startsWith('#') ? fragment.slice(1) : fragment
   // The bound counts the `#`, as the document's capture and Callback's outgoing check do.
   if (raw.length + 1 > MAX_NAVIGATION_FRAGMENT_CHARS)
@@ -27,33 +31,49 @@ function fields<K extends string>(fragment: string, keys: readonly K[]): Record<
   // URLSearchParams accepts malformed escapes; reject them, and malformed UTF-8, first.
   decodeURIComponent(raw.replace(/\+/g, ' '))
   const p = new URLSearchParams(raw)
-  if (p.size !== keys.length || keys.some((k) => p.getAll(k).length !== 1))
+  const present = [...keys, ...optional.filter((k) => p.has(k))]
+  if (p.size !== present.length || present.some((k) => p.getAll(k).length !== 1))
     throw new TypeError('Invalid navigation fields')
-  return Object.fromEntries(p) as Record<K, string>
+  return Object.fromEntries(p) as Record<K, string> & Partial<Record<O, string>>
 }
 
+/** `notaryAddress` lets Prefetch fetch the notary client that notary speaks. */
 export function prefetchFragment(
   ceremonyId: string,
   platformId: string,
   version: number,
+  notaryAddress: string,
 ): URLSearchParams {
-  return new URLSearchParams({ ceremonyId, platformId, ceremonyVersion: String(version) })
+  return new URLSearchParams({
+    ceremonyId,
+    platformId,
+    ceremonyVersion: String(version),
+    notaryAddress,
+  })
 }
 
+/** `notaryAddress` is optional: clients before it send none, and get the default notary client. */
 export function readPrefetch(fragment: string) {
   const {
     ceremonyId,
     platformId,
     ceremonyVersion: version,
-  } = fields(fragment, ['ceremonyId', 'platformId', 'ceremonyVersion'])
+    notaryAddress,
+  } = fields(fragment, ['ceremonyId', 'platformId', 'ceremonyVersion'], ['notaryAddress'])
   if (
     !isCeremonyId(ceremonyId) ||
     !isSlug(platformId) ||
     !/^(0|[1-9][0-9]*)$/.test(version) ||
-    !isUint(Number(version), MAX_CEREMONY_VERSION)
+    !isUint(Number(version), MAX_CEREMONY_VERSION) ||
+    (notaryAddress !== undefined && !isOrigin(notaryAddress))
   )
     throw new TypeError('Invalid Prefetch input')
-  return { ceremonyId, platformId, platformCeremonyVersion: Number(version) }
+  return {
+    ceremonyId,
+    platformId,
+    platformCeremonyVersion: Number(version),
+    ...(notaryAddress !== undefined && { notaryAddress }),
+  }
 }
 
 export function proverFragment(

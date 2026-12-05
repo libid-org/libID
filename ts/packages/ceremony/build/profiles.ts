@@ -106,7 +106,8 @@ function executableCsp(
       ? `${shared.csp.fetch} blob:`
       : execution
         ? `${shared.csp.fetch} ${shared.csp.websocket}`
-        : `'self' ${externalOrigins.join(' ')}`
+        : // Prefetch reads the notary's `/info`, whose origin the Application supplies.
+          `'self' ${profile === 'prefetch' ? 'https:' : externalOrigins.join(' ')}`
   const connectBlob = profile === 'notaryWorker' ? ' blob:' : ''
   const styles = documents.includes(profile) ? `; ${documentStyleSources}` : ''
   return `${base}; script-src ${scripts}; worker-src ${workers}; connect-src ${connects}${connectBlob}${styles}`

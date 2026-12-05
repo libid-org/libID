@@ -2,6 +2,7 @@ import { toCeremonyError } from '../../errors.js'
 import { now, type OperationEvent, operation } from '../../events.js'
 import { isRecord } from '../../primitives.js'
 import { PlatformRefusal, responseJson } from '../http.js'
+import type { NotaryClient } from '../notary.assets.js'
 import type { ExactHttpRequest, Reveals } from '../protocol.js'
 import { NotaryRuntime, type NotarySession } from '../session.js'
 import type { IdentityRequest } from './identity.js'
@@ -90,6 +91,8 @@ const SHORT_CODE_SECONDS = 60
  */
 export async function notarizeOAuth(options: {
   notaryAddress: string
+  /** The notary's browser bundle; KOS's when omitted. */
+  client?: NotaryClient
   token: TokenRequest
   identity: IdentityRequest
   input: TokenRequestInput
@@ -114,7 +117,7 @@ export async function notarizeOAuth(options: {
   // WASM heap and thread pool before peak ZK proving memory usage.
   const notaryAbort = new AbortController()
   const notarySignal = AbortSignal.any([options.signal, notaryAbort.signal])
-  const notary = new NotaryRuntime(options.notaryAddress, notarySignal, emit)
+  const notary = new NotaryRuntime(options.notaryAddress, notarySignal, emit, options.client)
   const tokenPrepared = branch(
     notary.prepare(tokenRequest.url, {
       setup: 'token-setup',

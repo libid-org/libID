@@ -2,7 +2,7 @@ import { assetUrl } from '../assets/index.js'
 import { toCeremonyError } from '../errors.js'
 import { now, type OperationEvent, safeEmit } from '../events.js'
 import { isOrigin, isWebUrl } from '../primitives.js'
-import { tlsnModule, tlsnWasm } from './notary.assets.js'
+import { kosClient, type NotaryClient } from './notary.assets.js'
 import type {
   CommitmentOpening,
   ExactHttpRequest,
@@ -44,6 +44,8 @@ export class NotaryRuntime {
     private readonly notaryAddress: string,
     signal: AbortSignal,
     private readonly emit?: (event: OperationEvent) => void,
+    /** The browser bundle the notary speaks, by its `/info`. */
+    private readonly client: NotaryClient = kosClient,
   ) {
     signal.throwIfAborted()
     if (!isOrigin(notaryAddress)) throw new TypeError('Invalid notary origin')
@@ -77,7 +79,7 @@ export class NotaryRuntime {
       (error) => this.#failure.abort(error),
       events && { ...events, emit: this.emit && safeEmit(this.emit) },
     )
-    await session.prepare(this.#worker, this.notaryAddress)
+    await session.prepare(this.#worker, this.notaryAddress, this.client)
     return session
   }
 }
@@ -123,7 +125,7 @@ class Session implements NotarySession {
     }
   }
 
-  async prepare(worker: Worker, notaryAddress: string): Promise<void> {
+  async prepare(worker: Worker, notaryAddress: string, client: NotaryClient): Promise<void> {
     const initialized = this.wait('initialized')
     const prepared = this.wait('prepared')
     try {
@@ -131,8 +133,8 @@ class Session implements NotarySession {
         {
           type: 'prepare',
           url: this.url,
-          moduleUrl: assetUrl(tlsnModule),
-          wasmUrl: assetUrl(tlsnWasm),
+          moduleUrl: assetUrl(client.module),
+          wasmUrl: assetUrl(client.wasm),
           notaryAddress,
           port: this.channel.port2,
         } satisfies Prepare,

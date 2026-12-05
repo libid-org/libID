@@ -131,10 +131,11 @@ function chunkGroup(id: string): 'shared' | 'proof-engine' | 'notary' | undefine
   )
     return 'proof-engine'
   // The catalog validates attestations and token inputs with these data-only
-  // modules; only the notary runtime stays in a chunk that a profile without it skips.
+  // modules, and Prefetch and the Prover document ask the notary's `/info` with
+  // `info`; only the notary runtime stays in a chunk that a profile without it skips.
   if (
     path.startsWith('src/notary/') &&
-    !/^src\/notary\/(decode|limits|protocol|oauth\/(events|validation))\.ts$/.test(path)
+    !/^src\/notary\/(decode|info|limits|protocol|oauth\/(events|validation))\.ts$/.test(path)
   )
     return 'notary'
   // Platform modules, the prover table among them, stay out of the shared

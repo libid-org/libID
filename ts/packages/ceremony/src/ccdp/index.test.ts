@@ -163,7 +163,9 @@ describe('CCDP v1 [LIBID-MOD-016] [LIBID-OAUTH-022] [TEST-CCDP-05]', () => {
       applicationOrigin: 'https://app.test',
       oauthReturn: input,
     })
-    expect(readPrefetch(String(prefetchFragment(id, 'x', 1))).platformId).toBe('x')
+    expect(
+      readPrefetch(String(prefetchFragment(id, 'x', 1, 'https://notary.test'))).platformId,
+    ).toBe('x')
     for (const extra of [`&ceremonyId=${id}`, '&other=1'])
       expect(() =>
         readProver(String(proverFragment(id, 'https://app.test', input)) + extra),
