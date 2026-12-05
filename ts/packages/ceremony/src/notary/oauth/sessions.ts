@@ -80,6 +80,10 @@ const failsAs = <T>(p: Promise<T>, event: string) =>
  */
 const SHORT_CODE_SECONDS = 60
 
+/** Whether `token`'s code expires too soon to share the uplink with anything else. */
+export const shortLived = (token: TokenRequest) =>
+  (token.expiredCode?.lifetimeSeconds ?? Infinity) < SHORT_CODE_SECONDS
+
 /**
  * Notarize the token request, then the identity request that spends its bearer. Both
  * sessions are prepared before the bearer exists: at once, or, for a short-lived code, the
@@ -97,6 +101,8 @@ export async function notarizeOAuth(options: {
   signal: AbortSignal
   emit: (event: OperationEvent) => void
   observe: <T>(p: Promise<T>) => Promise<T>
+  /** Called once the token request has been sent and answered, so its code is spent. */
+  sent: () => void
 }) {
   const { input, tokenRequest, emit, observe } = options
   // A provisional branch whose failure names its operation.
@@ -129,14 +135,14 @@ export async function notarizeOAuth(options: {
       fetch: 'identity-fetch',
       attestation: 'identity-attestation',
     })
-  const lifetime = options.token.expiredCode?.lifetimeSeconds ?? Infinity
   const identityPrepared = branch(
-    lifetime < SHORT_CODE_SECONDS ? tokenPrepared.then(prepareIdentity) : prepareIdentity(),
+    shortLived(options.token) ? tokenPrepared.then(prepareIdentity) : prepareIdentity(),
     'identity-fetch',
   )
   const token = await operation(emit, 'token-fetch', async () => {
     const session = await tokenPrepared
     const transcript = await session.send(tokenRequest)
+    options.sent()
     const secrets = [input.code, input.codeVerifier, input.clientCredential ?? '']
     const body = reportRefusal(
       emit,

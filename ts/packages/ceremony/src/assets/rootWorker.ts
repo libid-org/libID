@@ -56,6 +56,13 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
   )
   /** Per profile, how long its last dispatch took until every request settled, if it fetched any. */
   const downloads = new Map<string, Promise<number>>()
+  /** Per profile with a first wave, the release its later wave waits for besides that wave. */
+  const holds = new Map<string, PromiseWithResolvers<void>>()
+  const holdOf = (profile: string) => {
+    const hold = holds.get(profile) ?? Promise.withResolvers<void>()
+    holds.set(profile, hold)
+    return hold.promise
+  }
   const sameOriginClient = (source: ExtendableMessageEvent['source']) =>
     !!source && 'url' in source && new URL(source.url).origin === scope.location.origin
 
@@ -96,9 +103,13 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
       return true
     }
     const started = performance.now()
-    // Requests marked later start once the rest have arrived, without delaying this reply.
+    // Requests marked later start once the rest have arrived and the Prover released them, so
+    // they never share the uplink with a short-lived code's token session; this reply does not
+    // wait for either.
     const first = requests.filter((r) => !r.later).map((r) => cache.prefetch(r))
-    const arrived = Promise.all(first.map((j) => j.received))
+    const arrived = requests.some((r) => r.later)
+      ? Promise.all([...first.map((j) => j.received), holdOf(profile)])
+      : Promise.all(first.map((j) => j.received))
     const jobs = [
       ...first,
       ...requests.filter((r) => r.later).map((r) => cache.prefetch(r, arrived)),
@@ -162,6 +173,18 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
     return true
   }
 
+  /** Start the later wave the profile's current dispatch holds; the next dispatch holds again. */
+  function onRelease(event: ExtendableMessageEvent, value: Record<string, unknown>): boolean {
+    const profile = profileOf(event, value)
+    if (profile === undefined || !profiles.has(profile)) return false
+    holds.get(profile)?.resolve()
+    holds.delete(profile)
+    const [reply] = event.ports
+    reply.postMessage({ released: true })
+    reply.close()
+    return true
+  }
+
   /** Hand over the kept lifecycle marks, removing them; the asker forwards them. */
   function onJournal(event: ExtendableMessageEvent, value: Record<string, unknown>): boolean {
     if (!hasExactKeys(value, ['type']) || event.ports.length !== 1) return false
@@ -181,6 +204,7 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
     'ceremony-downloads': onDownloads,
     'ceremony-first': onFirst,
     'ceremony-journal': onJournal,
+    'ceremony-release': onRelease,
   }
 
   scope.addEventListener('install', (event) => {

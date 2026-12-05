@@ -17,4 +17,9 @@ export interface ProverContext<P extends PlatformId = PlatformId> {
   codeVerifier: CodeVerifier<P>
   signal: AbortSignal
   emit(event: OperationEvent): void
+  /**
+   * Start the downloads held back for a short-lived code's token session. Idempotent; a prover
+   * calls it once that session's request was answered, and on every exit before then.
+   */
+  releaseDownloads(): void
 }

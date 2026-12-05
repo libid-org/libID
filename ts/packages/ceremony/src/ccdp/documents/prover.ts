@@ -1,6 +1,6 @@
 import { type Message, PopupConnection, PopupWindow } from '@libid/popup'
 import { profileKey, route } from '../../assets/keys.js'
-import { claimRootWorker, remainingDownloads } from '../../assets/registration.js'
+import { claimRootWorker, releaseDownloads, remainingDownloads } from '../../assets/registration.js'
 import { EventFeed, failureEvent, isCoreEvent, now, type OperationEvent } from '../../events.js'
 import { ceremonyFor } from '../../platforms/index.js'
 import { acceptReturn } from '../../platforms/oauthReturn.js'
@@ -107,7 +107,14 @@ class ProverDocument {
     // Every prover starts from an admitted return, before loading it or using the network.
     const accepted = acceptReturn(prover.platformId, prover.version, request, input)
     if (accepted === null) return this.deny()
-    void this.observeDownloads(profileKey(prover.platformId, prover.version))
+    const profile = profileKey(prover.platformId, prover.version)
+    void this.observeDownloads(profile)
+    // Once per run: a later release could lift the hold of the next run in the same Worker.
+    let released = false
+    const release = () => {
+      if (!released) releaseDownloads(profile)
+      released = true
+    }
     try {
       this.ui.trackProof(ceremonyFor(prover.platformId, prover.version).progressWeights)
     } catch {
@@ -120,6 +127,7 @@ class ProverDocument {
       ...accepted,
       signal: this.signal,
       emit: (event) => this.emit(event),
+      releaseDownloads: release,
     })
     await this.deliver(result)
   }

@@ -5,6 +5,7 @@ import {
   drainJournal,
   firstWave,
   registerRootWorker,
+  releaseDownloads,
   remainingDownloads,
 } from './registration.js'
 
@@ -431,6 +432,32 @@ it.each([
   const container = install(undefined)
   if (reply) container.controller = serviceWorker('activated', reply)
   await expect(remainingDownloads('google/1')).rejects.toThrow(error)
+})
+
+it('asks the controlling worker to release the profile, closing its port at the answer [LIBID-BROWSER-029]', async () => {
+  const container = install(undefined)
+  const worker = serviceWorker('activated', { released: true })
+  container.controller = worker
+  const close = vi.spyOn(MessagePort.prototype, 'close')
+  releaseDownloads('x/1')
+  expect(worker.postMessage).toHaveBeenCalledExactlyOnceWith(
+    { type: 'ceremony-release', profile: 'x/1' },
+    [expect.any(MessagePort)],
+  )
+  await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(2))
+  close.mockRestore()
+})
+
+it('releases nothing without a controlling worker or a port it accepts', () => {
+  install(undefined)
+  expect(() => releaseDownloads('x/1')).not.toThrow()
+  const container = install(undefined)
+  const worker = serviceWorker('activated')
+  worker.postMessage.mockImplementation(() => {
+    throw new Error('Worker gone')
+  })
+  container.controller = worker
+  expect(() => releaseDownloads('x/1')).not.toThrow()
 })
 
 it('forwards only well-formed marks from the journal the Worker hands over', async () => {

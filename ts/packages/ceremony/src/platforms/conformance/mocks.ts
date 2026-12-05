@@ -11,6 +11,8 @@ export const engine: Mock = vi.fn()
 /** A ProofEngine's `outcome`; it stays pending unless a test fails the backend. */
 export const engineOutcome = vi.fn<() => Promise<void> | undefined>()
 export const notarization: Mock = vi.fn()
+/** The run context's `releaseDownloads`. */
+export const releaseDownloads: Mock = vi.fn()
 
 export function assetsModule<M extends object>(original: M) {
   const urls = new Map<object, string>()

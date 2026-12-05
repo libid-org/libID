@@ -169,25 +169,48 @@ it('counts stored and fetched profile requests in the acknowledgement [LIBID-BRO
   expect(load).not.toHaveBeenCalled()
 })
 
-it('prefetches later requests once the others arrive, acknowledging all at once [LIBID-BROWSER-029]', async () => {
-  const notary = Promise.withResolvers<void>()
-  let gate: Promise<unknown> | undefined
-  prefetch.mockImplementation((_, after?: Promise<unknown>) => {
-    gate ??= after
-    return {
-      dispatched: Promise.resolve('network'),
-      received: after ? Promise.resolve() : notary.promise,
-      complete: Promise.resolve(),
-    }
-  })
+/** Dispatch `profile` to `dispatch`, returning the reply port and the kept waits. */
+function message(dispatch: ReturnType<typeof start>, type: string, profile: string) {
   const reply = port()
   const waits: Promise<unknown>[] = []
-  start()('message', {
-    data: { type: 'ceremony-prefetch', profile: 'x/2' },
+  dispatch('message', {
+    data: { type, profile },
     ports: [reply],
     source: { url: PREFETCH },
     waitUntil: (p: Promise<unknown>) => waits.push(p),
   })
+  return { reply, waits }
+}
+
+/** Record each later request's gate, the notary's arrival standing for the first wave's. */
+function gatedPrefetch(notary: Promise<void>) {
+  const gates: Promise<unknown>[] = []
+  prefetch.mockImplementation((_, after?: Promise<unknown>) => {
+    if (after) gates.push(after)
+    return {
+      dispatched: Promise.resolve('network'),
+      received: after ? Promise.resolve() : notary,
+      complete: Promise.resolve(),
+    }
+  })
+  return gates
+}
+
+/** Whether `gate` has opened, after pending reactions run. */
+async function opened(gate: Promise<unknown>) {
+  let open = false
+  void gate.then(() => {
+    open = true
+  })
+  await new Promise((resolve) => setTimeout(resolve))
+  return open
+}
+
+it('prefetches later requests once the others arrive and the Prover releases them, acknowledging all at once [LIBID-BROWSER-029]', async () => {
+  const notary = Promise.withResolvers<void>()
+  const gates = gatedPrefetch(notary.promise)
+  const dispatch = start()
+  const { reply, waits } = message(dispatch, 'ceremony-prefetch', 'x/2')
   expect(prefetch.mock.calls).toEqual([
     [{ url: 'https://ccdp.example/notary', bytes: 5 }],
     [{ url: 'https://ccdp.example/proof', later: true, bytes: 7 }, expect.any(Promise)],
@@ -198,15 +221,35 @@ it('prefetches later requests once the others arrive, acknowledging all at once 
     cached: 0,
     fetched: 2,
   })
-  let opened = false
-  void gate!.then(() => {
-    opened = true
-  })
-  await Promise.resolve()
-  expect(opened).toBe(false)
+  expect(await opened(gates[0])).toBe(false)
   notary.resolve()
-  await gate
-  expect(opened).toBe(true)
+  // The first wave arrived, but the token session may still be setting up.
+  expect(await opened(gates[0])).toBe(false)
+  const release = message(dispatch, 'ceremony-release', 'x/2')
+  expect(await opened(gates[0])).toBe(true)
+  expect(release.reply.postMessage).toHaveBeenCalledExactlyOnceWith({ released: true })
+  expect(release.reply.close).toHaveBeenCalledOnce()
+})
+
+it('holds the next dispatch until its own release [LIBID-BROWSER-029]', async () => {
+  const gates = gatedPrefetch(Promise.resolve())
+  const dispatch = start()
+  message(dispatch, 'ceremony-prefetch', 'x/2')
+  message(dispatch, 'ceremony-release', 'x/2')
+  message(dispatch, 'ceremony-prefetch', 'x/2')
+  expect(await opened(gates[0])).toBe(true)
+  expect(await opened(gates[1])).toBe(false)
+  // A release of another profile lifts nothing.
+  message(dispatch, 'ceremony-release', 'github/1')
+  expect(await opened(gates[1])).toBe(false)
+  message(dispatch, 'ceremony-release', 'x/2')
+  expect(await opened(gates[1])).toBe(true)
+})
+
+it('answers no release for an unknown profile [LIBID-BROWSER-029]', () => {
+  const { reply } = message(start(), 'ceremony-release', 'other/1')
+  expect(reply.postMessage).not.toHaveBeenCalled()
+  expect(reply.close).toHaveBeenCalledOnce()
 })
 
 it('dispatches ranged CRS prefetch through cache.prefetch without calling load', async () => {

@@ -259,6 +259,21 @@ export async function remainingDownloads(
   return report!
 }
 
+/**
+ * Let the controlling Worker start the profile's held downloads. Fire and forget: a Worker that
+ * cannot be asked holds nothing, since it lost its retrievals and the Prover fetches them itself.
+ */
+export function releaseDownloads(profile: string): void {
+  const worker = navigator.serviceWorker.controller
+  if (!worker) return
+  const settled = new AbortController()
+  try {
+    postPort(worker, { type: 'ceremony-release', profile }, settled.signal, () => settled.abort())
+  } catch {
+    settled.abort()
+  }
+}
+
 /** Newly isolated documents can initially be uncontrolled; claim before execution fetches. */
 export async function claimRootWorker(signal?: AbortSignal): Promise<void> {
   signal?.throwIfAborted()
