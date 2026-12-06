@@ -25,7 +25,7 @@ import {
   testnet,
 } from '../../testing/index.js'
 import { CeremonyFailed, EventMessage, IdentityProof, UserDenied } from '../index.js'
-import { popupErrorMessages } from '../uiMessages.js'
+import { messages, popupErrorMessages } from '../uiMessages.js'
 import type { CCDPClient } from './client.js'
 
 type Spied = FakeConnection & Record<'send' | 'navigate' | 'navigateAway' | 'close', Mock>
@@ -1038,6 +1038,29 @@ it.each(['closed', 'failed'] as const)(
     expect(connection.sent).toEqual([])
   },
 )
+
+it('stops a run whose signal aborts by closing its connection [LIBID-BROWSER-013]', async () => {
+  const { connection, ceremony } = await setup()
+  const abort = new AbortController()
+  const events: CeremonyEvent[] = []
+  ceremony.onEvent((event) => events.push(event))
+  // Anything else is refused before the run starts.
+  await expect(ceremony.proveUserIdentity(abort as never)).rejects.toThrow(TypeError)
+  const result = ceremony.proveUserIdentity(abort.signal)
+  abort.abort('Left the page')
+  await expect(result).rejects.toMatchObject({
+    status: 'closed',
+    message: messages.cancelled,
+    cause: 'Left the page',
+  })
+  expect([events.at(-1)?.status, connection.ended]).toEqual(['closed', true])
+  // An aborted signal starts nothing.
+  const fresh = await setup()
+  await expect(fresh.ceremony.proveUserIdentity(AbortSignal.abort())).rejects.toMatchObject({
+    status: 'closed',
+  })
+  expect([fresh.connection.navigations, fresh.connection.ended]).toEqual([[], true])
+})
 
 it('preserves closure before proving starts [LIBID-BROWSER-002]', async () => {
   const { connection, ceremony } = await setup()

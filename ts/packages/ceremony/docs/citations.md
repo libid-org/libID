@@ -146,6 +146,13 @@ with `pnpm exec vitest run src/testing/traceability.test.ts -u`.
 | LIBID-PROVER-019 | [e2e/runtime.spec.ts](../e2e/runtime.spec.ts) |
 | LIBID-PROVER-021 | [src/ccdp/client/ceremony.test.ts](../src/ccdp/client/ceremony.test.ts), [src/notary/decode.test.ts](../src/notary/decode.test.ts), [src/platforms/conformance/stages.ts](../src/platforms/conformance/stages.ts) |
 | REQ-COMMON-39B | [src/platforms/conformance/notarized.test.ts](../src/platforms/conformance/notarized.test.ts) |
+| REQ-HANDOFF-02 | [src/ccdp/handoff/handoff.test.ts](../src/ccdp/handoff/handoff.test.ts) |
+| REQ-HANDOFF-04 | [src/ccdp/handoff/handoff.test.ts](../src/ccdp/handoff/handoff.test.ts) |
+| REQ-HANDOFF-05 | [src/ccdp/handoff/handoff.test.ts](../src/ccdp/handoff/handoff.test.ts) |
+| REQ-HANDOFF-06 | [src/ccdp/handoff/handoff.test.ts](../src/ccdp/handoff/handoff.test.ts) |
+| REQ-HANDOFF-07 | [src/ccdp/handoff/handoff.test.ts](../src/ccdp/handoff/handoff.test.ts) |
+| REQ-HANDOFF-09 | [src/ccdp/handoff/handoff.test.ts](../src/ccdp/handoff/handoff.test.ts) |
+| REQ-HANDOFF-10 | [src/ccdp/handoff/handoff.test.ts](../src/ccdp/handoff/handoff.test.ts) |
 | REQ-PLAT-08A | [src/identity.test.ts](../src/identity.test.ts) |
 | REQ-PLAT-16C | [src/platforms/conformance/fixtures.ts](../src/platforms/conformance/fixtures.ts) |
 | REQ-PLAT-32B | [src/barretenberg/circuits/bearer-link/inputs.test.ts](../src/barretenberg/circuits/bearer-link/inputs.test.ts) |
@@ -187,6 +194,11 @@ with `pnpm exec vitest run src/testing/traceability.test.ts -u`.
 | TEST-DIST-06 | [src/ccdp/client/versions.test.ts](../src/ccdp/client/versions.test.ts) |
 | TEST-DIST-07 | [e2e/assets.spec.ts](../e2e/assets.spec.ts), [src/assets/cache.test.ts](../src/assets/cache.test.ts), [src/assets/rootWorker.test.ts](../src/assets/rootWorker.test.ts) |
 | TEST-DIST-08 | [build/distribution.test.ts](../build/distribution.test.ts), [e2e/assets.spec.ts](../e2e/assets.spec.ts), [src/assets/registration.test.ts](../src/assets/registration.test.ts) |
+| TEST-HANDOFF-01 | [src/ccdp/handoff/handoff.test.ts](../src/ccdp/handoff/handoff.test.ts) |
+| TEST-HANDOFF-02 | [src/ccdp/handoff/handoff.test.ts](../src/ccdp/handoff/handoff.test.ts) |
+| TEST-HANDOFF-03 | [apps/dev/src/app.spec.ts](../../../apps/dev/src/app.spec.ts), [src/ccdp/handoff/handoff.test.ts](../src/ccdp/handoff/handoff.test.ts) |
+| TEST-HANDOFF-04 | [src/ccdp/handoff/handoff.test.ts](../src/ccdp/handoff/handoff.test.ts) |
+| TEST-HANDOFF-05 | [apps/dev/src/app.spec.ts](../../../apps/dev/src/app.spec.ts), [src/ccdp/handoff/handoff.test.ts](../src/ccdp/handoff/handoff.test.ts) |
 | TEST-PLAT-01 | [src/platforms/authorization.test.ts](../src/platforms/authorization.test.ts) |
 | TEST-PLAT-02 | [src/identity.test.ts](../src/identity.test.ts), [src/platforms/conformance/fixtures.ts](../src/platforms/conformance/fixtures.ts) |
 | TEST-PLAT-03 | [src/platforms/conformance/fixtures.ts](../src/platforms/conformance/fixtures.ts) |

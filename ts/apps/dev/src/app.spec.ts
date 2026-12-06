@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, type Page, test } from '@playwright/test'
 import {
   ccdp,
   closeButton,
@@ -309,4 +309,70 @@ test('GitHub consent-page closure fails the run', async ({ page, context }) => {
   await expect(row.locator('.run-status')).toContainText('closed or isolated')
   await expect(row.locator('.run-actions')).toBeEmpty()
   await expect.poll(() => results(page)).toEqual([{ status: 'failed' }])
+})
+
+test('an embedded browser hands the ceremony to the system browser and gets its result [TEST-HANDOFF-03] [TEST-HANDOFF-05]', async ({
+  page,
+  context,
+  browser,
+}) => {
+  await serveCeremony(context)
+  // The wallet's browser: an iOS webview with a native bridge.
+  await page.addInitScript(() => Object.assign(window, { webkit: { messageHandlers: {} } }))
+  // The synthetic proof's client.
+  const platforms = { google: { clientId: 'client' } }
+  await openApp(page, { platforms })
+  await launchButton(page, 'Google').click()
+  const wallet = page.getByRole('dialog')
+  await expect(wallet.getByRole('heading')).toHaveText('Continue in your browser')
+  const field = wallet.getByRole('textbox', { name: 'Link to open in your browser' })
+  await expect(field).toHaveValue(/#handoff=/)
+  const link = await field.inputValue()
+
+  // The system browser is another browser: only the store's records cross, as through the
+  // application's server.
+  const records = (from: Page) =>
+    from.evaluate(() => Object.entries(localStorage).filter(([key]) => key.startsWith('handoff:')))
+  const systemBrowser = await browser.newContext()
+  await serveCeremony(systemBrowser)
+  await systemBrowser.addInitScript(
+    ({ origin, entries }) => {
+      if (location.origin === origin)
+        for (const [key, value] of entries) localStorage.setItem(key, value)
+    },
+    { origin: new URL(link).origin, entries: await records(page) },
+  )
+  // It opens the link: the page clears it and shows what it authorizes.
+  const system = await systemBrowser.newPage()
+  await serveBridge(system, platforms)
+  await serveVersions(system)
+  await system.goto(link)
+  const handoff = system.getByRole('dialog')
+  await expect(handoff.getByRole('blockquote')).toHaveText('Ceremony development walkthrough')
+  expect(new URL(system.url()).hash).toBe('')
+  const opened = system.waitForEvent('popup')
+  // A confirming control ignores taps for half a second after its view appears.
+  await system.waitForTimeout(500)
+  await handoff.getByRole('button', { name: 'Continue with Google' }).click()
+  const popup = await opened
+  await waitForFixture(popup, 'returnUrl')
+  await returnToProver(popup)
+  await send(popup, event('prover', 'started'))
+  await waitForFixture(popup, 'requested')
+  await sendProof(popup)
+  await expect(handoff.getByRole('heading')).toHaveText('Done')
+  await expectClosed(popup)
+  const result = await records(system)
+  await page.evaluate((entries) => {
+    for (const [key, value] of entries) localStorage.setItem(key, value)
+  }, result)
+  await systemBrowser.close()
+
+  // Back in the wallet: the account is shown before the result is delivered.
+  await page.bringToFront()
+  await expect(wallet).toContainText('Signed in with Google as a@b.c.')
+  await page.waitForTimeout(500)
+  await wallet.getByRole('button', { name: 'Continue', exact: true }).click()
+  await expect(wallet).toBeHidden()
+  await expect.poll(() => results(page)).toEqual([expect.objectContaining({ status: 'accepted' })])
 })
