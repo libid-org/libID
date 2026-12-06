@@ -13,36 +13,39 @@ import type { NotarizedProofV1 } from './validation.js'
  * Prove a platform identity from its PKCE code flow: start the circuit backend, notarize the
  * platform's token and identity requests, and, last, prove the bearer link and the identity's
  * nodes from their openings while the final attestations arrive. For a short-lived code the
- * backend, and the downloads it needs, start only once the token request was answered.
+ * profile's later downloads pause until the token request is answered; the backend starts at once
+ * and waits for any paused asset it needs.
  */
 export async function proveNotarized<P extends PlatformId>(
   context: ProverContext<P> & { codeVerifier: string },
   platformId: P,
   requests: { token: TokenRequest; identity: IdentityRequest },
 ): Promise<{ identity: Identity<P>; proof: NotarizedProofV1 }> {
-  const { emit, request, credential: code, codeVerifier, releaseDownloads } = context
+  const {
+    emit,
+    request,
+    credential: code,
+    codeVerifier,
+    pauseDownloads,
+    releaseDownloads,
+  } = context
   const { clientId, redirectUri, clientCredential, notaryAddress } = request
   if (notaryAddress === null) throw new CeremonyError('prover', 'Missing notary address')
   const input = { clientId, code, redirectUri, codeVerifier, clientCredential }
   const tokenRequest = requests.token.build(input)
   const controller = new AbortController()
   const signal = AbortSignal.any([context.signal, controller.signal])
+  // The token session's setup cannot share the link with a short-lived code's downloads.
+  if (shortLived(requests.token)) pauseDownloads()
+  // The backend initializes while the network work runs.
+  const circuit = new BearerLinkCircuit(emit)
   // Observe every provisional branch immediately; any failure retires sibling work.
   const observe = <T>(p: Promise<T>) => {
     void p.catch((error) => controller.abort(error))
     return p
   }
-  let circuit: BearerLinkCircuit | undefined
-  const startCircuit = () => {
-    if (circuit) return circuit
-    circuit = new BearerLinkCircuit(emit)
-    // A backend failure retires the sessions at once, not after both reveals.
-    observe(circuit.outcome)
-    return circuit
-  }
-  // The backend's wasm and SRS downloads would share the uplink with the token session's setup,
-  // which a short-lived code cannot afford; otherwise the backend initializes beside it.
-  if (!shortLived(requests.token)) startCircuit()
+  // A backend failure retires the sessions at once, not after both reveals.
+  observe(circuit.outcome)
   try {
     const { bearer, token, identity } = await notarizeOAuth({
       notaryAddress,
@@ -52,15 +55,10 @@ export async function proveNotarized<P extends PlatformId>(
       signal,
       emit,
       observe,
-      sent: () => {
-        releaseDownloads()
-        startCircuit()
-      },
+      sent: releaseDownloads,
     })
     const final = observe(Promise.all([token.attestation, identity.attestation]))
-    const proof = observe(
-      startCircuit().prove(platformTable(platformId), bearer, token, identity, signal),
-    )
+    const proof = observe(circuit.prove(platformTable(platformId), bearer, token, identity, signal))
     const [bearerLinkProof, [tokenAttestation, identityAttestation]] = await Promise.all([
       proof,
       final,
@@ -77,6 +75,6 @@ export async function proveNotarized<P extends PlatformId>(
   } finally {
     controller.abort()
     releaseDownloads()
-    circuit?.destroy()
+    circuit.destroy()
   }
 }

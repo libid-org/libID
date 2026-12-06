@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { fixtures } from '../../testing/index.js'
 import { AUTHORIZATION_NONCE_BYTES } from '../authorization.js'
 import { assembleResult, supportedPlatforms } from '../index.js'
-import { destroy, engine, generate, notarization, releaseDownloads } from './mocks.js'
+import { destroy, generate } from './mocks.js'
 import {
   type EngineInputChange,
   engineInputChanges,
@@ -19,9 +19,6 @@ vi.mock('../../assets/index.js', async (original) =>
 )
 vi.mock('../../barretenberg/engine.js', async () => (await import('./mocks.js')).engineModule)
 vi.mock('../../notary/session.js', async () => (await import('./mocks.js')).sessionModule)
-
-/** Platforms whose code expires too soon to share the uplink: the engine waits for the token. */
-const engineAfterToken = { x: true, github: false, google: false } as const
 
 describe.each(supportedPlatforms)('%s prove() contract', (platformId) => {
   const fixture = fixtures[platformId]
@@ -94,27 +91,11 @@ describe.each(supportedPlatforms)('%s prove() contract', (platformId) => {
     },
   )
 
-  it.skipIf(engineAfterToken[platformId])(
-    title('stops at startup cancellation before network, notary or proving work'),
-    async () => {
-      const { staged, pending } = await run('startup-cancel')
-      await expect(pending).rejects.toThrow('Closed during startup')
-      staged.untouched()
-      expect(generate).not.toHaveBeenCalled()
-      expect(destroy).toHaveBeenCalledOnce()
-    },
-  )
-
-  it.runIf(engineAfterToken[platformId])(
-    title('a cancellation during the token session retires it and starts no proving work'),
-    async () => {
-      const { pending } = await run('startup-cancel')
-      await expect(pending).rejects.toThrow('Closed during startup')
-      // The first observation is the token session's; its cancellation reaches the sessions.
-      expect(notarization.mock.calls[0][1].aborted).toBe(true)
-      expect(engine).not.toHaveBeenCalled()
-      expect(generate).not.toHaveBeenCalled()
-      expect(releaseDownloads).toHaveBeenCalled()
-    },
-  )
+  it(title('stops at startup cancellation before network, notary or proving work'), async () => {
+    const { staged, pending } = await run('startup-cancel')
+    await expect(pending).rejects.toThrow('Closed during startup')
+    staged.untouched()
+    expect(generate).not.toHaveBeenCalled()
+    expect(destroy).toHaveBeenCalledOnce()
+  })
 })

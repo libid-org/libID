@@ -25,6 +25,7 @@ import {
   engineOutcome,
   generate,
   notarization,
+  pauseDownloads,
   prepare,
   releaseDownloads,
 } from './mocks.js'
@@ -104,7 +105,7 @@ const proofLifetime = { x: PROOF_LIFETIME_SECONDS_X, github: PROOF_LIFETIME_SECO
 
 /**
  * Platforms whose code expires too soon to share the uplink: identity setup follows the token's,
- * and the proof engine and held downloads start once the token request was answered.
+ * and the later downloads pause until the token request was answered.
  */
 const tokenSetupFirst = { x: true, github: false } as const satisfies Record<
   (typeof notarizedPlatforms)[number],
@@ -638,8 +639,7 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
                 message: 'Final attestation failed',
               })
         await vi.waitFor(() => expect(log).toEqual(['token send']))
-        // Both sessions start before any HTTP; the proof engine first, or, for a short-lived
-        // code, once the token request was answered, its downloads released just before.
+        // Both sessions and the proof engine start before any HTTP; the engine first.
         expect(prepare.mock.calls).toEqual([
           [
             fixture.tokenRequest.url,
@@ -654,13 +654,14 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
             },
           ],
         ])
-        if (tokenSetupFirst[platformId]) {
-          expect(engine).not.toHaveBeenCalled()
-          expect(releaseDownloads).not.toHaveBeenCalled()
-        } else
-          expect(engine.mock.invocationCallOrder[0]).toBeLessThan(
+        expect(engine.mock.invocationCallOrder[0]).toBeLessThan(prepare.mock.invocationCallOrder[0])
+        // A short-lived code's downloads pause before the token session's first byte.
+        expect(pauseDownloads).toHaveBeenCalledTimes(tokenSetupFirst[platformId] ? 1 : 0)
+        if (tokenSetupFirst[platformId])
+          expect(pauseDownloads.mock.invocationCallOrder[0]).toBeLessThan(
             prepare.mock.invocationCallOrder[0],
           )
+        expect(releaseDownloads).not.toHaveBeenCalled()
         expect(notarization).toHaveBeenCalledWith(
           staged.context.request.notaryAddress,
           expect.any(AbortSignal),
@@ -669,11 +670,8 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
         // The identity request waits for the bearer, then overlaps the token openings.
         gates.tokenResponse.resolve()
         await vi.waitFor(() => expect(log).toContain('identity reveal'))
-        expect(engine).toHaveBeenCalledOnce()
-        if (tokenSetupFirst[platformId])
-          expect(releaseDownloads.mock.invocationCallOrder[0]).toBeLessThan(
-            engine.mock.invocationCallOrder[0],
-          )
+        // The token answer continues the downloads.
+        expect(releaseDownloads).toHaveBeenCalledOnce()
         expect(generate).not.toHaveBeenCalled()
         gates.tokenOpenings.resolve()
         await vi.waitFor(() => expect(generate).toHaveBeenCalledOnce())
@@ -771,41 +769,49 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
         await checked
         expect(notarization.mock.calls[0][1].aborted).toBe(true)
         expect(generate).not.toHaveBeenCalled()
-        // Every engine started is destroyed; a short-lived code's starts only once the token
-        // request was answered, and its held downloads are released either way.
-        expect(destroy).toHaveBeenCalledTimes(engine.mock.calls.length)
-        expect(engine).toHaveBeenCalledTimes(closed && tokenSetupFirst[platformId] ? 0 : 1)
+        expect(destroy).toHaveBeenCalledOnce()
         expect(releaseDownloads).toHaveBeenCalled()
+      },
+    )
+
+    it.runIf(tokenSetupFirst[platformId])(
+      tagged('continues its paused downloads when the token session fails', tags),
+      async () => {
+        const staged = stageNotarized(platformId, 'accepted')
+        prepare.mockImplementationOnce(() => Promise.reject(new Error('token setup failed')))
+        const result = (await proverOf(platformId)).prove(staged.context)
+        await expect(result).rejects.toMatchObject({ message: 'token setup failed' })
+        expect(engine).toHaveBeenCalledOnce()
+        expect(destroy).toHaveBeenCalledOnce()
+        // The engine's loads of paused assets finish once the downloads continue.
+        expect(pauseDownloads).toHaveBeenCalledOnce()
+        expect(releaseDownloads.mock.invocationCallOrder.at(-1)).toBeGreaterThan(
+          pauseDownloads.mock.invocationCallOrder[0],
+        )
       },
     )
 
     it(
       tagged('retires both sessions as soon as the proof backend fails [LIBID-PROVER-014]', tags),
       async () => {
-        const short = tokenSetupFirst[platformId]
         const staged = stageNotarized(platformId, 'accepted')
         const backend = Promise.withResolvers<void>()
         engineOutcome.mockReturnValueOnce(backend.promise)
-        // Sessions stay in setup until the notary signal aborts. A short-lived code's engine
-        // starts once the token request was answered, so only its identity session stays.
-        const inSetup = () =>
-          new Promise<never>((_, reject) => {
-            const signal: AbortSignal = notarization.mock.calls[0][1]
-            signal.addEventListener('abort', () => reject(signal.reason), { once: true })
-          })
-        if (short)
-          prepare
-            .mockImplementationOnce(prepare.getMockImplementation()!)
-            .mockImplementationOnce(inSetup)
-        else prepare.mockImplementation(inSetup)
+        // Sessions stay in setup until the notary signal aborts.
+        prepare.mockImplementation(
+          () =>
+            new Promise<never>((_, reject) => {
+              const signal: AbortSignal = notarization.mock.calls[0][1]
+              signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+            }),
+        )
         const result = (await proverOf(platformId)).prove(staged.context)
         const failure = new CeremonyError(
           'zk-proof-preparation',
           'Multithreaded backend unavailable',
         )
         const checked = expect(result).rejects.toBe(failure)
-        await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(setups + (short ? 1 : 0)))
-        await vi.waitFor(() => expect(engine).toHaveBeenCalledOnce())
+        await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(setups))
         backend.reject(failure)
         await checked
         expect(notarization.mock.calls[0][1].aborted).toBe(true)

@@ -260,15 +260,28 @@ export async function remainingDownloads(
 }
 
 /**
- * Let the controlling Worker start the profile's held downloads. Fire and forget: a Worker that
- * cannot be asked holds nothing, since it lost its retrievals and the Prover fetches them itself.
+ * Ask the controlling Worker to stop the profile's later downloads, keeping their bytes, until
+ * `releaseDownloads`. Fire and forget: a Worker that never hears it downloads on, as without it.
+ */
+export function pauseDownloads(profile: string): void {
+  tell({ type: 'ceremony-pause', profile })
+}
+
+/**
+ * Let the controlling Worker continue the profile's paused downloads. Fire and forget: a Worker
+ * that cannot be asked paused nothing, since it lost its retrievals and the Prover fetches them.
  */
 export function releaseDownloads(profile: string): void {
+  tell({ type: 'ceremony-release', profile })
+}
+
+/** Post `message` to the controlling Worker, closing the port at its answer or a failure. */
+function tell(message: { type: string; profile: string }): void {
   const worker = navigator.serviceWorker.controller
   if (!worker) return
   const settled = new AbortController()
   try {
-    postPort(worker, { type: 'ceremony-release', profile }, settled.signal, () => settled.abort())
+    postPort(worker, message, settled.signal, () => settled.abort())
   } catch {
     settled.abort()
   }
