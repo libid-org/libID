@@ -31,6 +31,7 @@ export const messages = {
   callbackClosed: 'Callback connection closed',
   proverClosed: 'Prover connection closed',
   connectionEnded: 'Popup connection ended',
+  cancelled: 'Ceremony cancelled',
   connectionInitializationFailed: 'Unable to initialize ceremony connection',
   invalidProvingRequest: 'Invalid proving request',
   /** The handoff dialogs (ceremony-handoff.md). */

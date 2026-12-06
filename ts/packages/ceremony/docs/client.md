@@ -97,7 +97,7 @@ Invalid selection, ledger values or inputs fail before OAuth. A live connection 
 second run for it throws, so a connection never runs two ceremonies simultaneously. Full signatures and lifecycle JSDoc live in
 [client.ts](../src/ccdp/client/client.ts) and [ceremony.ts](../src/ccdp/client/ceremony.ts).
 
-`proveUserIdentity()` starts the run once and owns its protocol navigation. Called
+`proveUserIdentity(signal?)` starts the run once and owns its protocol navigation. Called
 during the anchor's activation, its first navigation also points a blocked
 `fromAnchor` popup's anchor at Prefetch; `launchUrl` is that same Prefetch URL
 (for a handoff, the link's page: see [Embedded browsers](#embedded-browsers)).
@@ -263,15 +263,18 @@ Observers can throw or unsubscribe without disrupting protocol processing.
 
 ## Closure and retries
 
-Ceremony never closes the supplied connection, including after success or denial.
-The example chooses automatic closure; an application may instead continue its
-own flow in the popup. Late CCDP traffic becomes inert after settlement.
+Ceremony closes the supplied connection only when the run's signal aborts, never
+after success or denial. The example chooses automatic closure; an application
+may instead continue its own flow in the popup. Late CCDP traffic becomes inert
+after settlement.
 
-To stop a live run, call `connection.close()`. This produces a `closed` lifecycle
-update and rejects with `CeremonyError.status = closed`. An application wanting
-a separate cancellation label records its own intent. A handoff from an
-[embedded browser](#embedded-browsers) has no connection to close: the person's
-Cancel ends it, or a `handoff.render` surface calls its view's `close`.
+To stop a live run, call `connection.close()` or abort the signal passed to
+`proveUserIdentity`, which closes the connection too. Either produces a `closed`
+lifecycle update and rejects with `CeremonyError.status = closed`; an aborted
+signal starts nothing. An application wanting a separate cancellation label
+records its own intent. A handoff from an [embedded browser](#embedded-browsers)
+has no connection to close: aborting the signal ends it as the person's Cancel
+does, and a `handoff.render` calls its view's `close`.
 
 A Ceremony is one-shot. Loss, reload or retry requires fresh OAuth and a new
 ceremony ID; there is no resume API, though a pending handoff resumes on
@@ -313,7 +316,7 @@ copy, an Open button where the wallet can open the system browser, and a wait.
 When the result returns, it shows the account and delivers the result once the
 person confirms it, as a popup run would deliver it. The connection passed to
 `new` plays no part there: it fails `popup-unsupported` at once, and closing it
-cancels nothing; Cancel rejects the run with status `closed`. There `new` requires the
+cancels nothing; Cancel, or aborting the signal, rejects the run with status `closed`. There `new` requires the
 `handoff.ledger`, which the system browser runs on. A reloaded page resumes the
 pending handoff when it creates a ceremony with the same platform, version,
 inputs and page. A Request holds at most about 70 KB of transaction data; a

@@ -96,7 +96,8 @@ export type UnusableReason = 'invalid' | 'expired' | 'used' | 'unsupported' | 'u
  * being drawn or the window appearing; a renderer focuses neither's control as its view appears.
  */
 export type HandoffView =
-  // In the embedded browser, while `proveUserIdentity()` runs: `close` rejects it as `closed`.
+  // In the embedded browser, while `proveUserIdentity()` runs: `close` rejects it as `closed`, as
+  // aborting its signal does.
   | { kind: 'preparing'; platform: PlatformId; close(): void }
   /**
    * The link to copy; `open` where the embedding can open the system browser (REQ-HANDOFF-05),
@@ -467,11 +468,15 @@ export function requestingCeremony<P extends PlatformId>(
     launchUrl: page.href,
     onEvent: (listener: (event: CeremonyEvent) => void) => feed.onEvent(listener),
     onStage: (listener: (event: StageEvent) => void) => feed.onStage(listener),
-    proveUserIdentity() {
+    proveUserIdentity(signal?: AbortSignal) {
+      if (signal !== undefined && !(signal instanceof AbortSignal))
+        return Promise.reject(new TypeError('Invalid signal'))
       if (started) return Promise.reject(new Error('Ceremony is one-shot'))
       started = true
-      feed.emit({ event: EVENT, phase: 'started', timestamp: now(), status: 'active' })
-      return request(client, selection, page, fingerprint, locks).then(
+      // An aborted signal starts nothing: the run only ends, as `closed`.
+      if (!signal?.aborted)
+        feed.emit({ event: EVENT, phase: 'started', timestamp: now(), status: 'active' })
+      return request(client, selection, page, fingerprint, locks, signal).then(
         (result) => {
           feed.emit(
             result.status === 'denied'
@@ -511,7 +516,12 @@ async function request<P extends PlatformId>(
   page: URL,
   fingerprint: string,
   locks: LockManager | undefined,
+  signal: AbortSignal | undefined,
 ): Promise<IdentityResult<P>> {
+  const cancelled = () =>
+    new CeremonyError(EVENT, text.cancelled, { status: 'closed', cause: signal?.reason })
+  // Aborted before it starts: nothing shows.
+  if (signal?.aborted) throw cancelled()
   // REQ-HANDOFF-07: another site could draw over the account the person confirms.
   if (window.top !== window.self) throw new CeremonyError(EVENT, text.framedRequest)
   // The Handoff Document would refuse it; refuse before the person carries a link.
@@ -523,11 +533,18 @@ async function request<P extends PlatformId>(
   const dismissed = Promise.withResolvers<never>()
   dismissed.promise.catch(() => {})
   const close = () => {
-    dismissed.reject(new CeremonyError(EVENT, text.cancelled, { status: 'closed' }))
+    dismissed.reject(cancelled())
     // At once: a step between its awaits, as storing the pending handoff, sees the cancel.
     stop.abort()
   }
   const surface = present(client.options)
+  // Aborted as the handoff before it closed: this one shows and starts nothing.
+  if (signal?.aborted) {
+    surface.close()
+    throw cancelled()
+  }
+  // The application's abort ends it as the person's Cancel does; added once the run can let go.
+  signal?.addEventListener('abort', close, { signal: stop.signal })
   const platform = selection.platformId
   // The pending handoff this run holds from its claim: it settles with the run, whenever a Cancel
   // comes.

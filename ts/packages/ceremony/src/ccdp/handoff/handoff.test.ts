@@ -3,6 +3,7 @@ import { PopupWindow } from '@libid/popup'
 import { type FakeConnection, fakeConnection } from '@libid/popup/testing'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { CCDP_VERSION, VERSIONS_PATH } from '../../assets/keys.js'
+import type { CeremonyEvent } from '../../events.js'
 import { deriveAuthorizationDigest } from '../../platforms/authorization.js'
 import { buildGooglePublicInputs } from '../../platforms/google/1/validation.js'
 import { b64urlDecode, b64urlEncode } from '../../primitives.js'
@@ -514,11 +515,17 @@ describe('Requesting Document [TEST-HANDOFF-03] [TEST-HANDOFF-04]', () => {
     const ceremony = client.new(conn, 'google', testnet, domain, data)
     const stages: string[] = []
     ceremony.onStage((update) => stages.push(update.status))
-    await expect(ceremony.proveUserIdentity()).rejects.toMatchObject({
+    const signal = new AbortController().signal
+    const listen = vi.spyOn(signal, 'addEventListener')
+    await expect(ceremony.proveUserIdentity(signal)).rejects.toMatchObject({
       status: 'failed',
       message: 'No container',
     })
     expect(stages.at(-1)).toBe('failed')
+    // The caller's signal keeps no listener for it.
+    expect(
+      listen.mock.calls.map(([, , o]) => (o as AddEventListenerOptions).signal?.aborted),
+    ).toEqual([true])
   })
 
   it('links to the configured page', async () => {
@@ -1531,6 +1538,43 @@ describe('Edges', () => {
     browser('http://app.test/wallet', iosWebview)
     const plain = await ccdpClient(config, undefined, options(memoryStore()))
     expect(() => plain.new(conn(), 'google', testnet, domain, data)).toThrow('Invalid handoff page')
+  })
+
+  it('ends a handoff whose signal aborts as Cancel does, and starts none for an aborted or invalid one', async () => {
+    browser(WALLET, iosWebview)
+    const client = await ccdpClient(config, undefined, options(memoryStore()))
+    const conn = () => fakeConnection({ connectionId: CEREMONY_ID })
+    const ceremony = () => client.new(conn(), 'google', testnet, domain, data)
+    // Anything else is refused before it starts.
+    const first = ceremony()
+    const events: CeremonyEvent[] = []
+    first.onEvent((event) => events.push(event))
+    await expect(first.proveUserIdentity(new AbortController() as never)).rejects.toThrow(TypeError)
+    await expect(first.proveUserIdentity(AbortSignal.abort())).rejects.toMatchObject({
+      status: 'closed',
+    })
+    expect([dialogs, events.map((event) => event.status)]).toEqual([[], ['closed']])
+    // Aborted as the handoff before it closes: nothing shows or is stored.
+    const unmounted = new AbortController()
+    const views: (string | null)[] = []
+    const render = (view: HandoffView | null) => {
+      views.push(view?.kind ?? null)
+      if (view === null) unmounted.abort()
+    }
+    const rendering = await ccdpClient(config, undefined, options(memoryStore(), { render }))
+    const replaced = () => rendering.new(conn(), 'google', testnet, domain, data)
+    const before = replaced().proveUserIdentity()
+    await expect(replaced().proveUserIdentity(unmounted.signal)).rejects.toMatchObject({
+      status: 'closed',
+    })
+    await expect(before).rejects.toMatchObject({ status: 'closed' })
+    expect([views, saved.size]).toEqual([['preparing', null, null], 0])
+    const abort = new AbortController()
+    const result = ceremony().proveUserIdentity(abort.signal)
+    await vi.waitFor(() => expect(last(0).link).toMatch(/#handoff=/))
+    abort.abort('Left the page')
+    await expect(result).rejects.toMatchObject({ status: 'closed', cause: 'Left the page' })
+    expect([dialogs[0].closed, saved.size]).toEqual([true, 0])
   })
 
   it('hands off without storage, losing only the resume [REQ-HANDOFF-06]', async () => {
