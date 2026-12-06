@@ -5,7 +5,6 @@ import { jitOff } from './jit.js'
 import { proofProgress } from './progress.js'
 
 const PAINT_FALLBACK_MS = 100
-const QUIP_MS = 4000
 
 /** Package-owned DOM: no remote resources, application markup, or styling inputs. */
 export function view(title: string) {
@@ -87,11 +86,6 @@ export function eventView(feed: EventFeed) {
   const quip = document.createElement('p')
   quip.className = 'libid-quip'
   quip.setAttribute('aria-hidden', 'true')
-  let rotation: ReturnType<typeof setInterval> | undefined
-  const quiet = () => {
-    clearInterval(rotation)
-    quip.remove()
-  }
   let proving = false
   let ended = false
   let offProgress = () => {}
@@ -104,18 +98,19 @@ export function eventView(feed: EventFeed) {
       void jitOff().then((jitless) => {
         if (jitless && !ended) root.append(hint)
       })
+      // Its CSS animation fades each phrase in and out; a new one takes over at each fade-out.
       let next = 0
       const rotate = () => {
         quip.textContent = messages.provingQuips[next++ % messages.provingQuips.length]!
       }
       rotate()
+      quip.addEventListener('animationiteration', rotate)
       bar.after(quip)
-      rotation = setInterval(rotate, QUIP_MS)
     }
     if (event.status !== 'active') {
       ended = true
       hint.remove()
-      quiet()
+      quip.remove()
       bar.remove()
     }
   })
@@ -159,7 +154,7 @@ export function eventView(feed: EventFeed) {
       off()
       offProgress()
       hint.remove()
-      quiet()
+      quip.remove()
     },
     message(text: string) {
       label.textContent = text

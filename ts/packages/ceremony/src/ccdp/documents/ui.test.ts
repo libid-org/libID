@@ -16,7 +16,9 @@ interface FakeElement {
   attributes: Record<string, string>
   children: FakeElement[]
   parent?: FakeElement
+  listeners: Record<string, () => void>
   setAttribute(name: string, value: string): void
+  addEventListener(type: string, listener: () => void): void
   append(...nodes: FakeElement[]): void
   after(...nodes: FakeElement[]): void
   replaceChildren(...nodes: FakeElement[]): void
@@ -38,8 +40,12 @@ function element(
     removed: false,
     attributes: { ...attributes },
     children: [],
+    listeners: {},
     setAttribute(name, value) {
       el.attributes[name] = value
+    },
+    addEventListener(type, listener) {
+      el.listeners[type] = listener
     },
     append(...nodes) {
       for (const node of nodes) node.parent = el
@@ -181,7 +187,6 @@ it('shows no hint while proving with a JIT, or once the run has ended', async ()
 })
 
 it('rotates phrases under the progress bar while proving and clears them when it ends', () => {
-  vi.useFakeTimers()
   const quips = messages.provingQuips
   const root = element('main')
   const label = element('p', { role: 'status' })
@@ -199,24 +204,23 @@ it('rotates phrases under the progress bar while proving and clears them when it
   expect(root.children.indexOf(quip()!)).toBe(root.children.indexOf(bar) + 1)
   expect(quip()?.attributes['aria-hidden']).toBe('true')
   expect(quip()?.textContent).toBe(quips[0])
-  vi.advanceTimersByTime(4000)
+  // Each fade cycle of its CSS animation hands over to the next phrase, and they wrap.
+  const cycle = () => quip()!.listeners.animationiteration!()
+  cycle()
   expect(quip()?.textContent).toBe(quips[1])
-  vi.advanceTimersByTime(4000 * (quips.length - 1))
+  for (let i = 1; i < quips.length; i++) cycle()
   expect(quip()?.textContent).toBe(quips[0])
   // Later stages neither restart nor duplicate it.
   feed.emit({ event: 'zk-proof-generation', phase: 'started', timestamp: 2, status: 'active' })
   expect(root.children.filter((c) => c.className === 'libid-quip')).toHaveLength(1)
   feed.emit({ event: 'prover', phase: 'finished', timestamp: 3, status: 'completed' })
   expect(quip()?.removed).toBe(true)
-  expect(vi.getTimerCount()).toBe(0)
 
   feed = new EventFeed()
   const ui = eventView(feed)
   feed.emit({ event: 'prover', phase: 'started', timestamp: 1, status: 'active' })
-  expect(vi.getTimerCount()).toBe(1)
   ui.stop()
   expect(root.children.filter((c) => c.className === 'libid-quip').every((c) => c.removed)).toBe(
     true,
   )
-  expect(vi.getTimerCount()).toBe(0)
 })
