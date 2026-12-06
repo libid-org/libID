@@ -135,7 +135,6 @@ test('popup progress follows operation events independently of stage labels [LIB
   app,
   page,
 }) => {
-  await page.clock.install()
   await page.goto(`${app}/ui`)
   const bar = page.getByRole('progressbar')
   await expect(bar).toHaveAttribute('value', '0')
@@ -153,8 +152,8 @@ test('popup progress follows operation events independently of stage labels [LIB
       window.testFeed.emit({ event, phase: 'finished', timestamp: 1, status: 'active' })
   })
   expect(await bar.evaluate((node: HTMLProgressElement) => node.value)).toBe(value)
-  await page.clock.runFor(15000)
-  await expect(page.getByText(/Still proving/)).toBeVisible()
+  // Every engine here runs with a JIT, so the proving probe adds no hint.
+  await expect(page.locator('.libid-hint')).toHaveCount(0)
   await page.evaluate(() => {
     window.testFeed.emit({
       event: 'zk-proof-generation',
@@ -194,7 +193,7 @@ test('popup progress follows operation events independently of stage labels [LIB
   })
   await expect(bar).toHaveAttribute('value', '1')
   await expect(page.getByText('Proof delivered. Return to your application.')).toBeVisible()
-  await expect(page.getByText(/Still proving/)).toHaveCount(0)
+  await expect(page.locator('.libid-hint')).toHaveCount(0)
   await expect(page.locator('.libid-activity')).toHaveCount(0)
 })
 

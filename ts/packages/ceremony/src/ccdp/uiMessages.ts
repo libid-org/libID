@@ -13,7 +13,7 @@ export const messages = {
   notarization: 'Notarizing your identity data',
   zkProving: 'Creating your identity proof with ZK',
   progress: 'Ceremony in progress',
-  slowProving: 'Still proving. In Vanadium, enabling JavaScript JIT in site controls may help.',
+  slowProving: 'Proving is slower because JavaScript JIT is off for this site.',
   proofReceived: 'Proof received',
   proofDelivered: 'Proof delivered.',
   authorizationDeclined: 'Authorization declined.',

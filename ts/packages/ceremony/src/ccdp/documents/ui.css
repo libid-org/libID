@@ -47,7 +47,7 @@ body {
 
 .libid-hint {
   color: var(--muted);
-  font-size: 1rem;
+  font-size: 0.875rem;
 }
 
 progress {
