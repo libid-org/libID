@@ -1,9 +1,9 @@
 import { FAILED_TEXT } from '../../errors.js'
 import type { EventFeed, StageEvent } from '../../events.js'
 import { CeremonyStage, messages } from '../uiMessages.js'
+import { jitOff } from './jit.js'
 import { proofProgress } from './progress.js'
 
-const SLOW_PROVING_HINT_MS = 15000
 const PAINT_FALLBACK_MS = 100
 
 /** Package-owned DOM: no remote resources, application markup, or styling inputs. */
@@ -81,22 +81,19 @@ export function eventView(feed: EventFeed) {
   const hint = document.createElement('p')
   hint.className = 'libid-hint'
   hint.setAttribute('role', 'status')
-  let timer: ReturnType<typeof setTimeout> | undefined
+  hint.textContent = messages.slowProving
+  let probed = false
   let offProgress = () => {}
-  const teardown = () => {
-    clearTimeout(timer)
-    hint.remove()
-  }
   const off = feed.onStage((event) => {
-    // Documents project no authorization stage: past preparation is proving work.
-    if (event.status === 'active' && event.stage !== 'preparation' && timer === undefined)
-      timer = setTimeout(() => {
-        hint.textContent = messages.slowProving
-        root.append(hint)
-      }, SLOW_PROVING_HINT_MS)
     label.textContent = stageLabel(event)
+    // Documents project no authorization stage: past preparation is proving work, which the hint
+    // explains only when it runs without a JIT.
+    if (event.status === 'active' && event.stage !== 'preparation' && !probed) {
+      probed = true
+      if (jitOff()) root.append(hint)
+    }
     if (event.status !== 'active') {
-      teardown()
+      hint.remove()
       bar.remove()
     }
   })
@@ -138,7 +135,7 @@ export function eventView(feed: EventFeed) {
     stop() {
       off()
       offProgress()
-      teardown()
+      hint.remove()
     },
     message(text: string) {
       label.textContent = text
