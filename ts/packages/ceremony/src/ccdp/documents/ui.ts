@@ -109,7 +109,7 @@ export function eventView(feed: EventFeed) {
         quip.textContent = messages.provingQuips[next++ % messages.provingQuips.length]!
       }
       rotate()
-      label.after(quip)
+      bar.after(quip)
       rotation = setInterval(rotate, QUIP_MS)
     }
     if (event.status !== 'active') {

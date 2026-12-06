@@ -180,12 +180,13 @@ it('shows no hint while proving with a JIT, or once the run has ended', async ()
   expect(hinted()).toBe(false)
 })
 
-it('rotates phrases under the stage label while proving and clears them when it ends', () => {
+it('rotates phrases under the progress bar while proving and clears them when it ends', () => {
   vi.useFakeTimers()
   const quips = messages.provingQuips
   const root = element('main')
   const label = element('p', { role: 'status' })
-  root.append(label, element('progress'))
+  const bar = element('progress')
+  root.append(label, bar)
   stubDocument(root)
   const quip = () => root.children.find((c) => c.className === 'libid-quip')
 
@@ -194,8 +195,8 @@ it('rotates phrases under the stage label while proving and clears them when it 
   feed.emit({ event: 'prefetch-dispatch', phase: 'started', timestamp: 1, status: 'active' })
   expect(quip()).toBeUndefined()
   feed.emit({ event: 'prover', phase: 'started', timestamp: 1, status: 'active' })
-  // Right below the label, hidden from assistive technology, which follows the label instead.
-  expect(root.children.indexOf(quip()!)).toBe(root.children.indexOf(label) + 1)
+  // Right below the bar, hidden from assistive technology, which follows the label instead.
+  expect(root.children.indexOf(quip()!)).toBe(root.children.indexOf(bar) + 1)
   expect(quip()?.attributes['aria-hidden']).toBe('true')
   expect(quip()?.textContent).toBe(quips[0])
   vi.advanceTimersByTime(4000)

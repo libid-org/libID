@@ -51,6 +51,11 @@ body {
   font-size: 0.875rem;
 }
 
+/* Read like a loading-screen line, not like status. */
+.libid-quip {
+  font-style: italic;
+}
+
 progress {
   display: block;
   width: 100%;
