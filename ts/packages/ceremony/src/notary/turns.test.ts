@@ -73,6 +73,18 @@ describe('SetupTurns', () => {
     })
   })
 
+  it("ends a turn at the notary's first Data frame, however many follow", () => {
+    const turns = new SetupTurns()
+    turns.sent(frame(DATA, 3_221), 0)
+    turns.received(frame(DATA, 16_384), 80)
+    turns.received(frame(DATA, 16_384), 400)
+    expect(turns.attributes()).toEqual({
+      'commit-rtt-ms': 80,
+      'up-turn-ms': 80,
+      'up-turn-bytes': 3_221,
+    })
+  })
+
   it('leaves out a turn the notary never answered and stops at attributes', () => {
     const turns = new SetupTurns()
     turns.sent(frame(DATA, 45), 10)
