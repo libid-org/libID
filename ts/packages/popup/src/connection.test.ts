@@ -330,6 +330,14 @@ describe('native-anchor path [POPUP-WINDOW-002] [POPUP-CONTROL-001]', () => {
     await app.connection.navigateAway('https://provider.example/auth')
     expect(element.href).toBe('https://provider.example/auth')
   })
+
+  it('cancels a blocked anchor activation its closure ends during dispatch', async () => {
+    const app = connectApp(fakePair(), { blocked: true })
+    const event = { eventPhase: Event.AT_TARGET, preventDefault: vi.fn() }
+    app.popup.anchor = { element: { href: '' } as HTMLAnchorElement, event: event as never }
+    await app.connection.close()
+    expect(event.preventDefault).toHaveBeenCalledOnce()
+  })
 })
 
 describe('controls [POPUP-CONTROL-001/002/003/004]', () => {

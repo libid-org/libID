@@ -535,6 +535,9 @@ class ApplicationEndpoint<Out extends Message, In extends Message> extends Endpo
         // A dead carrier cannot carry the control; local release still runs.
       }
     }
+    // A blocked anchor's activation still dispatching would open the popup at its placeholder.
+    const pending = this.popup.anchor
+    if (pending && pending.event.eventPhase !== Event.NONE) pending.event.preventDefault()
     this.release()
   }
 
