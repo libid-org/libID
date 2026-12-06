@@ -11,6 +11,8 @@ export interface AssetRequest {
   mime?: string
   /** Prefetched once the profile's other requests have arrived. */
   later?: true
+  /** Bytes on the wire to a browser that accepts Brotli; the build sets it on `later` requests. */
+  wire?: number
   /** A same-origin copy of exactly these bytes, which the root worker fetches instead. */
   mirror?: string
 }

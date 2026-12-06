@@ -182,7 +182,7 @@ test('static artifact has complete bodies, immutable policies, exact subsets and
     assert.equal(keys[0].bytes, 1888)
   }
   // Without X's ordering marks.
-  const plain = (list: typeof x) => list.map(({ later: _, ...r }) => r)
+  const plain = (list: typeof x) => list.map(({ later: _, wire: __, ...r }) => r)
   assert.deepEqual(
     plain(x).filter((r) => r.url.endsWith('/vk')),
     github.filter((r) => r.url.endsWith('/vk')),
@@ -194,7 +194,7 @@ test('static artifact has complete bodies, immutable policies, exact subsets and
     assert.deepEqual(
       list
         .filter((r) => r.url.endsWith('/barretenberg-threads.wasm'))
-        .map(({ later: _, ...r }) => r),
+        .map(({ later: _, wire: __, ...r }) => r),
       [wasm],
     )
   // X prefetches the proof's declared assets after the notary client and code; the others at once.
@@ -204,7 +204,12 @@ test('static artifact has complete bodies, immutable policies, exact subsets and
   for (const name of ['barretenberg-threads.wasm', 'acvm_js_bg.wasm', 'g1_compressed.dat'])
     assert.deepEqual(later(new RegExp(`/${name}$`)), [true])
   for (const list of [google, github]) assert.ok(!list.some((r) => r.later))
-  assert.ok(!metadata.allowedRequests.some((r) => 'later' in r))
+  assert.ok(!metadata.allowedRequests.some((r) => 'later' in r || 'wire' in r))
+  // Each later request carries its size on the wire; Brotli shrinks the engine's WASM.
+  assert.ok(x.filter((r) => r.later).every((r) => typeof r.wire === 'number' && r.wire > 0))
+  const engine = x.find((r) => r.url.endsWith('/barretenberg-threads.wasm'))
+  assert.ok(engine?.wire && engine.bytes && engine.wire < engine.bytes / 4)
+  for (const list of [google, github]) assert.ok(!list.some((r) => 'wire' in r))
   for (const extension of ['br', 'gz'])
     assert.ok(existsSync(join(out, 'public', `${wasm.url}.${extension}`)))
   assert.ok(!google.some((r) => r.url.includes('tlsn')))

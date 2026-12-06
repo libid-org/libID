@@ -23,7 +23,7 @@ import {
   documentFontPath,
   documentStyles,
 } from './styles.ts'
-import { errorHeaders, type PublicRecord, writeDistribution } from './sws.ts'
+import { errorHeaders, type PublicRecord, wireBytes, writeDistribution } from './sws.ts'
 import { catalogVersions, proverPair, publishableVersions } from './versions.ts'
 
 export type DistributionMetadata = AssetManifest & {
@@ -91,14 +91,14 @@ function staticImports(
  * The closure stops at other platforms' provers: the prover table reaches every one of them
  * lazily, but a run loads only its own.
  */
-function assetManifest(
+async function assetManifest(
   data: ResolvedAssets,
   graph: ReadonlyMap<string, BundleNode>,
   entries: ReadonlyMap<string, string>,
   documentImports: readonly string[],
   records: Records,
   external: readonly ExternalAsset[],
-): AssetManifest {
+): Promise<AssetManifest> {
   const closure = (profile: string, file: string, set = new Set<string>()): Set<string> => {
     const pair = proverPair(graph.get(file)?.entry ?? null)
     if (set.has(file) || (pair !== undefined && pair !== profile)) return set
@@ -118,6 +118,13 @@ function assetManifest(
     const mirror = data.mirrors[requestKey(request)]
     return mirror ? { ...request, mirror } : request
   }
+  // The pause rule weighs a later request by the bytes its own copy puts on the wire.
+  const withWire = async (request: AssetRequest): Promise<AssetRequest> => {
+    const record = records.get(request.mirror ?? request.url)
+    return record
+      ? { ...request, wire: await wireBytes(request.mirror ?? request.url, record.bytes) }
+      : request
+  }
   const requestsByProfile: Record<string, AssetRequest[]> = {}
   for (const [profile, assets] of Object.entries(data.profiles)) {
     const entry = entries.get(profile)
@@ -131,15 +138,16 @@ function assetManifest(
     const later = new Set(
       declared.filter((_, i) => first.includes(true) && !first[i]).map(requestKey),
     )
-    requestsByProfile[profile] = unique([
-      ...declared,
-      ...[...files].map((file) => local(`/${file}`)),
-    ]).map((r) => (later.has(requestKey(r)) ? { ...r, later: true as const } : r))
+    requestsByProfile[profile] = await Promise.all(
+      unique([...declared, ...[...files].map((file) => local(`/${file}`))]).map((r) =>
+        later.has(requestKey(r)) ? withWire({ ...r, later: true as const }) : r,
+      ),
+    )
   }
   const allowedRequests = unique([
     ...Object.values(requestsByProfile)
       .flat()
-      .map(({ later: _, ...request }) => request),
+      .map(({ later: _, wire: __, ...request }) => request),
     ...external.flatMap((a) => (a.fallback ?? []).map((url) => ({ ...remote(a), url }))),
   ])
   return { requestsByProfile, allowedRequests }
@@ -244,7 +252,7 @@ async function buildDistribution({
     (o): o is Rollup.OutputChunk => o.type === 'chunk' && o.isEntry,
   )
   if (!primary) throw new Error('Missing Prover entry')
-  const manifest = assetManifest(
+  const manifest = await assetManifest(
     data,
     prover.graph,
     proverEntries,

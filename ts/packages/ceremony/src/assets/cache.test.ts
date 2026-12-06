@@ -899,19 +899,20 @@ it('keeps a paused retrieval paused for a document that loads it, until the rele
 })
 
 it.each([
-  { at: PAUSE_WORTH_MS, paused: false },
-  { at: PAUSE_WORTH_MS + 1, paused: true },
+  { at: PAUSE_WORTH_MS, wire: 4, paused: false },
+  { at: PAUSE_WORTH_MS + 1, wire: 4, paused: true },
+  { at: PAUSE_WORTH_MS, wire: undefined, paused: true },
 ])(
-  'pauses every flight of the profile or none, by whether the rest takes over a second: at $at ms, $paused [LIBID-BROWSER-029]',
-  async ({ at, paused }) => {
+  'pauses every flight of the profile or none, by whether the rest takes over a second: at $at ms with wire $wire, $paused [LIBID-BROWSER-029]',
+  async ({ at, wire, paused }) => {
     const clock = slowClock()
     memoryCaches()
     const fetching = streaming(
       { headers: ranges, chunks: [[1, 2, 3]], open: true },
       { headers: ranges, chunks: [[1]], open: true },
     )
-    const near = { url: 'https://ccdp.example/ccdp/assets/near.wasm', bytes: 4 }
-    const far = { url: 'https://ccdp.example/ccdp/assets/far.wasm', bytes: 4 }
+    const near = { url: 'https://ccdp.example/ccdp/assets/near.wasm', bytes: 4, wire }
+    const far = { url: 'https://ccdp.example/ccdp/assets/far.wasm', bytes: 4, wire }
     const cache = new AssetCache('https://ccdp.example')
     cache.prefetch(near)
     cache.prefetch(far)
@@ -923,6 +924,46 @@ it.each([
     expect(initOf(fetching, 1).signal!.aborted).toBe(paused)
   },
 )
+
+it('weighs the rest by its bytes on the wire, not decoded [LIBID-BROWSER-029]', async () => {
+  const clock = slowClock()
+  memoryCaches()
+  const fetching = streaming(
+    { chunks: [new Array(88).fill(1)], open: true },
+    { headers: ranges, chunks: [[1]], open: true },
+  )
+  // Brotli shrinks the engine 9 times; the raw copy arrives as it is.
+  const engine = { url: 'https://ccdp.example/ccdp/assets/engine.wasm', bytes: 90, wire: 10 }
+  const raw = { url: 'https://ccdp.example/ccdp/assets/raw.dat', bytes: 20, wire: 20 }
+  const cache = new AssetCache('https://ccdp.example')
+  cache.prefetch(engine)
+  cache.prefetch(raw)
+  await vi.waitFor(() => expect(cache.received([engine, raw])).toBe(89))
+  // Decoded, 21 bytes after 89 in a second would take 0.24 s; on the wire 19.2 after 10.8, 1.8 s.
+  clock(PAUSE_WORTH_MS)
+  cache.pause([engine, raw])
+  expect(initOf(fetching, 0).signal!.aborted).toBe(true)
+  expect(initOf(fetching, 1).signal!.aborted).toBe(true)
+})
+
+it("counts a settled flight's bytes toward the rate [LIBID-BROWSER-029]", async () => {
+  const clock = slowClock()
+  memoryCaches()
+  const fetching = streaming(
+    { chunks: [[1, 2, 3, 4]] },
+    { headers: ranges, chunks: [[1]], open: true },
+  )
+  const done = { url: 'https://ccdp.example/ccdp/assets/done.wasm', bytes: 4, wire: 4 }
+  const rest = { url: 'https://ccdp.example/ccdp/assets/rest.wasm', bytes: 4, wire: 4 }
+  const cache = new AssetCache('https://ccdp.example')
+  await cache.prefetch(done).complete
+  cache.prefetch(rest)
+  await vi.waitFor(() => expect(cache.received([rest])).toBe(1))
+  // 5 bytes in 1.5 s leave 3 for 0.9 s; the running flight's 1 byte alone would give 4.5 s.
+  clock(1500)
+  cache.pause([done, rest])
+  expect(initOf(fetching, 1).signal!.aborted).toBe(false)
+})
 
 it('restarts a paused cross-origin range from its start [LIBID-BROWSER-029]', async () => {
   const clock = slowClock()

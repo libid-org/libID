@@ -169,9 +169,41 @@ interface PendingLoad {
   started: () => number | undefined
 }
 
+/** When a network retrieval started and settled (`performance.now()`). */
+type Span = { started: number; settled: number }
+type Running = { spec: AssetRequest; load: PendingLoad }
+type Done = { spec: AssetRequest; span: Span }
+
+/**
+ * Whether the wire bytes `running` still lack arrive within `PAUSE_WORTH_MS` at the rate the
+ * wave has carried so far. Settled retrievals count when they overlapped the running ones.
+ */
+function shortTail(running: readonly Running[], done: readonly Done[]): boolean {
+  let first = Math.min(...running.map(({ load }) => load.started() ?? Infinity))
+  if (!Number.isFinite(first)) return false
+  const overlapping = done.filter(({ span }) => span.settled >= first)
+  first = Math.min(first, ...overlapping.map(({ span }) => span.started))
+  let remaining = 0
+  let carried = 0
+  for (const { spec, load } of running) {
+    if (spec.wire === undefined || !spec.bytes) return false
+    const part = Math.min(load.read() / spec.bytes, 1)
+    remaining += (1 - part) * spec.wire
+    carried += part * spec.wire
+  }
+  for (const { spec } of overlapping) {
+    if (spec.wire === undefined) return false
+    carried += spec.wire
+  }
+  const elapsed = performance.now() - first
+  return carried > 0 && elapsed > 0 && (remaining / carried) * elapsed <= PAUSE_WORTH_MS
+}
+
 /** Single-flight delivery of immutable bytes. Storage failure falls back to the same fetch. */
 export class AssetCache {
   private readonly pending = new Map<string, PendingLoad>()
+  /** When each network retrieval started and settled, so a pause counts settled ones' bytes. */
+  private readonly fetched = new Map<string, Span>()
   private opening?: Promise<Cache>
 
   constructor(private readonly origin: string) {}
@@ -295,25 +327,21 @@ export class AssetCache {
 
   /**
    * Stop the unsettled retrievals of `specs`, keeping their bytes, unless what remains would
-   * arrive within `PAUSE_WORTH_MS` at the rate observed so far: the total bytes the started
-   * flights read over the time since the first of them started. One not yet fetching waits.
+   * arrive within `PAUSE_WORTH_MS` at the link's observed rate. Both count bytes on the wire
+   * (`wire`): what these retrievals carried, settled ones included, since the first of them
+   * started. A spec without `wire`, or a wave with nothing fetching yet, pauses.
    */
   pause(specs: Iterable<AssetRequest>): void {
-    const loads = Array.from(specs).flatMap((spec) => {
-      const load = this.pending.get(requestKey(spec))
-      return load && load.stage() !== 'settled' ? [{ spec, load }] : []
-    })
-    let remaining = 0
-    let read = 0
-    let first = Infinity
-    for (const { spec, load } of loads) {
-      remaining += (spec.bytes ?? Infinity) - load.read()
-      read += load.read()
-      first = Math.min(first, load.started() ?? Infinity)
+    const running: Running[] = []
+    const done: Done[] = []
+    for (const spec of specs) {
+      const key = requestKey(spec)
+      const load = this.pending.get(key)
+      const span = this.fetched.get(key)
+      if (load && load.stage() !== 'settled') running.push({ spec, load })
+      else if (span) done.push({ spec, span })
     }
-    const elapsed = performance.now() - first
-    if (read > 0 && elapsed > 0 && (remaining / read) * elapsed <= PAUSE_WORTH_MS) return
-    for (const { load } of loads) load.pause()
+    if (!shortTail(running, done)) for (const { load } of running) load.pause()
   }
 
   /** Continue the paused retrievals of `specs` from the bytes they hold. */
@@ -381,6 +409,7 @@ export class AssetCache {
           else if (!controller.signal.aborted) throw error
         }
       }
+      this.fetched.set(key, { started: started ?? 0, settled: performance.now() })
       const { bytes, headers } = body
       const stored = new Response(bytes, { headers })
       // A valid response remains usable when storage is full.

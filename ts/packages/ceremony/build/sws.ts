@@ -65,6 +65,12 @@ function brotli(bytes: Buffer): Promise<Buffer> {
   return task
 }
 
+/** Bytes a browser that accepts Brotli receives for a record: its `.br` sidecar, or the file. */
+export async function wireBytes(path: string, bytes: Buffer): Promise<number> {
+  if (precompressed.has(extname(path))) return bytes.length
+  return Math.min((await brotli(bytes)).length, bytes.length)
+}
+
 const sidecars = [
   ['.br', brotli],
   ['.gz', (bytes: Buffer) => compressGzip(bytes, { level: GZIP_LEVEL })],
