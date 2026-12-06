@@ -874,6 +874,34 @@ it('holds a paused retrieval that has not started until it resumes [LIBID-BROWSE
   expect(initOf(fetching, 0).headers).toEqual({})
 })
 
+it('holds a retrieval that starts after a taken pause until the release [LIBID-BROWSER-029]', async () => {
+  memoryCaches()
+  const fetching = streaming({ chunks: [[1, 2, 3, 4]] })
+  const cache = new AssetCache('https://ccdp.example')
+  // Nothing is fetching, so the pause is taken; the Worker lost this asset before the Prover.
+  cache.pause([local])
+  const response = cache.load(local).response
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  expect(fetching).not.toHaveBeenCalled()
+  cache.resume([local])
+  expect(new Uint8Array(await (await response).arrayBuffer())).toEqual(new Uint8Array([1, 2, 3, 4]))
+  expect(fetching).toHaveBeenCalledOnce()
+})
+
+it('serves a stored copy at once while its request is paused [LIBID-BROWSER-029]', async () => {
+  memoryCaches()
+  const fetching = streaming({ chunks: [[1, 2, 3, 4]] })
+  const cache = new AssetCache('https://ccdp.example')
+  await cache.prefetch(local).complete
+  cache.pause([local])
+  const loaded = cache.load(local)
+  expect(await loaded.dispatched).toBe('cache')
+  expect(new Uint8Array(await (await loaded.response).arrayBuffer())).toEqual(
+    new Uint8Array([1, 2, 3, 4]),
+  )
+  expect(fetching).toHaveBeenCalledOnce()
+})
+
 it('keeps a paused retrieval paused for a document that loads it, until the release [LIBID-BROWSER-029]', async () => {
   const clock = slowClock()
   memoryCaches()

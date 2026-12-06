@@ -204,6 +204,8 @@ export class AssetCache {
   private readonly pending = new Map<string, PendingLoad>()
   /** When each network retrieval started and settled, so a pause counts settled ones' bytes. */
   private readonly fetched = new Map<string, Span>()
+  /** Requests of a taken pause: a retrieval started for one waits for its `resume`. */
+  private readonly holding = new Map<string, PromiseWithResolvers<void>>()
   private opening?: Promise<Cache>
 
   constructor(private readonly origin: string) {}
@@ -299,7 +301,7 @@ export class AssetCache {
     // An unordered prefetch, such as another profile's, needs the asset now.
     if (!after) {
       load.release()
-      load.resume()
+      this.resume([spec])
     }
     return {
       dispatched:
@@ -329,24 +331,37 @@ export class AssetCache {
    * Stop the unsettled retrievals of `specs`, keeping their bytes, unless what remains would
    * arrive within `PAUSE_WORTH_MS` at the link's observed rate. Both count bytes on the wire
    * (`wire`): what these retrievals carried, settled ones included, since the first of them
-   * started. A spec without `wire`, or a wave with nothing fetching yet, pauses.
+   * started. A spec without `wire`, or a wave with nothing fetching yet, pauses. A taken pause
+   * also holds a retrieval of `specs` that starts later, such as one the Worker lost; a stored
+   * copy is still served at once.
    */
   pause(specs: Iterable<AssetRequest>): void {
+    const all = Array.from(specs)
     const running: Running[] = []
     const done: Done[] = []
-    for (const spec of specs) {
+    for (const spec of all) {
       const key = requestKey(spec)
       const load = this.pending.get(key)
       const span = this.fetched.get(key)
       if (load && load.stage() !== 'settled') running.push({ spec, load })
       else if (span) done.push({ spec, span })
     }
-    if (!shortTail(running, done)) for (const { load } of running) load.pause()
+    if (shortTail(running, done)) return
+    for (const spec of all) {
+      const key = requestKey(spec)
+      if (!this.holding.has(key)) this.holding.set(key, Promise.withResolvers<void>())
+    }
+    for (const { load } of running) load.pause()
   }
 
-  /** Continue the paused retrievals of `specs` from the bytes they hold. */
+  /** Continue the paused retrievals of `specs` from the bytes they hold, and lift their hold. */
   resume(specs: Iterable<AssetRequest>): void {
-    for (const spec of specs) this.pending.get(requestKey(spec))?.resume()
+    for (const spec of specs) {
+      const key = requestKey(spec)
+      this.holding.get(key)?.resolve()
+      this.holding.delete(key)
+      this.pending.get(key)?.resume()
+    }
   }
 
   /**
@@ -382,6 +397,9 @@ export class AssetCache {
       stage = 'retrieving'
       dispatched.resolve('network')
       if (after) await Promise.race([after, held.promise])
+      const hold = this.holding.get(key)
+      // Awaited only when held: `dispatched` means the fetch is already invoked.
+      if (hold) await hold.promise
       const source = spec.mirror ?? spec.url
       const into = resumable(spec, this.origin)
       let body: Awaited<ReturnType<typeof fetchedBody>> | undefined
