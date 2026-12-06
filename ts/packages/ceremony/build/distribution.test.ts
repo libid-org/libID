@@ -204,12 +204,7 @@ test('static artifact has complete bodies, immutable policies, exact subsets and
   for (const name of ['barretenberg-threads.wasm', 'acvm_js_bg.wasm', 'g1_compressed.dat'])
     assert.deepEqual(later(new RegExp(`/${name}$`)), [true])
   for (const list of [google, github]) assert.ok(!list.some((r) => r.later))
-  assert.ok(!metadata.allowedRequests.some((r) => 'later' in r || 'wire' in r))
-  // Each later request carries its size on the wire; Brotli shrinks the engine's WASM.
-  assert.ok(x.filter((r) => r.later).every((r) => typeof r.wire === 'number' && r.wire > 0))
-  const engine = x.find((r) => r.url.endsWith('/barretenberg-threads.wasm'))
-  assert.ok(engine?.wire && engine.bytes && engine.wire < engine.bytes / 4)
-  for (const list of [google, github]) assert.ok(!list.some((r) => 'wire' in r))
+  assert.ok(!metadata.allowedRequests.some((r) => 'later' in r))
   for (const extension of ['br', 'gz'])
     assert.ok(existsSync(join(out, 'public', `${wasm.url}.${extension}`)))
   assert.ok(!google.some((r) => r.url.includes('tlsn')))
@@ -251,6 +246,21 @@ test('static artifact has complete bodies, immutable policies, exact subsets and
       assert.equal(readFileSync(join(out, 'public', request.url)).length, request.bytes)
   }
   assert.equal(existsSync(join(out, 'public/manifest.json')), false)
+})
+
+test("X's later requests carry their size on the wire; nothing else does [LIBID-BROWSER-029]", () => {
+  const { requestsByProfile, allowedRequests } = metadata
+  const x = requestsByProfile['x/1']
+  assert.ok(x.filter((r) => r.later).every((r) => typeof r.wire === 'number' && r.wire > 0))
+  // Brotli shrinks the engine's WASM 9 times.
+  const engine = x.find((r) => r.url.endsWith('/barretenberg-threads.wasm'))
+  assert.ok(engine?.wire && engine.bytes && engine.wire < engine.bytes / 4)
+  for (const list of [
+    requestsByProfile['google/1'],
+    requestsByProfile['github/1'],
+    allowedRequests,
+  ])
+    assert.ok(!list.some((r) => 'wire' in r))
 })
 
 test('versions.json names the bundled platform ceremony versions, readable from any origin under the Callback cache policy [KIT-023] [LIBID-ASSET-008]', async () => {
