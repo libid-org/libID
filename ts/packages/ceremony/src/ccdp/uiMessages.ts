@@ -13,7 +13,8 @@ export const messages = {
   notarization: 'Notarizing your identity data',
   zkProving: 'Creating your identity proof with ZK',
   progress: 'Ceremony in progress',
-  slowProving: 'Proving is slower because JavaScript JIT is off for this site.',
+  slowProving:
+    'Proving is slower because JavaScript JIT is off for this site. To prove faster next time, turn it on in the site settings next to the address bar.',
   proofReceived: 'Proof received',
   proofDelivered: 'Proof delivered.',
   authorizationDeclined: 'Authorization declined.',
