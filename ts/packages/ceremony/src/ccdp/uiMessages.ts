@@ -23,7 +23,7 @@ export const messages = {
     "Making sure you're really you…",
     "Showing it's your account, nothing more…",
     'Your secrets stay yours…',
-    'Vouching for you, quietly…',
+    'Vouching for you, privately…',
     'Packing your proof with care…',
   ],
   proofReceived: 'Proof received',
