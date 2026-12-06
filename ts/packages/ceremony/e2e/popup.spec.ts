@@ -154,6 +154,9 @@ test('popup progress follows operation events independently of stage labels [LIB
   expect(await bar.evaluate((node: HTMLProgressElement) => node.value)).toBe(value)
   // Every engine here runs with a JIT, so the proving probe adds no hint.
   await expect(page.locator('.libid-hint')).toHaveCount(0)
+  // A decorative phrase rotates under the label, out of the accessibility tree.
+  await expect(page.locator('.libid-quip')).toHaveText(/\S…$/)
+  await expect(page.locator('.libid-quip')).toHaveAttribute('aria-hidden', 'true')
   await page.evaluate(() => {
     window.testFeed.emit({
       event: 'zk-proof-generation',
@@ -194,6 +197,7 @@ test('popup progress follows operation events independently of stage labels [LIB
   await expect(bar).toHaveAttribute('value', '1')
   await expect(page.getByText('Proof delivered. Return to your application.')).toBeVisible()
   await expect(page.locator('.libid-hint')).toHaveCount(0)
+  await expect(page.locator('.libid-quip')).toHaveCount(0)
   await expect(page.locator('.libid-activity')).toHaveCount(0)
 })
 
