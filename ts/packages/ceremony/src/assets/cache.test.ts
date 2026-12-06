@@ -780,6 +780,17 @@ function streaming(...answers: Answer[]) {
 
 const local = { url: 'https://ccdp.example/ccdp/assets/proof.wasm', bytes: 4 }
 
+/** A CRS range the build mirrored on this origin, which answers it unencoded with ranges. */
+const crs = {
+  url: 'https://crs.example/g1.dat',
+  range: 'bytes=0-3',
+  bytes: 4,
+  mirror: '/ccdp/assets/mirror/g1/g1.dat',
+}
+
+/** What the mirror answers with. */
+const ranges = { 'Accept-Ranges': 'bytes' }
+
 /** The init of `fetching`'s nth call. */
 const initOf = (fetching: ReturnType<typeof streaming>, n: number) =>
   fetching.mock.calls[n][1] as RequestInit
@@ -787,17 +798,17 @@ const initOf = (fetching: ReturnType<typeof streaming>, n: number) =>
 it('pauses a running retrieval and continues it with the bytes it lacks [LIBID-BROWSER-029]', async () => {
   const stored = memoryCaches()
   const fetching = streaming(
-    { chunks: [[1, 2]], open: true },
+    { headers: ranges, chunks: [[1, 2]], open: true },
     { status: 206, headers: { 'Content-Range': 'bytes 2-3/4' }, chunks: [[3, 4]] },
   )
   const cache = new AssetCache('https://ccdp.example')
-  const load = cache.prefetch(local)
-  await vi.waitFor(() => expect(cache.received([local])).toBe(2))
-  cache.pause([local])
+  const load = cache.prefetch(crs)
+  await vi.waitFor(() => expect(cache.received([crs])).toBe(2))
+  cache.pause([crs])
   expect(initOf(fetching, 0).signal!.aborted).toBe(true)
   await new Promise((resolve) => setTimeout(resolve))
   expect(fetching).toHaveBeenCalledOnce()
-  cache.resume([local])
+  cache.resume([crs])
   await load.received
   expect(initOf(fetching, 1).headers).toEqual({ Range: 'bytes=2-3' })
   await load.complete
@@ -814,14 +825,14 @@ it.each([
   'refetches whole when a resumed retrieval is answered with $status but not the remainder [LIBID-BROWSER-029]',
   async (refused) => {
     memoryCaches()
-    const fetching = streaming({ chunks: [[1, 2]], open: true }, refused, {
+    const fetching = streaming({ headers: ranges, chunks: [[1, 2]], open: true }, refused, {
       chunks: [[1, 2, 3, 4]],
     })
     const cache = new AssetCache('https://ccdp.example')
-    const response = cache.load(local).response
-    await vi.waitFor(() => expect(cache.received([local])).toBe(2))
-    cache.pause([local])
-    cache.resume([local])
+    const response = cache.load(crs).response
+    await vi.waitFor(() => expect(cache.received([crs])).toBe(2))
+    cache.pause([crs])
+    cache.resume([crs])
     expect(new Uint8Array(await (await response).arrayBuffer())).toEqual(
       new Uint8Array([1, 2, 3, 4]),
     )
@@ -850,14 +861,14 @@ it('holds a paused retrieval that has not started until it resumes [LIBID-BROWSE
 it('continues a paused retrieval for a document that loads it [LIBID-BROWSER-029]', async () => {
   memoryCaches()
   const fetching = streaming(
-    { chunks: [[1]], open: true },
+    { headers: ranges, chunks: [[1]], open: true },
     { status: 206, headers: { 'Content-Range': 'bytes 1-3/4' }, chunks: [[2, 3, 4]] },
   )
   const cache = new AssetCache('https://ccdp.example')
-  cache.prefetch(local)
-  await vi.waitFor(() => expect(cache.received([local])).toBe(1))
-  cache.pause([local])
-  const response = await cache.load(local).response
+  cache.prefetch(crs)
+  await vi.waitFor(() => expect(cache.received([crs])).toBe(1))
+  cache.pause([crs])
+  const response = await cache.load(crs).response
   expect(new Uint8Array(await response.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3, 4]))
   expect(initOf(fetching, 1).headers).toEqual({ Range: 'bytes=1-3' })
 })
@@ -876,4 +887,21 @@ it('restarts a paused cross-origin range from its start [LIBID-BROWSER-029]', as
   await load.received
   expect(initOf(fetching, 1).headers).toEqual({ Range: 'bytes=0-1' })
   expect(cache.received([spec])).toBe(2)
+})
+
+it('restarts a paused local asset with a plain request, as Cloudflare answers it whole [LIBID-BROWSER-029]', async () => {
+  memoryCaches()
+  const fetching = streaming(
+    { headers: ranges, chunks: [[1, 2]], open: true },
+    { chunks: [[1, 2, 3, 4]] },
+  )
+  const cache = new AssetCache('https://ccdp.example')
+  const load = cache.prefetch(local)
+  await vi.waitFor(() => expect(cache.received([local])).toBe(2))
+  cache.pause([local])
+  cache.resume([local])
+  await load.received
+  expect(fetching).toHaveBeenCalledTimes(2)
+  expect(initOf(fetching, 1).headers).toEqual({})
+  expect(cache.received([local])).toBe(4)
 })

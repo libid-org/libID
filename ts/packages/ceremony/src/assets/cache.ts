@@ -127,15 +127,16 @@ async function fetchedBody(
 }
 
 /**
- * The buffer a retrieval reads into when its source can continue it: a whole copy of known size
- * on this origin, which answers ranges. A cross-origin range starts over instead.
+ * The buffer a retrieval reads into when its source can continue it: a mirror of known size on
+ * this origin, served unencoded with ranges. Other assets start over: Cloudflare answers their
+ * precompressed copies whole.
  */
 function resumable(
   spec: AssetRequest,
   origin: string,
 ): { bytes: Uint8Array<ArrayBuffer>; from: number } | undefined {
-  if (spec.bytes === undefined || (spec.range && !spec.mirror)) return
-  if (new URL(spec.mirror ?? spec.url, origin).origin !== origin) return
+  if (spec.bytes === undefined || !spec.mirror) return
+  if (new URL(spec.mirror, origin).origin !== origin) return
   return { bytes: new Uint8Array(spec.bytes), from: 0 }
 }
 
