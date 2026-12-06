@@ -1,10 +1,13 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { AssetCache } from './cache.js'
+import { AssetCache, PAUSE_WORTH_MS } from './cache.js'
 import type { AssetRequest } from './index.js'
 
 const spec = { url: 'https://assets.example/g1', range: 'bytes=0-1', bytes: 2 }
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
 
 /** Deliver `request` through an empty cache whose network answers with `response`. */
 function served(response: Response, request: AssetRequest = spec) {
@@ -791,11 +794,21 @@ const crs = {
 /** What the mirror answers with. */
 const ranges = { 'Accept-Ranges': 'bytes' }
 
+/**
+ * Hold `performance.now()` at 0, where retrievals start; the returned setter moves it, so a pause
+ * at 10 s sees a link slow enough to pause.
+ */
+function slowClock() {
+  const now = vi.spyOn(performance, 'now').mockReturnValue(0)
+  return (at: number) => now.mockReturnValue(at)
+}
+
 /** The init of `fetching`'s nth call. */
 const initOf = (fetching: ReturnType<typeof streaming>, n: number) =>
   fetching.mock.calls[n][1] as RequestInit
 
 it('pauses a running retrieval and continues it with the bytes it lacks [LIBID-BROWSER-029]', async () => {
+  const clock = slowClock()
   const stored = memoryCaches()
   const fetching = streaming(
     { headers: ranges, chunks: [[1, 2]], open: true },
@@ -804,6 +817,7 @@ it('pauses a running retrieval and continues it with the bytes it lacks [LIBID-B
   const cache = new AssetCache('https://ccdp.example')
   const load = cache.prefetch(crs)
   await vi.waitFor(() => expect(cache.received([crs])).toBe(2))
+  clock(10_000)
   cache.pause([crs])
   expect(initOf(fetching, 0).signal!.aborted).toBe(true)
   await new Promise((resolve) => setTimeout(resolve))
@@ -824,6 +838,7 @@ it.each([
 ])(
   'refetches whole when a resumed retrieval is answered with $status but not the remainder [LIBID-BROWSER-029]',
   async (refused) => {
+    const clock = slowClock()
     memoryCaches()
     const fetching = streaming({ headers: ranges, chunks: [[1, 2]], open: true }, refused, {
       chunks: [[1, 2, 3, 4]],
@@ -831,6 +846,7 @@ it.each([
     const cache = new AssetCache('https://ccdp.example')
     const response = cache.load(crs).response
     await vi.waitFor(() => expect(cache.received([crs])).toBe(2))
+    clock(10_000)
     cache.pause([crs])
     cache.resume([crs])
     expect(new Uint8Array(await (await response).arrayBuffer())).toEqual(
@@ -858,7 +874,8 @@ it('holds a paused retrieval that has not started until it resumes [LIBID-BROWSE
   expect(initOf(fetching, 0).headers).toEqual({})
 })
 
-it('continues a paused retrieval for a document that loads it [LIBID-BROWSER-029]', async () => {
+it('keeps a paused retrieval paused for a document that loads it, until the release [LIBID-BROWSER-029]', async () => {
+  const clock = slowClock()
   memoryCaches()
   const fetching = streaming(
     { headers: ranges, chunks: [[1]], open: true },
@@ -867,13 +884,48 @@ it('continues a paused retrieval for a document that loads it [LIBID-BROWSER-029
   const cache = new AssetCache('https://ccdp.example')
   cache.prefetch(crs)
   await vi.waitFor(() => expect(cache.received([crs])).toBe(1))
+  clock(10_000)
   cache.pause([crs])
-  const response = await cache.load(crs).response
-  expect(new Uint8Array(await response.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3, 4]))
+  let settled = false
+  const response = cache.load(crs).response.finally(() => {
+    settled = true
+  })
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(settled).toBe(false)
+  expect(fetching).toHaveBeenCalledOnce()
+  cache.resume([crs])
+  expect(new Uint8Array(await (await response).arrayBuffer())).toEqual(new Uint8Array([1, 2, 3, 4]))
   expect(initOf(fetching, 1).headers).toEqual({ Range: 'bytes=1-3' })
 })
 
+it.each([
+  { at: PAUSE_WORTH_MS, paused: false },
+  { at: PAUSE_WORTH_MS + 1, paused: true },
+])(
+  'pauses every flight of the profile or none, by whether the rest takes over a second: at $at ms, $paused [LIBID-BROWSER-029]',
+  async ({ at, paused }) => {
+    const clock = slowClock()
+    memoryCaches()
+    const fetching = streaming(
+      { headers: ranges, chunks: [[1, 2, 3]], open: true },
+      { headers: ranges, chunks: [[1]], open: true },
+    )
+    const near = { url: 'https://ccdp.example/ccdp/assets/near.wasm', bytes: 4 }
+    const far = { url: 'https://ccdp.example/ccdp/assets/far.wasm', bytes: 4 }
+    const cache = new AssetCache('https://ccdp.example')
+    cache.prefetch(near)
+    cache.prefetch(far)
+    await vi.waitFor(() => expect(cache.received([near, far])).toBe(4))
+    // 4 bytes read in `at` ms leave 4 bytes for another `at` ms; alone, `far` would take 3 `at`.
+    clock(at)
+    cache.pause([near, far])
+    expect(initOf(fetching, 0).signal!.aborted).toBe(paused)
+    expect(initOf(fetching, 1).signal!.aborted).toBe(paused)
+  },
+)
+
 it('restarts a paused cross-origin range from its start [LIBID-BROWSER-029]', async () => {
+  const clock = slowClock()
   memoryCaches()
   const fetching = streaming(
     { status: 206, chunks: [[4]], open: true },
@@ -882,6 +934,7 @@ it('restarts a paused cross-origin range from its start [LIBID-BROWSER-029]', as
   const cache = new AssetCache('https://ccdp.example')
   const load = cache.prefetch(spec)
   await vi.waitFor(() => expect(cache.received([spec])).toBe(1))
+  clock(10_000)
   cache.pause([spec])
   cache.resume([spec])
   await load.received
@@ -890,6 +943,7 @@ it('restarts a paused cross-origin range from its start [LIBID-BROWSER-029]', as
 })
 
 it('restarts a paused local asset with a plain request, as Cloudflare answers it whole [LIBID-BROWSER-029]', async () => {
+  const clock = slowClock()
   memoryCaches()
   const fetching = streaming(
     { headers: ranges, chunks: [[1, 2]], open: true },
@@ -898,6 +952,7 @@ it('restarts a paused local asset with a plain request, as Cloudflare answers it
   const cache = new AssetCache('https://ccdp.example')
   const load = cache.prefetch(local)
   await vi.waitFor(() => expect(cache.received([local])).toBe(2))
+  clock(10_000)
   cache.pause([local])
   cache.resume([local])
   await load.received

@@ -3,6 +3,8 @@ import type { AssetRequest } from './index.js'
 import { requestKey } from './keys.js'
 
 const CACHE = 'libid-ceremony-assets-v1'
+/** A pause is left out when the profile's remaining downloads would finish sooner than this. */
+export const PAUSE_WORTH_MS = 1000
 const PREFIX = '/__libid_ceremony_cache__/'
 
 /** Validate status and exposed metadata before accepting an asset response. */
@@ -163,6 +165,8 @@ interface PendingLoad {
   resume: () => void
   /** Decoded body bytes received so far. */
   read: () => number
+  /** When the first network fetch started (`performance.now()`), if one has. */
+  started: () => number | undefined
 }
 
 /** Single-flight delivery of immutable bytes. Storage failure falls back to the same fetch. */
@@ -285,15 +289,31 @@ export class AssetCache {
    * entry alive through best-effort cache persistence, without delaying delivery.
    */
   load(spec: AssetRequest) {
-    const load = this.flight(spec)
-    // A document fetching the asset needs it now, even if a run that paused it never resumed.
-    load.resume()
-    return this.share(load)
+    // A paused flight stays paused: its release, or the profile's next dispatch, continues it.
+    return this.share(this.flight(spec))
   }
 
-  /** Stop the running retrievals of `specs`, keeping their bytes; one not yet fetching waits. */
+  /**
+   * Stop the unsettled retrievals of `specs`, keeping their bytes, unless what remains would
+   * arrive within `PAUSE_WORTH_MS` at the rate observed so far: the total bytes the started
+   * flights read over the time since the first of them started. One not yet fetching waits.
+   */
   pause(specs: Iterable<AssetRequest>): void {
-    for (const spec of specs) this.pending.get(requestKey(spec))?.pause()
+    const loads = Array.from(specs).flatMap((spec) => {
+      const load = this.pending.get(requestKey(spec))
+      return load && load.stage() !== 'settled' ? [{ spec, load }] : []
+    })
+    let remaining = 0
+    let read = 0
+    let first = Infinity
+    for (const { spec, load } of loads) {
+      remaining += (spec.bytes ?? Infinity) - load.read()
+      read += load.read()
+      first = Math.min(first, load.started() ?? Infinity)
+    }
+    const elapsed = performance.now() - first
+    if (read > 0 && elapsed > 0 && (remaining / read) * elapsed <= PAUSE_WORTH_MS) return
+    for (const { load } of loads) load.pause()
   }
 
   /** Continue the paused retrievals of `specs` from the bytes they hold. */
@@ -317,6 +337,7 @@ export class AssetCache {
     const held = Promise.withResolvers<void>()
     let paused: PromiseWithResolvers<void> | undefined
     let running: AbortController | undefined
+    let started: number | undefined
     const response = (async () => {
       const cacheKey = this.storageKey(spec)
       let cache: Cache | undefined
@@ -343,6 +364,7 @@ export class AssetCache {
         read = into ? read : 0
         if (into) into.from = read
         const range = rangeFrom(spec, read)
+        started ??= performance.now()
         try {
           const received = await fetch(source, {
             credentials: 'omit',
@@ -390,6 +412,7 @@ export class AssetCache {
         paused = undefined
       },
       read: () => read,
+      started: () => started,
     }
     this.pending.set(key, load)
     return load
