@@ -124,7 +124,13 @@ deadlocks; [runtime browser tests](../e2e/runtime.spec.ts) use real sessions, wh
 finish when the session is prepared: the notary WebSocket is open and TLSNotary
 setup with the notary is done. Their `finished` events carry `connect-ms`, the
 worker-measured time for the WebSocket to open; the rest of the interval is
-setup, which needs many round trips to the notary. Both sessions set up at
+setup, which needs many round trips to the notary. Setup's turns are timed from
+the mux frames on the socket: a turn runs from the prover's first Data frame to
+the notary's next Data frame, and WindowUpdate and Ping frames never end one.
+`commit-rtt-ms` is the first turn, the commit request and its acceptance;
+`up-turn-ms` and `up-turn-bytes` are the turn that wrote the most bytes, the
+oblivious-transfer upload; `notary-turn-ms` is the slowest turn under 1 KiB
+each way. A field with no such turn is absent. Both sessions set up at
 once, unless the authorization code expires within a minute, as X's does: each
 setup uploads a fixed ~1.25 MB, so on a slow uplink two at once would each take
 about twice as long, and the identity session sets up once the token session is

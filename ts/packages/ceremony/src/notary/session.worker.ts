@@ -26,6 +26,7 @@ import {
   socketIo,
   waitForOpen,
 } from './transport.js'
+import { SetupTurns } from './turns.js'
 
 const copy = (openings: readonly TlsnOpening[]): HashOpening[] =>
   openings.map((o) => ({ hash: Uint8Array.from(o.hash), blinder: Uint8Array.from(o.blinder) }))
@@ -151,12 +152,13 @@ class WorkerSession {
     this.#reply({ type: 'initialized' })
     const connecting = performance.now()
     const ws = new WebSocket(deriveNotaryWebSocketUrl(data.notaryAddress))
-    const io = socketIo(ws)
+    const turns = new SetupTurns()
+    const io = socketIo(ws, turns)
     this.#io = io
     await waitForOpen(ws)
     // The peer may close between the open event and this continuation.
     if (ws.readyState !== WebSocket.OPEN) throw new Error('Notary WebSocket closed')
-    const attributes = { 'connect-ms': performance.now() - connecting }
+    const connectMs = performance.now() - connecting
     const prover = new tlsn.Prover({
       server_name: url.hostname,
       mode: 'Proxy',
@@ -165,6 +167,7 @@ class WorkerSession {
       network: 'Bandwidth',
     })
     await withHeartbeat(() => prover.setup(io))
+    const attributes = { 'connect-ms': connectMs, ...turns.attributes() }
     return { phase: 'prepared', url, io, prover, attributes }
   }
 

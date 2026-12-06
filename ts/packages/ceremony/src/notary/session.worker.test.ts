@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { exactRequest, httpResponse, utf8 } from '../testing/index.js'
 import { posted, stubWorkerScope } from '../testing/workers.js'
 import { encodeAttestation, frameJson, opening } from './fixtures/attestation.js'
+import { DATA, muxFrame } from './fixtures/setup-turns.js'
 import { MAX_FRAME_BYTES } from './limits.js'
 import { planNotarization } from './notarize.js'
 import type { Io } from './tlsn.js'
@@ -452,6 +453,51 @@ it('opens the socket only after runtime startup, then waits for connection [LIBI
     attributes: { 'connect-ms': expect.any(Number) },
   })
   expect(w.hooks.setup).toHaveBeenCalledOnce()
+})
+
+it('reports the setup turns it saw on the socket beside connect-ms', async () => {
+  let socket!: Socket & { sends: number }
+  vi.stubGlobal('tlsnTurnsTest', {
+    // The commit request, then the 1 KiB-plus upload; the notary answers each with Data.
+    async setup(io: Io) {
+      await io.write(muxFrame(DATA, 45))
+      await io.read()
+      await io.write(muxFrame(DATA, 4_000))
+      await io.read()
+    },
+  })
+  const { prepare } = await loadWorker(
+    `export default async()=>{};export async function initialize(){};export class Prover {async setup(io){await globalThis.tlsnTurnsTest.setup(io)}}`,
+    class extends Socket {
+      sends = 0
+      constructor() {
+        super()
+        socket = this // oxlint-disable-line typescript/no-this-alias -- capture the instance under test
+      }
+      override send() {
+        this.sends++
+      }
+    },
+  )
+  const port = replyPort()
+  prepare(port)
+  const answer = (bytes: number) =>
+    socket.dispatchEvent(new MessageEvent('message', { data: muxFrame(DATA, bytes).buffer }))
+  await expect.poll(() => socket?.sends).toBe(1)
+  answer(8)
+  await expect.poll(() => socket.sends).toBe(2)
+  answer(20)
+  await expect.poll(() => port.postMessage.mock.calls.length).toBe(2)
+  expect(port.postMessage).toHaveBeenLastCalledWith({
+    type: 'prepared',
+    attributes: {
+      'connect-ms': expect.any(Number),
+      'commit-rtt-ms': expect.any(Number),
+      'up-turn-ms': expect.any(Number),
+      'up-turn-bytes': 4_000,
+      'notary-turn-ms': expect.any(Number),
+    },
+  })
 })
 
 it.each(['runtime', 'socket-error', 'socket-close'])(
