@@ -4,7 +4,7 @@ import { messages } from '../uiMessages.js'
 import { jitOff } from './jit.js'
 import { adoptShell, eventView, view } from './ui.js'
 
-vi.mock('./jit.js', () => ({ jitOff: vi.fn(() => false) }))
+vi.mock('./jit.js', () => ({ jitOff: vi.fn(async () => false) }))
 
 interface FakeElement {
   tag: string
@@ -117,7 +117,7 @@ it('builds the shell when #libid-root is empty and throws when it is missing', (
 
 it('drives stage updates, progress, the JIT hint, and terminal cleanup in eventView', async () => {
   vi.useFakeTimers()
-  vi.mocked(jitOff).mockClear().mockReturnValueOnce(true)
+  vi.mocked(jitOff).mockClear().mockResolvedValueOnce(true)
   const root = element('main')
   const label = element('p', { role: 'status' }, messages.proofPreparation)
   const bar = element('progress', { 'aria-label': messages.progress })
@@ -129,6 +129,7 @@ it('drives stage updates, progress, the JIT hint, and terminal cleanup in eventV
   expect(ui).toBeDefined()
   ui.trackProof({ 'zk-proof-generation': 1 })
   feed.emit({ event: 'prover', phase: 'started', timestamp: 1, status: 'active' })
+  await Promise.resolve()
   const hint = root.children.find((c) => c.className === 'libid-hint')
   expect(hint?.textContent).toBe(messages.slowProving)
   // The first proving stage probes once; later stages neither probe nor append again.
@@ -146,12 +147,26 @@ it('drives stage updates, progress, the JIT hint, and terminal cleanup in eventV
   expect(vi.getTimerCount()).toBe(0)
 })
 
-it('shows no hint while proving with a JIT', () => {
+it('shows no hint while proving with a JIT, or once the run has ended', async () => {
   const root = element('main')
   root.append(element('p', { role: 'status' }), element('progress'))
   stubDocument(root)
-  const feed = new EventFeed()
+  const hinted = () => root.children.some((c) => c.className === 'libid-hint')
+  let feed = new EventFeed()
   eventView(feed)
   feed.emit({ event: 'prover', phase: 'started', timestamp: 1, status: 'active' })
-  expect(root.children.some((c) => c.className === 'libid-hint')).toBe(false)
+  await Promise.resolve()
+  expect(hinted()).toBe(false)
+
+  // A jitless verdict that arrives after the run ended adds nothing.
+  const verdict = Promise.withResolvers<boolean>()
+  vi.mocked(jitOff).mockReturnValueOnce(verdict.promise)
+  feed = new EventFeed()
+  eventView(feed)
+  feed.emit({ event: 'prover', phase: 'started', timestamp: 1, status: 'active' })
+  feed.emit({ status: 'denied', timestamp: 2 })
+  verdict.resolve(true)
+  await verdict.promise
+  await Promise.resolve()
+  expect(hinted()).toBe(false)
 })

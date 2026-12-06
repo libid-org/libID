@@ -83,16 +83,20 @@ export function eventView(feed: EventFeed) {
   hint.setAttribute('role', 'status')
   hint.textContent = messages.slowProving
   let probed = false
+  let ended = false
   let offProgress = () => {}
   const off = feed.onStage((event) => {
     label.textContent = stageLabel(event)
     // Documents project no authorization stage: past preparation is proving work, which the hint
-    // explains only when it runs without a JIT.
+    // explains only when it runs without a JIT. The probe runs alongside it, never ahead of it.
     if (event.status === 'active' && event.stage !== 'preparation' && !probed) {
       probed = true
-      if (jitOff()) root.append(hint)
+      void jitOff().then((jitless) => {
+        if (jitless && !ended) root.append(hint)
+      })
     }
     if (event.status !== 'active') {
+      ended = true
       hint.remove()
       bar.remove()
     }
@@ -133,6 +137,7 @@ export function eventView(feed: EventFeed) {
       label.textContent = messages.returnToApplication(messages.proofDelivered)
     },
     stop() {
+      ended = true
       off()
       offProgress()
       hint.remove()
