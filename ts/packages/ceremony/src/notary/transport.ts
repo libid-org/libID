@@ -3,6 +3,7 @@ import { hasExactKeys, isOrigin, isUint } from '../primitives.js'
 import { MAX_ATTESTED_DATA_BYTES, MAX_FRAME_BYTES } from './limits.js'
 import { NOTARY_SIGNATURE_BYTES, type NotaryAttestation } from './protocol.js'
 import type { Io } from './tlsn.js'
+import type { SetupTurns } from './turns.js'
 
 const FRAME_LENGTH_BYTES = Uint32Array.BYTES_PER_ELEMENT
 const MAX_FRAME_PAYLOAD_BYTES = MAX_FRAME_BYTES - FRAME_LENGTH_BYTES
@@ -71,7 +72,8 @@ export function waitForOpen(socket: WebSocket): Promise<void> {
   }).finally(() => listening.abort())
 }
 
-export function socketIo(socket: WebSocket): Io {
+/** The socket as the SDK's `Io`; `turns` sees every write and arrival as it happens. */
+export function socketIo(socket: WebSocket, turns?: Pick<SetupTurns, 'sent' | 'received'>): Io {
   const chunks: Uint8Array[] = []
   const readers: PromiseWithResolvers<Uint8Array | null>[] = []
   // The first error or close ends reading once buffered chunks drain; later events are ignored.
@@ -92,6 +94,7 @@ export function socketIo(socket: WebSocket): Io {
     if (!(event.data instanceof ArrayBuffer))
       return settle(new Error('Notary sent non-binary data'))
     const chunk = new Uint8Array(event.data)
+    turns?.received(chunk, performance.now())
     const reader = readers.shift()
     if (reader) reader.resolve(chunk)
     else chunks.push(chunk)
@@ -117,6 +120,7 @@ export function socketIo(socket: WebSocket): Io {
       socket.send(
         data.buffer instanceof ArrayBuffer ? (data as Uint8Array<ArrayBuffer>) : data.slice(),
       )
+      turns?.sent(data, performance.now())
       return Promise.resolve()
     },
     close() {
