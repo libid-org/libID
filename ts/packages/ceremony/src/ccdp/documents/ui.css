@@ -45,7 +45,8 @@ body {
   margin: 1rem 0;
 }
 
-.libid-hint {
+.libid-hint,
+.libid-quip {
   color: var(--muted);
   font-size: 0.875rem;
 }

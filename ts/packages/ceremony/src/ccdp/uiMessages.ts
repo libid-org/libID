@@ -15,6 +15,19 @@ export const messages = {
   progress: 'Ceremony in progress',
   slowProving:
     'Proving is slower because JavaScript JIT is off for this site. To prove faster next time, turn it on in the site settings next to the address bar.',
+  /** Rotates under the stage label while proving, in this order. */
+  provingQuips: [
+    'Asking the notary nicely…',
+    'Splitting the TLS keys in two…',
+    'Garbling a few circuits…',
+    'Getting a signature, not a peek…',
+    'Hashing the transcript…',
+    'Keeping your data to yourself…',
+    'Satisfying every constraint…',
+    'Folding polynomials…',
+    "Proving it's you without telling anyone…",
+    'Doing math nobody can fake…',
+  ],
   proofReceived: 'Proof received',
   proofDelivered: 'Proof delivered.',
   authorizationDeclined: 'Authorization declined.',

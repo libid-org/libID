@@ -5,6 +5,7 @@ import { jitOff } from './jit.js'
 import { proofProgress } from './progress.js'
 
 const PAINT_FALLBACK_MS = 100
+const QUIP_MS = 4000
 
 /** Package-owned DOM: no remote resources, application markup, or styling inputs. */
 export function view(title: string) {
@@ -82,22 +83,39 @@ export function eventView(feed: EventFeed) {
   hint.className = 'libid-hint'
   hint.setAttribute('role', 'status')
   hint.textContent = messages.slowProving
-  let probed = false
+  // Decoration: the stage label stays the status assistive technology follows.
+  const quip = document.createElement('p')
+  quip.className = 'libid-quip'
+  quip.setAttribute('aria-hidden', 'true')
+  let rotation: ReturnType<typeof setInterval> | undefined
+  const quiet = () => {
+    clearInterval(rotation)
+    quip.remove()
+  }
+  let proving = false
   let ended = false
   let offProgress = () => {}
   const off = feed.onStage((event) => {
     label.textContent = stageLabel(event)
     // Documents project no authorization stage: past preparation is proving work, which the hint
     // explains only when it runs without a JIT. The probe runs alongside it, never ahead of it.
-    if (event.status === 'active' && event.stage !== 'preparation' && !probed) {
-      probed = true
+    if (event.status === 'active' && event.stage !== 'preparation' && !proving) {
+      proving = true
       void jitOff().then((jitless) => {
         if (jitless && !ended) root.append(hint)
       })
+      let next = 0
+      const rotate = () => {
+        quip.textContent = messages.provingQuips[next++ % messages.provingQuips.length]!
+      }
+      rotate()
+      label.after(quip)
+      rotation = setInterval(rotate, QUIP_MS)
     }
     if (event.status !== 'active') {
       ended = true
       hint.remove()
+      quiet()
       bar.remove()
     }
   })
@@ -141,6 +159,7 @@ export function eventView(feed: EventFeed) {
       off()
       offProgress()
       hint.remove()
+      quiet()
     },
     message(text: string) {
       label.textContent = text
