@@ -4,7 +4,9 @@ import {
   dispatchPrefetch,
   drainJournal,
   firstWave,
+  pauseDownloads,
   registerRootWorker,
+  releaseDownloads,
   remainingDownloads,
 } from './registration.js'
 
@@ -432,6 +434,40 @@ it.each([
   if (reply) container.controller = serviceWorker('activated', reply)
   await expect(remainingDownloads('google/1')).rejects.toThrow(error)
 })
+
+it.each([
+  { ask: pauseDownloads, type: 'ceremony-pause', answer: { paused: true } },
+  { ask: releaseDownloads, type: 'ceremony-release', answer: { released: true } },
+])(
+  'sends $type to the controlling worker, closing its port at the answer [LIBID-BROWSER-029]',
+  async ({ ask, type, answer }) => {
+    const container = install(undefined)
+    const worker = serviceWorker('activated', answer)
+    container.controller = worker
+    const close = vi.spyOn(MessagePort.prototype, 'close')
+    ask('x/1')
+    expect(worker.postMessage).toHaveBeenCalledExactlyOnceWith({ type, profile: 'x/1' }, [
+      expect.any(MessagePort),
+    ])
+    await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(2))
+    close.mockRestore()
+  },
+)
+
+it.each([pauseDownloads, releaseDownloads])(
+  'asks nothing without a controlling worker or a port it accepts',
+  (ask) => {
+    install(undefined)
+    expect(() => ask('x/1')).not.toThrow()
+    const container = install(undefined)
+    const worker = serviceWorker('activated')
+    worker.postMessage.mockImplementation(() => {
+      throw new Error('Worker gone')
+    })
+    container.controller = worker
+    expect(() => ask('x/1')).not.toThrow()
+  },
+)
 
 it('forwards only well-formed marks from the journal the Worker hands over', async () => {
   const kept = { event: 'root-worker-start', timestamp: 1, operationId: 'a' }

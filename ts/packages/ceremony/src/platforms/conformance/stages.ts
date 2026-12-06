@@ -39,7 +39,14 @@ import type { ReturnRules } from '../oauthReturn.js'
 import { assetsByPlatform, circuits } from '../platforms.assets.js'
 import type { ProverModule } from '../provers.js'
 import type { PlatformFixture } from './fixtures.js'
-import { engine, generate, notarization, prepare } from './mocks.js'
+import {
+  engine,
+  generate,
+  notarization,
+  pauseDownloads,
+  prepare,
+  releaseDownloads,
+} from './mocks.js'
 
 /** A PKCE value of the specification's exact 43 base64url characters (REQ-COMMON-12). */
 export const PKCE_VALUE = 'A'.repeat(43)
@@ -218,6 +225,8 @@ export function runContext(
       events.push(event)
       if (outcome === 'startup-cancel') controller.abort(new Error('Closed during startup'))
     },
+    pauseDownloads: () => pauseDownloads(),
+    releaseDownloads: () => releaseDownloads(),
     ...change,
   })
   return { context, events, abort: (reason: Error) => controller.abort(reason) }
@@ -292,6 +301,8 @@ export function fakeNotarization(
     let transcript: Transcript
     return {
       async send(request: ExactHttpRequest) {
+        // As a real session, a send after the runtime's signal aborted fails at once.
+        notarization.mock.calls.at(-1)?.[1].throwIfAborted()
         log.push(`${session(index)} send`)
         if (index === 0) await gates.tokenResponse.promise
         expect(request.url).toBe(url)

@@ -19,7 +19,16 @@ import {
 } from '../../testing/index.js'
 import { ceremonyFor, platforms } from '../index.js'
 import { parseOAuthReturn } from '../oauthReturn.js'
-import { destroy, engine, engineOutcome, generate, notarization, prepare } from './mocks.js'
+import {
+  destroy,
+  engine,
+  engineOutcome,
+  generate,
+  notarization,
+  pauseDownloads,
+  prepare,
+  releaseDownloads,
+} from './mocks.js'
 import {
   expiredCodeAnswers,
   fieldsOf,
@@ -94,7 +103,10 @@ function formChanges(original: string, code: string) {
 
 const proofLifetime = { x: PROOF_LIFETIME_SECONDS_X, github: PROOF_LIFETIME_SECONDS_GITHUB }
 
-/** Platforms whose code expires too soon to share the uplink: identity setup follows the token's. */
+/**
+ * Platforms whose code expires too soon to share the uplink: identity setup follows the token's,
+ * and the later downloads pause until the token request was answered.
+ */
 const tokenSetupFirst = { x: true, github: false } as const satisfies Record<
   (typeof notarizedPlatforms)[number],
   boolean
@@ -643,6 +655,13 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
           ],
         ])
         expect(engine.mock.invocationCallOrder[0]).toBeLessThan(prepare.mock.invocationCallOrder[0])
+        // A short-lived code's downloads pause before the token session's first byte.
+        expect(pauseDownloads).toHaveBeenCalledTimes(tokenSetupFirst[platformId] ? 1 : 0)
+        if (tokenSetupFirst[platformId])
+          expect(pauseDownloads.mock.invocationCallOrder[0]).toBeLessThan(
+            prepare.mock.invocationCallOrder[0],
+          )
+        expect(releaseDownloads).not.toHaveBeenCalled()
         expect(notarization).toHaveBeenCalledWith(
           staged.context.request.notaryAddress,
           expect.any(AbortSignal),
@@ -651,6 +670,8 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
         // The identity request waits for the bearer, then overlaps the token openings.
         gates.tokenResponse.resolve()
         await vi.waitFor(() => expect(log).toContain('identity reveal'))
+        // The token answer continues the downloads.
+        expect(releaseDownloads).toHaveBeenCalledOnce()
         expect(generate).not.toHaveBeenCalled()
         gates.tokenOpenings.resolve()
         await vi.waitFor(() => expect(generate).toHaveBeenCalledOnce())
@@ -749,6 +770,24 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
         expect(notarization.mock.calls[0][1].aborted).toBe(true)
         expect(generate).not.toHaveBeenCalled()
         expect(destroy).toHaveBeenCalledOnce()
+        expect(releaseDownloads).toHaveBeenCalled()
+      },
+    )
+
+    it.runIf(tokenSetupFirst[platformId])(
+      tagged('continues its paused downloads when the token session fails', tags),
+      async () => {
+        const staged = stageNotarized(platformId, 'accepted')
+        prepare.mockImplementationOnce(() => Promise.reject(new Error('token setup failed')))
+        const result = (await proverOf(platformId)).prove(staged.context)
+        await expect(result).rejects.toMatchObject({ message: 'token setup failed' })
+        expect(engine).toHaveBeenCalledOnce()
+        expect(destroy).toHaveBeenCalledOnce()
+        // The engine's loads of paused assets finish once the downloads continue.
+        expect(pauseDownloads).toHaveBeenCalledOnce()
+        expect(releaseDownloads.mock.invocationCallOrder.at(-1)).toBeGreaterThan(
+          pauseDownloads.mock.invocationCallOrder[0],
+        )
       },
     )
 

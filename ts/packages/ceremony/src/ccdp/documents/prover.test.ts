@@ -22,17 +22,20 @@ const proofOf = (platformId: PlatformId = 'google'): Omit<IdentityProof, 'type'>
   proof: {},
 })
 
-const { accept, claimRootWorker, remainingDownloads, prove } = vi.hoisted(() => ({
-  accept: vi.fn(),
-  claimRootWorker: vi.fn(),
-  remainingDownloads: vi.fn(),
-  prove: vi.fn(
-    async (_context: ProverContext): Promise<Omit<IdentityProof, 'type'>> => ({
-      identity: { platformId: 'google', oauthClientId: 'client', userId: '1', userName: 'a@b.c' },
-      proof: {},
-    }),
-  ),
-}))
+const { accept, claimRootWorker, pauseDownloads, releaseDownloads, remainingDownloads, prove } =
+  vi.hoisted(() => ({
+    accept: vi.fn(),
+    claimRootWorker: vi.fn(),
+    pauseDownloads: vi.fn(),
+    releaseDownloads: vi.fn(),
+    remainingDownloads: vi.fn(),
+    prove: vi.fn(
+      async (_context: ProverContext): Promise<Omit<IdentityProof, 'type'>> => ({
+        identity: { platformId: 'google', oauthClientId: 'client', userId: '1', userName: 'a@b.c' },
+        proof: {},
+      }),
+    ),
+  }))
 
 vi.mock('@libid/popup', async (original) => ({
   ...(await original<typeof import('@libid/popup')>()),
@@ -40,7 +43,12 @@ vi.mock('@libid/popup', async (original) => ({
   PopupWindow: { current: vi.fn() },
 }))
 
-vi.mock('../../assets/registration.js', () => ({ claimRootWorker, remainingDownloads }))
+vi.mock('../../assets/registration.js', () => ({
+  claimRootWorker,
+  pauseDownloads,
+  releaseDownloads,
+  remainingDownloads,
+}))
 
 vi.mock('../../platforms/google/1/prover.js', () => ({ prove }))
 
@@ -462,6 +470,36 @@ it.each([
   ])
   // A lost extension observation still reaches local observers; a core loss ends the run.
   expect(ui.events.some((e) => 'event' in e && e.event === event)).toBe(!core)
+})
+
+it("releases the profile's held downloads once per run, however often the prover asks [LIBID-BROWSER-029]", async () => {
+  prove.mockImplementationOnce(async (context) => {
+    context.releaseDownloads()
+    context.releaseDownloads()
+    return proofOf('x')
+  })
+  await startProver(proverInput('x'))
+  const handler = connection.on.mock.calls.find(([codec]) => codec.type === 'prove-identity')?.[1]
+  handler(proveIdentity('x'))
+  await vi.waitFor(() => expect(sentTypes()).toContain('identity-proof'))
+  expect(releaseDownloads).toHaveBeenCalledExactlyOnceWith('x/1')
+})
+
+it("pauses the profile's downloads only before the run releases them [LIBID-BROWSER-029]", async () => {
+  prove.mockImplementationOnce(async (context) => {
+    context.pauseDownloads()
+    context.releaseDownloads()
+    context.pauseDownloads()
+    return proofOf('x')
+  })
+  await startProver(proverInput('x'))
+  const handler = connection.on.mock.calls.find(([codec]) => codec.type === 'prove-identity')?.[1]
+  handler(proveIdentity('x'))
+  await vi.waitFor(() => expect(sentTypes()).toContain('identity-proof'))
+  expect(pauseDownloads).toHaveBeenCalledExactlyOnceWith('x/1')
+  expect(pauseDownloads.mock.invocationCallOrder[0]).toBeLessThan(
+    releaseDownloads.mock.invocationCallOrder[0],
+  )
 })
 
 it.each([

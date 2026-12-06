@@ -1,10 +1,13 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { AssetCache } from './cache.js'
+import { AssetCache, PAUSE_WORTH_MS } from './cache.js'
 import type { AssetRequest } from './index.js'
 
 const spec = { url: 'https://assets.example/g1', range: 'bytes=0-1', bytes: 2 }
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
 
 /** Deliver `request` through an empty cache whose network answers with `response`. */
 function served(response: Response, request: AssetRequest = spec) {
@@ -105,6 +108,7 @@ it('fetches a ranged request from its mirror whole, serving and storing it under
     redirect: 'error',
     headers: {},
     cache: 'force-cache',
+    signal: expect.any(AbortSignal),
   })
   expect(response.status).toBe(206)
   expect(new Uint8Array(await response.arrayBuffer())).toEqual(new Uint8Array([4, 5]))
@@ -186,6 +190,7 @@ it.each(['miss', 'denied'])(
       redirect: 'error',
       headers: { Range: spec.range },
       cache: 'force-cache',
+      signal: expect.any(AbortSignal),
     })
   },
 )
@@ -734,4 +739,293 @@ it('coalesces concurrent caches.open calls without retaining a handle across cac
   await cache.load(b).complete
   expect(open).toHaveBeenCalledTimes(4)
   expect(stored.size).toBe(2)
+})
+
+/** Cache Storage double keeping what it stores. */
+function memoryCaches() {
+  const stored = new Map<string, Response>()
+  vi.stubGlobal('caches', {
+    open: async () => ({
+      match: async (k: string) => stored.get(k)?.clone(),
+      put: async (k: string, r: Response) => {
+        stored.set(k, r)
+      },
+      delete: async (k: string) => stored.delete(k),
+    }),
+  })
+  return stored
+}
+
+interface Answer {
+  status?: number
+  headers?: HeadersInit
+  chunks: number[][]
+  /** The body stays open after its chunks, as a retrieval still running. */
+  open?: true
+}
+
+/** A network whose nth call streams the nth answer; an abort of the call's signal errors it. */
+function streaming(...answers: Answer[]) {
+  const fetching = vi.fn(async (_url: string, init: RequestInit) => {
+    const answer = answers[fetching.mock.calls.length - 1]
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of answer.chunks) controller.enqueue(new Uint8Array(chunk))
+        if (!answer.open) controller.close()
+        else init.signal!.addEventListener('abort', () => controller.error(init.signal!.reason))
+      },
+    })
+    return new Response(body, { status: answer.status ?? 200, headers: answer.headers })
+  })
+  vi.stubGlobal('fetch', fetching)
+  return fetching
+}
+
+const local = { url: 'https://ccdp.example/ccdp/assets/proof.wasm', bytes: 4 }
+
+/** A CRS range the build mirrored on this origin, which answers it unencoded with ranges. */
+const crs = {
+  url: 'https://crs.example/g1.dat',
+  range: 'bytes=0-3',
+  bytes: 4,
+  mirror: '/ccdp/assets/mirror/g1/g1.dat',
+}
+
+/** What the mirror answers with. */
+const ranges = { 'Accept-Ranges': 'bytes' }
+
+/**
+ * Hold `performance.now()` at 0, where retrievals start; the returned setter moves it, so a pause
+ * at 10 s sees a link slow enough to pause.
+ */
+function slowClock() {
+  const now = vi.spyOn(performance, 'now').mockReturnValue(0)
+  return (at: number) => now.mockReturnValue(at)
+}
+
+/** The init of `fetching`'s nth call. */
+const initOf = (fetching: ReturnType<typeof streaming>, n: number) =>
+  fetching.mock.calls[n][1] as RequestInit
+
+it('pauses a running retrieval and continues it with the bytes it lacks [LIBID-BROWSER-029]', async () => {
+  const clock = slowClock()
+  const stored = memoryCaches()
+  const fetching = streaming(
+    { headers: ranges, chunks: [[1, 2]], open: true },
+    { status: 206, headers: { 'Content-Range': 'bytes 2-3/4' }, chunks: [[3, 4]] },
+  )
+  const cache = new AssetCache('https://ccdp.example')
+  const load = cache.prefetch(crs)
+  await vi.waitFor(() => expect(cache.received([crs])).toBe(2))
+  clock(10_000)
+  cache.pause([crs])
+  expect(initOf(fetching, 0).signal!.aborted).toBe(true)
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(fetching).toHaveBeenCalledOnce()
+  cache.resume([crs])
+  await load.received
+  expect(initOf(fetching, 1).headers).toEqual({ Range: 'bytes=2-3' })
+  await load.complete
+  const [copy] = stored.values()
+  expect(new Uint8Array(await copy.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3, 4]))
+  expect(copy.headers.get('content-range')).toBeNull()
+  expect(copy.headers.get('content-length')).toBe('4')
+})
+
+it.each([
+  { status: 200, chunks: [[1, 2, 3, 4]] },
+  { status: 206, headers: { 'Content-Range': 'bytes 1-3/4' }, chunks: [[2, 3, 4]] },
+])(
+  'refetches whole when a resumed retrieval is answered with $status but not the remainder [LIBID-BROWSER-029]',
+  async (refused) => {
+    const clock = slowClock()
+    memoryCaches()
+    const fetching = streaming({ headers: ranges, chunks: [[1, 2]], open: true }, refused, {
+      chunks: [[1, 2, 3, 4]],
+    })
+    const cache = new AssetCache('https://ccdp.example')
+    const response = cache.load(crs).response
+    await vi.waitFor(() => expect(cache.received([crs])).toBe(2))
+    clock(10_000)
+    cache.pause([crs])
+    cache.resume([crs])
+    expect(new Uint8Array(await (await response).arrayBuffer())).toEqual(
+      new Uint8Array([1, 2, 3, 4]),
+    )
+    expect(fetching).toHaveBeenCalledTimes(3)
+    expect(initOf(fetching, 2).headers).toEqual({})
+  },
+)
+
+it('holds a paused retrieval that has not started until it resumes [LIBID-BROWSER-029]', async () => {
+  memoryCaches()
+  const fetching = streaming({ chunks: [[1, 2, 3, 4]] })
+  const cache = new AssetCache('https://ccdp.example')
+  const after = Promise.withResolvers<void>()
+  const load = cache.prefetch(local, after.promise)
+  await load.dispatched
+  cache.pause([local])
+  after.resolve()
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(fetching).not.toHaveBeenCalled()
+  cache.resume([local])
+  await load.received
+  expect(fetching).toHaveBeenCalledOnce()
+  expect(initOf(fetching, 0).headers).toEqual({})
+})
+
+it('holds a retrieval that starts after a taken pause until the release [LIBID-BROWSER-029]', async () => {
+  memoryCaches()
+  const fetching = streaming({ chunks: [[1, 2, 3, 4]] })
+  const cache = new AssetCache('https://ccdp.example')
+  // Nothing is fetching, so the pause is taken; the Worker lost this asset before the Prover.
+  cache.pause([local])
+  const response = cache.load(local).response
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  expect(fetching).not.toHaveBeenCalled()
+  cache.resume([local])
+  expect(new Uint8Array(await (await response).arrayBuffer())).toEqual(new Uint8Array([1, 2, 3, 4]))
+  expect(fetching).toHaveBeenCalledOnce()
+})
+
+it('serves a stored copy at once while its request is paused [LIBID-BROWSER-029]', async () => {
+  memoryCaches()
+  const fetching = streaming({ chunks: [[1, 2, 3, 4]] })
+  const cache = new AssetCache('https://ccdp.example')
+  await cache.prefetch(local).complete
+  cache.pause([local])
+  const loaded = cache.load(local)
+  expect(await loaded.dispatched).toBe('cache')
+  expect(new Uint8Array(await (await loaded.response).arrayBuffer())).toEqual(
+    new Uint8Array([1, 2, 3, 4]),
+  )
+  expect(fetching).toHaveBeenCalledOnce()
+})
+
+it('keeps a paused retrieval paused for a document that loads it, until the release [LIBID-BROWSER-029]', async () => {
+  const clock = slowClock()
+  memoryCaches()
+  const fetching = streaming(
+    { headers: ranges, chunks: [[1]], open: true },
+    { status: 206, headers: { 'Content-Range': 'bytes 1-3/4' }, chunks: [[2, 3, 4]] },
+  )
+  const cache = new AssetCache('https://ccdp.example')
+  cache.prefetch(crs)
+  await vi.waitFor(() => expect(cache.received([crs])).toBe(1))
+  clock(10_000)
+  cache.pause([crs])
+  let settled = false
+  const response = cache.load(crs).response.finally(() => {
+    settled = true
+  })
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(settled).toBe(false)
+  expect(fetching).toHaveBeenCalledOnce()
+  cache.resume([crs])
+  expect(new Uint8Array(await (await response).arrayBuffer())).toEqual(new Uint8Array([1, 2, 3, 4]))
+  expect(initOf(fetching, 1).headers).toEqual({ Range: 'bytes=1-3' })
+})
+
+it.each([
+  { at: PAUSE_WORTH_MS, wire: 4, paused: false },
+  { at: PAUSE_WORTH_MS + 1, wire: 4, paused: true },
+  { at: PAUSE_WORTH_MS, wire: undefined, paused: true },
+])(
+  'pauses every flight of the profile or none, by whether the rest takes over a second: at $at ms with wire $wire, $paused [LIBID-BROWSER-029]',
+  async ({ at, wire, paused }) => {
+    const clock = slowClock()
+    memoryCaches()
+    const fetching = streaming(
+      { headers: ranges, chunks: [[1, 2, 3]], open: true },
+      { headers: ranges, chunks: [[1]], open: true },
+    )
+    const near = { url: 'https://ccdp.example/ccdp/assets/near.wasm', bytes: 4, wire }
+    const far = { url: 'https://ccdp.example/ccdp/assets/far.wasm', bytes: 4, wire }
+    const cache = new AssetCache('https://ccdp.example')
+    cache.prefetch(near)
+    cache.prefetch(far)
+    await vi.waitFor(() => expect(cache.received([near, far])).toBe(4))
+    // 4 bytes read in `at` ms leave 4 bytes for another `at` ms; alone, `far` would take 3 `at`.
+    clock(at)
+    cache.pause([near, far])
+    expect(initOf(fetching, 0).signal!.aborted).toBe(paused)
+    expect(initOf(fetching, 1).signal!.aborted).toBe(paused)
+  },
+)
+
+it('weighs the rest by its bytes on the wire, not decoded [LIBID-BROWSER-029]', async () => {
+  const clock = slowClock()
+  memoryCaches()
+  const fetching = streaming(
+    { chunks: [new Array(88).fill(1)], open: true },
+    { headers: ranges, chunks: [[1]], open: true },
+  )
+  // Brotli shrinks the engine 9 times; the raw copy arrives as it is.
+  const engine = { url: 'https://ccdp.example/ccdp/assets/engine.wasm', bytes: 90, wire: 10 }
+  const raw = { url: 'https://ccdp.example/ccdp/assets/raw.dat', bytes: 20, wire: 20 }
+  const cache = new AssetCache('https://ccdp.example')
+  cache.prefetch(engine)
+  cache.prefetch(raw)
+  await vi.waitFor(() => expect(cache.received([engine, raw])).toBe(89))
+  // Decoded, 21 bytes after 89 in a second would take 0.24 s; on the wire 19.2 after 10.8, 1.8 s.
+  clock(PAUSE_WORTH_MS)
+  cache.pause([engine, raw])
+  expect(initOf(fetching, 0).signal!.aborted).toBe(true)
+  expect(initOf(fetching, 1).signal!.aborted).toBe(true)
+})
+
+it("counts a settled flight's bytes toward the rate [LIBID-BROWSER-029]", async () => {
+  const clock = slowClock()
+  memoryCaches()
+  const fetching = streaming(
+    { chunks: [[1, 2, 3, 4]] },
+    { headers: ranges, chunks: [[1]], open: true },
+  )
+  const done = { url: 'https://ccdp.example/ccdp/assets/done.wasm', bytes: 4, wire: 4 }
+  const rest = { url: 'https://ccdp.example/ccdp/assets/rest.wasm', bytes: 4, wire: 4 }
+  const cache = new AssetCache('https://ccdp.example')
+  await cache.prefetch(done).complete
+  cache.prefetch(rest)
+  await vi.waitFor(() => expect(cache.received([rest])).toBe(1))
+  // 5 bytes in 1.5 s leave 3 for 0.9 s; the running flight's 1 byte alone would give 4.5 s.
+  clock(1500)
+  cache.pause([done, rest])
+  expect(initOf(fetching, 1).signal!.aborted).toBe(false)
+})
+
+it('restarts a paused cross-origin range from its start [LIBID-BROWSER-029]', async () => {
+  const clock = slowClock()
+  memoryCaches()
+  const fetching = streaming(
+    { status: 206, chunks: [[4]], open: true },
+    { status: 206, chunks: [[4, 5]] },
+  )
+  const cache = new AssetCache('https://ccdp.example')
+  const load = cache.prefetch(spec)
+  await vi.waitFor(() => expect(cache.received([spec])).toBe(1))
+  clock(10_000)
+  cache.pause([spec])
+  cache.resume([spec])
+  await load.received
+  expect(initOf(fetching, 1).headers).toEqual({ Range: 'bytes=0-1' })
+  expect(cache.received([spec])).toBe(2)
+})
+
+it('restarts a paused local asset with a plain request, as Cloudflare answers it whole [LIBID-BROWSER-029]', async () => {
+  const clock = slowClock()
+  memoryCaches()
+  const fetching = streaming(
+    { headers: ranges, chunks: [[1, 2]], open: true },
+    { chunks: [[1, 2, 3, 4]] },
+  )
+  const cache = new AssetCache('https://ccdp.example')
+  const load = cache.prefetch(local)
+  await vi.waitFor(() => expect(cache.received([local])).toBe(2))
+  clock(10_000)
+  cache.pause([local])
+  cache.resume([local])
+  await load.received
+  expect(fetching).toHaveBeenCalledTimes(2)
+  expect(initOf(fetching, 1).headers).toEqual({})
+  expect(cache.received([local])).toBe(4)
 })

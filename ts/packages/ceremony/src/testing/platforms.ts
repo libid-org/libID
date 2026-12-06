@@ -91,6 +91,8 @@ export function proverContext(
   return {
     signal: new AbortController().signal,
     emit: () => {},
+    pauseDownloads: () => {},
+    releaseDownloads: () => {},
     credential: returnSamples(platformId).accepted.credential,
     codeVerifier: request.codeVerifier,
     request,

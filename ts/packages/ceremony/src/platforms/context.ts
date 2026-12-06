@@ -17,4 +17,14 @@ export interface ProverContext<P extends PlatformId = PlatformId> {
   codeVerifier: CodeVerifier<P>
   signal: AbortSignal
   emit(event: OperationEvent): void
+  /**
+   * Stop the profile's later downloads, keeping their bytes, before a short-lived code's token
+   * session opens, so the session has the link to itself.
+   */
+  pauseDownloads(): void
+  /**
+   * Continue the paused downloads. Idempotent; a prover calls it once the token session's request
+   * was answered, and on every exit before then.
+   */
+  releaseDownloads(): void
 }

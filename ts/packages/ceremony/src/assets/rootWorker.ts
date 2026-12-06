@@ -3,6 +3,7 @@ import { installPortKeeper } from '@libid/popup/worker'
 import { now } from '../events.js'
 import { hasExactKeys, isRecord } from '../primitives.js'
 import { AssetCache } from './cache.js'
+import type { AssetRequest } from './index.js'
 import { Journal } from './journal.js'
 import { requestKey } from './keys.js'
 
@@ -96,13 +97,13 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
       return true
     }
     const started = performance.now()
-    // Requests marked later start once the rest have arrived, without delaying this reply.
+    // Requests marked later start once the rest have arrived; this reply does not wait for that.
+    // A pause left by an earlier run of the profile that never released ends with this run.
+    const later = requests.filter((r) => r.later)
+    cache.resume(later)
     const first = requests.filter((r) => !r.later).map((r) => cache.prefetch(r))
     const arrived = Promise.all(first.map((j) => j.received))
-    const jobs = [
-      ...first,
-      ...requests.filter((r) => r.later).map((r) => cache.prefetch(r, arrived)),
-    ]
+    const jobs = [...first, ...later.map((r) => cache.prefetch(r, arrived))]
     const dispatch = Promise.all(jobs.map((j) => j.dispatched)).then((sources) => {
       const cached = sources.filter((source) => source === 'cache').length
       if (cached < sources.length) {
@@ -162,6 +163,36 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
     return true
   }
 
+  /**
+   * Stop the profile's later downloads, keeping their bytes, while a short-lived code's token
+   * session needs the link; `ceremony-release` continues them.
+   */
+  function onPause(event: ExtendableMessageEvent, value: Record<string, unknown>): boolean {
+    return answerLater(event, value, (later) => cache.pause(later), { paused: true })
+  }
+
+  /** Continue the profile's paused later downloads from the bytes they hold. */
+  function onRelease(event: ExtendableMessageEvent, value: Record<string, unknown>): boolean {
+    return answerLater(event, value, (later) => cache.resume(later), { released: true })
+  }
+
+  /** Apply `act` to a known profile's later requests and answer `reply`. */
+  function answerLater(
+    event: ExtendableMessageEvent,
+    value: Record<string, unknown>,
+    act: (later: AssetRequest[]) => void,
+    answer: Record<string, true>,
+  ): boolean {
+    const profile = profileOf(event, value)
+    const requests = profile === undefined ? undefined : profiles.get(profile)
+    if (!requests) return false
+    act(requests.filter((r) => r.later))
+    const [reply] = event.ports
+    reply.postMessage(answer)
+    reply.close()
+    return true
+  }
+
   /** Hand over the kept lifecycle marks, removing them; the asker forwards them. */
   function onJournal(event: ExtendableMessageEvent, value: Record<string, unknown>): boolean {
     if (!hasExactKeys(value, ['type']) || event.ports.length !== 1) return false
@@ -181,6 +212,8 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
     'ceremony-downloads': onDownloads,
     'ceremony-first': onFirst,
     'ceremony-journal': onJournal,
+    'ceremony-pause': onPause,
+    'ceremony-release': onRelease,
   }
 
   scope.addEventListener('install', (event) => {

@@ -1,19 +1,21 @@
 /**
  * Bound bytes while reading, not after allocating an attacker-sized response. When `exact` is
  * true, `maximum` is a trusted declared length, so chunks write straight into one buffer instead
- * of retaining intermediate chunks and doubling peak memory.
+ * of retaining intermediate chunks and doubling peak memory. `into` continues an exact read
+ * whose first `from` bytes an earlier response already wrote; `onRead` counts them too.
  */
 export async function readBody(
   response: Response,
   maximum: number,
   exact = false,
   onRead?: (length: number) => void,
+  into?: { bytes: Uint8Array<ArrayBuffer>; from: number },
 ): Promise<Uint8Array<ArrayBuffer>> {
   const reader = response.body?.getReader()
   if (!reader) throw new Error('Missing response body')
-  const target = exact ? new Uint8Array(maximum) : undefined
+  const target = into?.bytes ?? (exact ? new Uint8Array(maximum) : undefined)
   const chunks = target ? undefined : ([] as Uint8Array[])
-  let length = 0
+  let length = into?.from ?? 0
   try {
     for (;;) {
       const { value, done } = await reader.read()
