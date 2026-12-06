@@ -51,6 +51,45 @@ body {
   font-size: 0.875rem;
 }
 
+/* A loading-screen line at the foot of the window, apart from the status, that fades through
+   phrases: a 4 s cycle whose iterations rotate them. */
+#libid-root .libid-quip {
+  position: fixed;
+  right: 0;
+  bottom: 2.5rem;
+  left: 0;
+  width: min(26rem, calc(100% - 3rem));
+  margin: 0 auto;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border);
+  font-size: 0.9375rem;
+  font-style: italic;
+  animation: libid-quip 4s ease-in-out infinite;
+}
+
+@keyframes libid-quip {
+  from,
+  to {
+    color: transparent;
+  }
+
+  8%,
+  92% {
+    color: var(--muted);
+  }
+}
+
+/* Short windows keep it in the flow, below the bar, so it never covers the status. */
+@media (max-height: 32.5rem) {
+  #libid-root .libid-quip {
+    position: static;
+    width: auto;
+    margin-top: 2.25rem;
+    padding-top: 0;
+    border-top: 0;
+  }
+}
+
 progress {
   display: block;
   width: 100%;
@@ -112,7 +151,19 @@ progress[value="1"]::-moz-progress-bar {
   transition: none;
 }
 
+/* Same cycle, so phrases still rotate, without the fade. */
+@keyframes libid-quip-still {
+  from,
+  to {
+    color: var(--muted);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
+  #libid-root .libid-quip {
+    animation-name: libid-quip-still;
+  }
+
   progress:not([value]) {
     animation: none;
     background-position: 50% 0;
