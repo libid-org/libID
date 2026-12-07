@@ -186,23 +186,27 @@ it('shows no hint while proving with a JIT, or once the run has ended', async ()
   expect(hinted()).toBe(false)
 })
 
-it('rotates phrases under the progress bar while proving and clears them when it ends', () => {
+it('rotates phrases above the keep-open note under the progress bar while proving and clears them when it ends', () => {
   const quips = messages.provingQuips
   const root = element('main')
   const label = element('p', { role: 'status' })
   const bar = element('progress')
   root.append(label, bar)
   stubDocument(root)
-  const quip = () => root.children.find((c) => c.className === 'libid-quip')
+  const foot = () => root.children.find((c) => c.className === 'libid-foot')
+  const quip = () => foot()?.children[0]
 
   let feed = new EventFeed()
   eventView(feed)
   feed.emit({ event: 'prefetch-dispatch', phase: 'started', timestamp: 1, status: 'active' })
-  expect(quip()).toBeUndefined()
+  expect(foot()).toBeUndefined()
   feed.emit({ event: 'prover', phase: 'started', timestamp: 1, status: 'active' })
-  // Right below the bar, hidden from assistive technology, which follows the label instead.
-  expect(root.children.indexOf(quip()!)).toBe(root.children.indexOf(bar) + 1)
+  // Right below the bar: the phrase, hidden from assistive technology, which follows the label
+  // instead, then the note to keep the page open.
+  expect(root.children.indexOf(foot()!)).toBe(root.children.indexOf(bar) + 1)
+  expect(foot()?.children.map((c) => c.className)).toEqual(['libid-quip', 'libid-stay'])
   expect(quip()?.attributes['aria-hidden']).toBe('true')
+  expect(foot()?.children[1]?.textContent).toBe(messages.keepOpen)
   expect(quip()?.textContent).toBe(quips[0])
   // Each fade cycle of its CSS animation hands over to the next phrase, and they wrap.
   const cycle = () => quip()!.listeners.animationiteration!()
@@ -212,15 +216,15 @@ it('rotates phrases under the progress bar while proving and clears them when it
   expect(quip()?.textContent).toBe(quips[0])
   // Later stages neither restart nor duplicate it.
   feed.emit({ event: 'zk-proof-generation', phase: 'started', timestamp: 2, status: 'active' })
-  expect(root.children.filter((c) => c.className === 'libid-quip')).toHaveLength(1)
+  expect(root.children.filter((c) => c.className === 'libid-foot')).toHaveLength(1)
   feed.emit({ event: 'prover', phase: 'finished', timestamp: 3, status: 'completed' })
-  expect(quip()?.removed).toBe(true)
+  expect(foot()?.removed).toBe(true)
 
   feed = new EventFeed()
   const ui = eventView(feed)
   feed.emit({ event: 'prover', phase: 'started', timestamp: 1, status: 'active' })
   ui.stop()
-  expect(root.children.filter((c) => c.className === 'libid-quip').every((c) => c.removed)).toBe(
+  expect(root.children.filter((c) => c.className === 'libid-foot').every((c) => c.removed)).toBe(
     true,
   )
 })

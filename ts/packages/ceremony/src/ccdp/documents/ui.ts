@@ -86,6 +86,12 @@ export function eventView(feed: EventFeed) {
   const quip = document.createElement('p')
   quip.className = 'libid-quip'
   quip.setAttribute('aria-hidden', 'true')
+  const stay = document.createElement('p')
+  stay.className = 'libid-stay'
+  stay.textContent = messages.keepOpen
+  const foot = document.createElement('div')
+  foot.className = 'libid-foot'
+  foot.append(quip, stay)
   let proving = false
   let ended = false
   let offProgress = () => {}
@@ -105,12 +111,12 @@ export function eventView(feed: EventFeed) {
       }
       rotate()
       quip.addEventListener('animationiteration', rotate)
-      bar.after(quip)
+      bar.after(foot)
     }
     if (event.status !== 'active') {
       ended = true
       hint.remove()
-      quip.remove()
+      foot.remove()
       bar.remove()
     }
   })
@@ -154,7 +160,7 @@ export function eventView(feed: EventFeed) {
       off()
       offProgress()
       hint.remove()
-      quip.remove()
+      foot.remove()
     },
     message(text: string) {
       label.textContent = text
