@@ -51,20 +51,34 @@ body {
   font-size: 0.875rem;
 }
 
-/* A loading-screen line at the foot of the window, apart from the status, that fades through
-   phrases: a 4 s cycle whose iterations rotate them. */
-#libid-root .libid-quip {
+/* A loading-screen foot, apart from the status: phrases fade above a rule, the keep-open note sits
+   below it. The phrases' 4 s cycle rotates them. */
+#libid-root .libid-foot {
   position: fixed;
   right: 0;
   bottom: 2.5rem;
   left: 0;
   width: min(26rem, calc(100% - 3rem));
   margin: 0 auto;
-  padding-top: 1rem;
-  border-top: 1px solid var(--border);
+}
+
+#libid-root .libid-foot p {
+  margin: 0;
+}
+
+#libid-root .libid-quip {
+  padding-bottom: 0.75rem;
   font-size: 0.9375rem;
   font-style: italic;
   animation: libid-quip 4s ease-in-out infinite;
+}
+
+#libid-root .libid-stay {
+  padding-top: 0.75rem;
+  font-size: 0.75rem;
+  color: var(--muted);
+  opacity: 0.7;
+  border-top: 1px solid var(--border);
 }
 
 @keyframes libid-quip {
@@ -81,12 +95,10 @@ body {
 
 /* Short windows keep it in the flow, below the bar, so it never covers the status. */
 @media (max-height: 32.5rem) {
-  #libid-root .libid-quip {
+  #libid-root .libid-foot {
     position: static;
     width: auto;
     margin-top: 2.25rem;
-    padding-top: 0;
-    border-top: 0;
   }
 }
 

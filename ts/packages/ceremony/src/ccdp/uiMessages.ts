@@ -15,6 +15,8 @@ export const messages = {
   progress: 'Ceremony in progress',
   slowProving:
     'Proving is slower because JavaScript JIT is off for this site. To prove faster next time, turn it on in the site settings next to the address bar.',
+  /** Below the proving phrases: closing the page ends the run. */
+  keepOpen: "(keep this page open until it's done)",
   /** Rotates under the stage label while proving, in this order. */
   provingQuips: [
     "Proving it's you without telling anyone…",
