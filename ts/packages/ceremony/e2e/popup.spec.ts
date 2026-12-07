@@ -157,7 +157,7 @@ test('popup progress follows operation events independently of stage labels [LIB
   // A decorative phrase rotates under the label, out of the accessibility tree.
   await expect(page.locator('.libid-quip')).toHaveText(/\S…$/)
   await expect(page.locator('.libid-quip')).toHaveAttribute('aria-hidden', 'true')
-  await expect(page.locator('.libid-stay')).toHaveText("(Keep this page open until it's done.)")
+  await expect(page.locator('.libid-stay')).toHaveText("(keep this page open until it's done)")
   await page.evaluate(() => {
     window.testFeed.emit({
       event: 'zk-proof-generation',
