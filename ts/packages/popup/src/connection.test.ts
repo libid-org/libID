@@ -24,7 +24,7 @@ import {
   registrationWith,
   tick,
 } from './testing/fakes.js'
-import { CurrentWindow, OpenedWindow } from './window.js'
+import { CurrentWindow, OpenedWindow, RENAVIGATE_MS } from './window.js'
 
 class Ready implements Message {
   static readonly type = 'ready'
@@ -2052,7 +2052,7 @@ describe('first destination commit [POPUP-CONTROL-001]', () => {
       await app.connection.navigate('https://popup.example/p')
       if (ending === 'popup-unavailable') {
         app.handle.closed = true
-        await vi.advanceTimersByTimeAsync(250)
+        await vi.advanceTimersByTimeAsync(RENAVIGATE_MS + 250)
       } else {
         await app.connection.close()
       }
@@ -2065,4 +2065,99 @@ describe('first destination commit [POPUP-CONTROL-001]', () => {
       vi.useRealTimers()
     }
   })
+
+  /** Fake timers with `performance.now` on the faked clock. */
+  async function withClock(run: () => Promise<void>) {
+    vi.useFakeTimers()
+    vi.spyOn(performance, 'now').mockImplementation(() => Date.now())
+    try {
+      await run()
+    } finally {
+      vi.useRealTimers()
+      vi.restoreAllMocks()
+    }
+  }
+
+  it('keeps the connection when the handle reads closed for a moment, then commits [POPUP-CONNECTION-006]', () =>
+    withClock(async () => {
+      const app = connectBlank()
+      await app.connection.navigate('https://popup.example/p')
+      app.handle.closed = true
+      await vi.advanceTimersByTimeAsync(1000)
+      app.handle.closed = false
+      app.commit()
+      await vi.advanceTimersByTimeAsync(250)
+      const found = codes(app.events)
+      expect(found).not.toContain('connection-failed')
+      expect(found).toContain('window-committed')
+      const recovered = app.events.filter((e) => e.code === 'handle-recovered')
+      expect(recovered).toEqual([expect.objectContaining({ durationMs: 1000 })])
+      await app.connection.close()
+    }))
+
+  it('restarts the grace after a usable reading [POPUP-CONNECTION-006]', () =>
+    withClock(async () => {
+      const app = connectBlank()
+      await app.connection.navigate('https://popup.example/p')
+      app.handle.closed = true
+      await vi.advanceTimersByTimeAsync(2000)
+      app.handle.closed = false
+      await vi.advanceTimersByTimeAsync(500)
+      app.handle.closed = true
+      await vi.advanceTimersByTimeAsync(1500)
+      const found = codes(app.events)
+      expect(found).not.toContain('connection-failed')
+      expect(found.filter((code) => code === 'handle-recovered')).toHaveLength(1)
+      await app.connection.close()
+    }))
+
+  it('fails after the grace when the handle stays closed, naming the reason first [POPUP-CONNECTION-006]', () =>
+    withClock(async () => {
+      const app = connectBlank()
+      await app.connection.navigate('https://popup.example/p')
+      app.handle.closed = true
+      await vi.advanceTimersByTimeAsync(RENAVIGATE_MS)
+      expect(codes(app.events)).not.toContain('connection-failed')
+      await vi.advanceTimersByTimeAsync(250)
+      expect(codes(app.events).slice(-4)).toEqual([
+        'handle-closed',
+        'window-uncommitted',
+        'popup-unavailable',
+        'connection-failed',
+      ])
+      const closed = app.events.find((e) => e.code === 'handle-closed')
+      expect(closed?.durationMs).toBe(RENAVIGATE_MS)
+    }))
+
+  it('names a handle whose closed state cannot be read [POPUP-CONNECTION-006]', () =>
+    withClock(async () => {
+      const app = connectBlank()
+      await app.connection.navigate('https://popup.example/p')
+      Object.defineProperty(app.handle, 'closed', {
+        get() {
+          throw new DOMException('Blocked a frame', 'SecurityError')
+        },
+      })
+      await vi.advanceTimersByTimeAsync(RENAVIGATE_MS + 250)
+      const found = codes(app.events)
+      expect(found).toContain('handle-unreadable')
+      expect(found).not.toContain('handle-closed')
+      expect(found.at(-1)).toBe('connection-failed')
+    }))
+
+  it('fails on the first unusable reading once the destination has committed [POPUP-CONNECTION-006]', () =>
+    withClock(async () => {
+      const app = connectBlank()
+      await app.connection.navigate('https://popup.example/p')
+      app.commit()
+      await vi.advanceTimersByTimeAsync(250)
+      expect(codes(app.events)).toContain('window-committed')
+      app.handle.closed = true
+      await vi.advanceTimersByTimeAsync(250)
+      expect(codes(app.events).slice(-3)).toEqual([
+        'handle-closed',
+        'popup-unavailable',
+        'connection-failed',
+      ])
+    }))
 })

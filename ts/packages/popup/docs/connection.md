@@ -490,7 +490,14 @@ terminal outcome, including an authenticated best-effort document-departure
 notification. Without a selected carrier, a pending authenticated handshake,
 or a pending fallback carrier, an unavailable retained handle instead fails with `popup-unavailable`: closure and provider COOP
 severance are indistinguishable but neither can recover on this path. Detection
-polls every 250 ms with no additional timeout; terminal cleanup stops polling.
+polls every 250 ms; terminal cleanup stops polling. Between a direct navigation from the
+initial `about:blank` and its first commit, the handle must read unusable for
+`RENAVIGATE_MS` (3 s) before the connection fails, since WebKit on iOS can read it closed
+for a moment while the destination loads; once a destination has committed, the first
+unusable reading fails. Before failing, the endpoint reports why the handle is unusable:
+`handle-closed` or `handle-unreadable` (reading `closed` threw), with `durationMs` since
+the first unusable reading. A usable reading after unusable ones reports `handle-recovered`
+with the same duration.
 A pending fallback carrier has no connection-layer deadline; its rejection removes that
 recovery option, while resolution installs the authenticated carrier. Existing
 carriers remain usable despite handle severance. Unobserved loss and silence

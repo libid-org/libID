@@ -20,12 +20,18 @@ export interface View {
   removeEventListener(type: 'message', listener: (event: MessageEvent) => void): void
 }
 
+/** Why a retained handle gives no direct control. */
+export type Unusable = 'handle-closed' | 'handle-unreadable'
+
 function usable(handle: WindowProxy | null): handle is WindowProxy {
-  if (handle === null) return false
+  return handle !== null && unusable(handle) === undefined
+}
+
+function unusable(handle: WindowProxy): Unusable | undefined {
   try {
-    return !handle.closed
+    return handle.closed ? 'handle-closed' : undefined
   } catch {
-    return false
+    return 'handle-unreadable'
   }
 }
 
@@ -178,6 +184,11 @@ export class OpenedWindow extends PopupWindow {
   /** Direct control: a retained handle that does not report closed. */
   get direct(): boolean {
     return usable(this.handle)
+  }
+
+  /** Why the retained handle gives no direct control; undefined while it does, or with no handle. */
+  get unusable(): Unusable | undefined {
+    return this.handle === null ? undefined : unusable(this.handle)
   }
 
   /**

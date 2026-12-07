@@ -31,6 +31,7 @@ value.
 | Message delivery | `decode-rejected`; MessagePort adds no encoding or clock, so no size or latency measurement exists |
 | Continuity | `keep-acknowledged` with `durationMs`, `keep-failed`, `claim-empty`, `claim-failed`, `continuity-unsupported`, `isolation-fallback`, `isolation-unavailable` |
 | Control | `control-direct`, `control-connected`, `control-rejected`; never remote success |
+| Retained handle | Before `popup-unavailable` from an unusable retained handle, `handle-closed` or `handle-unreadable` (reading `closed` threw), with `durationMs` since its first unusable reading; `handle-recovered` with that duration when a usable reading follows unusable ones during the first navigation |
 | WebRTC | signaling-path class, offer publication, answer pickup, candidate class, selected-pair class, ICE checks, DTLS, data-channel open, and terminal failure |
 
 `fallback-unavailable` is emitted exactly once only when opener-based

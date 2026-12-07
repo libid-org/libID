@@ -41,7 +41,7 @@ import {
   routingType,
 } from './message.js'
 import { listenForPopupPorts, PortCarrier, requestApplicationPort } from './port.js'
-import { CurrentWindow, OpenedWindow, type PopupWindow } from './window.js'
+import { CurrentWindow, OpenedWindow, type PopupWindow, RENAVIGATE_MS } from './window.js'
 
 /** How a logical connection ended. */
 export type ConnectionEnd = { outcome: 'closed' } | { outcome: 'failed'; code: PopupErrorCode }
@@ -377,6 +377,8 @@ class ApplicationEndpoint<Out extends Message, In extends Message> extends Endpo
   private handshakePending = false
   /** When a direct navigation left the initial `about:blank`, until its destination commits. */
   private navigatedAt: number | undefined
+  /** When the handle first read unusable, until a usable reading. */
+  private unusableAt: number | undefined
 
   constructor(
     private readonly popup: OpenedWindow,
@@ -438,7 +440,19 @@ class ApplicationEndpoint<Out extends Message, In extends Message> extends Endpo
     if (!this.ended && this.committed) this.settleCommit('window-committed')
     if (this.ended || this.carrier || this.fallbackPending || this.handshakePending) return
     // Native-anchor creation has no handle until the first authenticated binding.
-    if (this.popup.opened && !this.popup.direct) this.fail('popup-unavailable')
+    if (!this.popup.opened) return
+    const reason = this.popup.unusable
+    const now = performance.now()
+    if (reason === undefined) {
+      if (this.unusableAt !== undefined) this.report('handle-recovered', now - this.unusableAt)
+      this.unusableAt = undefined
+      return
+    }
+    this.unusableAt ??= now
+    // WebKit on iOS can read the handle closed for a moment while the first destination loads.
+    if (this.navigatedAt !== undefined && now - this.unusableAt < RENAVIGATE_MS) return
+    this.report(reason, now - this.unusableAt)
+    this.fail('popup-unavailable')
   }
 
   protected onControl(control: PopupControl): void {

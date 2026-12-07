@@ -443,13 +443,20 @@ test('[POPUP-CONNECTION-002] [POPUP-CONNECTION-005] direct navigation into isola
   const { popup } = await open(page, { id, href: `${POPUP}/isolated#c=${id}` })
   await expect(popup.locator('#status')).toHaveText('failed: fallback-unavailable')
   expect(await diag(popup)).toEqual(['fallback-unavailable', 'connection-failed'])
+  // The application sees the severed handle only after the first navigation's grace.
   await expect
-    .poll(() => events(page))
+    .poll(() => events(page), { timeout: 10_000 })
     .toContainEqual({
       type: 'end',
       outcome: 'failed',
       code: 'popup-unavailable',
     })
+  expect((await diag(page)).slice(-4)).toEqual([
+    'handle-closed',
+    'window-uncommitted',
+    'popup-unavailable',
+    'connection-failed',
+  ])
 })
 
 test('[POPUP-CONTROL-002] malformed navigation fails before any browser operation', async ({
