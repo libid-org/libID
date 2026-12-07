@@ -64,18 +64,18 @@ body {
 
 #libid-root .libid-foot p {
   margin: 0;
-  font-size: 0.9375rem;
 }
 
 #libid-root .libid-quip {
   padding-bottom: 0.75rem;
+  font-size: 0.9375rem;
   font-style: italic;
   animation: libid-quip 4s ease-in-out infinite;
 }
 
 #libid-root .libid-stay {
   padding-top: 0.75rem;
-  font-size: 0.8125rem;
+  font-size: 0.75rem;
   border-top: 1px solid var(--border);
 }
 
