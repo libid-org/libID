@@ -23,6 +23,7 @@ import {
   decodeAttestationFrame,
   deriveNotaryWebSocketUrl,
   readFinalFrame,
+  type SocketIo,
   socketIo,
   waitForOpen,
 } from './transport.js'
@@ -102,7 +103,7 @@ type State = { phase: 'new' | 'busy' | 'ended' } | Prepared | Sent
 class WorkerSession {
   #state: State = { phase: 'new' }
   /** Set once the socket exists, so any later failure closes it. */
-  #io?: Io
+  #io?: SocketIo
 
   constructor(
     private readonly port: MessagePort,
@@ -119,9 +120,15 @@ class WorkerSession {
   }
 
   #dispatch(data: Prepare | ToWorker): void {
-    void this.#work(data).catch((error) =>
-      this.#end({ type: 'error', message: errorMessage(error) }),
-    )
+    void this.#work(data).catch((error) => {
+      // TLSN reads a lost connection as an early end ("bytes remaining on stream"): name the close.
+      const closed = this.#io?.closed
+      const message = errorMessage(error)
+      this.#end({
+        type: 'error',
+        message: closed ? `${message} (notary connection closed: ${closed})` : message,
+      })
+    })
   }
 
   async #work(data: Prepare | ToWorker): Promise<void> {

@@ -73,7 +73,13 @@ export function waitForOpen(socket: WebSocket): Promise<void> {
 }
 
 /** The socket as the SDK's `Io`; `turns` sees every write and arrival as it happens. */
-export function socketIo(socket: WebSocket, turns?: Pick<SetupTurns, 'sent' | 'received'>): Io {
+/** A notary socket's Io, and how its socket closed when not as a session ends. */
+export type SocketIo = Io & { readonly closed?: string }
+
+export function socketIo(
+  socket: WebSocket,
+  turns?: Pick<SetupTurns, 'sent' | 'received'>,
+): SocketIo {
   const chunks: Uint8Array[] = []
   const readers: PromiseWithResolvers<Uint8Array | null>[] = []
   // The first error or close ends reading once buffered chunks drain; later events are ignored.
@@ -100,9 +106,20 @@ export function socketIo(socket: WebSocket, turns?: Pick<SetupTurns, 'sent' | 'r
     else chunks.push(chunk)
   })
   socket.addEventListener('error', () => settle(new Error('Notary WebSocket failed')))
-  socket.addEventListener('close', () => settle(null))
+  let closed: string | undefined
+  socket.addEventListener('close', ({ code, reason, wasClean }) => {
+    // The notary ends a session with a close frame (1005 or 1000) and an abort with its code and
+    // reason; 1006 is a connection lost without one. Recorded before reading ends, so a failure
+    // it causes can name it.
+    if (!wasClean || (code !== 1000 && code !== 1005))
+      closed = `${code}${reason ? ` ${reason}` : ''}`
+    settle(null)
+  })
 
   return {
+    get closed() {
+      return closed
+    },
     read() {
       const chunk = chunks.shift()
       if (chunk) return Promise.resolve(chunk)
