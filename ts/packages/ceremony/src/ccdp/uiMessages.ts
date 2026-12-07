@@ -16,7 +16,7 @@ export const messages = {
   slowProving:
     'Proving is slower because JavaScript JIT is off for this site. To prove faster next time, turn it on in the site settings next to the address bar.',
   /** Below the proving phrases: closing the page ends the run. */
-  keepOpen: "Keep this page open until it's done.",
+  keepOpen: "(Keep this page open until it's done.)",
   /** Rotates under the stage label while proving, in this order. */
   provingQuips: [
     "Proving it's you without telling anyone…",
