@@ -8,7 +8,7 @@ import { readArchive, safePath, selectMember } from './archive.ts'
 import { cache, packageDir } from './sources.ts'
 
 function tar(entries: { path: string; type?: 'File' | 'SymbolicLink' | 'Link'; body?: string }[]) {
-  const chunks: Buffer[] = []
+  const chunks: Uint8Array[] = []
   for (const entry of entries) {
     const body = Buffer.from(entry.body ?? '')
     const header = new Header({

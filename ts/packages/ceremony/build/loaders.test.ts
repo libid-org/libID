@@ -92,11 +92,12 @@ test('real dependency loaders obey emitted URLs and native CRS ranges [LIBID-ASS
     const { Crs } = await import(pathToFileURL(join(bb, 'crs/browser/index.js')).href)
     assert.match(String(Crs.new), /^async new\(numPoints\)/)
     // The engine repeats bb.js's BN254 SRS setup without its Grumpkin half; when this fails,
-    // bb.js changed that setup: carry the change into the engine's bn254Backend.
+    // bb.js changed that setup: carry the change into the engine's bn254Backend. Its rounding to
+    // whole BN254 chunks is a no-op there: validateCircuitCapacity requires whole-chunk srsPoints.
     const { Barretenberg } = await import(pathToFileURL(join(bb, 'barretenberg/index.js')).href)
     assert.match(
       String(Barretenberg.prototype.initSRSChonk).replace(/\s+/g, ' '),
-      /const crs = await Crs\.new\(srsSize, this\.options\.crsPath, this\.options\.logger\);.*await this\.srsInitSrs\(\{ pointsBuf: crs\.getG1Data\(\), numPoints: crs\.numPoints, g2Point: crs\.getG2Data\(\), \}\); if \(response\.pointsBuf\.length > 0\) \{ await crs\.cacheUncompressed\(response\.pointsBuf\); \}/,
+      /const bn254Points = Math\.ceil\(srsSize \/ BN254_SRS_CHUNK_POINTS\) \* BN254_SRS_CHUNK_POINTS; const crs = await Crs\.new\(bn254Points, this\.options\.crsPath, this\.options\.logger\);.*await this\.srsInitSrs\(\{ pointsBuf: crs\.getG1Data\(\), numPoints: crs\.numPoints, g2Point: crs\.getG2Data\(\), \}\); if \(response\.pointsBuf\.length > 0\) \{ await crs\.cacheUncompressed\(response\.pointsBuf\); \}/,
     )
     const [, lastByte] = select('g1_compressed.dat').range!.split('-')
     for (const fallback of [false, true]) {
