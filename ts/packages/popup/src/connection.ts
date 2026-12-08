@@ -399,6 +399,8 @@ class ApplicationEndpoint<Out extends Message, In extends Message> extends Endpo
   private stopReplacement: (() => void) | null = null
   private fallbackPending: boolean
   private handshakePending = false
+  /** When the pending handshake was answered: its hold starts no earlier. */
+  private answeredAt = 0
   /** When a direct navigation left the initial `about:blank`, until its destination commits. */
   private navigatedAt: number | undefined
   /** When the handle first read unusable, until a usable reading. */
@@ -446,6 +448,7 @@ class ApplicationEndpoint<Out extends Message, In extends Message> extends Endpo
         onFail: () => this.fail('handshake-rejected'),
         onPending: (pending) => {
           this.handshakePending = pending
+          if (pending) this.answeredAt = performance.now()
         },
       },
     )
@@ -547,9 +550,22 @@ class ApplicationEndpoint<Out extends Message, In extends Message> extends Endpo
     // Noted while a fallback or a handshake could still recover: REQ-POPUP-LIFE-07 judges a loss
     // by when it began.
     this.unusableAt ??= now
-    if (this.fallbackPending || this.handshakePending || this.renavigating(now)) return
+    if (this.fallbackPending || this.acknowledging(now) || this.renavigating(now)) return
     this.report(reason, now - this.unusableAt)
     this.failLost()
+  }
+
+  /**
+   * A pending handshake may still be acknowledged while the handle reads unusable, as when COOP
+   * severs the handle after the popup took its port, or the handle reads closed while the first
+   * destination loads. The hold runs the first navigation's grace from the later of the first
+   * unusable reading and the handshake's answer, not the 30-second opener deadline.
+   */
+  private acknowledging(now: number): boolean {
+    return (
+      this.handshakePending &&
+      now - Math.max(this.unusableAt ?? now, this.answeredAt) < RENAVIGATE_MS
+    )
   }
 
   /** WebKit on iOS can read the handle closed for a moment while the first destination loads. */
@@ -645,7 +661,7 @@ class ApplicationEndpoint<Out extends Message, In extends Message> extends Endpo
    */
   private lostAtNavigation(): PopupError {
     const now = performance.now()
-    if (this.carrier || this.fallbackPending || this.handshakePending || this.renavigating(now)) {
+    if (this.carrier || this.fallbackPending || this.acknowledging(now) || this.renavigating(now)) {
       // A carrier outlives a lost handle: there is no loss to time.
       if (!this.carrier) this.unusableAt ??= now
       this.report('popup-unavailable')
