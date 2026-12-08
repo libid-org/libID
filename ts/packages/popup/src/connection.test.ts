@@ -518,6 +518,31 @@ describe('browsers whose new windows fail [POPUP-WINDOW-006]', () => {
       }
     }))
 
+  it('learns nothing from a window lost at once whose document asked for a handshake', () =>
+    firstNavigation(async (pair, app) => {
+      pair.popupProxy.closed = true
+      await vi.advanceTimersByTimeAsync(500)
+      pair.relocate(POPUP_ORIGIN, '/prover')
+      // The popup's document ran and asked; its acknowledgement never arrives.
+      const respond = vi.spyOn(pair.popupProxy, 'postMessage').mockImplementation(() => {})
+      const side = acceptPopup(pair)
+      try {
+        await vi.advanceTimersByTimeAsync(250)
+        expect(respond).toHaveBeenCalledOnce()
+        await vi.advanceTimersByTimeAsync(RENAVIGATE_MS)
+        const found = codes(app.events)
+        expect(found).toContain('connection-failed')
+        expect(found).not.toContain('popup-unsupported')
+        await expect(app.connection.closed).resolves.toEqual({
+          outcome: 'failed',
+          code: 'popup-unavailable',
+        })
+        expect(PopupWindow.supported).toBe(true)
+      } finally {
+        await side.endpoint.close()
+      }
+    }))
+
   it('learns nothing from a window that reads closed for a moment, or is lost later', () =>
     firstNavigation(async (pair, app) => {
       pair.popupProxy.closed = true
