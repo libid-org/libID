@@ -114,6 +114,23 @@ function workerImports(): Plugin {
   }
 }
 
+const polyfills = join(packageDir, 'src/polyfills.ts')
+const polyfilled = /\b(?:Promise\.withResolvers|AbortSignal\.any|Response\.json)\b/
+
+/** A CCDP module using an API `src/polyfills.ts` installs imports it first. */
+function polyfillImports(): Plugin {
+  return {
+    name: 'ceremony-polyfills',
+    transform(code, id) {
+      // The package declares no side effects; the shim is nothing else.
+      if (id === polyfills) return { code, map: null, moduleSideEffects: true }
+      // One line keeps the module's line numbers.
+      if (polyfilled.test(code))
+        return { code: `import ${JSON.stringify(polyfills)};${code}`, map: null }
+    },
+  }
+}
+
 /** The module group a module belongs to; unassigned modules follow the platforms importing them. */
 function chunkGroup(id: string): 'shared' | 'proof-engine' | 'notary' | undefined {
   // Classify by package path: the checkout's own path may contain `/src/`.
@@ -194,6 +211,7 @@ export async function bundle(
   const start = fragment ? consumeFragment(invoke!) : `${invoke}()`
   const plugins = (worker: boolean) => [
     workerImports(),
+    polyfillImports(),
     virtualModule(
       'ceremony-entry',
       `import {${invoke}} from ${JSON.stringify(join(packageDir, entry))};${start}`,
