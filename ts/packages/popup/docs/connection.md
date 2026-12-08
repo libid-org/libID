@@ -388,6 +388,9 @@ in `localStorage` for 30 days when:
   no window, as when the wallet opened it in another app. A pending fallback
   or handshake is waited for (it fails with `popup-unsupported`).
 
+Something loaded in the window once a destination is seen committing, the
+window's document asks for a handshake, or a carrier is selected.
+
 A selected carrier clears the record. `PopupWindow.supported` reports it and
 the engine's word, so the next activation can offer another path. While it
 holds, `open` and `fromAnchor` create no window and cancel the anchor's navigation, which in
