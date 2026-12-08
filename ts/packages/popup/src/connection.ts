@@ -405,7 +405,10 @@ class ApplicationEndpoint<Out extends Message, In extends Message> extends Endpo
   private navigatedAt: number | undefined
   /** When the handle first read unusable, until a usable reading. */
   private unusableAt: number | undefined
-  /** A destination was seen committing, or a carrier came: the window works. */
+  /**
+   * A destination was seen committing, its document asked for a handshake, or a carrier came: the
+   * window works.
+   */
   private loaded = false
   /** The application page turned visible again after a direct navigation from `about:blank`. */
   private returned = false
@@ -448,7 +451,10 @@ class ApplicationEndpoint<Out extends Message, In extends Message> extends Endpo
         onFail: () => this.fail('handshake-rejected'),
         onPending: (pending) => {
           this.handshakePending = pending
-          if (pending) this.answeredAt = performance.now()
+          if (!pending) return
+          this.answeredAt = performance.now()
+          // A handshake request comes from the popup's own document: it loaded, so windows work.
+          this.loaded = true
         },
       },
     )

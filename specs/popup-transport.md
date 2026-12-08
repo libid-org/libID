@@ -481,8 +481,9 @@ origins, and the fallback authentication boundary of ASM-POPUP-06 when used.
   the Application Document's own window, which the browser then navigates;
   when the
   application declared that its first destination keeps the opener and the
-  retained handle first reports closed within 2 seconds of creation, before
-  any destination was seen committing and before any carrier was selected,
+  retained handle first reports closed within 2 seconds of creation, before any destination was seen committing, before an authenticated
+  handshake request arrived from the window, and before any carrier was
+  selected,
   and stays closed until that loss fails the Logical Connection with the
   Application Document by then neither hidden nor unfocused, for an
   activation without a modifier or button that asks for a tab of its own;
