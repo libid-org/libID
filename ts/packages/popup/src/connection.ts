@@ -399,6 +399,8 @@ class ApplicationEndpoint<Out extends Message, In extends Message> extends Endpo
   private stopReplacement: (() => void) | null = null
   private fallbackPending: boolean
   private handshakePending = false
+  /** When the pending handshake was answered: its hold starts no earlier. */
+  private answeredAt = 0
   /** When a direct navigation left the initial `about:blank`, until its destination commits. */
   private navigatedAt: number | undefined
   /** When the handle first read unusable, until a usable reading. */
@@ -446,6 +448,7 @@ class ApplicationEndpoint<Out extends Message, In extends Message> extends Endpo
         onFail: () => this.fail('handshake-rejected'),
         onPending: (pending) => {
           this.handshakePending = pending
+          if (pending) this.answeredAt = performance.now()
         },
       },
     )
@@ -553,12 +556,16 @@ class ApplicationEndpoint<Out extends Message, In extends Message> extends Endpo
   }
 
   /**
-   * A handshake answered before the handle read unusable may still be acknowledged, as when COOP
-   * severs the handle after the popup took its port. Its acknowledgement is already in flight then,
-   * so the wait is as long as the first navigation's grace, not the 30-second opener deadline.
+   * A pending handshake may still be acknowledged while the handle reads unusable, as when COOP
+   * severs the handle after the popup took its port, or the handle reads closed while the first
+   * destination loads. The hold runs the first navigation's grace from the later of the first
+   * unusable reading and the handshake's answer, not the 30-second opener deadline.
    */
   private acknowledging(now: number): boolean {
-    return this.handshakePending && now - (this.unusableAt ?? now) < RENAVIGATE_MS
+    return (
+      this.handshakePending &&
+      now - Math.max(this.unusableAt ?? now, this.answeredAt) < RENAVIGATE_MS
+    )
   }
 
   /** WebKit on iOS can read the handle closed for a moment while the first destination loads. */

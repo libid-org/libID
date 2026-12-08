@@ -576,8 +576,9 @@ unusable reading fails. Before failing, the endpoint reports why the handle is u
 `handle-closed` or `handle-unreadable` (reading `closed` threw), with `durationMs` since
 the first unusable reading. A usable reading after unusable ones reports `handle-recovered`
 with the same duration.
-A pending authenticated handshake holds an unusable handle for `RENAVIGATE_MS` from its first
-unusable reading, committed or not: an acknowledgement the popup already sent (as when COOP
+A pending authenticated handshake holds an unusable handle for `RENAVIGATE_MS` from the later of
+its first unusable reading and the handshake's answer, committed or not: an acknowledgement
+the popup already sent (as when COOP
 severs the handle after the popup took its port) arrives within it, and a popup closed
 mid-handshake fails then instead of at the 30-second opener deadline.
 A pending fallback carrier has no connection-layer deadline; its rejection removes that

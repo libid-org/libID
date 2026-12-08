@@ -506,8 +506,8 @@ origins, and the fallback authentication boundary of ASM-POPUP-06 when used.
   activating anchor's navigation that bound no window, as when another
   application opened the window, once no handshake or fallback is pending.
   A pending authenticated handshake MUST hold an unusable handle for no
-  longer than the first navigation's grace, counted from its first unusable
-  reading, before the loss is judged.
+  longer than the first navigation's grace, counted from the later of its first
+  unusable reading and the handshake's answer, before the loss is judged.
   A navigation that finds the handle lost while a carrier, handshake,
   fallback or the first navigation's grace could still recover MUST fail
   only that navigation, with `popup-unavailable`, and record nothing; the

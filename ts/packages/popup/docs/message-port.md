@@ -121,8 +121,9 @@ application origin outside its allowlist or a malformed record, answers on the
 transferred port with the same record plus `refused: true` before closing it, so
 the application fails with `handshake-rejected` at once. An acknowledgement that
 never comes lapses after the 30-second opener deadline. A handle that reads unusable
-while the attempt is pending is held only for `RENAVIGATE_MS` from its first unusable
-reading, so the application's window check fails a popup that closed mid-handshake within
+while the attempt is pending is held only for `RENAVIGATE_MS` from the later of its first
+unusable reading and the handshake's answer, so the application's window check fails a popup
+that closed mid-handshake within
 that time ([Connection](connection.md)).
 
 The request may use an unrestricted target origin because it contains no
