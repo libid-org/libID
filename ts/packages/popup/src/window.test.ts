@@ -1,14 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { activeRegistration } from './keeper.js'
 import { fakePair, noRegistration } from './testing/fakes.js'
-import {
-  CurrentWindow,
-  OpenedWindow,
-  PopupWindow,
-  RENAVIGATE_MS,
-  recordUnsupported,
-  trial,
-} from './window.js'
+import { CurrentWindow, OpenedWindow, PopupWindow, RENAVIGATE_MS, trial } from './window.js'
 
 const ORIGIN = 'https://popup.example'
 const DOCUMENT = `${ORIGIN}/prover/x`
@@ -307,7 +300,7 @@ describe('PopupWindow', () => {
     })
   })
 
-  describe('learned support [POPUP-WINDOW-006]', () => {
+  describe('support [POPUP-WINDOW-006]', () => {
     const storage = new Map<string, string>()
     beforeEach(() => {
       storage.clear()
@@ -320,6 +313,8 @@ describe('PopupWindow', () => {
     afterEach(() => {
       vi.unstubAllGlobals()
       trial.here = false
+      // Nothing outlives the page: a failed window fails only its own connection.
+      expect(storage.size).toBe(0)
     })
     const browser = (
       handle: object | null,
@@ -339,7 +334,7 @@ describe('PopupWindow', () => {
       return open
     }
 
-    it('marks a refusal only under activation', () => {
+    it('marks a refusal only under activation, and tries a window again next time', () => {
       for (const [handle, navigator, refused] of [
         [{ closed: false }, {}, false],
         [null, { userActivation: { isActive: true } }, true],
@@ -347,12 +342,13 @@ describe('PopupWindow', () => {
         // Without the activation API, a missing window may be a block for lack of one.
         [null, {}, false],
       ] as const) {
-        storage.clear()
         const open = browser(handle, navigator)
         expect((PopupWindow.open() as OpenedWindow).refused).toBe(refused)
         expect(open).toHaveBeenCalledOnce()
-        // A refusal is learned at once, before any connection.
-        expect(PopupWindow.supported).toBe(!refused)
+        // A refusal fails only its own connection: the next creation tries again.
+        expect(PopupWindow.supported).toBe(true)
+        PopupWindow.open()
+        expect(open).toHaveBeenCalledTimes(2)
       }
     })
 
@@ -413,17 +409,13 @@ describe('PopupWindow', () => {
       expect(PopupWindow.embedded).toBe(true)
     })
 
-    it('leaves a refused anchor activation to its anchor, learning nothing yet', () => {
+    it('leaves a refused anchor activation to its anchor', () => {
       vi.stubGlobal('HTMLAnchorElement', class {})
       browser(null, { userActivation: { isActive: true } })
       const anchor = new (globalThis.HTMLAnchorElement as unknown as new () => object)()
       const event = { currentTarget: anchor, preventDefault: vi.fn() }
       const popup = PopupWindow.fromAnchor(event as unknown as MouseEvent) as OpenedWindow
-      expect([popup.refused, popup.anchor?.element, PopupWindow.supported]).toEqual([
-        true,
-        anchor,
-        true,
-      ])
+      expect([popup.refused, popup.anchor?.element]).toEqual([true, anchor])
       expect(event.preventDefault).not.toHaveBeenCalled()
     })
 
@@ -443,26 +435,24 @@ describe('PopupWindow', () => {
       expect([plain.aside, modified.aside]).toEqual([false, true])
     })
 
-    it('takes a window that is this page as none, learning it, with no anchor to follow', () => {
+    it('takes a window that is this page as none, with no anchor to follow, and tries again next time', () => {
       vi.stubGlobal('HTMLAnchorElement', class {})
       const open = browser(null, { userActivation: { isActive: false } })
       open.mockImplementation(() => globalThis.window as never)
       const popup = PopupWindow.open() as OpenedWindow
-      expect([popup.opened, popup.refused, PopupWindow.supported]).toEqual([false, true, false])
-      PopupWindow.forget()
+      expect([popup.opened, popup.refused, PopupWindow.supported]).toEqual([false, true, true])
       const anchor = new (globalThis.HTMLAnchorElement as unknown as new () => object)()
       const event = { currentTarget: anchor, preventDefault: vi.fn() }
       const anchored = PopupWindow.fromAnchor(event as unknown as MouseEvent) as OpenedWindow
       expect([
         anchored.anchor,
         event.preventDefault.mock.calls.length,
-        PopupWindow.supported,
-      ]).toEqual([null, 1, false])
+        open.mock.calls.length,
+      ]).toEqual([null, 1, 2])
     })
 
-    it('cancels the anchor of a window that is this page, even where nothing can be learned', () => {
+    it('cancels the anchor of a window that is this page under an activation', () => {
       vi.stubGlobal('HTMLAnchorElement', class {})
-      vi.stubGlobal('localStorage', undefined)
       const open = browser(null, { userActivation: { isActive: true } })
       open.mockImplementation(() => globalThis.window as never)
       const anchor = new (globalThis.HTMLAnchorElement as unknown as new () => object)()
@@ -475,16 +465,17 @@ describe('PopupWindow', () => {
       ])
     })
 
+    /** An Android WebView, which its engine tells (POPUP-WINDOW-007). */
+    const webView = { userAgent: 'Mozilla/5.0 (Linux; Android 14; K; wv) AppleWebKit/537.36' }
+
     it('refuses features that sever the opener even where it creates nothing', () => {
-      browser({ closed: false }, {})
-      recordUnsupported(true)
+      browser({ closed: false }, webView)
       expect(() => PopupWindow.open('noopener')).toThrow(TypeError)
     })
 
-    it('creates nothing where windows failed, until forgotten, and keeps no navigation', () => {
+    it('creates nothing in a browser built into another app, until forgotten, and keeps no navigation', () => {
       vi.stubGlobal('HTMLAnchorElement', class {})
-      const open = browser({ closed: false }, {})
-      recordUnsupported(true)
+      const open = browser({ closed: false }, webView)
       const anchor = new (globalThis.HTMLAnchorElement as unknown as new () => object)()
       const event = { currentTarget: anchor, preventDefault: vi.fn() }
       for (const popup of [
@@ -497,34 +488,6 @@ describe('PopupWindow', () => {
       expect(PopupWindow.supported).toBe(true)
       expect(PopupWindow.open().opened).toBe(true)
       expect(open).toHaveBeenCalledOnce()
-    })
-
-    it('reports what this browser learned, for 30 days, until a working window clears it', () => {
-      vi.useFakeTimers()
-      try {
-        recordUnsupported(true)
-        expect(PopupWindow.supported).toBe(false)
-        vi.advanceTimersByTime(30 * 24 * 60 * 60 * 1000)
-        expect(PopupWindow.supported).toBe(true)
-        recordUnsupported(true)
-        recordUnsupported(false)
-        expect(PopupWindow.supported).toBe(true)
-      } finally {
-        vi.useRealTimers()
-      }
-    })
-
-    it('learns nothing without storage', () => {
-      vi.stubGlobal('localStorage', {
-        getItem: () => {
-          throw new Error('denied')
-        },
-        setItem: () => {
-          throw new Error('denied')
-        },
-      })
-      recordUnsupported(true)
-      expect(PopupWindow.supported).toBe(true)
     })
   })
 

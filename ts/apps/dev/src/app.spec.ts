@@ -317,10 +317,11 @@ test('an embedded browser hands the ceremony to the system browser and gets its 
   browser,
 }) => {
   await serveCeremony(context)
-  // The wallet's browser, where libID has learned that popups fail.
-  await page.addInitScript(() =>
-    localStorage.setItem('libid-popup-unsupported', String(Date.now())),
-  )
+  // The wallet's browser, which its engine tells: a React Native WebView, by the bridge it gives
+  // the page.
+  await page.addInitScript(() => {
+    Object.assign(window, { ReactNativeWebView: { postMessage() {} } })
+  })
   // The synthetic proof's client.
   const platforms = { google: { clientId: 'client' } }
   await openApp(page, { platforms })

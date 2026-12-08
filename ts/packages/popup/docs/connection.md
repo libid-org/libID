@@ -300,7 +300,7 @@ function activate(event: MouseEvent) {
 ```
 
 `PopupWindow.fromAnchor(event, features?)` is one-shot. Unless the browser is
-recorded or told embedded (see below), it names the popup, sets the anchor's
+told embedded (see below), it names the popup, sets the anchor's
 `target` to that name, and attempts `window.open('about:blank', name, 'popup,…')`
 first. When the browser returns a
 usable handle, `PopupWindow` retains the exact `WindowProxy` and suppresses the
@@ -338,11 +338,11 @@ secure context, which WebKit gives only to the browsers Apple admits, and with
 an app's script message handlers (`window.webkit.messageHandlers`), which
 Safari never exposes, even in Lockdown Mode, where it hides service workers
 too. There `PopupWindow.embedded` is true, and `open` and `fromAnchor` create
-no window and cancel the anchor's navigation, recording nothing, until
+no window and cancel the anchor's navigation, until
 `PopupWindow.forget()` lets this document's next creation try anyway. Beyond that the package
 does not guess from the user agent or page globals, which hosts rewrite and
-real browsers share. It learns from outcomes instead and records the browser
-in `localStorage` for 30 days when:
+real browsers share. It judges outcomes instead, and fails the connection
+when:
 
 - scripted creation under transient activation returns no window and leaves no
   anchor to make one, or returns the application document itself, which the
@@ -371,11 +371,6 @@ in `localStorage` for 30 days when:
   `window.event`, which a listener in a shadow tree does not see). A
   pending fallback or handshake is waited for (it fails with
   `popup-unsupported`);
-- the application document hides (`pagehide`) within 2 s of the window's
-  creation, before anything loaded in the window, where a window or an
-  anchor's navigation could have replaced it (heard before the application's
-  own non-capturing `pagehide` listeners, so one that closes the connection then still
-  records it);
 - an anchor's navigation under an activation leaves the application document in view, never hidden,
   2 s after the activation, with no window bound and nothing connected, dropped
   or still loading over it, where a window would have taken the person to it
@@ -391,13 +386,14 @@ in `localStorage` for 30 days when:
 Something loaded in the window once a destination is seen committing, the
 window's document asks for a handshake, or a carrier is selected.
 
-A selected carrier clears the record. `PopupWindow.supported` reports it and
-the engine's word, so the next activation can offer another path. While it
-holds, `open` and `fromAnchor` create no window and cancel the anchor's navigation, which in
+Such a failure fails only its own connection: nothing is kept, and the next
+creation tries a window again. `PopupWindow.supported` reports the engine's
+word, so the next activation can offer another path. While it is false, `open`
+and `fromAnchor` create no window and cancel the anchor's navigation, which in
 some wallets would replace the application page; their connection fails
-`popup-unsupported` at once and renews nothing, so the record still lapses.
-`PopupWindow.forget()` clears it, and lets this document's next creation try
-an embedded browser anyway, for a page where the person chose to try again.
+`popup-unsupported` at once. `PopupWindow.forget()` lets this document's next
+creation try an embedded browser anyway, for a page where the person chose to
+try again.
 
 The application lifecycle object and both connection endpoints expose:
 

@@ -41,12 +41,12 @@ Alt or the middle button) where `window.event` can't, in a listener in a
 shadow tree. Both return a wrapper even when the browser returns no handle.
 `PopupWindow.supported` is false in an embedded browser its engine tells
 (`PopupWindow.embedded`: an Android WebView, a React Native WebView, or an iOS
-app's WebKit view, without service workers and with the app's message handlers) and once new
-windows failed in this browser (see `popup-unsupported`), so an application
-can offer another path before the next activation; while it is false both
-create no window, and their connection fails `popup-unsupported`.
-`PopupWindow.forget()` clears the record and lets this document's next creation
-try anyway. `connect`'s `keepsOpener: true` declares that
+app's WebKit view, without service workers and with the app's message handlers),
+so an application can offer another path before the next activation; while it is
+false both create no window, and their connection fails `popup-unsupported`. A
+window that fails (`popup-unsupported`) fails only its own connection: nothing is
+kept, and the next creation tries again. `PopupWindow.forget()` lets this
+document's next creation try anyway. `connect`'s `keepsOpener: true` declares that
 the first destination keeps its opener (no isolating COOP), so that, before
 anything loaded, a window lost within 2 s of its creation with the page neither
 hidden nor unfocused or a blank window nobody sees 2 s after its creation
@@ -199,7 +199,7 @@ detection, or after a 3 s grace while the first navigation from `about:blank` ha
 not committed, or with `popup-unsupported` where a connection with `keepsOpener`
 first lost it within 2 s of the window's creation, before anything loaded,
 the application page never hidden nor unfocused by the failure, and no modifier
-key or button asked for the window (the browser is then recorded).
+key or button asked for the window.
 The error covers both window closure and provider COOP severance; it cannot
 identify which happened. `PopupError.code` identifies the failure; the host owns
 user-facing wording.
