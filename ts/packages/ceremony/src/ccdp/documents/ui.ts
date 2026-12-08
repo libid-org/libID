@@ -153,7 +153,7 @@ export function eventView(feed: EventFeed) {
     /** Local delivery updates the label, without emitting or claiming Application acceptance. */
     delivered() {
       bar.value = 1
-      label.textContent = messages.returnToApplication(messages.proofDelivered)
+      label.textContent = messages.backToPreviousTab(messages.proofDelivered)
     },
     stop() {
       ended = true

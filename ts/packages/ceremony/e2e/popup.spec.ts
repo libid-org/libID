@@ -196,7 +196,7 @@ test('popup progress follows operation events independently of stage labels [LIB
     window.testView.delivered()
   })
   await expect(bar).toHaveAttribute('value', '1')
-  await expect(page.getByText('Proof delivered. Return to your application.')).toBeVisible()
+  await expect(page.getByText('Proof delivered. Go back to the previous tab.')).toBeVisible()
   await expect(page.locator('.libid-hint')).toHaveCount(0)
   await expect(page.locator('.libid-foot')).toHaveCount(0)
   await expect(page.locator('.libid-activity')).toHaveCount(0)

@@ -32,6 +32,8 @@ export const messages = {
   proofDelivered: 'Proof delivered.',
   authorizationDeclined: 'Authorization declined.',
   returnToApplication: (message: string) => `${message} Return to your application.`,
+  /** A delivered proof still needs its opener, the previous tab when the popup is a tab, as in a handoff. */
+  backToPreviousTab: (message: string) => `${message} Go back to the previous tab.`,
   unsupportedVersion:
     'This ceremony version is no longer supported. Update the application and try again.',
   unableToContinue: 'Unable to continue.',

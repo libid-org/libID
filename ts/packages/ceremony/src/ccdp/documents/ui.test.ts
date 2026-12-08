@@ -154,7 +154,7 @@ it('drives stage updates, progress, the JIT hint, and terminal cleanup in eventV
   await ui.finishProof()
   expect(bar.value).toBe(1)
   ui.delivered()
-  expect(label.textContent).toContain(messages.proofDelivered)
+  expect(label.textContent).toBe('Proof delivered. Go back to the previous tab.')
   feed.emit({ status: 'denied', timestamp: 2 })
   expect(bar.removed).toBe(true)
   expect(hint?.removed).toBe(true)
