@@ -151,6 +151,7 @@ with `pnpm exec vitest run src/testing/traceability.test.ts -u`.
 | REQ-HANDOFF-05 | [src/ccdp/handoff/handoff.test.ts](../src/ccdp/handoff/handoff.test.ts) |
 | REQ-HANDOFF-06 | [src/ccdp/handoff/handoff.test.ts](../src/ccdp/handoff/handoff.test.ts) |
 | REQ-HANDOFF-07 | [src/ccdp/handoff/handoff.test.ts](../src/ccdp/handoff/handoff.test.ts) |
+| REQ-HANDOFF-08 | [src/ccdp/handoff/handoff.test.ts](../src/ccdp/handoff/handoff.test.ts) |
 | REQ-HANDOFF-09 | [src/ccdp/handoff/handoff.test.ts](../src/ccdp/handoff/handoff.test.ts) |
 | REQ-HANDOFF-10 | [src/ccdp/handoff/handoff.test.ts](../src/ccdp/handoff/handoff.test.ts) |
 | REQ-PLAT-08A | [src/identity.test.ts](../src/identity.test.ts) |

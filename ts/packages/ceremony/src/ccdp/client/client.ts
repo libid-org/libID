@@ -31,7 +31,7 @@ export interface CCDPClient {
   /**
    * Connect an application-owned popup under a fresh connection ID, admitting only this Bridge
    * and its configured CCDP. Other popup options pass through; the caller retains the connection
-   * and owns closure.
+   * and owns closure, save where `new` hands off one whose creation made no window, which it closes.
    */
   connect<Out extends Message = Message, In extends Message = Out>(
     popup: PopupWindow,
@@ -89,7 +89,7 @@ export async function createCCDPClient(options: {
     throw new TypeError('Invalid client options')
   const handoff = options.handoff === undefined ? undefined : handoffOptions(options.handoff)
   // Before the first await, so the link's secret leaves the address bar first.
-  const created = handoff ? takeLinks() : undefined
+  const created = handoff ? takeLinks(handoff.store) : undefined
   if (handoff) dropExpiredPending()
   let lend: HandoffClient | undefined
   try {
@@ -206,7 +206,7 @@ function ccdpClientFromConfig(
     options: handoff,
     select,
     clientId: (platform) => config.platforms[platform].clientId,
-    connect: (popup) => client.connect(popup),
+    connect: (popup, options) => client.connect(popup, options),
     run: (conn, s) => popupCeremony(conn, s, snapshotNotaryAddress(handoff.ledger)),
   }
   return { client: Object.freeze(client), lend }

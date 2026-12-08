@@ -4,7 +4,7 @@
 // to the application's renderer, or libID's dialog, and guards the person's committing taps itself.
 
 import type { LedgerId } from '@libid/ledger'
-import { type Message, type PopupConnection, PopupWindow } from '@libid/popup'
+import { type Message, type PopupConnection, type PopupDiagnostic, PopupWindow } from '@libid/popup'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { concatBytes } from '@noble/hashes/utils.js'
 import { CeremonyError, errorMessage } from '../../errors.js'
@@ -78,6 +78,28 @@ export interface HandoffOptions {
    * after a later view, or after null.
    */
   render?: (view: HandoffView | null) => unknown
+  /**
+   * The system browser's run, as the requesting page observes its own: each ceremony event, as
+   * `onEvent` gives them, and each diagnostic of its popup connection, as `connect`'s
+   * `onDiagnostic`. For telemetry; a listener that throws changes nothing.
+   */
+  onEvent?: (event: CeremonyEvent) => void
+  onDiagnostic?: (diagnostic: PopupDiagnostic) => void
+  /**
+   * False when the application confirms a handed-off account itself: it shows the result's
+   * account and acts on it only on the person's own deliberate step, such as a transaction they
+   * sign. The client then delivers the result without asking (REQ-HANDOFF-07). Defaults to true.
+   */
+  confirm?: boolean
+  /**
+   * REQ-HANDOFF-05: how this page's embedding opens `url` in the system browser, as a function the
+   * person's Open calls, or undefined where the application knows none, as in a browser that is
+   * not embedded; the link view then offers only the link. Give one only where it was seen to
+   * reach the system browser: elsewhere it may load the link inside the embedding, in a tab with no
+   * way back. A link that stays there anyway starts again on its requesting page, which copies.
+   * One that throws gives none.
+   */
+  systemBrowser?: (url: string) => (() => void) | undefined
 }
 
 /** Where one handoff's views appear: each in place of the one before, until `close`. */
@@ -87,7 +109,14 @@ export interface HandoffSurface {
 }
 
 /** Why a Handoff Link can't run: malformed, discarded, already answered, or not one this page runs. */
-export type UnusableReason = 'invalid' | 'expired' | 'used' | 'unsupported' | 'undescribed'
+export type UnusableReason =
+  | 'invalid'
+  | 'expired'
+  | 'used'
+  | 'unsupported'
+  | 'undescribed'
+  // REQ-HANDOFF-05: opened inside the embedding whose page requested it.
+  | 'requester'
 
 /**
  * What a handoff shows. Every view's `close` dismisses the handoff, as Escape should. A view's
@@ -101,9 +130,17 @@ export type HandoffView =
   | { kind: 'preparing'; platform: PlatformId; close(): void }
   /**
    * The link to copy; `open` where the embedding can open the system browser (REQ-HANDOFF-05),
-   * and only during the person's activation.
+   * and only during the person's activation. `stayed` once the link loaded inside this embedding
+   * instead, by `open` or pasted there, which then offers only the link.
    */
-  | { kind: 'link'; platform: PlatformId; url: string; open?: () => void; close(): void }
+  | {
+      kind: 'link'
+      platform: PlatformId
+      url: string
+      open?: () => void
+      stayed?: true
+      close(): void
+    }
   /** REQ-HANDOFF-07: `account` must show; `reject` rejects the run. */
   | {
       kind: 'confirm'
@@ -128,7 +165,10 @@ export type HandoffView =
       start(event: Event): void
       close(): void
     }
-  /** `stage` once the run reports one; `cancel` ends the run, back to `ready`. */
+  /**
+   * `stage` once the run reports one; `cancel` ends the run, back to `ready`, or where the engine
+   * says the browser is embedded, to the link first (`embedded` with `tryHere`).
+   */
   | {
       kind: 'running'
       platform: PlatformId
@@ -139,11 +179,21 @@ export type HandoffView =
     }
   | { kind: 'sending'; platform: PlatformId; description: string; close(): void }
   | { kind: 'done'; declined: boolean; close(): void }
-  | { kind: 'unusable'; reason: UnusableReason; close(): void }
+  /** `restart` reopens the requesting page here, for a `requester` link (REQ-HANDOFF-05). */
+  | { kind: 'unusable'; reason: UnusableReason; restart?: () => void; close(): void }
   /** The store did not answer a read, or a write when `sending`. */
   | { kind: 'unreachable'; sending: boolean; retry(): void; close(): void }
-  /** REQ-HANDOFF-09: a framed page, or one whose run found popups failing, offers the link. */
-  | { kind: 'embedded'; framed: boolean; url: string; close(): void }
+  /**
+   * REQ-HANDOFF-09: the link, on a framed page; where the engine says the browser is embedded,
+   * first (save on a page Open just loaded) and again after any failed run; on a page Open just
+   * loaded, or elsewhere one whose run found popups failing, that cannot start again from the
+   * requesting page (else `unusable` with `requester`); and on one whose store did not answer its
+   * read where it is framed or embedded.
+   * `tryHere` where the engine says the browser is embedded (`PopupWindow.embedded`), recorded or
+   * not, save on a framed page, one whose store did not answer, or one Open just loaded there: it
+   * shows `ready` anyway, with a failed run's failure.
+   */
+  | { kind: 'embedded'; framed: boolean; url: string; tryHere?: () => void; close(): void }
 
 /** The validated, version-selected inputs `CCDPClient.new` takes. */
 export interface Selection<P extends PlatformId> {
@@ -163,7 +213,10 @@ export interface HandoffClient {
     version?: SupportedCeremonyVersion<P>,
   ): Selection<P>
   clientId(platformId: PlatformId): string
-  connect(popup: PopupWindow): PopupConnection<Message>
+  connect(
+    popup: PopupWindow,
+    options?: { onDiagnostic?: (diagnostic: PopupDiagnostic) => void },
+  ): PopupConnection<Message>
   run<P extends PlatformId>(conn: PopupConnection<Message>, selection: Selection<P>): Ceremony<P>
 }
 
@@ -182,6 +235,19 @@ const READ_INTERVAL_MS = 2_000
 const PENDING_MS = 3_600_000
 /** REQ-HANDOFF-06: each pending handoff under its own key, so tabs never rewrite one another's. */
 const PENDING_PREFIX = 'libid-handoff:'
+/** Set once an Open loaded a link inside this embedding (REQ-HANDOFF-05). */
+const OPEN_STAYS = 'libid-handoff-open-stays'
+/**
+ * How soon after the person taps Open its link loading in this storage counts as Open staying
+ * here; one that loads later was pasted, as after an Open that worked.
+ * ponytail: a page that takes longer to load over a slow network flags nothing, and Open stays.
+ */
+const OPEN_STAYS_MS = 30_000
+/**
+ * A pending handoff whose link loaded inside this embedding, until its hour ends: a key of its own,
+ * so marking it never rewrites, or restores, the entry its requester clears.
+ */
+const STAYED_PREFIX = 'libid-handoff-stayed:'
 const FEATURES = 'width=480,height=720'
 /** REQ-HANDOFF-07, -10: how long a committing activation is ignored after its view or window shows. */
 // ponytail: fixed delay, about a double click's interval.
@@ -191,13 +257,20 @@ const ACTIVATIONS = new Set(['click', 'keydown', 'keyup'])
 
 export function handoffOptions(value: unknown): HandoffOptions {
   if (
-    !hasExactKeys(value, ['store', 'ledger', 'describe'], ['page', 'render']) ||
+    !hasExactKeys(
+      value,
+      ['store', 'ledger', 'describe'],
+      ['page', 'render', 'onEvent', 'onDiagnostic', 'confirm', 'systemBrowser'],
+    ) ||
     typeof (value.store as HandoffStore | null)?.put !== 'function' ||
     typeof (value.store as HandoffStore | null)?.get !== 'function' ||
     typeof (value.ledger as LedgerId | null)?.notaryAddress !== 'function' ||
     typeof value.describe !== 'function' ||
     (value.page !== undefined && (typeof value.page !== 'string' || !handoffPage(value.page))) ||
-    (value.render !== undefined && typeof value.render !== 'function')
+    (['render', 'onEvent', 'onDiagnostic', 'systemBrowser'] as const).some(
+      (key) => value[key] !== undefined && typeof value[key] !== 'function',
+    ) ||
+    (value.confirm !== undefined && typeof value.confirm !== 'boolean')
   )
     throw new TypeError('Invalid handoff options')
   return value as unknown as HandoffOptions
@@ -234,6 +307,21 @@ interface Links {
   dismiss?: () => void
 }
 const documents = new WeakMap<object, Links>()
+type Records = {
+  store: HandoffStore
+  request: Promise<string | null>
+}
+/** A link's Request read, from the store of the client created last for it. */
+const records = new WeakMap<Link, Records>()
+
+/** A link's Request, read at once; settled even when nobody reads it. */
+function readRecords(store: HandoffStore, id: HandoffId): Records {
+  const request = new Promise<string | null>((resolve) =>
+    resolve(store.get(storeKey(id, 'request'))),
+  )
+  request.catch(() => {})
+  return { store, request }
+}
 
 /**
  * REQ-HANDOFF-08: as a handoff client's creation starts, take and clear a fragment that names a
@@ -241,7 +329,7 @@ const documents = new WeakMap<object, Links>()
  * navigation brings, as when the link opens in a tab already showing its page. Call the returned
  * function once creation ends, with the client or without one when it failed.
  */
-export function takeLinks(): (client: HandoffClient | undefined) => void {
+export function takeLinks(store?: HandoffStore): (client: HandoffClient | undefined) => void {
   const key = globalThis.document ?? globalThis
   let links = documents.get(key)
   if (!links) {
@@ -273,6 +361,10 @@ export function takeLinks(): (client: HandoffClient | undefined) => void {
   const state = links
   // Taken first: a refused address change counts no creation.
   take(state)
+  // Read while the client is created, which fetches its own configuration first; each creation
+  // reads afresh, so one after a failed creation sees a Request that expired meanwhile.
+  const { taken } = state
+  if (store && taken && taken !== 'invalid') records.set(taken, readRecords(store, taken.id))
   const order = ++state.started
   state.running.add(order)
   return (client) => {
@@ -314,10 +406,14 @@ function show(links: Links) {
   // Only a client that started later could take its place.
   if (!taken || !receiver || Math.max(0, ...links.running) > links.receiverOrder) return
   links.taken = null
-  // A run waits on screen only where popups failed when it started, unframed (REQ-HANDOFF-09), so
-  // it is left be, whatever the record says since: as a wallet page given its own run's link,
+  // A run waits on screen only in a browser told embedded, or where popups failed when it started,
+  // unframed (REQ-HANDOFF-09), so it is left be, whatever the record says since: as a wallet page given its own run's link,
   // whose Result only it opens.
-  if (onScreen.has(globalThis.document ?? globalThis) && !links.dismiss) return
+  if (onScreen.has(globalThis.document ?? globalThis) && !links.dismiss) {
+    // REQ-HANDOFF-05: the wallet loaded the run's link into this page: the run's next read says so.
+    if (taken !== 'invalid' && isPending(taken.id)) markStayed(taken.id)
+    return
+  }
   // A closed view leaves nothing behind: its link and Request go with the handle. A renderer may
   // close it while it shows the first view, before the handle returns, which is then not kept.
   let open = true
@@ -641,21 +737,47 @@ async function request<P extends PlatformId>(
   try {
     surface.show({ kind: 'preparing', platform, close })
     const { link, privateKey } = await Promise.race([prepare(), dismissed.promise])
-    const opener = systemBrowser(link.url)
+    // REQ-HANDOFF-05: not where an Open has already stayed inside this embedding.
+    const opener = openStays() ? undefined : systemBrowser(client.options.systemBrowser, link.url)
     // REQ-HANDOFF-05: only during the person's activation, whoever draws the button.
     const activated = () =>
       (globalThis.navigator as Navigator | undefined)?.userActivation?.isActive ?? true
-    const open = opener && (() => activated() && opener())
-    surface.show({ kind: 'link', platform, url: link.url, ...(open && { open }), close })
-    const value = await Promise.race([
-      awaitResult(client.options.store, link, stop.signal),
-      dismissed.promise,
-    ])
+    const open =
+      opener &&
+      (() => {
+        if (!activated()) return
+        markOpened(link.id)
+        opener()
+      })
+    const show = (stayed: boolean) =>
+      surface.show({
+        kind: 'link',
+        platform,
+        url: link.url,
+        ...(stayed ? { stayed } : open && { open }),
+        close,
+      })
+    // REQ-HANDOFF-05: once the link loaded inside this embedding, only the link remains.
+    let stayed = hasStayed(link.id)
+    show(stayed)
+    let value: string | null = null
+    while (value === null) {
+      // Dismissed first: a Close before the reads ends the run as closed, not as their abort.
+      value = await Promise.race([
+        dismissed.promise,
+        awaitResult(client.options.store, link, stop.signal, () => !stayed && hasStayed(link.id)),
+      ])
+      if (value === null) {
+        // Outside the race, so a renderer's error fails the run as on any other view.
+        stayed = true
+        show(true)
+      }
+    }
     const result = await Promise.race([
       accept(client, selection, link, privateKey, value),
       dismissed.promise,
     ])
-    if (result.status === 'denied') return result
+    if (result.status === 'denied' || client.options.confirm === false) return result
     const choice = Promise.withResolvers<boolean>()
     surface.show({
       kind: 'confirm',
@@ -709,6 +831,7 @@ async function store<P extends PlatformId>(
     writePending(link.id, {
       fingerprint,
       url: link.url,
+      from: location.href,
       privateKey,
       expires: Date.now() + PENDING_MS,
     })
@@ -718,9 +841,20 @@ async function store<P extends PlatformId>(
 const importReplyKey = (jwk: JsonWebKey) =>
   crypto.subtle.importKey('jwk', jwk, { name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits'])
 
-/** REQ-HANDOFF-06: read until the Result arrives or the store discarded the Request. */
-async function awaitResult(store: HandoffStore, link: Link, signal: AbortSignal): Promise<string> {
+/**
+ * REQ-HANDOFF-06: read until the Result arrives or the store discarded the Request; null when
+ * `interrupt` asks the caller to show a change before reading on.
+ */
+async function awaitResult(
+  store: HandoffStore,
+  link: Link,
+  signal: AbortSignal,
+  interrupt: () => boolean,
+): Promise<string | null> {
   for (;;) {
+    signal.throwIfAborted()
+    // Before the reads, so the caller's next ones come an interval after the last.
+    if (interrupt()) return null
     let result: string | null = null
     let expired = false
     try {
@@ -784,11 +918,18 @@ export function receiveHandoff(
   closed = () => {},
 ): () => void {
   let conn: PopupConnection<Message> | undefined
-  const end = () => void conn?.close().catch(() => {})
+  // Each connection once: closing one reports a diagnostic, whose listener may close the handoff.
+  const end = () => {
+    const ending = conn
+    conn = undefined
+    void ending?.close().catch(() => {})
+  }
   const surface = present(client.options)
   // Escape and Close also end a run in progress.
   let left = false
   const close = () => {
+    // Once: a diagnostics listener may close again as this closes the connection.
+    if (left) return
     left = true
     end()
     closed()
@@ -814,24 +955,51 @@ export function receiveHandoff(
     void read(link)
   }
 
+  /** REQ-HANDOFF-05: closes where it can, else starts again on the requesting page, here. */
+  function requester(from: string): HandoffView {
+    window.close()
+    return {
+      kind: 'unusable',
+      reason: 'requester',
+      close,
+      restart: () => {
+        // Its own address first, as a fragment-only change would not load the page.
+        history.replaceState(null, '', from)
+        location.reload()
+      },
+    }
+  }
+
   async function read(link: Link) {
+    // A renderer may close the loading view as it draws: nothing follows.
+    if (left) return
     const { store } = client.options
     // REQ-HANDOFF-09: in a frame, another site's content could hide the Description. A browser
     // libID recorded still runs: the record may come from a failure that does not repeat there.
     const framed = window.top !== window.self
+    // REQ-HANDOFF-05: the requesting page's Open just loaded its link here, inside the same
+    // embedding, which may not let the person back to that page: close, or start again here, where
+    // Open no longer shows. A link the person brought here runs first.
+    // A handoff whose page this can't name or mark, as one its requester just settled, only
+    // copies, as a frame does, where nothing closes and starting again could request nothing.
+    const stayed = !framed && isPending(link.id, true)
+    const from = stayed ? markStayed(link.id) : undefined
+    if (from) return surface.show(requester(from))
+    const elsewhere = framed || stayed
     let value: string | null
-    let answered: string | null
+    // Read as the client was created, or now; a retry reads again.
+    const early = records.get(link)
+    records.delete(link)
+    const reads = early?.store === store ? early : readRecords(store, link.id)
     try {
-      value = await store.get(storeKey(link.id, 'request'))
-      // REQ-HANDOFF-11: a link with a Result is spent; say so before a run, not after.
-      answered = value === null ? null : await store.get(storeKey(link.id, 'result'))
+      value = await reads.request
     } catch {
       // Embedded, the person can still carry the link to a browser whose store answers.
-      if (framed) return surface.show({ kind: 'embedded', framed, url: link.url, close })
+      if (elsewhere || PopupWindow.embedded)
+        return surface.show({ kind: 'embedded', framed, url: link.url, close })
       return surface.show(unreachable(() => load(link)))
     }
     if (value === null) return surface.show(unusable('expired'))
-    if (answered !== null) return surface.show(unusable('used'))
     let selection: Selection<PlatformId>
     let request: HandoffRequest
     let replyKey: CryptoKey
@@ -857,7 +1025,7 @@ export function receiveHandoff(
     const words = described(client.options.describe, selection)
     if (words === null) return surface.show(unusable('undescribed'))
     const description: string = words
-    if (framed) return surface.show({ kind: 'embedded', framed, url: link.url, close })
+    if (elsewhere) return surface.show({ kind: 'embedded', framed, url: link.url, close })
     const platform = selection.platformId
     const ready = (failure: string): HandoffView => {
       // Once per view: a second tap before the view changes would start a second run.
@@ -876,6 +1044,15 @@ export function receiveHandoff(
         close,
       }
     }
+    // An embedded browser would open the popup as a tab nobody returns from: the link first.
+    if (PopupWindow.embedded)
+      return surface.show({
+        kind: 'embedded',
+        framed,
+        url: link.url,
+        tryHere: () => surface.show(ready('')),
+        close,
+      })
     surface.show(ready(''))
 
     async function start(event: Event) {
@@ -923,18 +1100,21 @@ export function receiveHandoff(
           popup = PopupWindow.open(FEATURES, event)
           // With no anchor to open it instead, a blocked popup would never connect.
           if (!popup.opened) {
-            // Recorded by this creation, if at all, in the task that forgot the record; or told
-            // embedded again, the trial spent on it.
+            // Recorded by this creation, if at all, in the task that forgot the record.
             unsupported = !PopupWindow.supported
             throw new CeremonyError(EVENT, text.blocked)
           }
         }
-        conn = client.connect(popup)
+        const { onEvent, onDiagnostic } = client.options
+        conn = client.connect(popup, onDiagnostic ? { onDiagnostic } : {})
         // Heard before the run hears it, which rejects only then.
         void conn.closed.then((end) => {
           unsupported = end.outcome === 'failed' && end.code === 'popup-unsupported'
         })
+        // A diagnostics listener may close the handoff as the connection opens: nothing runs.
+        if (left) return
         const run = client.run(conn, selection)
+        if (onEvent) run.onEvent(onEvent)
         run.onStage((update) => {
           if (update.status === 'active') progress(update.stage)
         })
@@ -948,23 +1128,20 @@ export function receiveHandoff(
       }
       // A person who left writes nothing, even for a run that finished as they did.
       if (left) return
-      // REQ-HANDOFF-11: a failed run stores nothing; the person may start again while no Result
-      // exists, as one another tab of the link sent. A store that does not answer can't say, so
-      // read again before offering a run; while a read runs, only Close is offered.
-      const offer = async (): Promise<void> => {
-        show({ kind: 'loading', close })
-        let answered: string | null
-        try {
-          answered = await store.get(storeKey(link.id, 'result'))
-        } catch {
-          return show(unreachable(() => void offer()))
-        }
-        show(answered === null ? ready(failure) : unusable('used'))
+      // REQ-HANDOFF-11: a failed run stores nothing, and the person may start again. A Result
+      // another tab of the link sent meanwhile refuses the next one's write, which then says so.
+      // REQ-HANDOFF-09: a run that found popups failing here too sends the link elsewhere instead,
+      // or, where its requester waits in this browser, starts again there (REQ-HANDOFF-05).
+      const again: HandoffView = { kind: 'embedded', framed, url: link.url, close }
+      // REQ-HANDOFF-09: where the engine tells the browser, recorded or not, the link first again,
+      // the run still on the person's request, which shows the failure.
+      if (!result && PopupWindow.embedded)
+        return show({ ...again, tryHere: () => surface.show(ready(failure)) })
+      if (!result && unsupported && !PopupWindow.supported) {
+        const from = !framed && isPending(link.id) ? markStayed(link.id) : undefined
+        return show(from ? requester(from) : again)
       }
-      // REQ-HANDOFF-09: a run that found popups failing here too sends the link elsewhere instead.
-      if (!result && unsupported && !PopupWindow.supported)
-        return show({ kind: 'embedded', framed, url: link.url, close })
-      if (!result) return offer()
+      if (!result) return show(ready(failure))
       const key = storeKey(link.id, 'result')
       const sealing = sealTo(replyKey, link.id, resultRecordOf(result))
       const declined = result.status === 'denied'
@@ -992,6 +1169,19 @@ export function receiveHandoff(
       }
       await deliver()
     }
+  }
+}
+
+/** The application's way to the system browser: none where it gives none, or throws. */
+function systemBrowser(
+  opens: HandoffOptions['systemBrowser'],
+  url: string,
+): (() => void) | undefined {
+  try {
+    const opener: unknown = opens?.(url)
+    return typeof opener === 'function' ? (opener as () => void) : undefined
+  } catch {
+    return undefined
   }
 }
 
@@ -1040,6 +1230,10 @@ interface Pending {
   url: string
   privateKey: JsonWebKey
   expires: number
+  /** The requesting page's address, where a link that stayed inside the embedding starts again. */
+  from: string
+  /** When the person tapped Open: the link loading in this storage soon after is Open's. */
+  opened?: number
 }
 
 /**
@@ -1050,6 +1244,9 @@ function storedPending(): Pending[] {
   try {
     const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i))
     return keys.flatMap((key) => {
+      // A mark ends with its handoff's hour.
+      if (key?.startsWith(STAYED_PREFIX) && !(Number(localStorage.getItem(key)) > Date.now()))
+        localStorage.removeItem(key)
       if (!key?.startsWith(PENDING_PREFIX)) return []
       let value: Partial<Pending> | null = null
       try {
@@ -1110,9 +1307,70 @@ function claim(
   })
 }
 
-function isPending(id: string) {
+/**
+ * Whether handoff `id` is pending in this origin's storage, and not yet expired; with `opened`,
+ * also whether the person tapped Open for it moments ago, so its link loading here is Open's.
+ */
+function isPending(id: string, opened = false) {
   try {
-    return localStorage.getItem(PENDING_PREFIX + id) !== null
+    const pending: Partial<Pending> | null = JSON.parse(
+      localStorage.getItem(PENDING_PREFIX + id) ?? 'null',
+    )
+    if (typeof pending?.expires !== 'number' || pending.expires <= Date.now()) return false
+    return (
+      !opened || (typeof pending.opened === 'number' && Date.now() - pending.opened < OPEN_STAYS_MS)
+    )
+  } catch {
+    return false
+  }
+}
+
+function hasStayed(id: string) {
+  try {
+    return localStorage.getItem(STAYED_PREFIX + id) !== null
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Marks the pending handoff `id` as opened inside this embedding, and Open as staying here for
+ * good; returns the page that requested it, on this origin.
+ */
+function markStayed(id: string): string | undefined {
+  try {
+    const pending: Partial<Pending> | null = JSON.parse(
+      localStorage.getItem(PENDING_PREFIX + id) ?? 'null',
+    )
+    if (!pending) return undefined
+    // A link pasted into the embedding, never opened or long after Open, says nothing of Open.
+    if (typeof pending.opened === 'number' && Date.now() - pending.opened < OPEN_STAYS_MS)
+      localStorage.setItem(OPEN_STAYS, '1')
+    localStorage.setItem(STAYED_PREFIX + id, String(pending.expires))
+    const from =
+      typeof pending.from === 'string' && URL.canParse(pending.from) ? new URL(pending.from) : null
+    return from?.origin === location.origin ? from.href : undefined
+  } catch {
+    // Unreadable or full storage marks nothing a page could act on: the link stays to copy.
+    return undefined
+  }
+}
+
+/** The requesting page's own write, before Open navigates: the other tab only reads the entry. */
+function markOpened(id: string) {
+  try {
+    const pending = JSON.parse(localStorage.getItem(PENDING_PREFIX + id) ?? 'null')
+    if (pending)
+      localStorage.setItem(PENDING_PREFIX + id, JSON.stringify({ ...pending, opened: Date.now() }))
+  } catch {
+    // Unreadable or full storage loses only the flag: this browser keeps offering Open.
+  }
+}
+
+// ponytail: kept for good; a wallet update that fixes its Open goes unnoticed until storage clears.
+function openStays() {
+  try {
+    return localStorage.getItem(OPEN_STAYS) !== null
   } catch {
     return false
   }
@@ -1129,28 +1387,10 @@ function writePending(id: string, pending: Pending) {
 function clearPending(id: string) {
   try {
     localStorage.removeItem(PENDING_PREFIX + id)
+    localStorage.removeItem(STAYED_PREFIX + id)
   } catch {
     // As above.
   }
-}
-
-/**
- * How this embedding opens `url` in the system browser (REQ-HANDOFF-05), or null. By default
- * react-native-webview hands new windows to the system browser on Android. On iOS it hands a
- * foreign scheme to the OS only if the app declares it (canOpenURL), so `x-safari-https:` opens
- * Safari (iOS 17+) only in an app measured to: Rabby. OKX routes both into itself: copy only.
- * ponytail: known apps only; add others, or exclude an Android app that overrides the default,
- * as they are measured.
- */
-function systemBrowser(url: string): (() => void) | null {
-  if (!('ReactNativeWebView' in window)) return null
-  const hints = (navigator as { userAgentData?: { brands?: { brand: string }[] } }).userAgentData
-  if (hints?.brands?.some(({ brand }) => brand === 'Android WebView'))
-    return () => void window.open(url, '_blank')
-  // Only the https form is measured; a loopback page over http copies its link.
-  return /RabbyMobileIOS/.test(navigator.userAgent) && url.startsWith('https:')
-    ? () => window.location.assign(`x-safari-${url}`)
-    : null
 }
 
 /** The next read: after the interval while visible, or as soon as the page shows again. */

@@ -290,7 +290,12 @@ const unusable: Record<UnusableReason, string> = {
   used: text.used,
   unsupported: text.unsupported,
   undescribed: text.undescribed,
+  requester: text.requester,
 }
+
+// REQ-HANDOFF-05: once Open stayed inside the embedding, only the link remains.
+const linkText = (view: Extract<HandoffView, { kind: 'link' }>, platform: string) =>
+  view.stayed ? text.stayed : text.explain(platform)
 
 /** A handoff's views in libID's dialog, opened with the first one. */
 export function dialogSurface(opener = openDialog): HandoffSurface {
@@ -331,7 +336,7 @@ function contentOf(
     case 'link':
       return {
         title: text.title,
-        text: text.explain(platform),
+        text: linkText(view, platform),
         link: view.url,
         status: text.waiting,
         busy: true,
@@ -380,7 +385,11 @@ function contentOf(
         actions: [close],
       }
     case 'unusable':
-      return { title: text.unusableTitle, text: unusable[view.reason], actions: [close] }
+      return {
+        title: text.unusableTitle,
+        text: unusable[view.reason],
+        actions: [...(view.restart ? [act(text.restart, 'restart')] : []), close],
+      }
     case 'unreachable':
       return {
         title: text.unreachableTitle,
@@ -388,11 +397,27 @@ function contentOf(
         actions: [act(text.tryAgain, 'retry'), close],
       }
     case 'embedded':
-      return {
-        title: text.embeddedTitle,
-        text: view.framed ? text.framed : text.embedded,
-        link: view.url,
-        actions: [close],
-      }
+      return embeddedContent(view, act, close)
+  }
+}
+
+/** REQ-HANDOFF-09: the link, and a way to run here where the engine said embedded. */
+function embeddedContent(
+  view: Extract<HandoffView, { kind: 'embedded' }>,
+  act: (label: string, call: string, extra?: Partial<Action>) => Action,
+  close: Action,
+): Content {
+  if (view.tryHere)
+    return {
+      title: text.embeddedTitle,
+      text: text.mayEmbed,
+      link: view.url,
+      actions: [act(text.tryHere, 'tryHere', { secondary: true }), close],
+    }
+  return {
+    title: text.embeddedTitle,
+    text: view.framed ? text.framed : text.embedded,
+    link: view.url,
+    actions: [close],
   }
 }

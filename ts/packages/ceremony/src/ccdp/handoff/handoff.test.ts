@@ -132,7 +132,7 @@ function browser(href: string, embedding: object = {}, { tab = false } = {}) {
   live.add(document)
   const { userAgent, userAgentData } = navigator as Navigator & { userAgentData?: object }
   vi.stubGlobal('navigator', { userAgent, userAgentData, locks: lockManager(document) })
-  const location = Object.assign(new URL(href), { assign: vi.fn() })
+  const location = Object.assign(new URL(href), { assign: vi.fn(), reload: vi.fn() })
   vi.stubGlobal('location', location)
   const replaceState = vi.fn((_: unknown, __: string, url: string) => {
     location.href = new URL(url, location).href
@@ -166,7 +166,8 @@ const systemPage = () => {
   vi.stubGlobal('document', page)
   return page
 }
-const RABBY_IOS = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) RabbyMobileIOS'
+/** An application's way to the system browser, as Rabby's Android app hands new windows there. */
+const OPENS = { systemBrowser: (url: string) => () => void window.open(url, '_blank') }
 
 afterEach(() => {
   // Ends polling and runs a test left open.
@@ -245,8 +246,13 @@ const options = (store: HandoffStore, extra: object = {}) => ({
 })
 
 /** A wallet page that requests a Google ceremony, once its link shows. */
-async function requested(store = memoryStore(), embedding: object = iosWebview, extra = {}) {
-  const page = browser(WALLET, embedding)
+async function requested(
+  store = memoryStore(),
+  embedding: object = iosWebview,
+  extra = {},
+  at = WALLET,
+) {
+  const page = browser(at, embedding)
   const index = dialogs.length
   const client = await ccdpClient(config, undefined, options(store, extra))
   const conn = fakeConnection({ connectionId: CEREMONY_ID })
@@ -400,6 +406,7 @@ describe('Client options', () => {
       { store, ledger: testnet, describe, page: `${WALLET}#` },
       { store, ledger: testnet, describe, extra: 1 },
       { store, ledger: testnet, describe, render: {} },
+      { store, ledger: testnet, describe, confirm: 'no' },
     ])
       await expect(ccdpClient(config, undefined, { handoff } as never)).rejects.toThrow(
         'Invalid handoff options',
@@ -540,6 +547,17 @@ describe('Requesting Document [TEST-HANDOFF-03] [TEST-HANDOFF-04]', () => {
     expect(dialogs[0].contents[0]).toMatchObject({ status: text.preparing, busy: true })
   })
 
+  it('ends as closed when the renderer closes the link view as it draws it', async () => {
+    browser(WALLET, iosWebview)
+    const render = (view: HandoffView | null) => {
+      if (view?.kind === 'link') view.close()
+    }
+    const client = await ccdpClient(config, undefined, options(memoryStore(), { render }))
+    const conn = fakeConnection({ connectionId: CEREMONY_ID })
+    const result = client.new(conn, 'google', testnet, domain, data).proveUserIdentity()
+    await expect(result).rejects.toMatchObject({ status: 'closed' })
+  })
+
   it('settles its pending handoff though the renderer fails to remove its view', async () => {
     browser(WALLET, iosWebview)
     const views: HandoffView[] = []
@@ -559,13 +577,21 @@ describe('Requesting Document [TEST-HANDOFF-03] [TEST-HANDOFF-04]', () => {
     expect([pendings(), held.size]).toEqual([[], 0])
   })
 
-  it("keeps a run waiting when its page receives the run's own link [REQ-HANDOFF-09]", async () => {
+  it("keeps a run waiting when its page receives the run's own link, which then copies [REQ-HANDOFF-09] [REQ-HANDOFF-05]", async () => {
     const events = new EventTarget()
     vi.stubGlobal('addEventListener', events.addEventListener.bind(events))
-    const wallet = await requested()
+    vi.stubGlobal('navigator', {
+      userAgentData: { brands: [{ brand: 'Android WebView' }] },
+    })
+    const wallet = await requested(memoryStore(), { ReactNativeWebView: {} }, OPENS)
+    expect(last(wallet.index).actions.map((a) => a.label)).toEqual([text.open, text.cancel])
+    // Open went to the system browser; a minute later, the person pastes the link into the
+    // wallet's own address bar: a fragment navigation of this page.
+    press(wallet.index, text.open)
+    const later = Date.now() + 60_000
+    vi.spyOn(Date, 'now').mockImplementation(() => later)
     // Even once another tab on this storage cleared the record, as its Start does.
     popups(true)
-    // Pasted into the wallet's own address bar: a fragment navigation of this page.
     wallet.page.location.hash = new URL(wallet.link).hash
     events.dispatchEvent(new Event('popstate'))
     expect([dialogs.length, dialogs[wallet.index].closed, wallet.page.location.hash]).toEqual([
@@ -573,6 +599,16 @@ describe('Requesting Document [TEST-HANDOFF-03] [TEST-HANDOFF-04]', () => {
       false,
       '',
     ])
+    // From its next read, it says the link opened here and offers only the link, reading no
+    // sooner for it.
+    const reads = wallet.store.get.mock.calls.length
+    reshow(wallet.page.page)
+    await vi.waitFor(() => expect(last(wallet.index).text).toBe(text.stayed))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(wallet.store.get.mock.calls.length - reads).toBe(2)
+    // Open shows no more here; pasted long after Open, the link says nothing of later handoffs'.
+    expect(last(wallet.index).actions.map((a) => a.label)).toEqual([text.cancel])
+    expect(saved.has('libid-handoff-open-stays')).toBe(false)
     const sealed = await sealFor(wallet.request.replyKey, wallet.id, {
       version: 1,
       status: 'denied',
@@ -682,6 +718,21 @@ describe('Requesting Document [TEST-HANDOFF-03] [TEST-HANDOFF-04]', () => {
     expect(dialogs[0].closed).toBe(true)
     expect(saved.size).toBe(0)
     await expect(ceremony.proveUserIdentity()).rejects.toThrow('one-shot')
+  })
+
+  it('delivers the account at once when the application confirms it itself', async () => {
+    const {
+      store,
+      result: delivered,
+      id,
+      request,
+      page,
+    } = await requested(memoryStore(), iosWebview, { confirm: false })
+    await store.put(storeKey(id, 'result'), await result(request.replyKey, id))
+    reshow(page.page)
+    await expect(delivered).resolves.toMatchObject({ status: 'accepted', identity })
+    expect(dialogs[0].closed).toBe(true)
+    expect(dialogs[0].contents.map(({ title }) => title)).not.toContain(text.checkTitle)
   })
 
   it.each([
@@ -815,29 +866,31 @@ describe('Requesting Document [TEST-HANDOFF-03] [TEST-HANDOFF-04]', () => {
   })
 
   it.each([
-    ['Rabby on Android', { ReactNativeWebView: {} }, ['Android WebView'], 'open', ''],
-    ['Rabby on iOS', { ReactNativeWebView: {}, ...iosWebview }, [], 'assign', RABBY_IOS],
-    // Its webview hands a scheme the app did not declare to nothing.
-    ['another React Native app on iOS', { ReactNativeWebView: {}, ...iosWebview }, [], null, ''],
-    ['OKX on iOS', iosWebview, [], null, ''],
-    ['OKX on Android', {}, ['Android WebView'], null, ''],
-  ] as const)(
-    'opens the system browser only where a way is known: %s [REQ-HANDOFF-05]',
-    async (_, embedding, brands, way, userAgent) => {
-      const userAgentData = { brands: brands.map((brand) => ({ brand })) }
-      vi.stubGlobal('navigator', { userAgent, userAgentData })
-      const { link, page } = await requested(memoryStore(), embedding)
+    ['knows none', {}],
+    // Its failure leaves the link.
+    [
+      'knows none',
+      {
+        systemBrowser: () => {
+          throw new Error('no wallet')
+        },
+      },
+    ],
+    ['gives one', OPENS],
+  ])(
+    "offers Open only where the application %s, during the person's activation [REQ-HANDOFF-05]",
+    async (_, extra) => {
+      const { link, page } = await requested(memoryStore(), iosWebview, extra)
       const labels = last().actions.map((a) => a.label)
-      if (!way) return expect(labels).toEqual([text.cancel])
+      if (extra !== OPENS) return expect(labels).toEqual([text.cancel])
       // Not outside the person's activation, as from a renderer that opens on its own.
       const userActivation = { isActive: false }
       vi.stubGlobal('navigator', { ...navigator, userActivation })
       press(0, text.open)
-      expect([page.open, page.location.assign].flatMap((f) => f.mock.calls)).toEqual([])
+      expect(page.open).not.toHaveBeenCalled()
       userActivation.isActive = true
       press(0, text.open)
-      if (way === 'open') expect(page.open).toHaveBeenCalledWith(link, '_blank')
-      else expect(page.location.assign).toHaveBeenCalledWith(`x-safari-${link}`)
+      expect(page.open).toHaveBeenCalledWith(link, '_blank')
     },
   )
 })
@@ -895,6 +948,31 @@ describe('Handoff Document [TEST-HANDOFF-02] [TEST-HANDOFF-05]', () => {
     await shown(index, text.confirmTitle('Google'))
     return { link, connections, index }
   }
+
+  it("reads the link's Request while the client fetches its configuration", async () => {
+    const { store, id, url } = await stored()
+    browser(url)
+    let configured = () => {}
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      if (!String(input).endsWith(VERSIONS_PATH))
+        await new Promise<void>((resolve) => (configured = resolve))
+      return Response.json(
+        String(input).endsWith(VERSIONS_PATH)
+          ? { ccdpVersions: [CCDP_VERSION], platforms: bundledVersions }
+          : config,
+      )
+    })
+    const creating = createCCDPClient({ oauthBridge: BRIDGE, ...options(store) })
+    // The Request, before the Bridge answers.
+    await vi.waitFor(() =>
+      expect(store.get.mock.calls.map(([key]) => key)).toEqual([storeKey(id, 'request')]),
+    )
+    configured()
+    await creating
+    await shown(0, text.confirmTitle('Google'))
+    // The view used it: nothing read again.
+    expect(store.get).toHaveBeenCalledTimes(1)
+  })
 
   it('takes and clears the link before any fetch, then shows the operation', async () => {
     const { store, url } = await stored()
@@ -1217,6 +1295,36 @@ describe('Handoff Document [TEST-HANDOFF-02] [TEST-HANDOFF-05]', () => {
     await shown(0, text.confirmTitle('Google'))
   })
 
+  it('reads the records again for a client created after a failed creation [REQ-HANDOFF-08] [REQ-HANDOFF-10]', async () => {
+    const { store, id, url } = await stored()
+    browser(url)
+    vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new TypeError('offline'))
+    await expect(createCCDPClient({ oauthBridge: BRIDGE, ...options(store) })).rejects.toThrow()
+    // The Request expired meanwhile.
+    store.values.delete(storeKey(id, 'request'))
+    await ccdpClient(config, undefined, options(store))
+    await vi.waitFor(() => expect(last(0).text).toBe(text.linkExpired))
+  })
+
+  it("passes the page's diagnostics listener to the popup connection it creates", async () => {
+    const { store, url } = await stored()
+    browser(url)
+    vi.spyOn(PopupWindow, 'open').mockReturnValue({ opened: true } as PopupWindow)
+    const connect = vi
+      .spyOn(PopupConnection, 'connect')
+      .mockReturnValue(fakeConnection({ connectionId: CEREMONY_ID }) as never)
+    const onDiagnostic = vi.fn()
+    await ccdpClient(config, undefined, options(store, { onDiagnostic }))
+    await shown(0, text.confirmTitle('Google'))
+    press(0, text.start('Google'))
+    await vi.waitFor(() =>
+      expect(connect).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ onDiagnostic }),
+      ),
+    )
+  })
+
   it('keeps a taken link for the next client when creation fails, and shows it once', async () => {
     const { store, url } = await stored()
     browser(url)
@@ -1260,9 +1368,235 @@ describe('Handoff Document [TEST-HANDOFF-02] [TEST-HANDOFF-05]', () => {
     expect(forget.mock.invocationCallOrder[0]).toBeLessThan(open.mock.invocationCallOrder[0])
   })
 
-  it('offers the link when framed and the store does not answer', async () => {
+  it('starts again on the requesting page once Open loaded the link inside its app, which then copies [REQ-HANDOFF-05]', async () => {
+    vi.stubGlobal('navigator', {
+      userAgentData: { brands: [{ brand: 'Android WebView' }] },
+    })
+    // A page that routes by its fragment gets its route back.
+    const from = `${WALLET}#/link`
+    const wallet = await requested(memoryStore(), { ReactNativeWebView: {} }, OPENS, from)
+    expect(last().actions.map((a) => a.label)).toEqual([text.open, text.cancel])
+    press(0, text.open)
+    // The app loads the link in a tab of its own, on the waiting page's storage, which the person
+    // may have no way back to: the tab tries to close, and offers to start again there.
+    const close = vi.fn()
+    const entry = `libid-handoff:${wallet.id}`
+    const before = saved.get(entry)
+    const inside = browser(wallet.link, { ReactNativeWebView: {}, close }, { tab: true })
+    await ccdpClient(config, undefined, options(wallet.store))
+    await shown(1, text.unusableTitle)
+    expect([last(1).text, last(1).actions.map((a) => a.label), close.mock.calls.length]).toEqual([
+      text.requester,
+      [text.restart, text.close],
+      1,
+    ])
+    // The mark is a key of its own: it never rewrites the entry, which its requester may clear.
+    expect(saved.get(entry)).toBe(before)
+    press(1, text.restart)
+    expect(inside.replaceState).toHaveBeenLastCalledWith(null, '', from)
+    expect(inside.location.reload).toHaveBeenCalledOnce()
+    // Where the person can return, the waiting page offers only the link from its next read.
+    reshow(wallet.page.page)
+    await vi.waitFor(() => expect(last(0).text).toBe(text.stayed))
+    expect(last(0)).toMatchObject({ link: wallet.link, actions: [{ label: text.cancel }] })
+    // Reloaded, the waiting page resumes that handoff and says the same.
+    const resumed = await requested(wallet.store, { ReactNativeWebView: {} }, OPENS, from)
+    const first = dialogs[resumed.index].contents.find((content) => content.link)
+    expect([first?.link, first?.text]).toEqual([wallet.link, text.stayed])
+    // A fresh handoff in this app, once that one has settled, offers no Open either.
+    for (const key of [...saved.keys()]) if (key.startsWith('libid-handoff:')) saved.delete(key)
+    const again = await requested(wallet.store, { ReactNativeWebView: {} }, OPENS)
+    expect(again.link).not.toBe(wallet.link)
+    expect(last(again.index).actions.map((a) => a.label)).toEqual([text.cancel])
+  })
+
+  it.each([
+    ['on request where its engine tells the app', true],
+    ['first where only a record tells it', false],
+  ])(
+    'runs a link pasted into its app %s, and once that run fails, recorded, offers the link again where told, or else starts again on the requesting page [REQ-HANDOFF-05] [REQ-HANDOFF-09]',
+    async (_, told) => {
+      // Told by its brand; or recorded only, as the helper takes a webview this engine doesn't tell.
+      if (told) {
+        vi.stubGlobal('navigator', {
+          userAgentData: { brands: [{ brand: 'Android WebView' }] },
+        })
+      }
+      const app = told ? { ReactNativeWebView: {} } : iosWebview
+      const wallet = await requested(memoryStore(), app, OPENS)
+      // No tap on Open: the person brought the link here, where popups may work after all.
+      const close = vi.fn()
+      browser(wallet.link, { ...app, close }, { tab: true })
+      expect(PopupWindow.embedded).toBe(told)
+      await ccdpClient(config, undefined, options(wallet.store))
+      if (told) {
+        // Its app's browser would strand a popup's tab: the link first, and the run on request.
+        await shown(1, text.embeddedTitle)
+        expect(last(1).text).toBe(text.mayEmbed)
+        press(1, text.tryHere)
+      }
+      await shown(1, text.confirmTitle('Google'))
+      expect([close.mock.calls.length, saved.has(`libid-handoff-stayed:${wallet.id}`)]).toEqual([
+        0,
+        false,
+      ])
+      vi.spyOn(PopupWindow, 'open').mockImplementation(() => {
+        // No window came for the tap: libID records the browser again.
+        popups(false)
+        return { opened: false } as PopupWindow
+      })
+      press(1, text.start('Google'))
+      if (told) {
+        // Told as before, recorded or not: the link first again, the run still on request.
+        await shown(1, text.embeddedTitle)
+        expect([
+          last(1).text,
+          last(1).actions.map((a) => a.label),
+          close.mock.calls.length,
+          saved.has(`libid-handoff-stayed:${wallet.id}`),
+        ]).toEqual([text.mayEmbed, expect.arrayContaining([text.tryHere]), 0, false])
+        return
+      }
+      await shown(1, text.unusableTitle)
+      expect([
+        last(1).text,
+        last(1).actions.map((a) => a.label),
+        close.mock.calls.length,
+        saved.has(`libid-handoff-stayed:${wallet.id}`),
+        saved.has('libid-handoff-open-stays'),
+      ]).toEqual([text.requester, [text.restart, text.close], 1, true, false])
+    },
+  )
+
+  it('offers the link first again where its engine tells the app, once a run tried there fails unrecorded [REQ-HANDOFF-09]', async () => {
+    vi.stubGlobal('navigator', {
+      userAgentData: { brands: [{ brand: 'Android WebView' }] },
+    })
+    const wallet = await requested(memoryStore(), { ReactNativeWebView: {} })
+    browser(wallet.link, { ReactNativeWebView: {} }, { tab: true })
+    await ccdpClient(config, undefined, options(wallet.store))
+    await shown(1, text.embeddedTitle)
+    press(1, text.tryHere)
+    await shown(1, text.confirmTitle('Google'))
+    // Blocked, as where no activation tells a refusal: nothing is recorded, and the trial is spent
+    // on it, so the engine tells the browser again; the link waits in this browser's storage.
+    vi.spyOn(PopupWindow, 'open').mockImplementation(() => {
+      popups(false)
+      return { opened: false } as PopupWindow
+    })
+    press(1, text.start('Google'))
+    await shown(1, text.embeddedTitle)
+    expect(last(1)).toMatchObject({ text: text.mayEmbed, link: wallet.link })
+    press(1, text.tryHere)
+    await shown(1, text.confirmTitle('Google'))
+    expect(last(1).status).toBe(text.blocked)
+  })
+
+  it('keeps the run on request where its engine tells the app, once one tried there finds no window [REQ-HANDOFF-09]', async () => {
+    vi.stubGlobal('navigator', {
+      userAgentData: { brands: [{ brand: 'Android WebView' }] },
+    })
     const { store, url } = await stored()
-    browser(url, { top: {} })
+    browser(url, {})
+    await ccdpClient(config, undefined, options(store))
+    await shown(0, text.embeddedTitle)
+    press(0, text.tryHere)
+    await shown(0, text.confirmTitle('Google'))
+    // Nothing came for the tap, unrecorded, and the trial spent: the engine tells the browser again.
+    vi.spyOn(PopupWindow, 'open').mockImplementation(() => {
+      popups(false)
+      return { opened: false } as PopupWindow
+    })
+    press(0, text.start('Google'))
+    await vi.waitFor(() => expect(last().actions.map((a) => a.label)).toContain(text.tryHere))
+    expect(last()).toMatchObject({ text: text.mayEmbed, link: url })
+    press(0, text.tryHere)
+    await shown(0, text.confirmTitle('Google'))
+    expect(last().status).toBe(text.blocked)
+  })
+
+  it('only copies where Open loaded a link whose requesting page it cannot name', async () => {
+    vi.stubGlobal('navigator', {
+      userAgentData: { brands: [{ brand: 'Android WebView' }] },
+    })
+    const wallet = await requested(memoryStore(), { ReactNativeWebView: {} }, OPENS)
+    press(0, text.open)
+    const entry = `libid-handoff:${wallet.id}`
+    const { from: _, ...nameless } = JSON.parse(saved.get(entry)!)
+    saved.set(entry, JSON.stringify(nameless))
+    browser(wallet.link, { ReactNativeWebView: {}, close: vi.fn() }, { tab: true })
+    await ccdpClient(config, undefined, options(wallet.store))
+    await shown(1, text.embeddedTitle)
+    expect(last(1)).toMatchObject({ link: wallet.link, actions: [{ label: text.close }] })
+  })
+
+  it.each([
+    [
+      'cannot mark it',
+      {},
+      () =>
+        vi.spyOn(storage, 'setItem').mockImplementation(() => {
+          throw new DOMException('Full', 'QuotaExceededError')
+        }),
+    ],
+    ['is framed, where nothing closes or could request', { top: {} }, () => {}],
+  ])(
+    'only copies where Open loaded the link inside its app but the page %s',
+    async (_, extra, refuse) => {
+      vi.stubGlobal('navigator', {
+        userAgentData: { brands: [{ brand: 'Android WebView' }] },
+      })
+      const wallet = await requested(memoryStore(), { ReactNativeWebView: {} }, OPENS)
+      press(0, text.open)
+      const close = vi.fn()
+      browser(wallet.link, { ReactNativeWebView: {}, close, ...extra }, { tab: true })
+      refuse()
+      await ccdpClient(config, undefined, options(wallet.store))
+      await shown(1, text.embeddedTitle)
+      expect([
+        last(1).link,
+        close.mock.calls.length,
+        saved.has('libid-handoff-open-stays'),
+        saved.has(`libid-handoff-stayed:${wallet.id}`),
+      ]).toEqual([wallet.link, 0, false, false])
+    },
+  )
+
+  it('marks nothing for an expired handoff whose link a long-open page in its app takes', async () => {
+    vi.stubGlobal('navigator', {
+      userAgentData: { brands: [{ brand: 'Android WebView' }] },
+    })
+    const wallet = await requested(memoryStore(), { ReactNativeWebView: {} }, OPENS)
+    press(0, text.open)
+    const close = vi.fn()
+    const { location } = browser(WALLET, { ReactNativeWebView: {}, close }, { tab: true })
+    const events = new EventTarget()
+    vi.stubGlobal('addEventListener', events.addEventListener.bind(events))
+    await ccdpClient(config, undefined, options(wallet.store))
+    // The page outlives the handoff's hour, which its requester never settled.
+    const entry = `libid-handoff:${wallet.id}`
+    saved.set(entry, JSON.stringify({ ...JSON.parse(saved.get(entry)!), expires: Date.now() - 1 }))
+    location.hash = new URL(wallet.link).hash
+    events.dispatchEvent(new Event('popstate'))
+    await shown(1, text.embeddedTitle)
+    press(1, text.tryHere)
+    await shown(1, text.confirmTitle('Google'))
+    expect([
+      close.mock.calls.length,
+      saved.has('libid-handoff-open-stays'),
+      saved.has(`libid-handoff-stayed:${wallet.id}`),
+    ]).toEqual([0, false, false])
+  })
+
+  it.each([
+    ['framed', { top: {} }, false],
+    ['in a browser its engine tells embedded', {}, true],
+  ])('offers the link when %s and the store does not answer', async (_, embedding, told) => {
+    if (told) {
+      vi.stubGlobal('navigator', { userAgentData: { brands: [{ brand: 'Android WebView' }] } })
+    }
+    const { store, url } = await stored()
+    browser(url, embedding)
     store.get = vi.fn().mockRejectedValue(new Error('offline'))
     await ccdpClient(config, undefined, options(store))
     await shown(0, text.embeddedTitle)
@@ -1310,12 +1644,106 @@ describe('Handoff Document [TEST-HANDOFF-02] [TEST-HANDOFF-05]', () => {
     await vi.waitFor(() => expect(last(other).text).toBe(text.used))
     expect(wallet.store.values.get(storeKey(wallet.id, 'result'))).toBe(first)
 
-    // Opened again later, the spent link says so before any run.
+    // Opened again later, the link runs again; only its write is refused.
     const again = dialogs.length
     void receiveHandoff(await lent(wallet.store, connections), link)
-    await vi.waitFor(() => expect(last(again).text).toBe(text.used))
+    await shown(again, text.confirmTitle('Google'))
     expect(connections).toHaveLength(2)
   })
+
+  it("gives the page the system browser's run events and popup diagnostics", async () => {
+    const wallet = await requested()
+    systemPage()
+    vi.spyOn(PopupWindow, 'open').mockReturnValue({ opened: true } as PopupWindow)
+    const connections: FakeConnection[] = []
+    const client = await lent(wallet.store, connections)
+    const events: string[] = []
+    const onDiagnostic = vi.fn()
+    client.options = {
+      ...client.options,
+      onEvent: (event) => {
+        events.push('event' in event ? `${event.event} ${event.status}` : event.status)
+        throw new Error('A failing listener changes nothing')
+      },
+      onDiagnostic,
+    }
+    const connect = client.connect
+    const given: unknown[] = []
+    client.connect = (popup, options) => {
+      given.push(options)
+      return connect(popup, options)
+    }
+    const index = dialogs.length
+    void receiveHandoff(client, { id: wallet.id, secret: wallet.secret, url: wallet.link })
+    await shown(index, text.confirmTitle('Google'))
+    press(index, text.start('Google'))
+    const [c] = connections
+    reachProving(c)
+    c.receive({ type: 'identity-proof', identity, proof: proof(authorized(c)) })
+    await shown(index, text.doneTitle)
+    expect(given).toEqual([{ onDiagnostic }])
+    // Every event, the run's end included, despite the listener throwing.
+    expect(events).toContain('authorization active')
+    expect(events.at(-1)).toMatch(/ completed$/)
+  })
+
+  it('starts no run once a diagnostics listener closes the handoff as its connection opens', async () => {
+    const wallet = await requested()
+    systemPage()
+    vi.spyOn(PopupWindow, 'open').mockReturnValue({ opened: true } as PopupWindow)
+    const connections: FakeConnection[] = []
+    const client = await lent(wallet.store, connections)
+    const index = dialogs.length
+    client.options = { ...client.options, onDiagnostic: () => dialogs[index].dismiss() }
+    const connect = client.connect
+    // As a popup connection reports its window before it returns.
+    client.connect = (popup, options) => {
+      const c = connect(popup, options)
+      options?.onDiagnostic?.({ code: 'window-opened', timestamp: 0 } as never)
+      return c
+    }
+    const run = vi.spyOn(client, 'run')
+    void receiveHandoff(client, { id: wallet.id, secret: wallet.secret, url: wallet.link })
+    await shown(index, text.confirmTitle('Google'))
+    press(index, text.start('Google'))
+    await vi.waitFor(() => expect(connections[0].ended).toBe(true))
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['Close', (index: number) => dialogs[index].dismiss()],
+    ['Cancel', (index: number) => press(index, text.cancel)],
+  ])(
+    'closes once when a diagnostics listener closes the handoff as %s closes its connection',
+    async (_, leave) => {
+      const wallet = await requested()
+      systemPage()
+      vi.spyOn(PopupWindow, 'open').mockReturnValue({ opened: true } as PopupWindow)
+      const connections: FakeConnection[] = []
+      const client = await lent(wallet.store, connections)
+      const index = dialogs.length
+      client.options = { ...client.options, onDiagnostic: () => dialogs[index].dismiss() }
+      let closes = 0
+      const connect = client.connect
+      // As a popup connection closed before its window navigated reports so as it closes.
+      client.connect = (popup, options) => {
+        const c = connect(popup, options)
+        const close = c.close.bind(c)
+        c.close = () => {
+          closes++
+          options?.onDiagnostic?.({ code: 'window-uncommitted', timestamp: 0 } as never)
+          return close()
+        }
+        return c
+      }
+      void receiveHandoff(client, { id: wallet.id, secret: wallet.secret, url: wallet.link })
+      await shown(index, text.confirmTitle('Google'))
+      press(index, text.start('Google'))
+      await vi.waitFor(() => expect(last(index).busy).toBe(true))
+      leave(index)
+      expect([closes, dialogs[index].closed]).toEqual([1, true])
+    },
+  )
 
   it('ends a run on Cancel or Escape, and keeps the tapped anchor until its tap ends', async () => {
     const wallet = await requested()
@@ -1442,6 +1870,8 @@ describe('Handoff Document [TEST-HANDOFF-02] [TEST-HANDOFF-05]', () => {
   it('sends the link elsewhere once a run finds popups failing here too [REQ-HANDOFF-09]', async () => {
     const wallet = await requested()
     const { index, connections } = await systemBrowser(wallet)
+    // Another app's webview, with storage of its own, where the link's handoff is not pending.
+    vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {} })
     vi.mocked(PopupWindow.open).mockImplementation(() => {
       // No window came for the tap: libID records the browser as it opens.
       popups(false)
@@ -1456,6 +1886,8 @@ describe('Handoff Document [TEST-HANDOFF-02] [TEST-HANDOFF-05]', () => {
   it('offers its run again when it fails otherwise, though another tab recorded the browser [REQ-HANDOFF-09]', async () => {
     const wallet = await requested()
     const { connections, index } = await systemBrowser(wallet)
+    // Another app's webview, with storage of its own, where the link's handoff is not pending.
+    vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {} })
     press(index, text.start('Google'))
     await vi.waitFor(() => expect(connections).toHaveLength(1))
     // Another tab of this origin recorded the browser as this run's window was closed.
@@ -1635,45 +2067,18 @@ describe('Handoff Document [TEST-HANDOFF-02] [TEST-HANDOFF-05]', () => {
     await shown(wallet.index, text.checkTitle)
   })
 
-  it('reads the Result again, not runs, when the store does not answer after a failed run', async () => {
-    const wallet = await requested()
-    const store = {
-      get: vi.fn((key: string) => wallet.store.get(key)),
-      put: vi.fn((key: string, value: string) => wallet.store.put(key, value)),
-    }
-    const link: Link = { id: wallet.id, secret: wallet.secret, url: wallet.link }
-    systemPage()
-    vi.spyOn(PopupWindow, 'open').mockReturnValue({ opened: true } as PopupWindow)
-    const connections: FakeConnection[] = []
-    const index = dialogs.length
-    void receiveHandoff(await lent(store, connections), link)
-    await shown(index, text.confirmTitle('Google'))
-    press(index, text.start('Google'))
-    const reading = Promise.withResolvers<string | null>()
-    store.get.mockReturnValueOnce(reading.promise)
-    connections[0].receive({ type: 'ceremony-failed', event: 'identity-fetch', message: 'Failed' })
-    // The failed run ends at once; while its Result is read, only Close is offered.
-    const checking = { busy: true, actions: [{ label: text.close }] }
-    await vi.waitFor(() => expect(last(index)).toMatchObject(checking))
-    expect(connections[0].ended).toBe(true)
-    reading.reject(new Error('offline'))
-    await shown(index, text.unreachableTitle)
-    const again = Promise.withResolvers<string | null>()
-    store.get.mockReturnValueOnce(again.promise)
-    press(index, text.tryAgain)
-    expect(last(index)).toMatchObject(checking)
-    again.resolve(null)
-    await vi.waitFor(() => expect(last(index).status).toBe('Failed'))
-    expect(connections).toHaveLength(1)
-  })
-
-  it('offers no second run once another tab of the link sent a Result', async () => {
+  it('offers a run again after a failure, whose write a Result another tab sent refuses', async () => {
     const wallet = await requested()
     const { connections, index } = await systemBrowser(wallet)
     press(index, text.start('Google'))
     await wallet.store.put(storeKey(wallet.id, 'result'), 'from another tab')
     connections[0].receive({ type: 'ceremony-failed', event: 'identity-fetch', message: 'Failed' })
+    await vi.waitFor(() => expect(last(index).status).toBe('Failed'))
+    press(index, text.tryAgain)
+    reachProving(connections[1])
+    connections[1].receive({ type: 'user-denied' })
     await vi.waitFor(() => expect(last(index).text).toBe(text.used))
+    expect(wallet.store.values.get(storeKey(wallet.id, 'result'))).toBe('from another tab')
   })
 
   it('stores a denial, and nothing for a failed run', async () => {
@@ -2046,13 +2451,6 @@ describe('Edges', () => {
     const again = await requested(first.store)
     expect(again.link).not.toBe(first.link)
     expect(pendings().map((entry) => entry.url)).toEqual([again.link])
-  })
-
-  it('copies only on iOS when the link is not https [REQ-HANDOFF-05]', async () => {
-    vi.stubGlobal('navigator', { userAgent: RABBY_IOS, userAgentData: { brands: [] } })
-    const embedding = { ReactNativeWebView: {}, ...iosWebview }
-    await requested(memoryStore(), embedding, { page: 'http://localhost:5173/handoff' })
-    expect(last().actions.map((a) => a.label)).toEqual([text.cancel])
   })
 
   it('keeps a pending handoff for each of its inputs [REQ-HANDOFF-06]', async () => {

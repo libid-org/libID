@@ -16,12 +16,14 @@ the person sees in each.
 
 The application opts in once, when it creates its client, by supplying a
 Handoff Store, a ledger, and a description of its operations. Ceremony
-creation in a browser recorded as an Embedded Browser then hands off, and a
-document opened from a Handoff Link runs the ceremony; the client draws both
-sides, itself or through a renderer the application supplies. The record
-comes from outcomes, never from the user agent: the first run in such a
-browser tries the popup, which fails and records it, and that run goes on
-as a handoff on the same page; later creations hand off from the start.
+creation in a known Embedded Browser then hands off, and a document opened
+from a Handoff Link runs the ceremony; the client draws both sides, itself
+or through a renderer the application supplies. A browser is known as one
+by its engine before any window
+([REQ-POPUP-LIFE-08](popup-transport.md#9-lifecycle-navigation-and-control)),
+where creation hands off from the start, or by outcomes: the first run there
+tries the popup, which fails and records it, and goes on as a handoff on the
+same page; later creations hand off from the start.
 
 The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT",
 "SHOULD", "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and
@@ -123,7 +125,12 @@ interface HandoffStore {
 ## Requesting Document
 
 - REQ-HANDOFF-04:
-  Ceremony creation by the application in a recorded Embedded Browser with a
+  Ceremony creation by the application in a known Embedded Browser, one its
+  engine tells or one recorded, over a connection whose creation made no
+  window, even one the person chose to try there, whose blocked anchor's
+  navigation it cancels (a window made there runs as a popup), or over one
+  the application constructed itself, whose creation the client cannot see
+  and which it leaves open, with a
   configured handoff (not the Handoff Document's own run, REQ-HANDOFF-09)
   validates its inputs and selects the ceremony version exactly as CCDP's
   Application does before OAuth, then generates a fresh Reply Key and
@@ -134,20 +141,33 @@ interface HandoffStore {
   that one. It refuses a Request record over 131072 characters, and one the
   application cannot describe, which the Handoff Document would not run
   (REQ-HANDOFF-10). It derives no authorization nonce; the Handoff Document
-  does. A started run the application created in a browser not yet recorded,
-  with a configured handoff on that ledger, whose own popup fails
-  `popup-unsupported`, recording the browser, MUST go on as such a creation's
-  handoff of the same inputs
+  does. A started run the application created with a configured handoff on
+  that ledger, in a browser not yet known or over a window the person chose
+  to try in a known one, whose own popup fails `popup-unsupported` (recording
+  a browser not yet known), MUST go on as such a creation's handoff of the
+  same inputs
   instead of failing, its launch URL unchanged, without another activation:
   showing the link needs none. One stopped by the application or the person,
   or whose popup failed otherwise, fails as before, its observers told; a
   second start starts no second handoff.
 - REQ-HANDOFF-05:
   The Requesting Document shows the Handoff Link for copying. It MAY also
-  open the link in the system browser, only through a mechanism known to
-  reach it from the detected embedding and within a user activation. It MUST
+  open the link in the system browser, only through a mechanism the
+  application supplies, known to reach it from that embedding, and within a
+  user activation. It MUST
   NOT navigate itself to the Handoff Link, which would replace it with a
-  document that cannot run the ceremony.
+  document that cannot run the ceremony. A mechanism may still load the link
+  inside the same Embedded Browser, which may give the person no way back: a
+  Handoff Document outside a frame that finds the link's handoff pending, and
+  unexpired, in its own origin's storage, just after the person chose to open
+  it, or once its own run fails with its browser recorded in one its engine
+  does not tell (REQ-HANDOFF-09), marks the handoff
+  there, closes itself where it can, and otherwise offers to start again from the
+  Requesting Document's page; a Requesting Document that captures its own
+  handoff's link marks it too. The Requesting Document, once it sees the
+  mark, offers only the link, saying why; where the link loaded just as the
+  person chose to open it, later handoffs its origin requests in that browser
+  offer no opening.
 - REQ-HANDOFF-06:
   The Requesting Document reads the Result until it arrives, the person
   cancels, or the store has discarded the Request. It reads again when it
@@ -164,7 +184,10 @@ interface HandoffStore {
   its own Bridge configuration's client identifier, exactly as CCDP's
   Application accepts one. It then shows the accepted account and delivers
   the result only once the person confirms it, through a control guarded as
-  REQ-HANDOFF-10 guards the one that starts the ceremony. A Result that fails
+  REQ-HANDOFF-10 guards the one that starts the ceremony, unless the
+  application declares that it confirms the account itself: it then shows
+  the account and acts on it only on the person's own deliberate step, such
+  as a transaction they sign, and the result is delivered at once. A Result that fails
   acceptance, or an account the person does not confirm, rejects the
   handoff; it is never retried, since the first write is final. A
   Requesting Document in a frame MUST NOT hand off, since another site
@@ -188,20 +211,32 @@ interface HandoffStore {
   without redirecting first.
 - REQ-HANDOFF-09:
   In a frame, the Handoff Document MUST NOT start the ceremony, and a run
-  that records its browser as an Embedded Browser MUST NOT be offered again;
+  that records its browser as an Embedded Browser MUST NOT be offered again,
+  save in one its engine tells (below);
   it offers the Handoff Link for copying into the system browser or its own
-  tab. A browser recorded before the run MUST NOT withhold it: the record may
-  come from a failure that does not repeat there, and the person may have no
-  other browser, so starting the run clears that record first. While a
-  document shows a handoff it requested, which it does only where the browser
-  was recorded as it requested and outside a frame (REQ-HANDOFF-07), it
-  discards a link it captures instead, even once that record was cleared: it
-  could only offer that link, and ending the waiting handoff would lose the
-  Reply Key that opens its Result.
+  tab; outside a frame, for a link whose handoff is pending in its own
+  origin's storage, it offers to start again instead (REQ-HANDOFF-05). A
+  browser recorded before the run MUST NOT withhold it, save where the
+  person's choice to open the link just loaded it there (REQ-HANDOFF-05): the
+  record may come from a failure that does not repeat there, and the person
+  may have no other browser, so starting the run clears that record first.
+  While a document shows a handoff it requested, which it does only in a
+  known Embedded Browser, one its engine tells or recorded as it requested,
+  and outside a frame (REQ-HANDOFF-07), it discards a link it captures
+  instead, even once a record was cleared:
+  ending the waiting handoff would lose the Reply Key that opens its Result.
+  In an Embedded Browser its engine tells (REQ-POPUP-LIFE-08), the Handoff
+  Document MUST first offer the Handoff Link for copying, save where the
+  person's choice to open the link just loaded it there (REQ-HANDOFF-05), and
+  MAY offer the run there only at the person's request: its popup may open as a tab the
+  application never hears from and the person cannot leave. A run tried
+  there that fails, recording the browser or not, offers the link first
+  again, as does a Handoff Document there whose store does not answer its
+  read; after such a run the run stays on request, even for a link whose
+  handoff is pending in its own origin's storage.
 - REQ-HANDOFF-10:
-  The Handoff Document reads and validates the Request, rejects one whose
-  Reply Key does not derive the link's Handoff ID, and reports a link that
-  already has a Result as used. It then MUST present
+  The Handoff Document reads and validates the Request and rejects one
+  whose Reply Key does not derive the link's Handoff ID. It then MUST present
   the application's Description of it before the user activation that starts
   the ceremony, ignore an activation that comes too soon after that view or
   its window appears, and not focus the control that starts it. A Request the
@@ -211,10 +246,10 @@ interface HandoffStore {
 - REQ-HANDOFF-11:
   The Handoff Document writes the Result once, on the ceremony's accepted
   or denied outcome, sealed to the Request's Reply Key. A failed ceremony
-  writes nothing and MAY start again under a fresh authorization nonce while
-  no Result exists; it reads the Result before offering to. When the store does not answer, the Handoff Document
-  keeps the sealed Result and offers to write it again; a refused write
-  that finds this same Result stored has succeeded.
+  writes nothing and MAY start again under a fresh authorization nonce. When
+  the store does not answer, the Handoff Document keeps the sealed Result and
+  offers to write it again; a refused write that finds this same Result
+  stored has succeeded, and one that finds another reports the link used.
 
 ## Security Considerations
 
@@ -246,7 +281,7 @@ authorization digest (Google), one for another digest is rejected
 check the digest at all. A Result from running the ceremony for the Request
 with the holder's own account carries the holder's identity: the Requesting
 Document shows that account and asks the person to confirm it before
-delivering it. The browser checks a proof's form and public inputs, never
+delivering it, or the application does before acting on it. The browser checks a proof's form and public inputs, never
 the proof itself, so a holder can also write a forged proof naming any
 account; the ledger's verification is what rejects it. Until the ledger
 accepts, applications SHOULD treat a handed-off identity as unconfirmed.
@@ -278,16 +313,25 @@ Roles: Requesting Document, Handoff Document.
   however often it is started; one whose popup fails otherwise, even with
   the browser recorded, or that is stopped as it fails, fails and tells
   its observers. The link appears only after the Request is stored;
-  opening is offered only
-  where a way is known; a reloaded Requesting Document with the same inputs
+  opening is offered only where a way is known, and once it loads the link
+  inside the same Embedded Browser, only the link; a reloaded Requesting
+  Document with the same inputs
   resumes and delivers the result.
 - TEST-HANDOFF-04 (exercises REQ-HANDOFF-07):
   A Google Result for another Request's digest, and a Result for another
   client or platform, is rejected; an
   accepted Result is delivered only after the person confirms the account,
-  as the same IdentityResult a popup run delivers.
+  or at once to an application that confirms it itself, as the same
+  IdentityResult a popup run delivers.
 - TEST-HANDOFF-05 (exercises REQ-HANDOFF-08, REQ-HANDOFF-09, REQ-HANDOFF-10):
   The fragment is cleared before any network use; a framed Handoff Document
-  starts nothing; one in a recorded browser offers the run, and one whose run
-  records the browser again offers only the link; a full run from the Handoff
+  starts nothing; one Open just loaded inside the Embedded Browser starts
+  again from the Requesting Document's page, or offers only the link where
+  it cannot mark the handoff or name that page; otherwise one in a recorded
+  browser offers the run, one in a browser its engine tells as embedded
+  offers the link first and the run on request, and the link first again
+  once that run fails, recorded or not, and elsewhere one whose run records
+  the browser again starts again from the Requesting Document's page for a
+  link pending in its own storage, unframed, and otherwise offers only the
+  link; a full run from the Handoff
   Link in a second browser delivers its result to the Requesting Document.

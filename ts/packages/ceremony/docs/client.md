@@ -106,7 +106,7 @@ second run for it throws, so a connection never runs two ceremonies simultaneous
 `proveUserIdentity(signal?)` starts the run once and owns its protocol navigation. Called
 during the anchor's activation, its first navigation also points a blocked
 `fromAnchor` popup's anchor at Prefetch; `launchUrl` is that same Prefetch URL
-(for a handoff, the link's page: see [Embedded browsers](#embedded-browsers)).
+(for a handoff from the start, the link's page: see [Embedded browsers](#embedded-browsers)).
 Raw OAuth returns stay inside Callback and Prover; the application receives
 neither them nor bearer credentials or private witnesses.
 
@@ -269,8 +269,9 @@ Observers can throw or unsubscribe without disrupting protocol processing.
 
 ## Closure and retries
 
-Ceremony closes the supplied connection only when the run's signal aborts, never
-after success or denial. The example chooses automatic closure; an application
+Ceremony closes the supplied connection only when the run's signal aborts, or
+where `new` hands off from the start over one `client.connect` made (see
+Embedded browsers), never after success or denial. The example chooses automatic closure; an application
 may instead continue its own flow in the popup. Late CCDP traffic becomes inert
 after settlement.
 
@@ -290,15 +291,21 @@ adapters in the application and [distribution build](distribution.md#bridge-and-
 
 ## Embedded browsers
 
-Wallet in-app browsers cannot run the popup. libID doesn't guess them from the
-user agent: the first run in one tries the popup, whose connection fails
-`popup-unsupported` and records the browser, and from then on
-`PopupWindow.supported` is false there (see the popup package's
+Wallet in-app browsers cannot run the popup. The popup package tells an Android
+WebView, a React Native WebView or an iOS app's WebKit before any window
+(`PopupWindow.embedded`), and
+opens none there; elsewhere the first run tries the popup, whose connection
+fails `popup-unsupported` and records the browser. Either way
+`PopupWindow.supported` is then false there (see the popup package's
 [connection docs](../../popup/docs/connection.md)). Configure a handoff when
-creating the client, and that first run goes on as a handoff on the same page,
-with no other tap: its popup's failure never shows, the handoff's link does.
-From then on `client.new(...)` in that browser hands the ceremony to the system
-browser from the start
+creating the client, and `client.new(...)` in a browser told before any window
+hands the ceremony to the system browser from the start, over a connection whose
+creation made no window, even one the page chose to try after
+`PopupWindow.forget()`, whose blocked anchor's navigation `new` cancels (a window
+made there runs as a popup); in one learned from
+outcomes, the first run goes on as a handoff on the same page, with no other
+tap (its popup's failure never shows, the handoff's link does), and later runs
+hand off from the start
 ([Ceremony handoff](../../../../specs/ceremony-handoff.md)):
 
 ```ts
@@ -312,6 +319,8 @@ const client = await createCCDPClient({
       if (!equalBytes(operationDomain, linkWalletDomain)) throw new Error('Unknown operation')
       return `Link wallet ${toHex(transactionData)} to your account`
     },
+    // Optional: how this wallet's browser opens the system browser, where you saw it do so.
+    systemBrowser: (url) => (rabbyOnAndroid() ? () => window.open(url, '_blank') : undefined),
   },
 })
 ```
@@ -322,14 +331,35 @@ reads can lag its writes does not fit. It accepts values of 262144 characters,
 keeps each record for an hour after writing it, and should discard it soon
 after.
 
-In a recorded embedded browser, `client.new(...)` then returns a ceremony whose
-`launchUrl` is the link's page, and `proveUserIdentity()` shows the link to
-copy, an Open button where the wallet can open the system browser, and a wait.
+Where it hands off from the start, `client.new(...)` then returns a ceremony whose
+`launchUrl` is the link's page (a run that goes on as a handoff keeps its
+Prefetch URL), and `proveUserIdentity()` shows the link to
+copy, an Open button where `handoff.systemBrowser` gives a way to the system
+browser, and a wait. libID knows no wallet's way itself: wallets differ, and a
+way that loads the link inside the wallet instead strands the person there.
+Where Open loads the link inside the wallet instead, on the requesting page's
+origin, as it does in some wallets, the page there closes itself where it can,
+and otherwise offers to start again from the requesting page (an `unusable`
+view for a `requester` link, with `restart`), since some wallets give no way
+back; a link pasted into another tab of the wallet offers the link first
+where the wallet's engine tells it (`tryHere` runs it there), and again once a
+run there fails, and otherwise runs first, and starts again once a run there
+fails recording the browser (another failure shows `ready` again), while one
+pasted over the
+waiting page itself is dropped there; the waiting page offers only
+the link (a `link` view with `stayed`), and, where the link loaded within 30
+seconds of a tap on Open, later handoffs from that origin in that wallet offer no
+Open.
 When the result returns, it shows the account and delivers the result once the
-person confirms it, as a popup run would deliver it. The connection passed to
+person confirms it, as a popup run would deliver it. An application that shows
+the account itself and acts on it only on the person's own deliberate step,
+such as a transaction they sign, sets `handoff.confirm: false`; the result is
+then delivered at once. The connection passed to
 `new` plays no part there: the popup package created no window for it, which
-in some wallets would replace the page, it fails `popup-unsupported` at once, and closing it
-cancels nothing; Cancel, or aborting the signal, rejects the run with status `closed`. There `new` requires the
+in some wallets would replace the page, and `new` closes it, cancelling a
+blocked anchor's navigation, so closing it again cancels nothing (one
+constructed independently, handed off wherever `PopupWindow.supported` is
+false, stays its creator's to close); Cancel, or aborting the signal, rejects the run with status `closed`. There `new` requires the
 `handoff.ledger`, which the system browser runs on. A reloaded page resumes the
 pending handoff when it creates a ceremony with the same platform, version,
 inputs and page. A Request holds at most about 70 KB of transaction data; a
@@ -340,10 +370,14 @@ browser. That page's origin must be one the Bridge admits as an application
 origin (`allowedAppOrigins`); the requesting page's own origin is recommended.
 It must create the client as it loads, without redirecting first: the client clears the link from the address bar before its first
 fetch, then shows the `describe` text and runs the ceremony from the person's
-tap. It offers that run in a browser libID recorded too, since the record may
+tap; in a browser `PopupWindow.embedded` tells, it shows the link to copy first
+and runs only at the person's request (`tryHere`). It offers that run in a
+browser libID recorded too, since the record may
 come from a failure that does not repeat there: starting it clears the record
 (`PopupWindow.forget()`), and a run that records the browser again offers the
-link to copy instead. Clearing the address does not clear the page's navigation entry: the
+link to copy instead, or to start again where the requesting page waits in that
+browser; where `PopupWindow.embedded` tells the browser, a run that fails, recorded
+or not, offers the link first again. Clearing the address does not clear the page's navigation entry: the
 link stays readable for the page's life in
 `performance.getEntriesByType('navigation')[0].name` and
 `navigation.activation.entry.url`, which analytics, monitoring and session
@@ -390,8 +424,15 @@ event other than the person's own click or key press in that window, one before
 their view is drawn, and one within half a second of that or of the window regaining focus or
 turning visible; `open` does
 nothing outside the person's activation; a framed page gets the `embedded`
-view and never `ready`, and a run that fails where libID records popups failing
-gets it instead of another `ready`; a replaced view's functions do nothing but
+view and never `ready`; a page Open just loaded inside the wallet gets
+`unusable` with reason `requester`, or, where it cannot start again from the
+requesting page, the `embedded` view without `tryHere`; otherwise a page in an
+embedded browser gets the `embedded` view first, with `tryHere`, which shows
+`ready`, and again after a run tried there fails, its `tryHere` showing that
+failure on `ready` (without `tryHere` where the store did not answer the page's
+read); and elsewhere a run that fails where libID records popups failing
+gets it, or, unframed, `unusable` with reason `requester` for a link pending in
+its own storage, instead of another `ready`; a replaced view's functions do nothing but
 cancel the event they get, and nothing shows once the handoff closes. A `render`
 that throws on a view ends the handoff, as Close does, and throws its error on:
 a run waiting on it rejects with it as `failed`, and so does creating a client
@@ -417,7 +458,19 @@ through the anchor. Other events,
 such as a key press or React's `event.nativeEvent`, open it with
 `window.open` and cancel the element's own action. One refused under the
 activation records the browser, as the popup package learns, and the view offers
-the link to copy instead; only where the browser exposes no activation
+the link to copy instead, or, unframed, to start again from the requesting page
+for a link pending in its own storage; only where the browser exposes no activation
 (`navigator.userActivation`), so a block cannot be told from a refusal, it shows
-`ready` again with a failure asking to allow pop-ups. For Space, pass the
+`ready` again with a failure asking to allow pop-ups. Where
+`PopupWindow.embedded` tells the browser, either offers the link first again,
+its `tryHere` showing that failure on `ready`. For Space, pass the
 keyup, on which Firefox admits a popup, as a button acts.
+
+### Observing the system browser's run
+
+The requesting page observes its own run through `onEvent` and `connect`'s
+`onDiagnostic`; the system browser runs the ceremony itself. For its telemetry,
+`handoff.onEvent` gets each event of that run, as `onEvent` does, and
+`handoff.onDiagnostic` each diagnostic of its popup connection. A listener that
+throws changes nothing. The views `render` receives tell where the handoff is,
+and a `ready` view's `failure` why the last run ended.

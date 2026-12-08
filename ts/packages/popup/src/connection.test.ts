@@ -2643,6 +2643,36 @@ describe('unreachable window [POPUP-CONNECTION-006]', () => {
       }
     })
 
+  it('ends once, closed, when a listener closes the connection as it hears the loss', async () => {
+    vi.useFakeTimers()
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const pair = fakePair()
+      const events: PopupDiagnostic[] = []
+      const popup = new OpenedWindow(pair.popupProxy as unknown as WindowProxy, pair.appView)
+      const connection = PopupConnection.connect<Messages>(popup, {
+        connectionId: ID,
+        allowedPopupOrigins: [POPUP_ORIGIN],
+        onDiagnostic: (e) => {
+          events.push(e)
+          if (e.code === 'popup-unavailable') void connection.close()
+        },
+      })
+      pair.popupProxy.closed = true
+      await vi.advanceTimersByTimeAsync(300)
+      expect(codes(events)).toEqual([
+        'window-opened',
+        'handle-closed',
+        'popup-unavailable',
+        'connection-closed',
+      ])
+      await expect(connection.closed).resolves.toEqual({ outcome: 'closed' })
+    } finally {
+      log.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
   it('keeps an unbound anchor pending and stops polling on explicit closure', async () => {
     vi.useFakeTimers()
     const app = connectApp(fakePair(), { blocked: true })
@@ -2819,6 +2849,38 @@ describe('first destination commit [POPUP-CONTROL-001]', () => {
       vi.useRealTimers()
       vi.restoreAllMocks()
     }
+  })
+
+  it('drops the carrier, and reports nothing more, when a listener closes as the commit is heard', async () => {
+    const pair = fakePair()
+    const events: PopupDiagnostic[] = []
+    const popup = new OpenedWindow(pair.popupProxy as unknown as WindowProxy, pair.appView)
+    // Still on the opener's about:blank as it navigates.
+    Object.defineProperty(popup, 'blank', { get: () => true })
+    const close = vi.spyOn(PortCarrier.prototype, 'close')
+    const connection = PopupConnection.connect<Messages>(popup, {
+      connectionId: ID,
+      allowedPopupOrigins: [POPUP_ORIGIN],
+      onDiagnostic: (e) => {
+        events.push(e)
+        if (e.code === 'window-committed') {
+          void connection.close()
+          close.mockClear()
+        }
+      },
+    })
+    await connection.navigate('https://popup.example/p')
+    await acceptPopup(pair).connection.catch(() => {})
+    await tick()
+    expect(codes(events)).toEqual([
+      'window-opened',
+      'control-direct',
+      'window-committed',
+      'connection-closed',
+    ])
+    // The carrier that arrived as the listener closed: dropped, not installed.
+    expect(close).toHaveBeenCalledOnce()
+    close.mockRestore()
   })
 
   it('counts a commit first seen as the connection ends', async () => {

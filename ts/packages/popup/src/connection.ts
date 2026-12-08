@@ -370,6 +370,8 @@ abstract class Endpoint<Out extends Message, In extends Message>
     if (this.ended) return
     if (viaOperation) this.report(code)
     else reportUndeliverable(this.report, code)
+    // A diagnostics listener may close the connection as it hears so: it has ended, closed.
+    if (this.ended) return
     this.end({ outcome: 'failed', code })
   }
 
@@ -671,6 +673,11 @@ class ApplicationEndpoint<Out extends Message, In extends Message> extends Endpo
    */
   protected override install(carrier: Carrier, code?: DiagnosticCode): void {
     if (!this.ended) this.settleCommit('window-committed')
+    // A diagnostics listener may close the connection as it hears so: the carrier goes unused.
+    if (this.ended) {
+      this.discard(carrier)
+      return
+    }
     super.install(carrier, code)
     // A selected carrier comes from a document that committed and ran: new windows work here.
     if (this.carrier === carrier) {
@@ -787,9 +794,11 @@ class ApplicationEndpoint<Out extends Message, In extends Message> extends Endpo
    * never seen committing.
    */
   private settleCommit(code: 'window-committed' | 'window-uncommitted'): void {
-    if (this.navigatedAt === undefined) return
-    this.report(code, performance.now() - this.navigatedAt)
+    const at = this.navigatedAt
+    if (at === undefined) return
+    // Settled before the report: a listener that closes the connection then settles nothing again.
     this.navigatedAt = undefined
+    this.report(code, performance.now() - at)
   }
 }
 

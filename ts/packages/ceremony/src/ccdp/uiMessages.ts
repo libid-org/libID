@@ -77,6 +77,9 @@ export const messages = {
     embeddedTitle: 'Open in your browser',
     embedded: "This browser can't open the sign-in window. Copy this link into Safari or Chrome.",
     framed: "This page can't sign you in inside another site. Open this link in its own tab.",
+    mayEmbed:
+      "This app's browser may not open the sign-in window. Copy this link into Safari or Chrome.",
+    tryHere: 'Try here anyway',
     framedRequest: "This page can't sign you in inside another site. Open it in its own tab.",
     undescribedRequest: "The app can't show what this sign-in is for, so it can't continue.",
     unusableTitle: "This link can't be used",
@@ -84,6 +87,11 @@ export const messages = {
     linkExpired: 'This link has expired. Start again from the app you came from.',
     used: 'This link was already used. Go back to the app you came from.',
     undescribed: "The app can't show what this link asks for, so it can't continue.",
+    requester:
+      "The link opened inside this app, where you can't sign in. Start again here, then copy the link into Safari or Chrome.",
+    restart: 'Start again',
+    stayed:
+      'The link opened inside this app. Copy it into Safari or Chrome, finish there, then come back here.',
     unsupported: "This page can't run the sign-in this link asks for.",
     blocked:
       'Your browser blocked the sign-in window. Allow pop-ups for this site, then try again.',
