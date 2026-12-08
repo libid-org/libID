@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PopupConnection } from './connection.js'
 import type { PopupDiagnostic } from './diagnostics.js'
 import { PopupError } from './diagnostics.js'
@@ -24,7 +24,7 @@ import {
   registrationWith,
   tick,
 } from './testing/fakes.js'
-import { CurrentWindow, OpenedWindow, RENAVIGATE_MS } from './window.js'
+import { CurrentWindow, OpenedWindow, PopupWindow, RENAVIGATE_MS } from './window.js'
 
 class Ready implements Message {
   static readonly type = 'ready'
@@ -56,7 +56,10 @@ interface Side {
 }
 
 /** An application endpoint over a fake pair with a scripted or blocked handle. */
-function connectApp(pair: FakePair, opts: { blocked?: boolean; fallback?: Carrier } = {}) {
+function connectApp(
+  pair: FakePair,
+  opts: { blocked?: boolean; fallback?: Carrier; keepsOpener?: boolean } = {},
+) {
   const side: Side = { events: [] }
   const popup = new OpenedWindow(
     opts.blocked ? null : (pair.popupProxy as unknown as WindowProxy),
@@ -67,6 +70,7 @@ function connectApp(pair: FakePair, opts: { blocked?: boolean; fallback?: Carrie
     allowedPopupOrigins: [POPUP_ORIGIN],
     onDiagnostic: (e) => void side.events.push(e),
     ...(opts.fallback && { fallback: () => Promise.resolve(opts.fallback as Carrier) }),
+    ...(opts.keepsOpener && { keepsOpener: true }),
   })
   return { connection, popup, ...side }
 }
@@ -276,6 +280,780 @@ describe('MessagePort selection and delivery', () => {
     await tick()
     expect(readyA).toHaveBeenCalledTimes(1)
     expect(readyB).not.toHaveBeenCalled()
+  })
+})
+
+describe('browsers whose new windows fail [POPUP-WINDOW-006]', () => {
+  const storage = new Map<string, string>()
+  beforeEach(() => {
+    storage.clear()
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => void storage.set(key, value),
+      removeItem: (key: string) => void storage.delete(key),
+    })
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  const connect = (
+    popup: OpenedWindow,
+    extra: { keepsOpener?: boolean; fallback?: () => Promise<Carrier> } = {},
+  ) => {
+    const events: PopupDiagnostic[] = []
+    const connection = PopupConnection.connect<Messages>(popup, {
+      connectionId: ID,
+      allowedPopupOrigins: [POPUP_ORIGIN],
+      onDiagnostic: (e) => void events.push(e),
+      ...extra,
+    })
+    return { connection, events }
+  }
+  const opened = (pair: FakePair) =>
+    new OpenedWindow(pair.popupProxy as unknown as WindowProxy, pair.appView)
+
+  it('fails at once when no window came for an activation, and binds nothing later', async () => {
+    const pair = fakePair()
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const { connection, events } = connect(new OpenedWindow(null, pair.appView, true))
+      await expect(connection.ready).rejects.toMatchObject({ code: 'popup-unsupported' })
+      await expect(connection.closed).resolves.toEqual({
+        outcome: 'failed',
+        code: 'popup-unsupported',
+      })
+      // Creation records a refusal; a creation skipped as recorded connects, after the record
+      // lapsed or was forgotten, without renewing it.
+      expect(PopupWindow.supported).toBe(true)
+      acceptPopup(pair)
+      await tick()
+      expect(codes(events)).toEqual(['window-blocked', 'popup-unsupported', 'connection-failed'])
+    } finally {
+      error.mockRestore()
+    }
+  })
+
+  it('learns nothing from a window blocked without an activation, or left to its anchor', async () => {
+    const pair = fakePair()
+    const blocked = connectApp(pair, { blocked: true })
+    const anchored = new OpenedWindow(null, pair.appView, true)
+    anchored.anchor = { element: {} as HTMLAnchorElement, event: new Event('click') }
+    const pending = connect(anchored)
+    await tick()
+    expect([codes(blocked.events), codes(pending.events)]).toEqual([
+      ['window-blocked'],
+      ['window-blocked'],
+    ])
+    expect(PopupWindow.supported).toBe(true)
+    await Promise.all([blocked.connection.close(), pending.connection.close()])
+  })
+
+  it('learns from a window lost at once, before a destination that keeps its opener loaded', async () => {
+    vi.useFakeTimers()
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const pair = fakePair()
+    const app = connectApp(pair, { keepsOpener: true })
+    Object.defineProperty(app.popup, 'blank', { value: true })
+    const isolating = connectApp(fakePair())
+    try {
+      // Without that promise, the loss may be the destination's own isolation (COOP).
+      isolating.popup.closeHandle()
+      await vi.advanceTimersByTimeAsync(250)
+      await expect(isolating.connection.ready).rejects.toMatchObject({ code: 'popup-unavailable' })
+      expect(PopupWindow.supported).toBe(true)
+      pair.popupProxy.closed = true
+      await vi.advanceTimersByTimeAsync(250)
+      await expect(app.connection.ready).rejects.toMatchObject({ code: 'popup-unsupported' })
+      expect(PopupWindow.supported).toBe(false)
+    } finally {
+      await app.connection.close()
+      vi.useRealTimers()
+      error.mockRestore()
+    }
+  })
+
+  it('learns from a window lost before its first navigation', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const pair = fakePair()
+    const app = connectApp(pair, { keepsOpener: true })
+    pair.popupProxy.closed = true
+    try {
+      await expect(app.connection.navigate('https://popup.example/p')).rejects.toMatchObject({
+        code: 'popup-unsupported',
+      })
+      // It ends the connection as the window check would, once.
+      await expect(app.connection.closed).resolves.toEqual({
+        outcome: 'failed',
+        code: 'popup-unsupported',
+      })
+      expect(codes(app.events).filter((code) => code === 'popup-unsupported')).toHaveLength(1)
+      // Why the handle is unusable comes first, as from the window check.
+      const found = codes(app.events)
+      expect(found.indexOf('handle-closed')).toBe(found.indexOf('popup-unsupported') - 1)
+      expect(PopupWindow.supported).toBe(false)
+      // Delivered by the navigation's rejection, so nothing is left undeliverable.
+      expect(error).not.toHaveBeenCalled()
+    } finally {
+      await app.connection.close()
+      error.mockRestore()
+    }
+  })
+
+  /** A connection that kept its opener, on a window still blank as it is first navigated. */
+  async function firstNavigation(
+    run: (pair: FakePair, app: ReturnType<typeof connectApp>) => Promise<void>,
+  ) {
+    vi.useFakeTimers()
+    vi.spyOn(performance, 'now').mockImplementation(() => Date.now())
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const pair = fakePair()
+    const app = connectApp(pair, { keepsOpener: true })
+    Object.defineProperty(app.popup, 'blank', { value: true })
+    try {
+      await app.connection.navigate('https://popup.example/p')
+      await run(pair, app)
+    } finally {
+      await app.connection.close()
+      vi.useRealTimers()
+      vi.restoreAllMocks()
+      error.mockRestore()
+    }
+  }
+
+  it('judges a window lost at once by when the loss began, once the grace runs out', () =>
+    firstNavigation(async (pair, app) => {
+      pair.popupProxy.closed = true
+      await vi.advanceTimersByTimeAsync(RENAVIGATE_MS)
+      // WebKit on iOS may read it closed for a moment: nothing ends, nothing is learned yet.
+      expect(codes(app.events)).not.toContain('connection-failed')
+      expect(PopupWindow.supported).toBe(true)
+      await vi.advanceTimersByTimeAsync(250)
+      await expect(app.connection.ready).rejects.toMatchObject({ code: 'popup-unsupported' })
+      expect(PopupWindow.supported).toBe(false)
+    }))
+
+  it('learns nothing from a window that reads closed for a moment, or is lost later', () =>
+    firstNavigation(async (pair, app) => {
+      pair.popupProxy.closed = true
+      await vi.advanceTimersByTimeAsync(1000)
+      pair.popupProxy.closed = false
+      await vi.advanceTimersByTimeAsync(1500)
+      pair.popupProxy.closed = true
+      await vi.advanceTimersByTimeAsync(RENAVIGATE_MS + 250)
+      await expect(app.connection.ready).rejects.toMatchObject({ code: 'popup-unavailable' })
+      expect(PopupWindow.supported).toBe(true)
+    }))
+
+  it('learns nothing from a window lost at once that hid this page, took its focus, or opened behind it', async () => {
+    for (const reach of ['hidden', 'blurred', 'aside'] as const)
+      await firstNavigation(async (pair, app) => {
+        if (reach === 'hidden') pair.appView.visibility('hidden')
+        else if (reach === 'blurred') pair.appView.blur()
+        // A modified activation's background tab, as on an iPad with a keyboard.
+        else app.popup.aside = true
+        // WebKit on iOS reads the handle closed while a slow first destination loads.
+        pair.popupProxy.closed = true
+        await vi.advanceTimersByTimeAsync(RENAVIGATE_MS + 250)
+        await expect(app.connection.ready).rejects.toMatchObject({ code: 'popup-unavailable' })
+        expect(PopupWindow.supported).toBe(true)
+      })
+  })
+
+  it('times a loss from a recovery a navigation saw before the next window check', () =>
+    firstNavigation(async (pair, app) => {
+      pair.popupProxy.closed = true
+      await vi.advanceTimersByTimeAsync(2050)
+      // Usable again between window checks, and navigated before the next one.
+      pair.popupProxy.closed = false
+      await app.connection.navigate('https://popup.example/p')
+      expect(codes(app.events)).toContain('handle-recovered')
+      pair.popupProxy.closed = true
+      await vi.advanceTimersByTimeAsync(RENAVIGATE_MS + 250)
+      await expect(app.connection.ready).rejects.toMatchObject({ code: 'popup-unavailable' })
+      expect(PopupWindow.supported).toBe(true)
+    }))
+
+  it('learns from a window that never reached the person: this page in view and focused, it blank and unseen', () =>
+    firstNavigation(async (_pair, app) => {
+      Object.defineProperty(app.popup, 'unseen', { value: true })
+      await vi.advanceTimersByTimeAsync(1999)
+      expect(PopupWindow.supported).toBe(true)
+      await vi.advanceTimersByTimeAsync(1)
+      await expect(app.connection.ready).rejects.toMatchObject({ code: 'popup-unsupported' })
+      expect(PopupWindow.supported).toBe(false)
+    }))
+
+  it('learns nothing from an unseen window once this page was hidden or lost focus', async () => {
+    for (const reach of ['hidden', 'blurred'] as const)
+      await firstNavigation(async (pair, app) => {
+        Object.defineProperty(app.popup, 'unseen', { value: true })
+        if (reach === 'blurred') pair.appView.blur()
+        else pair.appView.visibility('hidden')
+        await vi.advanceTimersByTimeAsync(5000)
+        expect(codes(app.events)).not.toContain('popup-unsupported')
+        expect(PopupWindow.supported).toBe(true)
+      })
+  })
+
+  it('learns nothing from an unseen window a modified activation asked for, as a background tab', () =>
+    firstNavigation(async (_pair, app) => {
+      Object.defineProperty(app.popup, 'unseen', { value: true })
+      Object.defineProperty(app.popup, 'aside', { value: true })
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(codes(app.events)).not.toContain('connection-failed')
+      expect(PopupWindow.supported).toBe(true)
+    }))
+
+  it('learns nothing from a blank window shown to the person, however slow its destination', () =>
+    firstNavigation(async (_pair, app) => {
+      // A headless browser never moves this page's focus, but shows the window focused and visible.
+      Object.defineProperty(app.popup, 'unseen', { value: false })
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(codes(app.events)).not.toContain('connection-failed')
+      expect(PopupWindow.supported).toBe(true)
+    }))
+
+  it('learns nothing from an unseen window without keepsOpener', async () => {
+    vi.useFakeTimers()
+    const pair = fakePair()
+    const app = connectApp(pair)
+    Object.defineProperty(app.popup, 'blank', { value: true })
+    Object.defineProperty(app.popup, 'unseen', { value: true })
+    try {
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(codes(app.events)).not.toContain('connection-failed')
+      expect(PopupWindow.supported).toBe(true)
+    } finally {
+      await app.connection.close()
+      vi.useRealTimers()
+    }
+  })
+
+  /** A connection whose window was left to its anchor's navigation. */
+  function anchored(pair: FakePair, extra: Parameters<typeof connect>[1] = {}) {
+    const popup = new OpenedWindow(null, pair.appView, true)
+    popup.anchor = { element: {} as HTMLAnchorElement, event: new Event('click') }
+    return connect(popup, extra)
+  }
+
+  it('learns from an anchor whose navigation left this page in view, dropped or loading over it', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(performance, 'now').mockImplementation(() => Date.now())
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { connection } = anchored(fakePair())
+    try {
+      await vi.advanceTimersByTimeAsync(1999)
+      expect(PopupWindow.supported).toBe(true)
+      await vi.advanceTimersByTimeAsync(1)
+      await expect(connection.ready).rejects.toMatchObject({ code: 'popup-unsupported' })
+      expect(PopupWindow.supported).toBe(false)
+    } finally {
+      vi.useRealTimers()
+      vi.restoreAllMocks()
+      error.mockRestore()
+    }
+  })
+
+  it('learns nothing from an anchor a modified activation sent to a background tab, however slow', async () => {
+    vi.useFakeTimers()
+    const pair = fakePair()
+    const popup = new OpenedWindow(null, pair.appView, true)
+    popup.anchor = { element: {} as HTMLAnchorElement, event: new Event('click') }
+    popup.aside = true
+    const { connection } = connect(popup)
+    try {
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(PopupWindow.supported).toBe(true)
+    } finally {
+      await connection.close()
+      vi.useRealTimers()
+    }
+  })
+
+  it('learns nothing from an anchor left without an activation, which the browser blocks too', async () => {
+    vi.useFakeTimers()
+    const pair = fakePair()
+    const popup = new OpenedWindow(null, pair.appView, false)
+    popup.anchor = { element: {} as HTMLAnchorElement, event: new Event('click') }
+    const { connection } = connect(popup, { keepsOpener: true })
+    try {
+      await vi.advanceTimersByTimeAsync(2000)
+      pair.appView.visibility('hidden')
+      pair.appView.visibility('visible')
+      expect(PopupWindow.supported).toBe(true)
+    } finally {
+      await connection.close()
+      vi.useRealTimers()
+    }
+  })
+
+  it('times a loss afresh once a carrier outlived the one before', async () => {
+    vi.useFakeTimers()
+    const pair = fakePair()
+    const carrier: Carrier = {
+      peerOrigin: POPUP_ORIGIN,
+      send: () => {},
+      on: () => () => {},
+      close: () => {},
+    }
+    let connect_: (value: Carrier) => void = () => {}
+    const fallback = new Promise<Carrier>((resolve) => {
+      connect_ = resolve
+    })
+    const { connection, events } = connect(opened(pair), { fallback: () => fallback })
+    try {
+      pair.popupProxy.closed = true
+      await vi.advanceTimersByTimeAsync(250)
+      connect_(carrier)
+      await connection.ready
+      pair.popupProxy.closed = false
+      await connection.navigateAway('https://provider.example/auth')
+      await vi.advanceTimersByTimeAsync(500)
+      expect(codes(events)).not.toContain('handle-recovered')
+    } finally {
+      await connection.close()
+      vi.useRealTimers()
+    }
+  })
+
+  it('times no loss a navigation finds while a carrier carries', async () => {
+    vi.useFakeTimers()
+    const pair = fakePair()
+    const carrier: Carrier = {
+      peerOrigin: POPUP_ORIGIN,
+      send: () => {},
+      on: () => () => {},
+      close: () => {},
+    }
+    const { connection, events } = connect(opened(pair), { fallback: async () => carrier })
+    try {
+      await connection.ready
+      pair.popupProxy.closed = true
+      await expect(connection.navigateAway('https://provider.example/auth')).rejects.toMatchObject({
+        code: 'popup-unavailable',
+      })
+      pair.popupProxy.closed = false
+      await vi.advanceTimersByTimeAsync(5000)
+      await connection.navigateAway('https://provider.example/auth')
+      await vi.advanceTimersByTimeAsync(500)
+      expect(codes(events)).not.toContain('handle-recovered')
+    } finally {
+      await connection.close()
+      vi.useRealTimers()
+    }
+  })
+
+  it("counts an anchor's 2 s from its activation, not from a later connect", async () => {
+    vi.useFakeTimers()
+    vi.spyOn(performance, 'now').mockImplementation(() => Date.now())
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const popup = new OpenedWindow(null, fakePair().appView, true)
+    popup.anchor = { element: {} as HTMLAnchorElement, event: new Event('click') }
+    try {
+      await vi.advanceTimersByTimeAsync(1500)
+      const { connection } = connect(popup)
+      await vi.advanceTimersByTimeAsync(500)
+      await expect(connection.ready).rejects.toMatchObject({ code: 'popup-unsupported' })
+    } finally {
+      vi.useRealTimers()
+      vi.restoreAllMocks()
+      error.mockRestore()
+    }
+  })
+
+  it('learns nothing at 2 s from an anchor whose window hid the page, though the person came back', async () => {
+    vi.useFakeTimers()
+    const pair = fakePair()
+    const { connection } = anchored(pair)
+    try {
+      pair.appView.visibility('hidden')
+      await vi.advanceTimersByTimeAsync(1000)
+      // Without keepsOpener, the return alone says nothing either.
+      pair.appView.visibility('visible')
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(PopupWindow.supported).toBe(true)
+    } finally {
+      await connection.close()
+      vi.useRealTimers()
+    }
+  })
+
+  it("waits on an anchor's fallback: one that connects is kept, one that fails is judged then", async () => {
+    vi.useFakeTimers()
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const carrier: Carrier = {
+      peerOrigin: POPUP_ORIGIN,
+      send: () => {},
+      on: () => () => {},
+      close: () => {},
+    }
+    let fail: (reason: unknown) => void = () => {}
+    const failing = new Promise<Carrier>((_, reject) => {
+      fail = reject
+    })
+    const connected = anchored(fakePair(), { fallback: () => Promise.resolve(carrier) })
+    const pending = anchored(fakePair(), { fallback: () => failing })
+    try {
+      await vi.advanceTimersByTimeAsync(2000)
+      await connected.connection.ready
+      expect(PopupWindow.supported).toBe(true)
+      fail(new Error('none'))
+      await expect(pending.connection.ready).rejects.toMatchObject({ code: 'popup-unsupported' })
+      expect(PopupWindow.supported).toBe(false)
+    } finally {
+      await connected.connection.close()
+      vi.useRealTimers()
+      error.mockRestore()
+    }
+  })
+
+  it('learns nothing where a listener closed the connection as it heard the loss', async () => {
+    vi.useFakeTimers()
+    const pair = fakePair()
+    const connection: PopupConnection<Messages> = PopupConnection.connect<Messages>(opened(pair), {
+      connectionId: ID,
+      allowedPopupOrigins: [POPUP_ORIGIN],
+      keepsOpener: true,
+      onDiagnostic: (e) => {
+        if (e.code === 'handle-closed') void connection.close()
+      },
+    })
+    try {
+      pair.popupProxy.closed = true
+      await vi.advanceTimersByTimeAsync(250)
+      await expect(connection.closed).resolves.toEqual({ outcome: 'closed' })
+      expect(PopupWindow.supported).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('rejects a navigation with connection-closed where a listener closed the connection as it heard the loss', async () => {
+    const pair = fakePair()
+    const connection: PopupConnection<Messages> = PopupConnection.connect<Messages>(opened(pair), {
+      connectionId: ID,
+      allowedPopupOrigins: [POPUP_ORIGIN],
+      keepsOpener: true,
+      onDiagnostic: (e) => {
+        if (e.code === 'handle-closed') void connection.close()
+      },
+    })
+    pair.popupProxy.closed = true
+    await expect(connection.navigate('https://popup.example/p')).rejects.toMatchObject({
+      code: 'connection-closed',
+    })
+    await expect(connection.closed).resolves.toEqual({ outcome: 'closed' })
+    expect(PopupWindow.supported).toBe(true)
+  })
+
+  it('learns nothing from an anchor whose tab hid this page before a later connect', async () => {
+    vi.useFakeTimers()
+    const pair = fakePair()
+    pair.appView.visibility('hidden')
+    const { connection } = anchored(pair)
+    try {
+      pair.appView.visibility('visible')
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(PopupWindow.supported).toBe(true)
+    } finally {
+      await connection.close()
+      vi.useRealTimers()
+    }
+  })
+
+  it('learns nothing from an anchor whose window took the person to it, and connected', async () => {
+    vi.useFakeTimers()
+    const pair = fakePair()
+    const { connection } = anchored(pair, { keepsOpener: true })
+    try {
+      pair.appView.visibility('hidden')
+      await vi.advanceTimersByTimeAsync(2000)
+      // Binding runs over real message channels.
+      vi.useRealTimers()
+      await acceptPopup(pair).connection
+      await connection.ready
+      pair.appView.visibility('visible')
+      await tick()
+      expect(PopupWindow.supported).toBe(true)
+    } finally {
+      await connection.close()
+      vi.useRealTimers()
+    }
+  })
+
+  it('learns from an anchor the person came back from with no window bound, where it keeps its opener', async () => {
+    vi.useFakeTimers()
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const [kept, isolating] = [fakePair(), fakePair()]
+    const app = anchored(kept, { keepsOpener: true })
+    const other = anchored(isolating)
+    try {
+      for (const pair of [kept, isolating]) pair.appView.visibility('hidden')
+      await vi.advanceTimersByTimeAsync(5000)
+      isolating.appView.visibility('visible')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(PopupWindow.supported).toBe(true)
+      kept.appView.visibility('visible')
+      await expect(app.connection.ready).rejects.toMatchObject({ code: 'popup-unsupported' })
+      expect(PopupWindow.supported).toBe(false)
+    } finally {
+      await other.connection.close()
+      vi.useRealTimers()
+      error.mockRestore()
+    }
+  })
+
+  it('judges a loss a navigation found as the window check does, once a fallback fails late', async () => {
+    vi.useFakeTimers()
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const pair = fakePair()
+    const { connection } = connect(opened(pair), {
+      keepsOpener: true,
+      fallback: () =>
+        new Promise((_, reject) => setTimeout(() => reject(new Error('none')), 5_000)),
+    })
+    pair.popupProxy.closed = true
+    try {
+      // The fallback could still recover: only the navigation fails, and nothing is learned yet.
+      await expect(connection.navigate('https://popup.example/p')).rejects.toMatchObject({
+        code: 'popup-unavailable',
+      })
+      expect(PopupWindow.supported).toBe(true)
+      await vi.advanceTimersByTimeAsync(5_250)
+      await expect(connection.closed).resolves.toEqual({
+        outcome: 'failed',
+        code: 'popup-unsupported',
+      })
+      expect(PopupWindow.supported).toBe(false)
+    } finally {
+      vi.useRealTimers()
+      error.mockRestore()
+    }
+  })
+
+  it('keeps the record when a carrier from an origin it does not allow is refused', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    storage.set('libid-popup-unsupported', String(Date.now()))
+    const channel = new MessageChannel()
+    const { connection } = connect(opened(fakePair()), {
+      fallback: async () => new PortCarrier(channel.port1, 'https://evil.example'),
+    })
+    await expect(connection.closed).resolves.toEqual({
+      outcome: 'failed',
+      code: 'handshake-rejected',
+    })
+    expect(PopupWindow.supported).toBe(false)
+    channel.port2.close()
+    error.mockRestore()
+  })
+
+  it('learns nothing when the page is left after a block no anchor could undo', async () => {
+    const pair = fakePair()
+    const { connection } = connect(new OpenedWindow(null, pair.appView, false))
+    pair.appView.pagehide()
+    expect(PopupWindow.supported).toBe(true)
+    await connection.close()
+  })
+
+  it('learns from a window lost at once while a fallback could recover, once that fails late', async () => {
+    vi.useFakeTimers()
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const pair = fakePair()
+    const { connection } = connect(opened(pair), {
+      keepsOpener: true,
+      fallback: () =>
+        new Promise((_, reject) => setTimeout(() => reject(new Error('none')), 5_000)),
+    })
+    pair.popupProxy.closed = true
+    try {
+      await vi.advanceTimersByTimeAsync(5_250)
+      await expect(connection.ready).rejects.toMatchObject({ code: 'popup-unsupported' })
+      expect(PopupWindow.supported).toBe(false)
+    } finally {
+      vi.useRealTimers()
+      error.mockRestore()
+    }
+  })
+
+  it('counts a loss from when the window was created, not connected', async () => {
+    vi.useFakeTimers()
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const pair = fakePair()
+    const popup = opened(pair)
+    // The application awaited something between the tap and connecting, as configuration.
+    await vi.advanceTimersByTimeAsync(5_000)
+    const { connection } = connect(popup, { keepsOpener: true })
+    pair.popupProxy.closed = true
+    try {
+      await vi.advanceTimersByTimeAsync(250)
+      await expect(connection.ready).rejects.toMatchObject({ code: 'popup-unavailable' })
+      expect(PopupWindow.supported).toBe(true)
+    } finally {
+      await connection.close()
+      vi.useRealTimers()
+      error.mockRestore()
+    }
+  })
+
+  it('learns nothing from a window lost later, before anything loaded in it', async () => {
+    vi.useFakeTimers()
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const pair = fakePair()
+    const app = connectApp(pair, { keepsOpener: true })
+    Object.defineProperty(app.popup, 'blank', { value: true })
+    try {
+      await vi.advanceTimersByTimeAsync(2_000)
+      pair.popupProxy.closed = true
+      await vi.advanceTimersByTimeAsync(250)
+      await expect(app.connection.ready).rejects.toMatchObject({ code: 'popup-unavailable' })
+      expect(PopupWindow.supported).toBe(true)
+    } finally {
+      await app.connection.close()
+      vi.useRealTimers()
+      error.mockRestore()
+    }
+  })
+
+  it.each([
+    ['learns from', true, false, 'popup-unsupported'],
+    ['learns nothing without the promise of a kept opener from', false, false, undefined],
+    ['learns nothing once the destination committed, from', true, true, undefined],
+  ] as const)(
+    '%s a person who comes back before anything loaded in the window',
+    async (_, keepsOpener, commits, code) => {
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const pair = fakePair()
+      const app = connectApp(pair, { keepsOpener })
+      let blank = true
+      Object.defineProperty(app.popup, 'blank', { get: () => blank })
+      await app.connection.navigate('https://popup.example/p')
+      // The window opened in another app, as Rabby's on Android opens in Chrome.
+      pair.appView.visibility('hidden')
+      if (commits) blank = false
+      pair.appView.visibility('visible')
+      await tick()
+      expect([codes(app.events).includes('popup-unsupported'), PopupWindow.supported]).toEqual([
+        code !== undefined,
+        code === undefined,
+      ])
+      await app.connection.close()
+      error.mockRestore()
+    },
+  )
+
+  it('learns from a person who comes back after a first navigation away', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const pair = fakePair()
+    const app = connectApp(pair, { keepsOpener: true })
+    Object.defineProperty(app.popup, 'blank', { value: true })
+    await app.connection.navigateAway('https://popup.example/p')
+    pair.appView.visibility('hidden')
+    pair.appView.visibility('visible')
+    await expect(app.connection.closed).resolves.toEqual({
+      outcome: 'failed',
+      code: 'popup-unsupported',
+    })
+    expect(PopupWindow.supported).toBe(false)
+    error.mockRestore()
+  })
+
+  it('learns nothing from a page the person leaves later, its window still loading', async () => {
+    vi.useFakeTimers()
+    const pair = fakePair()
+    const app = connectApp(pair)
+    Object.defineProperty(app.popup, 'blank', { value: true })
+    try {
+      await vi.advanceTimersByTimeAsync(2_000)
+      pair.appView.pagehide()
+      expect(PopupWindow.supported).toBe(true)
+    } finally {
+      await app.connection.close()
+      vi.useRealTimers()
+    }
+  })
+
+  it('leaves a return to a fallback that could recover, then judges it once that fails', async () => {
+    vi.useFakeTimers()
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const pair = fakePair()
+    const popup = opened(pair)
+    Object.defineProperty(popup, 'blank', { value: true })
+    const { connection } = connect(popup, {
+      keepsOpener: true,
+      fallback: () =>
+        new Promise((_, reject) => setTimeout(() => reject(new Error('none')), 5_000)),
+    })
+    try {
+      await connection.navigate('https://popup.example/p')
+      pair.appView.visibility('hidden')
+      pair.appView.visibility('visible')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(PopupWindow.supported).toBe(true)
+      await vi.advanceTimersByTimeAsync(5_000)
+      await expect(connection.closed).resolves.toEqual({
+        outcome: 'failed',
+        code: 'popup-unsupported',
+      })
+      expect(PopupWindow.supported).toBe(false)
+    } finally {
+      vi.useRealTimers()
+      error.mockRestore()
+    }
+  })
+
+  it('learns nothing from a page left just after its window committed', async () => {
+    const pair = fakePair()
+    const app = connectApp(pair)
+    let blank = true
+    Object.defineProperty(app.popup, 'blank', { get: () => blank })
+    await app.connection.navigate('https://popup.example/p')
+    // Before the next poll sees the commit.
+    blank = false
+    pair.appView.pagehide()
+    expect(PopupWindow.supported).toBe(true)
+    await app.connection.close()
+  })
+
+  it('keeps an earlier record from refreshing when it skipped the window', async () => {
+    const at = String(Date.now() - 1_000)
+    storage.set('libid-popup-unsupported', at)
+    const { connection } = connect(new OpenedWindow(null, fakePair().appView, true))
+    await expect(connection.closed).resolves.toMatchObject({ code: 'popup-unsupported' })
+    expect(storage.get('libid-popup-unsupported')).toBe(at)
+  })
+
+  it('learns from a window that loads over the application page', async () => {
+    const pair = fakePair()
+    const app = connectApp(pair)
+    Object.defineProperty(app.popup, 'blank', { value: true })
+    pair.appView.pagehide()
+    expect(PopupWindow.supported).toBe(false)
+    await app.connection.close()
+  })
+
+  it('learns from a window that loads over the application page, whose own listener closes the connection as it hides', async () => {
+    const pair = fakePair()
+    let close = () => {}
+    // The application's, added before it connects, as a page's that stops its run when it hides.
+    pair.appView.addEventListener('pagehide', () => close(), {})
+    const app = connectApp(pair)
+    close = () => void app.connection.close()
+    Object.defineProperty(app.popup, 'blank', { value: true })
+    pair.appView.pagehide()
+    await expect(app.connection.closed).resolves.toEqual({ outcome: 'closed' })
+    expect(PopupWindow.supported).toBe(false)
+  })
+
+  it('forgets an earlier failure once a window works, and learns nothing after it loaded', async () => {
+    storage.set('libid-popup-unsupported', String(Date.now()))
+    expect(PopupWindow.supported).toBe(false)
+    const pair = fakePair()
+    const app = connectApp(pair)
+    await acceptPopup(pair).connection
+    await tick()
+    expect(PopupWindow.supported).toBe(true)
+    pair.appView.pagehide()
+    expect(PopupWindow.supported).toBe(true)
+    await app.connection.close()
   })
 })
 
@@ -1879,8 +2657,10 @@ describe('unreachable window [POPUP-CONNECTION-006]', () => {
     const pair = fakePair()
     const app = connectApp(pair)
     const ready = app.connection.ready.catch((error) => error)
-    pair.popupProxy.closed = true
     try {
+      // Loaded first: a window lost at once instead is learned as unsupported.
+      await vi.advanceTimersByTimeAsync(250)
+      pair.popupProxy.closed = true
       await vi.advanceTimersByTimeAsync(250)
       expect(await ready).toMatchObject({ code: 'popup-unavailable' })
       await expect(app.connection.closed).resolves.toEqual({

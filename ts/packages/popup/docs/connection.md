@@ -299,9 +299,10 @@ function activate(event: MouseEvent) {
 }
 ```
 
-`PopupWindow.fromAnchor(event, features?)` is one-shot. It names the popup,
-sets the anchor's `target` to that name, and always attempts
-`window.open('about:blank', name, 'popup,…')` first. When the browser returns a
+`PopupWindow.fromAnchor(event, features?)` is one-shot. Unless the browser is
+recorded or told embedded (see below), it names the popup, sets the anchor's
+`target` to that name, and attempts `window.open('about:blank', name, 'popup,…')`
+first. When the browser returns a
 usable handle, `PopupWindow` retains the exact `WindowProxy` and suppresses the
 anchor's native navigation; only a later `navigate(url)` chooses the
 destination. When creation returns `null`, the activation's native anchor
@@ -324,6 +325,77 @@ same target and create one script-closable top-level traversable, using the
 retained handle for direct operations and unavailable-window detection. Before native-anchor binding no handle exists to
 observe. Closure is never delivery, cancellation, or another caller-protocol outcome.
 
+In an embedded browser (a wallet's or social app's in-app browser) neither
+path works: `window.open` returns `null`, loads the destination over the
+application page, or opens a window the application cannot reach, as a tab
+the person may find no way back from. Where the engine says so before any
+window, the browser is embedded from the start: an Android WebView, by the
+client-hint brand `Android WebView` (also where the user agent claims Chrome)
+or the `wv` token, a React Native WebView on any platform, by the bridge it
+gives the page (`window.ReactNativeWebView`), which no browser has (MetaMask's
+on iOS exposes service workers), or WebKit on iOS or iPadOS without service workers in a
+secure context, which WebKit gives only to the browsers Apple admits, and with
+an app's script message handlers (`window.webkit.messageHandlers`), which
+Safari never exposes, even in Lockdown Mode, where it hides service workers
+too. There `PopupWindow.embedded` is true, and `open` and `fromAnchor` create
+no window and cancel the anchor's navigation, recording nothing, until
+`PopupWindow.forget()` lets this document's next creation try anyway. Beyond that the package
+does not guess from the user agent or page globals, which hosts rewrite and
+real browsers share. It learns from outcomes instead and records the browser
+in `localStorage` for 30 days when:
+
+- scripted creation under transient activation returns no window and leaves no
+  anchor to make one, or returns the application document itself, which the
+  browser then navigates (the connection fails with `popup-unsupported` at
+  once);
+- the connection was given `keepsOpener: true`, its first destination keeping
+  the opener, and the retained handle first reads closed within 2 s of the
+  window's creation, before anything loaded in the window and before any
+  carrier, and stays so until the loss fails the connection, after the first
+  navigation's grace or once a fallback gives up, the application document by
+  then never hidden nor unfocused, for an activation without a modifier key or
+  button (it fails with `popup-unsupported`).
+  Without that promise the loss could be the destination's own isolation
+  (COOP), which severs the handle as it commits; later, after a load, or once
+  the window reached the person (WebKit on iOS reads it closed while a slow
+  first destination loads), closure stays `popup-unavailable`;
+- with `keepsOpener: true`, the window is still on its `about:blank` and
+  unfocused or hidden 2 s after its creation, while the application
+  document is in view and was neither hidden nor lost focus: a window shown
+  to the person does one or the other at once, and a headless browser, which
+  never moves the application's focus, still shows the window focused and
+  visible. Rabby on Android keeps such a window where nobody sees it. An
+  activation with Ctrl, Cmd, Shift, Alt or the middle button, which asks for
+  a tab of its own that a browser may open behind the page, is not judged
+  (`fromAnchor` reads its event; `open` the one it is given, or else
+  `window.event`, which a listener in a shadow tree does not see). A
+  pending fallback or handshake is waited for (it fails with
+  `popup-unsupported`);
+- the application document hides (`pagehide`) within 2 s of the window's
+  creation, before anything loaded in the window, where a window or an
+  anchor's navigation could have replaced it (heard before the application's
+  own non-capturing `pagehide` listeners, so one that closes the connection then still
+  records it);
+- an anchor's navigation under an activation leaves the application document in view, never hidden,
+  2 s after the activation, with no window bound and nothing connected, dropped
+  or still loading over it, where a window would have taken the person to it
+  (not for a modifier key or middle button, which opens a background tab); a
+  pending fallback or handshake is waited for (it fails with
+  `popup-unsupported`);
+- with `keepsOpener: true`, the application document turns visible again,
+  with nothing loaded in the window, after the connection navigated a window
+  whose handle still reports open, or after an anchor's navigation that bound
+  no window, as when the wallet opened it in another app. A pending fallback
+  or handshake is waited for (it fails with `popup-unsupported`).
+
+A selected carrier clears the record. `PopupWindow.supported` reports it and
+the engine's word, so the next activation can offer another path. While it
+holds, `open` and `fromAnchor` create no window and cancel the anchor's navigation, which in
+some wallets would replace the application page; their connection fails
+`popup-unsupported` at once and renews nothing, so the record still lapses.
+`PopupWindow.forget()` clears it, and lets this document's next creation try
+an embedded browser anyway, for a page where the person chose to try again.
+
 The application lifecycle object and both connection endpoints expose:
 
 ```ts
@@ -343,8 +415,11 @@ declare class PopupWindow {
   bind(source: WindowProxy): void
 
   static fromAnchor(event: MouseEvent, features?: string): PopupWindow
-  static open(features?: string): PopupWindow
+  static open(features?: string, event?: Event): PopupWindow
   static current(fragment?: string, options?: { scope?: string }): PopupWindow
+  static readonly supported: boolean
+  static readonly embedded: boolean
+  static forget(): void
 }
 
 interface PopupConnection<Out extends Message, In extends Message = Out> {
@@ -389,6 +464,7 @@ declare const PopupConnection: {
       allowedPopupOrigins: readonly string[] | '*'
       fallback?: CarrierConstructor
       onDiagnostic?: (event: PopupDiagnostic) => void
+      keepsOpener?: boolean
     },
   ): PopupConnection<Out, In>
 
@@ -488,7 +564,9 @@ carrier rejects it with `connection-closed`; a popup document that releases
 itself, as on its isolation hop, leaves it pending for its successor. `closed` settles exactly once with the connection's
 terminal outcome, including an authenticated best-effort document-departure
 notification. Without a selected carrier, a pending authenticated handshake,
-or a pending fallback carrier, an unavailable retained handle instead fails with `popup-unavailable`: closure and provider COOP
+or a pending fallback carrier, an unavailable retained handle instead fails with `popup-unavailable`, or with
+`popup-unsupported` where the loss counts as a browser that cannot keep the
+window (see above): closure and provider COOP
 severance are indistinguishable but neither can recover on this path. Detection
 polls every 250 ms; terminal cleanup stops polling. Between a direct navigation from the
 initial `about:blank` and its first commit, the handle must read unusable for
@@ -532,8 +610,11 @@ continuity and replaces its own document without sending that control.
 application endpoint navigates its retained `WindowProxy` directly, never
 sends the destination over the carrier, retires the current carrier without
 preserving it, and keeps its listener armed for the next participating
-document; it rejects with `popup-unavailable` while the handle reports closed
-and performs no browser operation while native-anchor binding is pending. The
+document; while the handle reports closed it rejects, as `navigate` does, with
+the code the loss ends the connection with, and ends it; while a carrier,
+handshake or fallback could still recover, or the first navigation's grace
+still runs, it rejects with `popup-unavailable` and ends nothing, leaving the
+window check to judge the loss. It performs no browser operation while native-anchor binding is pending. The
 popup endpoint's `navigateAway` releases its carrier and replaces its own
 document without invoking the keeper. On the popup endpoint, `navigate` and
 `navigateAway` reject with `popup-unavailable` once the document has accepted a

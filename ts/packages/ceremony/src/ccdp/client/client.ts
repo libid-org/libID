@@ -25,7 +25,7 @@ export interface CCDPClient {
    */
   connect<Out extends Message = Message, In extends Message = Out>(
     popup: PopupWindow,
-    options?: Omit<ConnectOptions, 'allowedPopupOrigins' | 'connectionId'>,
+    options?: Omit<ConnectOptions, 'allowedPopupOrigins' | 'connectionId' | 'keepsOpener'>,
   ): PopupConnection<Out, In>
   /**
    * Platforms the Bridge configures and the Distribution bundles at a version this package
@@ -97,6 +97,8 @@ function ccdpClientFromConfig(config: CeremonyConfig, versions: PlatformVersions
       // The client generates the ID, as the carried protocol (REQ-POPUP-ID-02); each is fresh.
       return PopupConnection.connect(popup, {
         ...options,
+        // Prefetch, the first destination, keeps its opener (`COOP: unsafe-none`).
+        keepsOpener: true,
         connectionId: crypto.randomUUID(),
         allowedPopupOrigins: popupOrigins,
       })

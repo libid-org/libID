@@ -1,4 +1,4 @@
-import { type Carrier, PopupWindow } from '@libid/popup'
+import { type Carrier, PopupConnection, PopupWindow } from '@libid/popup'
 import { afterEach, expect, it, vi } from 'vitest'
 import { CEREMONY_ID, ccdpClient, testnet } from '../../testing/index.js'
 import { isCeremonyId } from '../navigation.js'
@@ -78,4 +78,22 @@ it('gives each connection a fresh ID, which its ceremony runs under [KIT-007] [K
   const ceremony = client.new(first, 'google', testnet, new Uint8Array(32), new Uint8Array())
   expect(new URL(ceremony.launchUrl).hash).toContain(`ceremonyId=${first.connectionId}`)
   await Promise.all([first.close(), second.close()])
+})
+
+it('declares that the first destination, Prefetch, keeps the opener', async () => {
+  vi.stubGlobal('window', Object.assign(new EventTarget(), { open: () => ({ closed: false }) }))
+  const connect = vi.spyOn(PopupConnection, 'connect')
+  const client = await ccdpClient({
+    ccdpOrigin: 'https://ccdp.test',
+    platforms: { google: { clientId: 'client' } },
+  })
+  const connection = client.connect(PopupWindow.open('left=0,top=0'), {
+    keepsOpener: false,
+  } as never)
+  try {
+    expect(connect.mock.calls[0][1]).toMatchObject({ keepsOpener: true })
+  } finally {
+    await connection.close()
+    connect.mockRestore()
+  }
 })

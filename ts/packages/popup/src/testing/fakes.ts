@@ -32,30 +32,46 @@ type Listener = (event: MessageEvent) => void
 
 export interface FakeView extends View {
   readonly listeners: Set<Listener>
+  readonly document: { visibilityState: DocumentVisibilityState }
   pagehide(): void
+  /** The person leaves the page, or comes back to it. */
+  visibility(state: DocumentVisibilityState): void
+  /** The page loses focus, as to a window that takes it. */
+  blur(): void
   beforeunload(): void
   dispatch(event: { data: unknown; origin: string; source: unknown; ports?: MessagePort[] }): void
 }
 
 export function fakeView(): FakeView {
   const listeners = new Set<Listener>()
+  // A window's capturing listeners run before the rest, as in the DOM; Node's EventTarget runs
+  // them all in the order they were added.
+  const capturing = new EventTarget()
   const lifecycle = new EventTarget()
+  const targetOf = (options?: AddEventListenerOptions | boolean) =>
+    (typeof options === 'boolean' ? options : options?.capture) ? capturing : lifecycle
+  const fire = (type: string, init?: EventInit) => {
+    for (const target of [capturing, lifecycle]) target.dispatchEvent(new Event(type, init))
+  }
+  const document = { visibilityState: 'visible' as DocumentVisibilityState }
   return {
     listeners,
+    document,
     addEventListener: (type, listener, options?: AddEventListenerOptions | boolean) => {
       if (type === 'message') listeners.add(listener)
-      else lifecycle.addEventListener(type, listener as EventListener, options)
+      else targetOf(options).addEventListener(type, listener as EventListener, options)
     },
     removeEventListener: (type, listener) => {
       if (type === 'message') listeners.delete(listener)
       else lifecycle.removeEventListener(type, listener as EventListener)
     },
-    pagehide: () => {
-      lifecycle.dispatchEvent(new Event('pagehide'))
+    pagehide: () => fire('pagehide'),
+    visibility: (state) => {
+      document.visibilityState = state
+      fire('visibilitychange')
     },
-    beforeunload: () => {
-      lifecycle.dispatchEvent(new Event('beforeunload', { cancelable: true }))
-    },
+    blur: () => fire('blur'),
+    beforeunload: () => fire('beforeunload', { cancelable: true }),
     dispatch(event) {
       const message = { ports: [], ...event } as unknown as MessageEvent
       // Tasks, not microtasks: listeners run after the current stack.

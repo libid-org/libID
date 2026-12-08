@@ -73,11 +73,17 @@ needs its own popup and connection. `client.connect` gives each connection a fre
 `connectionId`, and `client.new` runs the ceremony under it. Reserve no CCDP message
 handlers yourself on that connection.
 
-`connect` accepts popup's `ConnectOptions` except `allowedPopupOrigins` and
-`connectionId`; the client supplies the allowlist from its frozen Bridge configuration
-and generates the ID. Fallback and
+`connect` accepts popup's `ConnectOptions` except `allowedPopupOrigins`,
+`connectionId` and `keepsOpener`; the client supplies the allowlist from its frozen Bridge
+configuration, generates the ID, and declares that the first destination keeps the opener,
+as Prefetch does, so a window lost before it loads, or one nobody sees, tells the popup
+package that this browser cannot keep one, unless it reached the person first. The
+application page must keep it too: serve it without `Cross-Origin-Opener-Policy` or with
+`same-origin-allow-popups`. Under `same-origin` the popup loses its opener as it leaves
+`about:blank` for Prefetch, so every run fails, unless a fallback carrier recovers it. Fallback and
 diagnostic options pass through to the popup package. It adds no message handlers
-or navigation. The returned connection supports other application protocols;
+or navigation. The returned connection supports other application protocols whose first page also
+keeps the opener;
 `client.new()` also accepts independently constructed connections, such as one that
 admits an application's own pages before and after the ceremony. Their creator generates
 a fresh `connectionId`, and `client.new` runs only a canonical UUIDv4.
