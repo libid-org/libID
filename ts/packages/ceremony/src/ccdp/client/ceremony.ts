@@ -38,14 +38,21 @@ import type { CeremonyConfig } from './config.js'
 
 /** One ceremony over a caller-supplied connection; the application owns the window. */
 export interface Ceremony<P extends PlatformId = PlatformId> {
-  /** Initial CCDP Prefetch URL, including the private ceremony navigation fragment. */
+  /**
+   * Initial CCDP Prefetch URL, including the private ceremony navigation fragment; for a handoff,
+   * the Handoff Link's page.
+   */
   readonly launchUrl: string
   /** Subscribe to advisory events. Returns an unsubscribe function; listener exceptions do not fail the run. */
   onEvent(listener: (event: CeremonyEvent) => void): () => void
   /** Subscribe to the sequential UI projection, including terminal status and error text. */
   onStage(listener: (event: StageEvent) => void): () => void
-  /** Start once; resolve accepted/denied output, or reject connection loss and technical failures. */
-  proveUserIdentity(): Promise<IdentityResult<P>>
+  /**
+   * Start once; resolve accepted/denied output, or reject connection loss and technical failures.
+   * Aborting `signal` rejects with status `closed`: a popup run stops as `connection.close()`
+   * stops it, closing the connection; a handoff ends as the person's Cancel ends it.
+   */
+  proveUserIdentity(signal?: AbortSignal): Promise<IdentityResult<P>>
 }
 
 /** Validated `new` arguments; byte inputs are read only while deriving the digest. */
@@ -136,6 +143,8 @@ export class ClientCeremony<P extends PlatformId> implements Ceremony<P> {
   private readonly bridgeOrigin: string
   private readonly fragment: URLSearchParams
   private result: PromiseWithResolvers<IdentityResult<P>> | undefined
+  /** Aborted as the run finishes, letting go of the caller's signal. */
+  private readonly settled = new AbortController()
   private channel: CeremonyChannel | undefined
   private startFailure: CeremonyError | undefined
 
@@ -337,7 +346,9 @@ export class ClientCeremony<P extends PlatformId> implements Ceremony<P> {
     if (this.state !== state) throw sequenceError('Unexpected ceremony message')
   }
 
-  proveUserIdentity(): Promise<IdentityResult<P>> {
+  proveUserIdentity(signal?: AbortSignal): Promise<IdentityResult<P>> {
+    if (signal !== undefined && !(signal instanceof AbortSignal))
+      return Promise.reject(new TypeError('Invalid signal'))
     if (this.startFailure) {
       const failure = this.startFailure
       this.startFailure = undefined
@@ -347,6 +358,21 @@ export class ClientCeremony<P extends PlatformId> implements Ceremony<P> {
     this.state = 'prefetch'
     const result = Promise.withResolvers<IdentityResult<P>>()
     this.result = result
+    const cancel = () => {
+      this.fail(
+        new CeremonyError(this.interruptedEvent(), messages.cancelled, {
+          status: 'closed',
+          cause: signal?.reason,
+        }),
+      )
+      // Stopping a run is closing its connection: none outlives a cancelled run.
+      void this.connection.close().catch(() => {})
+    }
+    if (signal?.aborted) {
+      cancel()
+      return result.promise
+    }
+    signal?.addEventListener('abort', cancel, { signal: this.settled.signal })
     try {
       this.channel = CeremonyChannel.of(this.connection)
     } catch {
@@ -393,6 +419,7 @@ export class ClientCeremony<P extends PlatformId> implements Ceremony<P> {
     this.authorizationNonce.fill(0)
     this.authorizationDigest.fill(0)
     this.result = undefined
+    this.settled.abort()
     this.feed.emit(event)
     if (outcome instanceof CeremonyError) result?.reject(outcome)
     else result?.resolve(outcome)
