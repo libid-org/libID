@@ -41,13 +41,7 @@ import {
   routingType,
 } from './message.js'
 import { listenForPopupPorts, PortCarrier, requestApplicationPort } from './port.js'
-import {
-  CurrentWindow,
-  OpenedWindow,
-  type PopupWindow,
-  RENAVIGATE_MS,
-  recordUnsupported,
-} from './window.js'
+import { CurrentWindow, OpenedWindow, type PopupWindow, RENAVIGATE_MS } from './window.js'
 
 /** How a logical connection ended. */
 export type ConnectionEnd = { outcome: 'closed' } | { outcome: 'failed'; code: PopupErrorCode }
@@ -96,8 +90,8 @@ export interface ConnectOptions {
    * window then lost at once with this page neither hidden nor unfocused or a blank window nobody
    * sees (neither where a modified activation asked for it), or this page visible again with the
    * window still open, means this browser cannot keep one: the connection fails
-   * `popup-unsupported` and records it (REQ-POPUP-LIFE-07). Otherwise a loss could be that
-   * destination's own isolation.
+   * `popup-unsupported` (REQ-POPUP-LIFE-07). Otherwise a loss could be that destination's own
+   * isolation.
    */
   keepsOpener?: boolean
   onDiagnostic?: (event: PopupDiagnostic) => void
@@ -458,26 +452,11 @@ class ApplicationEndpoint<Out extends Message, In extends Message> extends Endpo
         },
       },
     )
-    // REQ-POPUP-LIFE-07: no window came for the activation, and no anchor will make one. Creation
-    // recorded it, unless it was skipped as already recorded: that refreshes nothing, so the record
-    // still expires.
+    // REQ-POPUP-LIFE-07: no window came for the activation, and no anchor will make one.
     if (popup.refused && !popup.anchor) {
       this.fail('popup-unsupported')
       return
     }
-    // A window, or an anchor's navigation, that loads over the application page hides it within
-    // moments, before anything loads there. Without either, nothing could; later, the person left.
-    // Capturing, so it is heard before the application's own listener, which may close the
-    // connection as the page hides.
-    if (popup.opened || this.activatedAnchor)
-      popup.view.addEventListener(
-        'pagehide',
-        () => {
-          if (this.loaded || this.committed) return
-          if (performance.now() - popup.createdAt < LOST_AT_ONCE_MS) recordUnsupported(true)
-        },
-        { signal: this.controller.signal, capture: true },
-      )
     // A window the person left for and came back from with nothing loaded in it is one the
     // application cannot reach, as one another app opened.
     popup.view.addEventListener(
@@ -588,7 +567,6 @@ class ApplicationEndpoint<Out extends Message, In extends Message> extends Endpo
     if (this.handshakePending || this.fallbackPending) return
     const away = this.anchorPending || (this.navigatedAt !== undefined && this.popup.direct)
     if (!away) return
-    recordUnsupported(true)
     this.fail('popup-unsupported')
   }
 
@@ -602,7 +580,6 @@ class ApplicationEndpoint<Out extends Message, In extends Message> extends Endpo
     if (this.handshakePending || this.fallbackPending) return
     // A modified activation opens a background tab, which leaves this page in view by design.
     if (this.popup.aside || this.popup.view.document?.visibilityState !== 'visible') return
-    recordUnsupported(true)
     this.fail('popup-unsupported')
   }
 
@@ -617,7 +594,6 @@ class ApplicationEndpoint<Out extends Message, In extends Message> extends Endpo
     if (this.loaded || this.carrier || this.handshakePending || this.fallbackPending) return
     if (this.popup.aside || this.popup.view.document?.visibilityState !== 'visible') return
     if (!this.popup.unseen) return
-    recordUnsupported(true)
     this.fail('popup-unsupported')
   }
 
@@ -655,15 +631,13 @@ class ApplicationEndpoint<Out extends Message, In extends Message> extends Endpo
   private failLost(viaOperation = false): void {
     // A diagnostics listener may close the connection as it hears why the handle is unusable.
     if (this.ended) return
-    const code = this.lostCode()
-    if (code === 'popup-unsupported') recordUnsupported(true)
-    this.fail(code, viaOperation)
+    this.fail(this.lostCode(), viaOperation)
   }
 
   /**
    * A navigation found the handle lost: it ends the connection as the window check would. A loss
    * something could still recover fails only the navigation, as unavailable: the window check
-   * judges it later, and only that judgment learns the browser.
+   * judges it later.
    */
   private lostAtNavigation(): PopupError {
     const now = performance.now()
@@ -706,7 +680,6 @@ class ApplicationEndpoint<Out extends Message, In extends Message> extends Endpo
       this.loaded = true
       // A loss the carrier outlived is over; a later one is timed afresh.
       this.unusableAt = undefined
-      recordUnsupported(false)
     }
     if (this.ended || !isNavigationCarrier(carrier)) return
     this.stopReplacement = carrier[onReplacement]((pending) => {

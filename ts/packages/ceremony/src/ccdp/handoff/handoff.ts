@@ -186,12 +186,11 @@ export type HandoffView =
   /**
    * REQ-HANDOFF-09: the link, on a framed page; where the engine says the browser is embedded,
    * first (save on a page Open just loaded) and again after any failed run; on a page Open just
-   * loaded, or elsewhere one whose run found popups failing, that cannot start again from the
-   * requesting page (else `unusable` with `requester`); and on one whose store did not answer its
-   * read where it is framed or embedded.
-   * `tryHere` where the engine says the browser is embedded (`PopupWindow.embedded`), recorded or
-   * not, save on a framed page, one whose store did not answer, or one Open just loaded there: it
-   * shows `ready` anyway, with a failed run's failure.
+   * loaded that cannot start again from the requesting page (else `unusable` with `requester`);
+   * and on one whose store did not answer its read where it is framed or embedded.
+   * `tryHere` where the engine says the browser is embedded (`PopupWindow.embedded`), save on a
+   * framed page, one whose store did not answer, or one Open just loaded there: it shows `ready`
+   * anyway, with a failed run's failure.
    */
   | { kind: 'embedded'; framed: boolean; url: string; tryHere?: () => void; close(): void }
 
@@ -406,9 +405,8 @@ function show(links: Links) {
   // Only a client that started later could take its place.
   if (!taken || !receiver || Math.max(0, ...links.running) > links.receiverOrder) return
   links.taken = null
-  // A run waits on screen only in a browser told embedded, or where popups failed when it started,
-  // unframed (REQ-HANDOFF-09), so it is left be, whatever the record says since: as a wallet page given its own run's link,
-  // whose Result only it opens.
+  // A run waits on screen only in a browser told embedded, unframed (REQ-HANDOFF-09), so it is left
+  // be: as a wallet page given its own run's link, whose Result only it opens.
   if (onScreen.has(globalThis.document ?? globalThis) && !links.dismiss) {
     // REQ-HANDOFF-05: the wallet loaded the run's link into this page: the run's next read says so.
     if (taken !== 'invalid' && isPending(taken.id)) markStayed(taken.id)
@@ -601,10 +599,11 @@ export function requestingCeremony<P extends PlatformId>(
 }
 
 /**
- * REQ-HANDOFF-04: a started popup run in a browser not yet recorded whose own popup fails
- * `popup-unsupported`, recording the browser, goes on as a handoff of the same inputs, on the same
- * page: showing the link needs no activation, and Copy and Open take their own. `run` is made over
- * `conn` only after this observes it, so the popup's ending is known before the run's failure.
+ * REQ-HANDOFF-04: a started popup run over a window tried in a browser its engine tells, whose own
+ * popup fails `popup-unsupported`, goes on as a handoff of the same inputs, on the same page:
+ * showing the link needs no activation, and Copy and Open take their own. Elsewhere the run fails
+ * as before. `run` is made over `conn` only after this observes it, so the popup's ending is known
+ * before the run's failure.
  */
 export function handingOff<P extends PlatformId>(
   conn: PopupConnection<Message>,
@@ -974,8 +973,7 @@ export function receiveHandoff(
     // A renderer may close the loading view as it draws: nothing follows.
     if (left) return
     const { store } = client.options
-    // REQ-HANDOFF-09: in a frame, another site's content could hide the Description. A browser
-    // libID recorded still runs: the record may come from a failure that does not repeat there.
+    // REQ-HANDOFF-09: in a frame, another site's content could hide the Description.
     const framed = window.top !== window.self
     // REQ-HANDOFF-05: the requesting page's Open just loaded its link here, inside the same
     // embedding, which may not let the person back to that page: close, or start again here, where
@@ -1078,11 +1076,9 @@ export function receiveHandoff(
         })
       let result: IdentityResult<PlatformId> | undefined
       let failure = ''
-      // REQ-HANDOFF-09: whether this run, not another tab of this origin, found popups failing.
-      let unsupported = false
       try {
-        // REQ-HANDOFF-09: the person chose to try here, where an earlier failure may not repeat: the
-        // window comes even where libID recorded one.
+        // REQ-HANDOFF-09: the person chose to try here: the window comes even where the engine
+        // says the browser is embedded.
         PopupWindow.forget()
         // Only a click navigates the anchor, as a blocked popup needs, and only one whose navigation
         // nothing cancelled.
@@ -1099,18 +1095,10 @@ export function receiveHandoff(
           event.preventDefault()
           popup = PopupWindow.open(FEATURES, event)
           // With no anchor to open it instead, a blocked popup would never connect.
-          if (!popup.opened) {
-            // Recorded by this creation, if at all, in the task that forgot the record.
-            unsupported = !PopupWindow.supported
-            throw new CeremonyError(EVENT, text.blocked)
-          }
+          if (!popup.opened) throw new CeremonyError(EVENT, text.blocked)
         }
         const { onEvent, onDiagnostic } = client.options
         conn = client.connect(popup, onDiagnostic ? { onDiagnostic } : {})
-        // Heard before the run hears it, which rejects only then.
-        void conn.closed.then((end) => {
-          unsupported = end.outcome === 'failed' && end.code === 'popup-unsupported'
-        })
         // A diagnostics listener may close the handoff as the connection opens: nothing runs.
         if (left) return
         const run = client.run(conn, selection)
@@ -1130,17 +1118,16 @@ export function receiveHandoff(
       if (left) return
       // REQ-HANDOFF-11: a failed run stores nothing, and the person may start again. A Result
       // another tab of the link sent meanwhile refuses the next one's write, which then says so.
-      // REQ-HANDOFF-09: a run that found popups failing here too sends the link elsewhere instead,
-      // or, where its requester waits in this browser, starts again there (REQ-HANDOFF-05).
-      const again: HandoffView = { kind: 'embedded', framed, url: link.url, close }
-      // REQ-HANDOFF-09: where the engine tells the browser, recorded or not, the link first again,
-      // the run still on the person's request, which shows the failure.
+      // REQ-HANDOFF-09: where the engine tells the browser, the link first again, the run still on
+      // the person's request, which shows the failure.
       if (!result && PopupWindow.embedded)
-        return show({ ...again, tryHere: () => surface.show(ready(failure)) })
-      if (!result && unsupported && !PopupWindow.supported) {
-        const from = !framed && isPending(link.id) ? markStayed(link.id) : undefined
-        return show(from ? requester(from) : again)
-      }
+        return show({
+          kind: 'embedded',
+          framed,
+          url: link.url,
+          tryHere: () => surface.show(ready(failure)),
+          close,
+        })
       if (!result) return show(ready(failure))
       const key = storeKey(link.id, 'result')
       const sealing = sealTo(replyKey, link.id, resultRecordOf(result))

@@ -475,8 +475,8 @@ origins, and the fallback authentication boundary of ASM-POPUP-06 when used.
 - REQ-POPUP-LIFE-07:
   Beyond REQ-POPUP-LIFE-08, an Application Endpoint MUST NOT infer an
   Embedded Browser from the user agent, client hints, or page globals. It
-  MUST record, per origin for 30
-  days, that new windows failed when scripted creation under transient
+  MUST fail the Logical Connection with `popup-unsupported`, as new windows
+  failed, when scripted creation under transient
   activation returns no window and leaves no activating anchor, or returns
   the Application Document's own window, which the browser then navigates;
   when the
@@ -492,11 +492,7 @@ origins, and the fallback authentication boundary of ASM-POPUP-06 when used.
   or hidden 2 seconds after creation, while the Application Document is visible
   and was neither hidden nor lost focus, for an activation without a modifier
   or button that asks for a tab or window of its own, before any carrier was
-  selected and once no handshake or fallback is pending; when the
-  Application Document's `pagehide` precedes both within 2 seconds of
-  creation, where a window or an activating anchor exists, heard before the
-  application's own non-capturing `pagehide` listeners, which may close the
-  connection; when an
+  selected and once no handshake or fallback is pending; when an
   activating anchor's navigation leaves the Application Document visible,
   never hidden, 2 seconds after creation, with no window bound, for an
   activation without a modifier or button that asks for a tab of its own, before any
@@ -511,14 +507,9 @@ origins, and the fallback authentication boundary of ASM-POPUP-06 when used.
   unusable reading and the handshake's answer, before the loss is judged.
   A navigation that finds the handle lost while a carrier, handshake,
   fallback or the first navigation's grace could still recover MUST fail
-  only that navigation, with `popup-unavailable`, and record nothing; the
-  later judgment of the loss decides. In every case but `pagehide` it MUST fail
-  the Logical Connection with `popup-unsupported`. Selecting a carrier
-  MUST clear the record. The record MUST be exposed before any activation,
-  so the application can offer another path. While it holds, creation MUST
-  NOT create a window or let an anchor navigate, and MUST NOT renew the
-  record; the application MAY clear it for a creation the person asked to
-  try again.
+  only that navigation, with `popup-unavailable`; the later judgment of the
+  loss decides. An Application Endpoint MUST NOT persist such a failure
+  beyond the Logical Connection; the next creation tries a window again.
 - REQ-POPUP-LIFE-08:
   Before any window, creation MUST NOT create a window or let an anchor
   navigate in an Embedded Browser its engine tells: an Android WebView, by
@@ -531,9 +522,9 @@ origins, and the fallback authentication boundary of ASM-POPUP-06 when used.
   Safari never exposes, even in Lockdown Mode, where it hides service
   workers too. Such a window opens, if at all, where the Application
   Document cannot reach it, in a tab the person may find no way back from.
-  This MUST NOT be recorded, and MUST be exposed before any activation, as
-  the record is. The application MAY let a document try one window anyway,
-  for a creation the person asked for there.
+  This MUST NOT be recorded, and MUST be exposed before any activation, so
+  the application can offer another path. The application MAY let a
+  document try one window anyway, for a creation the person asked for there.
 
 ## 10. Continuity
 
@@ -786,32 +777,27 @@ this specification.
   destination URL, not in durable continuity records.
 - TEST-POPUP-14 (exercises REQ-POPUP-LIFE-07):
   Scripted creation under activation that returns no window fails with
-  `popup-unsupported` and records the browser; one without activation, or
-  left to its anchor, records nothing. Where the first destination keeps the
-  opener, a handle lost within 2 seconds before any load fails with
-  `popup-unsupported` and records, after the first navigation's grace; one
-  that reads closed for a moment and recovers, one lost later, one lost after
-  the application page was hidden or lost focus, or one without that
-  declaration records nothing, the last three failing with
+  `popup-unsupported`; one without activation, or left to its anchor, fails
+  nothing at once. Where the first destination keeps the opener, a handle
+  lost within 2 seconds before any load fails with `popup-unsupported`, after
+  the first navigation's grace; one that reads closed for a moment and
+  recovers fails nothing, and one lost later, one lost after the application
+  page was hidden or lost focus, or one without that declaration fails with
   `popup-unavailable`. With that declaration, a window still blank and
   unfocused or hidden 2 seconds after creation, the application page
-  visible and never hidden or unfocused, fails with `popup-unsupported` and
-  records; one focused and visible, however slow, one after the page was
-  hidden or lost focus, or one a modified activation asked for, records
-  nothing. `pagehide` within 2 seconds of creation before a load
-  records, even where the application's own non-capturing listener closes
-  the connection as the page hides; after a load, or later, nothing does. An anchor's navigation that
-  leaves the application page visible for 2 seconds after the activation
-  with no window bound fails with `popup-unsupported` and records, judged
+  visible and never hidden or unfocused, fails with `popup-unsupported`; one
+  focused and visible, however slow, one after the page was hidden or lost
+  focus, or one a modified activation asked for, fails nothing. An anchor's
+  navigation that leaves the application page visible for 2 seconds after
+  the activation with no window bound fails with `popup-unsupported`, judged
   once a pending fallback fails; one that hid the page, even if the person
   came back, one whose fallback connected, one a modified activation asked
-  for, or one left without an activation records nothing. With that declaration, the application page visible again after a
-  direct navigation that never committed, or after an anchor's navigation
-  that bound no window, fails with `popup-unsupported` and records. While recorded, creation makes no
-  window, cancels the anchor's navigation and renews nothing; cleared,
-  creation tries again. A selected carrier clears the record, which
-  otherwise lapses after 30 days. Beyond TEST-POPUP-15, client hints brands
-  and native bridges change none of this.
+  for, or one left without an activation fails nothing. With that
+  declaration, the application page visible again after a direct navigation
+  that never committed, or after an anchor's navigation that bound no
+  window, fails with `popup-unsupported`. None of these failures is stored:
+  the next creation tries a window again. Beyond TEST-POPUP-15, client hints
+  brands and native bridges change none of this.
 - TEST-POPUP-15 (exercises REQ-POPUP-LIFE-08):
   An Android WebView by its brand, also one whose user agent claims Chrome,
   or by its `wv` token, a page with React Native's bridge, also on iOS with

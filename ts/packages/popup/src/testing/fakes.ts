@@ -44,22 +44,16 @@ export interface FakeView extends View {
 
 export function fakeView(): FakeView {
   const listeners = new Set<Listener>()
-  // A window's capturing listeners run before the rest, as in the DOM; Node's EventTarget runs
-  // them all in the order they were added.
-  const capturing = new EventTarget()
   const lifecycle = new EventTarget()
-  const targetOf = (options?: AddEventListenerOptions | boolean) =>
-    (typeof options === 'boolean' ? options : options?.capture) ? capturing : lifecycle
-  const fire = (type: string, init?: EventInit) => {
-    for (const target of [capturing, lifecycle]) target.dispatchEvent(new Event(type, init))
-  }
+  const fire = (type: string, init?: EventInit) =>
+    void lifecycle.dispatchEvent(new Event(type, init))
   const document = { visibilityState: 'visible' as DocumentVisibilityState }
   return {
     listeners,
     document,
     addEventListener: (type, listener, options?: AddEventListenerOptions | boolean) => {
       if (type === 'message') listeners.add(listener)
-      else targetOf(options).addEventListener(type, listener as EventListener, options)
+      else lifecycle.addEventListener(type, listener as EventListener, options)
     },
     removeEventListener: (type, listener) => {
       if (type === 'message') listeners.delete(listener)

@@ -7,7 +7,7 @@ description: libID specification for running a ceremony requested in an embedded
 
 An [Embedded Browser](popup-transport.md#2-terminology), such as a wallet's
 in-app browser, cannot host the ceremony popup
-([REQ-POPUP-LIFE-07](popup-transport.md#9-lifecycle-navigation-and-control)),
+([REQ-POPUP-LIFE-08](popup-transport.md#9-lifecycle-navigation-and-control)),
 and on some platforms cannot isolate the Prover either. A handoff moves the
 whole ceremony to the person's system browser and returns its result to the
 document that requested it. [CCDP](ccdp.md) runs unchanged inside the system
@@ -21,9 +21,9 @@ from a Handoff Link runs the ceremony; the client draws both sides, itself
 or through a renderer the application supplies. A browser is known as one
 by its engine before any window
 ([REQ-POPUP-LIFE-08](popup-transport.md#9-lifecycle-navigation-and-control)),
-where creation hands off from the start, or by outcomes: the first run there
-tries the popup, which fails and records it, and goes on as a handoff on the
-same page; later creations hand off from the start.
+where creation hands off from the start; a window the person chose to try
+there anyway that fails goes on as a handoff on the same page. A popup that
+fails elsewhere fails only its own run.
 
 The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT",
 "SHOULD", "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and
@@ -126,7 +126,7 @@ interface HandoffStore {
 
 - REQ-HANDOFF-04:
   Ceremony creation by the application in a known Embedded Browser, one its
-  engine tells or one recorded, over a connection whose creation made no
+  engine tells, over a connection whose creation made no
   window, even one the person chose to try there, whose blocked anchor's
   navigation it cancels (a window made there runs as a popup), or over one
   the application constructed itself, whose creation the client cannot see
@@ -142,14 +142,14 @@ interface HandoffStore {
   application cannot describe, which the Handoff Document would not run
   (REQ-HANDOFF-10). It derives no authorization nonce; the Handoff Document
   does. A started run the application created with a configured handoff on
-  that ledger, in a browser not yet known or over a window the person chose
-  to try in a known one, whose own popup fails `popup-unsupported` (recording
-  a browser not yet known), MUST go on as such a creation's handoff of the
-  same inputs
+  that ledger, over a window the person chose to try in a known one, whose
+  own popup fails `popup-unsupported`, MUST go on as such a creation's
+  handoff of the same inputs
   instead of failing, its launch URL unchanged, without another activation:
-  showing the link needs none. One stopped by the application or the person,
-  or whose popup failed otherwise, fails as before, its observers told; a
-  second start starts no second handoff.
+  showing the link needs none. One in a browser not known as one, one
+  stopped by the application or the person, or one whose popup failed
+  otherwise, fails as before, its observers told; a second start starts no
+  second handoff.
 - REQ-HANDOFF-05:
   The Requesting Document shows the Handoff Link for copying. It MAY also
   open the link in the system browser, only through a mechanism the
@@ -160,8 +160,7 @@ interface HandoffStore {
   inside the same Embedded Browser, which may give the person no way back: a
   Handoff Document outside a frame that finds the link's handoff pending, and
   unexpired, in its own origin's storage, just after the person chose to open
-  it, or once its own run fails with its browser recorded in one its engine
-  does not tell (REQ-HANDOFF-09), marks the handoff
+  it, marks the handoff
   there, closes itself where it can, and otherwise offers to start again from the
   Requesting Document's page; a Requesting Document that captures its own
   handoff's link marks it too. The Requesting Document, once it sees the
@@ -210,28 +209,18 @@ interface HandoffStore {
   value. The page the link opens MUST create that client as it loads,
   without redirecting first.
 - REQ-HANDOFF-09:
-  In a frame, the Handoff Document MUST NOT start the ceremony, and a run
-  that records its browser as an Embedded Browser MUST NOT be offered again,
-  save in one its engine tells (below);
-  it offers the Handoff Link for copying into the system browser or its own
-  tab; outside a frame, for a link whose handoff is pending in its own
-  origin's storage, it offers to start again instead (REQ-HANDOFF-05). A
-  browser recorded before the run MUST NOT withhold it, save where the
-  person's choice to open the link just loaded it there (REQ-HANDOFF-05): the
-  record may come from a failure that does not repeat there, and the person
-  may have no other browser, so starting the run clears that record first.
+  In a frame, the Handoff Document MUST NOT start the ceremony; it offers the
+  Handoff Link for copying into the system browser or its own tab.
   While a document shows a handoff it requested, which it does only in a
-  known Embedded Browser, one its engine tells or recorded as it requested,
-  and outside a frame (REQ-HANDOFF-07), it discards a link it captures
-  instead, even once a record was cleared:
+  known Embedded Browser and outside a frame (REQ-HANDOFF-07), it discards a
+  link it captures instead:
   ending the waiting handoff would lose the Reply Key that opens its Result.
   In an Embedded Browser its engine tells (REQ-POPUP-LIFE-08), the Handoff
   Document MUST first offer the Handoff Link for copying, save where the
   person's choice to open the link just loaded it there (REQ-HANDOFF-05), and
   MAY offer the run there only at the person's request: its popup may open as a tab the
   application never hears from and the person cannot leave. A run tried
-  there that fails, recording the browser or not, offers the link first
-  again, as does a Handoff Document there whose store does not answer its
+  there that fails offers the link first again, as does a Handoff Document there whose store does not answer its
   read; after such a run the run stays on request, even for a link whose
   handoff is pending in its own origin's storage.
 - REQ-HANDOFF-10:
@@ -308,11 +297,11 @@ Roles: Requesting Document, Handoff Document.
 - TEST-HANDOFF-02 (exercises REQ-HANDOFF-03, REQ-HANDOFF-11):
   A second Result for a handoff is refused and leaves the first.
 - TEST-HANDOFF-03 (exercises REQ-HANDOFF-04, REQ-HANDOFF-05, REQ-HANDOFF-06):
-  A popup run whose popup fails `popup-unsupported`, recording the browser,
-  shows the link on the same page without showing its failure, once
-  however often it is started; one whose popup fails otherwise, even with
-  the browser recorded, or that is stopped as it fails, fails and tells
-  its observers. The link appears only after the Request is stored;
+  A popup run over a window tried in a known Embedded Browser whose popup
+  fails `popup-unsupported` shows the link on the same page without showing
+  its failure, once however often it is started; one in a browser not known
+  as one, one whose popup fails otherwise, or one stopped as it fails, fails
+  and tells its observers. The link appears only after the Request is stored;
   opening is offered only where a way is known, and once it loads the link
   inside the same Embedded Browser, only the link; a reloaded Requesting
   Document with the same inputs
@@ -327,11 +316,8 @@ Roles: Requesting Document, Handoff Document.
   The fragment is cleared before any network use; a framed Handoff Document
   starts nothing; one Open just loaded inside the Embedded Browser starts
   again from the Requesting Document's page, or offers only the link where
-  it cannot mark the handoff or name that page; otherwise one in a recorded
-  browser offers the run, one in a browser its engine tells as embedded
-  offers the link first and the run on request, and the link first again
-  once that run fails, recorded or not, and elsewhere one whose run records
-  the browser again starts again from the Requesting Document's page for a
-  link pending in its own storage, unframed, and otherwise offers only the
-  link; a full run from the Handoff
+  it cannot mark the handoff or name that page; otherwise one in a browser
+  its engine tells as embedded offers the link first and the run on request,
+  and the link first again once that run fails, and elsewhere one whose run
+  fails offers the run again; a full run from the Handoff
   Link in a second browser delivers its result to the Requesting Document.

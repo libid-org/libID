@@ -293,19 +293,18 @@ adapters in the application and [distribution build](distribution.md#bridge-and-
 
 Wallet in-app browsers cannot run the popup. The popup package tells an Android
 WebView, a React Native WebView or an iOS app's WebKit before any window
-(`PopupWindow.embedded`), and
-opens none there; elsewhere the first run tries the popup, whose connection
-fails `popup-unsupported` and records the browser. Either way
-`PopupWindow.supported` is then false there (see the popup package's
-[connection docs](../../popup/docs/connection.md)). Configure a handoff when
+(`PopupWindow.embedded`), and opens none there: `PopupWindow.supported` is
+false (see the popup package's
+[connection docs](../../popup/docs/connection.md)). Elsewhere a run whose popup
+fails `popup-unsupported`, as where a blocker refuses the window, fails alone,
+and the next run tries a popup again. Configure a handoff when
 creating the client, and `client.new(...)` in a browser told before any window
 hands the ceremony to the system browser from the start, over a connection whose
 creation made no window, even one the page chose to try after
-`PopupWindow.forget()`, whose blocked anchor's navigation `new` cancels (a window
-made there runs as a popup); in one learned from
-outcomes, the first run goes on as a handoff on the same page, with no other
-tap (its popup's failure never shows, the handoff's link does), and later runs
-hand off from the start
+`PopupWindow.forget()`, whose blocked anchor's navigation `new` cancels; a window
+made there runs as a popup, and one that fails `popup-unsupported` goes on as a
+handoff on the same page, with no other tap (its popup's failure never shows,
+the handoff's link does)
 ([Ceremony handoff](../../../../specs/ceremony-handoff.md)):
 
 ```ts
@@ -343,9 +342,7 @@ and otherwise offers to start again from the requesting page (an `unusable`
 view for a `requester` link, with `restart`), since some wallets give no way
 back; a link pasted into another tab of the wallet offers the link first
 where the wallet's engine tells it (`tryHere` runs it there), and again once a
-run there fails, and otherwise runs first, and starts again once a run there
-fails recording the browser (another failure shows `ready` again), while one
-pasted over the
+run there fails, and otherwise runs first, while one pasted over the
 waiting page itself is dropped there; the waiting page offers only
 the link (a `link` view with `stayed`), and, where the link loaded within 30
 seconds of a tap on Open, later handoffs from that origin in that wallet offer no
@@ -371,13 +368,9 @@ origin (`allowedAppOrigins`); the requesting page's own origin is recommended.
 It must create the client as it loads, without redirecting first: the client clears the link from the address bar before its first
 fetch, then shows the `describe` text and runs the ceremony from the person's
 tap; in a browser `PopupWindow.embedded` tells, it shows the link to copy first
-and runs only at the person's request (`tryHere`). It offers that run in a
-browser libID recorded too, since the record may
-come from a failure that does not repeat there: starting it clears the record
-(`PopupWindow.forget()`), and a run that records the browser again offers the
-link to copy instead, or to start again where the requesting page waits in that
-browser; where `PopupWindow.embedded` tells the browser, a run that fails, recorded
-or not, offers the link first again. Clearing the address does not clear the page's navigation entry: the
+and runs only at the person's request (`tryHere`): starting it tries a window
+there anyway (`PopupWindow.forget()`), and a run that fails offers the link
+first again. Clearing the address does not clear the page's navigation entry: the
 link stays readable for the page's life in
 `performance.getEntriesByType('navigation')[0].name` and
 `navigation.activation.entry.url`, which analytics, monitoring and session
@@ -430,9 +423,7 @@ requesting page, the `embedded` view without `tryHere`; otherwise a page in an
 embedded browser gets the `embedded` view first, with `tryHere`, which shows
 `ready`, and again after a run tried there fails, its `tryHere` showing that
 failure on `ready` (without `tryHere` where the store did not answer the page's
-read); and elsewhere a run that fails where libID records popups failing
-gets it, or, unframed, `unusable` with reason `requester` for a link pending in
-its own storage, instead of another `ready`; a replaced view's functions do nothing but
+read); a replaced view's functions do nothing but
 cancel the event they get, and nothing shows once the handoff closes. A `render`
 that throws on a view ends the handoff, as Close does, and throws its error on:
 a run waiting on it rejects with it as `failed`, and so does creating a client
@@ -456,14 +447,10 @@ Call `start` with a native click on an `<a>` without `rel=noopener` or
 `noreferrer`, its default action left alone, so a blocked popup still opens
 through the anchor. Other events,
 such as a key press or React's `event.nativeEvent`, open it with
-`window.open` and cancel the element's own action. One refused under the
-activation records the browser, as the popup package learns, and the view offers
-the link to copy instead, or, unframed, to start again from the requesting page
-for a link pending in its own storage; only where the browser exposes no activation
-(`navigator.userActivation`), so a block cannot be told from a refusal, it shows
-`ready` again with a failure asking to allow pop-ups. Where
-`PopupWindow.embedded` tells the browser, either offers the link first again,
-its `tryHere` showing that failure on `ready`. For Space, pass the
+`window.open` and cancel the element's own action. One that opens no window
+shows `ready` again with a failure asking to allow pop-ups; where
+`PopupWindow.embedded` tells the browser, it offers the link first again, its
+`tryHere` showing that failure on `ready`. For Space, pass the
 keyup, on which Firefox admits a popup, as a button acts.
 
 ### Observing the system browser's run

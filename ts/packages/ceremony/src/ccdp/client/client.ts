@@ -119,8 +119,9 @@ function ccdpClientFromConfig(
   const enabledPlatforms = Object.freeze(
     supportedPlatforms.filter((p) => enabledVersions(p).length > 0),
   )
-  // REQ-HANDOFF-04: whether each connection's creation, as it connected, made no window where libID
-  // knows popups fail; read then, as a trial the person asked for covers that creation only.
+  // REQ-HANDOFF-04: whether each connection's creation, as it connected, made no window where the
+  // engine says the browser is embedded; read then, as a trial the person asked for covers that
+  // creation only.
   const windowless = new WeakMap<object, boolean>()
   // Contextually typed by CCDPClient, whose declarations carry the documented signatures.
   const client: CCDPClient = {
@@ -166,7 +167,7 @@ function ccdpClientFromConfig(
   }
   /**
    * A popup run over `conn`: `new`'s where no handoff applies, and the Handoff Document's own,
-   * which runs even where libID recorded popups failing (REQ-HANDOFF-09).
+   * which runs even where the engine says the browser is embedded (REQ-HANDOFF-09).
    */
   function popupCeremony<P extends PlatformId>(
     conn: PopupConnection<Message>,

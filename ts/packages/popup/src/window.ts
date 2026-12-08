@@ -19,7 +19,7 @@ export interface View {
   readonly document?: { readonly visibilityState: DocumentVisibilityState }
   addEventListener(type: 'message', listener: (event: MessageEvent) => void): void
   addEventListener(
-    type: 'pagehide' | 'visibilitychange' | 'blur',
+    type: 'visibilitychange' | 'blur',
     listener: () => void,
     options: AddEventListenerOptions,
   ): void
@@ -38,21 +38,6 @@ function unusable(handle: WindowProxy): Unusable | undefined {
     return handle.closed ? 'handle-closed' : undefined
   } catch {
     return 'handle-unreadable'
-  }
-}
-
-/** Where a browser whose new windows failed is recorded, per origin (REQ-POPUP-LIFE-07). */
-const UNSUPPORTED_KEY = 'libid-popup-unsupported'
-/** How long a recorded failure keeps steering applications to another path. */
-const UNSUPPORTED_MS = 30 * 24 * 60 * 60 * 1000
-
-/** @internal Records, or with `false` forgets, that new windows failed in this browser; never throws. */
-export function recordUnsupported(failed: boolean): void {
-  try {
-    if (failed) localStorage.setItem(UNSUPPORTED_KEY, String(Date.now()))
-    else localStorage.removeItem(UNSUPPORTED_KEY)
-  } catch {
-    // Storage may be unavailable; then nothing is learned.
   }
 }
 
@@ -91,15 +76,6 @@ function creationSupported(): boolean {
   const supported = PopupWindow.supported
   trial.here = false
   return supported
-}
-
-function recordedUnsupported(): boolean {
-  try {
-    const at = Number(localStorage.getItem(UNSUPPORTED_KEY))
-    return at > 0 && Date.now() - at < UNSUPPORTED_MS
-  } catch {
-    return false
-  }
 }
 
 // Placement is a sequence of launch hints, not a registry of live windows:
@@ -146,10 +122,7 @@ function openWindow(name: string, features: string): OpenedWindow | null {
   const handle = window.open('about:blank', name, windowFeatures)
   // REQ-POPUP-LIFE-07: a browser without separate windows (Android WebView by default) returns
   // this page, which it then navigates: no window came, whatever the activation, and none will.
-  if (handle === window) {
-    recordUnsupported(true)
-    return null
-  }
+  if (handle === window) return null
   if (handle && !positioned) {
     nextLeft = left + width + 32
     cascade = offset
@@ -175,13 +148,11 @@ export class PopupWindow {
     // A trial is spent even on a creation that throws.
     const supported = creationSupported()
     requireOpener(features)
-    // REQ-POPUP-LIFE-07, REQ-POPUP-LIFE-08: where new windows failed or can't reach this page, none
-    // is created; the application goes elsewhere.
+    // REQ-POPUP-LIFE-08: where new windows can't reach this page, none is created; the
+    // application goes elsewhere.
     if (!supported) return new OpenedWindow(null, window, true)
     const popup = openWindow(windowName(), features) ?? new OpenedWindow(null, window, true)
     if (event) popup.aside ||= modifiedActivation(event as Partial<MouseEvent>)
-    // No anchor will create it instead: learned now, even by a caller that connects nothing.
-    if (popup.refused) recordUnsupported(true)
     return popup
   }
 
@@ -205,8 +176,7 @@ export class PopupWindow {
         throw new TypeError('the anchor must not sever the opener')
       }
       requireOpener(features)
-      // REQ-POPUP-LIFE-07, REQ-POPUP-LIFE-08: no window, and no anchor navigation that could
-      // replace this page.
+      // REQ-POPUP-LIFE-08: no window, and no anchor navigation that could replace this page.
       if (!supported) {
         event.preventDefault()
         return new OpenedWindow(null, window, true)
@@ -267,15 +237,12 @@ export class PopupWindow {
   }
 
   /**
-   * False in a browser built into another app (`embedded`), and once new windows failed in this
-   * browser: none came for an activation, the window was lost before it loaded or left where
-   * nobody sees it, it replaced the application page, an anchor's navigation left the application
-   * page in view, or the person came back to the application page before anything loaded in it.
-   * A later connection that works clears what was learned. While it is false, `open` and
-   * `fromAnchor` create no window.
+   * False in a browser built into another app (`embedded`), until `forget` lets the next creation
+   * try. While it is false, `open` and `fromAnchor` create no window. A window that failed
+   * (`popup-unsupported`) fails only its own connection: nothing is kept for the next creation.
    */
   static get supported(): boolean {
-    return (trial.here || !embeddedBrowser()) && !recordedUnsupported()
+    return trial.here || !embeddedBrowser()
   }
 
   /**
@@ -290,13 +257,11 @@ export class PopupWindow {
   }
 
   /**
-   * Lets the next `open` or `fromAnchor` try a window here: forgets that new windows failed, and,
-   * for that creation only, that the browser looks embedded. For a page the person opened to try
-   * again, or chose to try in anyway.
+   * Lets the next `open` or `fromAnchor` try a window here, though the browser looks embedded, for
+   * that creation only. For a page the person opened to try again, or chose to try in anyway.
    */
   static forget(): void {
     trial.here = true
-    recordUnsupported(false)
   }
 
   get opened(): boolean {

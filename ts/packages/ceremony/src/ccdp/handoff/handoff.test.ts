@@ -11,7 +11,7 @@ import { BRIDGE, CEREMONY_ID, ccdpClient, testnet } from '../../testing/index.js
 import { bundledVersions } from '../../testing/platforms.js'
 import { createCCDPClient } from '../client/client.js'
 import { isCeremonyId } from '../navigation.js'
-import { messages } from '../uiMessages.js'
+import { messages, popupErrorMessages } from '../uiMessages.js'
 import { type Action, type Content, palette } from './dialog.js'
 import {
   type HandoffClient,
@@ -143,15 +143,15 @@ function browser(href: string, embedding: object = {}, { tab = false } = {}) {
   const page = Object.assign(new EventTarget(), { visibilityState: 'visible' })
   vi.stubGlobal('document', page)
   vi.stubGlobal('localStorage', storage)
-  // Where libID learned that popups fail: an app's webview, which these tests spell as one.
+  // Where popups are unsupported: an app's webview, which these tests spell as one.
   const { brands = [] } = (userAgentData ?? {}) as { brands?: { brand: string }[] }
   popups(!('webkit' in embedding) && !brands.some(({ brand }) => brand === 'Android WebView'))
   return { location, replaceState, open, page }
 }
 const iosWebview = { webkit: { messageHandlers: {} } }
 /**
- * Whether popups work on this page, as `PopupWindow.supported` reports what libID learned; a run
- * that forgets the record learns again only from its own outcome.
+ * Whether popups work on this page, as `PopupWindow.supported` reports it; a run that asks to try a
+ * window anyway (`forget`) gets one.
  */
 const popups = (work: boolean) => {
   vi.spyOn(PopupWindow, 'forget').mockImplementation(() => void popups(true))
@@ -429,7 +429,7 @@ describe('Client options', () => {
 })
 
 describe('Requesting Document [TEST-HANDOFF-03] [TEST-HANDOFF-04]', () => {
-  it('goes on as a handoff on the same page when its popup fails and libID records the browser', async () => {
+  it('goes on as a handoff on the same page when a window tried in an embedded browser fails', async () => {
     browser(WALLET)
     const store = memoryStore()
     const client = await ccdpClient(config, undefined, options(store))
@@ -440,7 +440,7 @@ describe('Requesting Document [TEST-HANDOFF-03] [TEST-HANDOFF-04]', () => {
     const result = ceremony.proveUserIdentity()
     result.catch(() => {})
     expect(dialogs).toEqual([])
-    // The popup package records the browser as the window fails, before the run hears of it.
+    // The window was a trial in a browser its engine tells, spent on its creation.
     popups(false)
     conn.end({ outcome: 'failed', code: 'popup-unsupported' })
     await vi.waitFor(() => expect(last(0).link).toMatch(/#handoff=/))
@@ -449,6 +449,26 @@ describe('Requesting Document [TEST-HANDOFF-03] [TEST-HANDOFF-04]', () => {
     // The popup's failure does not show: the handoff took its place.
     expect(stages).not.toContain('failed')
     expect(ceremony.launchUrl).toMatch(/prefetch#/)
+  })
+
+  it('fails as before where popups work, though its popup fails popup-unsupported', async () => {
+    browser(WALLET)
+    const store = memoryStore()
+    const client = await ccdpClient(config, undefined, options(store))
+    const conn = fakeConnection({ connectionId: CEREMONY_ID })
+    const ceremony = client.new(conn, 'google', testnet, domain, data)
+    const stages: string[] = []
+    ceremony.onStage((stage) => void stages.push(stage.status))
+    const run = ceremony.proveUserIdentity()
+    // A desktop browser whose blocker refused the window: that run fails, and nothing is kept.
+    conn.end({ outcome: 'failed', code: 'popup-unsupported' })
+    await expect(run).rejects.toMatchObject({ status: 'failed' })
+    expect(stages.at(-1)).toBe('failed')
+    expect([dialogs, store.values.size]).toEqual([[], 0])
+    // The next creation runs a popup again.
+    const next = fakeConnection({ connectionId: crypto.randomUUID() })
+    expect(client.new(next, 'google', testnet, domain, data).launchUrl).toMatch(/prefetch#/)
+    await next.close()
   })
 
   it('starts one handoff, however often the run is started again', async () => {
@@ -489,7 +509,7 @@ describe('Requesting Document [TEST-HANDOFF-03] [TEST-HANDOFF-04]', () => {
     expect([dialogs.length, pendings().length]).toEqual([1, 1])
   })
 
-  it('fails as before when its popup fails otherwise, though the browser is recorded', async () => {
+  it('fails as before when its popup fails otherwise, even in an embedded browser', async () => {
     browser(WALLET)
     const client = await ccdpClient(config, undefined, options(memoryStore()))
     const lost = fakeConnection({ connectionId: CEREMONY_ID })
@@ -497,7 +517,7 @@ describe('Requesting Document [TEST-HANDOFF-03] [TEST-HANDOFF-04]', () => {
     const stages: string[] = []
     ceremony.onStage((stage) => void stages.push(stage.status))
     const run = ceremony.proveUserIdentity()
-    // Another run on this origin recorded the browser; this one's window was closed.
+    // A window tried in a browser its engine tells, closed.
     popups(false)
     lost.end({ outcome: 'failed', code: 'popup-unavailable' })
     await expect(run).rejects.toMatchObject({ status: 'failed' })
@@ -590,8 +610,6 @@ describe('Requesting Document [TEST-HANDOFF-03] [TEST-HANDOFF-04]', () => {
     press(wallet.index, text.open)
     const later = Date.now() + 60_000
     vi.spyOn(Date, 'now').mockImplementation(() => later)
-    // Even once another tab on this storage cleared the record, as its Start does.
-    popups(true)
     wallet.page.location.hash = new URL(wallet.link).hash
     events.dispatchEvent(new Event('popstate'))
     expect([dialogs.length, dialogs[wallet.index].closed, wallet.page.location.hash]).toEqual([
@@ -1339,32 +1357,28 @@ describe('Handoff Document [TEST-HANDOFF-02] [TEST-HANDOFF-05]', () => {
     expect(dialogs).toHaveLength(1)
   })
 
-  it('offers the run where libID learned that popups fail, which may not repeat [REQ-HANDOFF-09]', async () => {
+  it('runs the popup itself where its engine tells the app, not another handoff [REQ-HANDOFF-09]', async () => {
+    vi.stubGlobal('navigator', {
+      userAgentData: { brands: [{ brand: 'Android WebView' }] },
+    })
     const { store, url } = await stored()
-    browser(url)
-    popups(false)
-    await ccdpClient(config, undefined, options(store))
-    await shown(0, text.confirmTitle('Google'))
-  })
-
-  it('runs the popup itself where libID learned that popups fail, not another handoff [REQ-HANDOFF-09]', async () => {
-    const { store, url } = await stored()
-    browser(url)
-    popups(false)
-    // Still recorded as the run starts, as when the browser records itself again at once: the
-    // run must not consult the record.
+    browser(url, {})
+    // Unsupported still as the run connects, as once its trial is spent on the window: the run
+    // must not hand off again.
     const forget = vi.spyOn(PopupWindow, 'forget').mockImplementation(() => {})
     const open = vi.spyOn(PopupWindow, 'open').mockReturnValue({ opened: true } as PopupWindow)
     const conn = fakeConnection({ connectionId: CEREMONY_ID })
     vi.spyOn(PopupConnection, 'connect').mockReturnValue(conn as never)
     await ccdpClient(config, undefined, options(store))
+    await shown(0, text.embeddedTitle)
+    press(0, text.tryHere)
     await shown(0, text.confirmTitle('Google'))
     const records = [...store.values.keys()]
     press(0, text.start('Google'))
     // The run's first navigation, to Prefetch, over the popup's own connection.
     await vi.waitFor(() => expect(conn.navigations).toHaveLength(1))
     expect([...store.values.keys()]).toEqual(records)
-    // The record no longer withholds the window, which libID creates only once it is forgotten.
+    // The engine no longer withholds the window, which libID creates only once the run asks to try.
     expect(forget.mock.invocationCallOrder[0]).toBeLessThan(open.mock.invocationCallOrder[0])
   })
 
@@ -1410,65 +1424,43 @@ describe('Handoff Document [TEST-HANDOFF-02] [TEST-HANDOFF-05]', () => {
     expect(last(again.index).actions.map((a) => a.label)).toEqual([text.cancel])
   })
 
-  it.each([
-    ['on request where its engine tells the app', true],
-    ['first where only a record tells it', false],
-  ])(
-    'runs a link pasted into its app %s, and once that run fails, recorded, offers the link again where told, or else starts again on the requesting page [REQ-HANDOFF-05] [REQ-HANDOFF-09]',
-    async (_, told) => {
-      // Told by its brand; or recorded only, as the helper takes a webview this engine doesn't tell.
-      if (told) {
-        vi.stubGlobal('navigator', {
-          userAgentData: { brands: [{ brand: 'Android WebView' }] },
-        })
-      }
-      const app = told ? { ReactNativeWebView: {} } : iosWebview
-      const wallet = await requested(memoryStore(), app, OPENS)
-      // No tap on Open: the person brought the link here, where popups may work after all.
-      const close = vi.fn()
-      browser(wallet.link, { ...app, close }, { tab: true })
-      expect(PopupWindow.embedded).toBe(told)
-      await ccdpClient(config, undefined, options(wallet.store))
-      if (told) {
-        // Its app's browser would strand a popup's tab: the link first, and the run on request.
-        await shown(1, text.embeddedTitle)
-        expect(last(1).text).toBe(text.mayEmbed)
-        press(1, text.tryHere)
-      }
-      await shown(1, text.confirmTitle('Google'))
-      expect([close.mock.calls.length, saved.has(`libid-handoff-stayed:${wallet.id}`)]).toEqual([
-        0,
-        false,
-      ])
-      vi.spyOn(PopupWindow, 'open').mockImplementation(() => {
-        // No window came for the tap: libID records the browser again.
-        popups(false)
-        return { opened: false } as PopupWindow
-      })
-      press(1, text.start('Google'))
-      if (told) {
-        // Told as before, recorded or not: the link first again, the run still on request.
-        await shown(1, text.embeddedTitle)
-        expect([
-          last(1).text,
-          last(1).actions.map((a) => a.label),
-          close.mock.calls.length,
-          saved.has(`libid-handoff-stayed:${wallet.id}`),
-        ]).toEqual([text.mayEmbed, expect.arrayContaining([text.tryHere]), 0, false])
-        return
-      }
-      await shown(1, text.unusableTitle)
-      expect([
-        last(1).text,
-        last(1).actions.map((a) => a.label),
-        close.mock.calls.length,
-        saved.has(`libid-handoff-stayed:${wallet.id}`),
-        saved.has('libid-handoff-open-stays'),
-      ]).toEqual([text.requester, [text.restart, text.close], 1, true, false])
-    },
-  )
+  it('runs a link pasted into its app on request where its engine tells the app, and once that run fails, offers the link again [REQ-HANDOFF-05] [REQ-HANDOFF-09]', async () => {
+    vi.stubGlobal('navigator', {
+      userAgentData: { brands: [{ brand: 'Android WebView' }] },
+    })
+    const app = { ReactNativeWebView: {} }
+    const wallet = await requested(memoryStore(), app, OPENS)
+    // No tap on Open: the person brought the link here, where popups may work after all.
+    const close = vi.fn()
+    browser(wallet.link, { ...app, close }, { tab: true })
+    expect(PopupWindow.embedded).toBe(true)
+    await ccdpClient(config, undefined, options(wallet.store))
+    // Its app's browser would strand a popup's tab: the link first, and the run on request.
+    await shown(1, text.embeddedTitle)
+    expect(last(1).text).toBe(text.mayEmbed)
+    press(1, text.tryHere)
+    await shown(1, text.confirmTitle('Google'))
+    expect([close.mock.calls.length, saved.has(`libid-handoff-stayed:${wallet.id}`)]).toEqual([
+      0,
+      false,
+    ])
+    vi.spyOn(PopupWindow, 'open').mockImplementation(() => {
+      // No window came for the tap, and the trial is spent on it.
+      popups(false)
+      return { opened: false } as PopupWindow
+    })
+    press(1, text.start('Google'))
+    // Told as before: the link first again, the run still on request.
+    await shown(1, text.embeddedTitle)
+    expect([
+      last(1).text,
+      last(1).actions.map((a) => a.label),
+      close.mock.calls.length,
+      saved.has(`libid-handoff-stayed:${wallet.id}`),
+    ]).toEqual([text.mayEmbed, expect.arrayContaining([text.tryHere]), 0, false])
+  })
 
-  it('offers the link first again where its engine tells the app, once a run tried there fails unrecorded [REQ-HANDOFF-09]', async () => {
+  it('offers the link first again where its engine tells the app, once a run tried there fails, though its handoff waits here [REQ-HANDOFF-09]', async () => {
     vi.stubGlobal('navigator', {
       userAgentData: { brands: [{ brand: 'Android WebView' }] },
     })
@@ -1478,8 +1470,8 @@ describe('Handoff Document [TEST-HANDOFF-02] [TEST-HANDOFF-05]', () => {
     await shown(1, text.embeddedTitle)
     press(1, text.tryHere)
     await shown(1, text.confirmTitle('Google'))
-    // Blocked, as where no activation tells a refusal: nothing is recorded, and the trial is spent
-    // on it, so the engine tells the browser again; the link waits in this browser's storage.
+    // Blocked, as where no activation tells a refusal: the trial is spent on it, so the engine
+    // tells the browser again; the link waits in this browser's storage.
     vi.spyOn(PopupWindow, 'open').mockImplementation(() => {
       popups(false)
       return { opened: false } as PopupWindow
@@ -1502,7 +1494,7 @@ describe('Handoff Document [TEST-HANDOFF-02] [TEST-HANDOFF-05]', () => {
     await shown(0, text.embeddedTitle)
     press(0, text.tryHere)
     await shown(0, text.confirmTitle('Google'))
-    // Nothing came for the tap, unrecorded, and the trial spent: the engine tells the browser again.
+    // Nothing came for the tap, and the trial spent: the engine tells the browser again.
     vi.spyOn(PopupWindow, 'open').mockImplementation(() => {
       popups(false)
       return { opened: false } as PopupWindow
@@ -1867,51 +1859,31 @@ describe('Handoff Document [TEST-HANDOFF-02] [TEST-HANDOFF-05]', () => {
     expect(connections).toHaveLength(0)
   })
 
-  it('sends the link elsewhere once a run finds popups failing here too [REQ-HANDOFF-09]', async () => {
-    const wallet = await requested()
-    const { index, connections } = await systemBrowser(wallet)
-    // Another app's webview, with storage of its own, where the link's handoff is not pending.
-    vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {} })
-    vi.mocked(PopupWindow.open).mockImplementation(() => {
-      // No window came for the tap: libID records the browser as it opens.
-      popups(false)
-      return { opened: false } as PopupWindow
-    })
-    press(index, text.start('Google'))
-    await shown(index, text.embeddedTitle)
-    expect(last(index)).toMatchObject({ link: wallet.link, actions: [{ label: text.close }] })
-    expect(connections).toHaveLength(0)
-  })
-
-  it('offers its run again when it fails otherwise, though another tab recorded the browser [REQ-HANDOFF-09]', async () => {
+  it('offers its run again where popups work, however its window fails [REQ-HANDOFF-09]', async () => {
     const wallet = await requested()
     const { connections, index } = await systemBrowser(wallet)
-    // Another app's webview, with storage of its own, where the link's handoff is not pending.
-    vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {} })
     press(index, text.start('Google'))
     await vi.waitFor(() => expect(connections).toHaveLength(1))
-    // Another tab of this origin recorded the browser as this run's window was closed.
-    popups(false)
     connections[0].end({ outcome: 'failed', code: 'popup-unavailable' })
-    await vi.waitFor(() => expect(action(index, text.tryAgain)).toBeDefined())
-    // Its own window failing as libID records it sends the link elsewhere.
+    await vi.waitFor(() => expect(last(index).status).toBe(popupErrorMessages['popup-unavailable']))
+    // A window this browser could not keep fails only that run: the link goes nowhere else.
     press(index, text.tryAgain)
     await vi.waitFor(() => expect(connections).toHaveLength(2))
-    popups(false)
     connections[1].end({ outcome: 'failed', code: 'popup-unsupported' })
-    await shown(index, text.embeddedTitle)
-    expect(last(index)).toMatchObject({ link: wallet.link, actions: [{ label: text.close }] })
+    await vi.waitFor(() => expect(last(index).status).toBe(popupErrorMessages['popup-unsupported']))
+    expect(last(index).actions.map((a) => a.label)).toContain(text.tryAgain)
+    expect(saved.has(`libid-handoff-stayed:${wallet.id}`)).toBe(false)
   })
 
-  it('hands off from the creation after libID learned that popups fail here [REQ-HANDOFF-04]', async () => {
+  it('hands off from the creation where popups are unsupported, read as it creates [REQ-HANDOFF-04]', async () => {
     browser(WALLET, {})
     const store = memoryStore()
     const client = await ccdpClient(config, undefined, options(store))
     const connection = () => fakeConnection({ connectionId: crypto.randomUUID() })
-    // Popups work here, as far as libID knows: the ceremony runs over its connection.
+    // Popups work here: the ceremony runs over its connection.
     client.new(connection(), 'google', testnet, domain, data)
     expect([dialogs.length, store.values.size]).toEqual([0, 0])
-    // That run's popup failed, and libID recorded the browser.
+    // Unsupported for the next creation, as where the engine tells the browser.
     popups(false)
     client
       .new(connection(), 'google', testnet, domain, data)
