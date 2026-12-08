@@ -48,6 +48,9 @@ and proving artifacts.
 **Distribution:** the npm package contains the application client and requires
 `@libid/popup` as a peer. Proving runs in the separately deployed CCDP container
 (see [Build and deployment](docs/distribution.md)).
+The client ships no polyfills: it uses `Promise.withResolvers` (Safari 17.4, Chrome 119) and
+`URL.canParse` (Safari 17, Chrome 120), which apps supporting older browsers must polyfill, e.g. with
+core-js.
 See [npm releases](../../RELEASING.md) for packaging and publication.
 
 - [Client guide](docs/client.md): launch, platform/version discovery, results,
