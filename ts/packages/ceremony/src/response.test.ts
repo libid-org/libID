@@ -1,5 +1,7 @@
-import { expect, it } from 'vitest'
-import { readBody, readJson } from './response.js'
+import { afterEach, expect, it, vi } from 'vitest'
+import { fetchPublicJson, readBody, readJson } from './response.js'
+
+afterEach(() => vi.unstubAllGlobals())
 
 const chunked = (...chunks: string[]) =>
   new Response(
@@ -33,4 +35,27 @@ it('parses bounded strict UTF-8 JSON', async () => {
   await expect(readJson(chunked('{"a":"', 'x'.repeat(16), '"}'), 16)).rejects.toThrow('limit')
   await expect(readJson(new Response(new Uint8Array([0x22, 0xff, 0x22])), 16)).rejects.toThrow()
   await expect(readJson(chunked('{'), 16)).rejects.toThrow(SyntaxError)
+})
+
+it('names the host of a public read the network failed, and passes an abort unchanged', async () => {
+  const lost = new TypeError('Failed to fetch')
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => Promise.reject(lost)),
+  )
+  const failure = await fetchPublicJson('https://bridge.test/api/v1/config', 64, 'Config').catch(
+    (error: unknown) => error,
+  )
+  expect(failure).toBeInstanceOf(TypeError)
+  expect(failure).toMatchObject({ message: 'Failed to fetch (bridge.test)', cause: lost })
+  const stop = new AbortController()
+  const reason = new DOMException('The operation timed out.', 'TimeoutError')
+  stop.abort(reason)
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => Promise.reject(reason)),
+  )
+  await expect(fetchPublicJson('https://bridge.test/', 64, 'Config', stop.signal)).rejects.toBe(
+    reason,
+  )
 })
