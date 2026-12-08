@@ -1734,6 +1734,36 @@ describe('isolation fallback [POPUP-CONNECTION-011/012]', () => {
     }
   })
 
+  it('fails a loaded window closed mid-handshake once the grace runs out, not when the handshake lapses', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(performance, 'now').mockImplementation(() => Date.now())
+    const pair = fakePair()
+    pair.relocate(POPUP_ORIGIN, '/prover')
+    // The application's response never reaches the popup, so its acknowledgement never comes.
+    const respond = vi.spyOn(pair.popupProxy, 'postMessage').mockImplementation(() => {})
+    const app = connectApp(pair)
+    const side = acceptPopup(pair)
+    try {
+      await vi.advanceTimersByTimeAsync(250)
+      // The popup's handshake was heard and answered; no carrier came of it.
+      expect(respond).toHaveBeenCalledOnce()
+      expect(codes(app.events)).not.toContain('carrier-message-port')
+      pair.popupProxy.closed = true
+      await vi.advanceTimersByTimeAsync(RENAVIGATE_MS - 250)
+      expect(codes(app.events)).not.toContain('connection-failed')
+      await vi.advanceTimersByTimeAsync(500)
+      const found = codes(app.events)
+      expect(found).toContain('popup-unavailable')
+      expect(found.indexOf('handle-closed')).toBe(found.indexOf('popup-unavailable') - 1)
+      await expect(app.connection.ready).rejects.toMatchObject({ code: 'popup-unavailable' })
+    } finally {
+      await app.connection.close()
+      await side.endpoint.close()
+      vi.useRealTimers()
+      vi.restoreAllMocks()
+    }
+  })
+
   it('fails the application at once when the popup refuses its origin [POPUP-PORT-001]', async () => {
     const pair = fakePair()
     const app = connectApp(pair)

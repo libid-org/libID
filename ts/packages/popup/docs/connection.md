@@ -563,8 +563,8 @@ endpoint failed first. An application endpoint that ends closed before any
 carrier rejects it with `connection-closed`; a popup document that releases
 itself, as on its isolation hop, leaves it pending for its successor. `closed` settles exactly once with the connection's
 terminal outcome, including an authenticated best-effort document-departure
-notification. Without a selected carrier, a pending authenticated handshake,
-or a pending fallback carrier, an unavailable retained handle instead fails with `popup-unavailable`, or with
+notification. Without a selected carrier or a pending fallback carrier, an unavailable retained
+handle instead fails with `popup-unavailable`, or with
 `popup-unsupported` where the loss counts as a browser that cannot keep the
 window (see above): closure and provider COOP
 severance are indistinguishable but neither can recover on this path. Detection
@@ -576,6 +576,10 @@ unusable reading fails. Before failing, the endpoint reports why the handle is u
 `handle-closed` or `handle-unreadable` (reading `closed` threw), with `durationMs` since
 the first unusable reading. A usable reading after unusable ones reports `handle-recovered`
 with the same duration.
+A pending authenticated handshake holds an unusable handle for `RENAVIGATE_MS` from its first
+unusable reading, committed or not: an acknowledgement the popup already sent (as when COOP
+severs the handle after the popup took its port) arrives within it, and a popup closed
+mid-handshake fails then instead of at the 30-second opener deadline.
 A pending fallback carrier has no connection-layer deadline; its rejection removes that
 recovery option, while resolution installs the authenticated carrier. Existing
 carriers remain usable despite handle severance. Unobserved loss and silence
@@ -611,9 +615,9 @@ application endpoint navigates its retained `WindowProxy` directly, never
 sends the destination over the carrier, retires the current carrier without
 preserving it, and keeps its listener armed for the next participating
 document; while the handle reports closed it rejects, as `navigate` does, with
-the code the loss ends the connection with, and ends it; while a carrier,
-handshake or fallback could still recover, or the first navigation's grace
-still runs, it rejects with `popup-unavailable` and ends nothing, leaving the
+the code the loss ends the connection with, and ends it; while a carrier or
+fallback could still recover, or a pending handshake's or the first navigation's
+grace still runs, it rejects with `popup-unavailable` and ends nothing, leaving the
 window check to judge the loss. It performs no browser operation while native-anchor binding is pending. The
 popup endpoint's `navigateAway` releases its carrier and replaces its own
 document without invoking the keeper. On the popup endpoint, `navigate` and
