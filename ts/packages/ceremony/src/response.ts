@@ -68,6 +68,11 @@ export async function fetchPublicJson(
     cache,
     redirect: 'error',
     ...(signal && { signal }),
+  }).catch((error: unknown) => {
+    // A network failure names no address, and a setup reads more than one host: name it. An abort
+    // is the caller's own signal's reason, which passes unchanged.
+    if (signal?.aborted || !(error instanceof TypeError)) throw error
+    throw new TypeError(`${error.message} (${new URL(url).host})`, { cause: error })
   })
   if (!response.ok) throw new Error(`${failure}: HTTP ${response.status}`)
   return readJson(response, maximum)
