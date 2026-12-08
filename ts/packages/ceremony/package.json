@@ -1,6 +1,6 @@
 {
   "name": "@libid/ceremony",
-  "version": "0.6.5",
+  "version": "0.7.0",
   "description": "Browser OAuth identity ceremonies over an application-owned popup connection.",
   "license": "(MIT OR Apache-2.0)",
   "repository": {
@@ -60,6 +60,6 @@
     "access": "public"
   },
   "peerDependencies": {
-    "@libid/popup": "^0.1.0"
+    "@libid/popup": "^0.2.0"
   }
 }
