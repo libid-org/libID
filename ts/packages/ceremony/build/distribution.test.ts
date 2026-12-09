@@ -277,6 +277,7 @@ test('versions.json names the bundled platform ceremony versions, readable from 
     'cache-control': metadata.headers['/ccdp/callback.html']['cache-control'],
     'access-control-allow-origin': '*',
     'cross-origin-resource-policy': 'cross-origin',
+    'timing-allow-origin': '*',
   })
   assert.equal(metadata.headers[path]['cache-control'], 'no-cache')
   // The wildcard is the only CORS grant of the Distribution; nothing else is read cross-origin.
@@ -342,6 +343,7 @@ test('actual SWS serves versions.json to any origin, varying on nothing but enco
     assert.equal(response.redirected, false, method)
     assert.equal(response.headers.get('access-control-allow-origin'), '*', method)
     assert.equal(response.headers.get('cross-origin-resource-policy'), 'cross-origin', method)
+    assert.equal(response.headers.get('timing-allow-origin'), '*', method)
     assert.equal(response.headers.get('content-type'), 'application/json; charset=utf-8', method)
     // The wildcard grant is origin-independent; only native negotiation may add a Vary.
     assert.doesNotMatch(response.headers.get('vary') ?? '', /origin/i, method)

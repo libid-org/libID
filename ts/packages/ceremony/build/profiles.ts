@@ -68,13 +68,15 @@ export function responseHeaders(
       ...headers,
       'Content-Security-Policy': `${base}; script-src ${inline.map(cspHash).join(' ')}; style-src 'unsafe-inline'`,
     }
-  // The Application reads the version list cross-origin; the wildcard needs no Vary.
+  // The Application reads the version list cross-origin; the wildcard needs no Vary. It may also
+  // time the read: DNS, connection and TLS to this host, which a slow setup can then tell apart.
   if (profile === 'versions')
     return {
       ...headers,
       'Content-Type': 'application/json; charset=utf-8',
       'Access-Control-Allow-Origin': '*',
       'Cross-Origin-Resource-Policy': 'cross-origin',
+      'Timing-Allow-Origin': '*',
     }
   headers['Cross-Origin-Resource-Policy'] = 'same-origin'
   if (profile === 'asset') return headers
