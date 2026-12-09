@@ -116,7 +116,7 @@ markup, executable code, or styling input is part of this contract.
 | Resource | Form | Additional response contract |
 |---|---|---|
 | [Callback artifact](#callback-artifact) | self-contained HTML template at `/ccdp/callback.html`, retrieved server-side by OAuth Bridges | `text/html; charset=utf-8`, `no-cache` and ETag, with exact executable hashes in CSP. No browser CORS permission is needed for this retrieval. The configured response follows [Served response](#served-response). |
-| [Version list](#version-list) | JSON at `/ccdp/versions.json`, fetched cross-origin by the Application | `application/json; charset=utf-8`, `no-cache` and ETag, `Access-Control-Allow-Origin: *`, and `Cross-Origin-Resource-Policy: cross-origin`. No other Distribution resource sends a CORS header. |
+| [Version list](#version-list) | JSON at `/ccdp/versions.json`, fetched cross-origin by the Application | `application/json; charset=utf-8`, `no-cache` and ETag, `Access-Control-Allow-Origin: *`, `Cross-Origin-Resource-Policy: cross-origin`, and `Timing-Allow-Origin: *`, so the Application can time the read. No other Distribution resource sends a CORS header. |
 | Prefetch | top-level non-isolated HTML | `Cross-Origin-Opener-Policy: unsafe-none` and no COEP. Script/worker sources remain same-origin; `connect-src` admits local assets and the pinned external asset origins. |
 | Prover | top-level HTML | `Document-Isolation-Policy: isolate-and-require-corp`, `Cross-Origin-Opener-Policy: unsafe-none`, and no COEP. |
 | Prover isolation fallback | top-level HTML at `/ccdp/v{CCDPVersion}/prover/fallback` | `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. Same Prover entrypoint, fragment contract, and non-isolation response rules. |
@@ -563,7 +563,8 @@ these observable responses.
 - TEST-DIST-06 (exercises REQ-DIST-06):
   GET and HEAD serve the exact version-list record as
   `application/json; charset=utf-8` with `no-cache`, an ETag, `nosniff`,
-  `Access-Control-Allow-Origin: *`, and `Cross-Origin-Resource-Policy: cross-origin`,
+  `Access-Control-Allow-Origin: *`, `Cross-Origin-Resource-Policy: cross-origin`, and
+  `Timing-Allow-Origin: *`,
   without redirect; no other resource sends a CORS header. Every advertised
   CCDP version has all its resources, supports exactly the shared platform
   pairs, and uses the release's same root Worker script. A missing CCDP version
