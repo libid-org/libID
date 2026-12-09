@@ -60,12 +60,22 @@ export function decodeAttestationFrame(frame: Uint8Array): NotaryAttestation {
   }
 }
 
+/**
+ * Resolves when the socket opens. Call it as the socket is made: a failure names how long the
+ * open took, as a browser says nothing else about it. A quick one was refused or blocked; one
+ * near the connection timeout never reached the notary.
+ */
 export function waitForOpen(socket: WebSocket): Promise<void> {
   if (socket.readyState === WebSocket.OPEN) return Promise.resolve()
+  const started = performance.now()
   const listening = new AbortController()
   const signal = listening.signal
   return new Promise<void>((resolve, reject) => {
-    const failed = () => reject(new Error('Notary WebSocket failed to open'))
+    const failed = () => {
+      const offline = globalThis.navigator?.onLine === false ? ', offline' : ''
+      const ms = Math.round(performance.now() - started)
+      reject(new Error(`Notary WebSocket failed to open after ${ms} ms${offline}`))
+    }
     socket.addEventListener('open', () => resolve(), { signal })
     socket.addEventListener('error', failed, { signal })
     socket.addEventListener('close', failed, { signal })
