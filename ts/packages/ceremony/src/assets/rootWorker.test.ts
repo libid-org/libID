@@ -69,11 +69,14 @@ const marks = () =>
 
 const PREFETCH = 'https://ccdp.example/ccdp/v1/prefetch'
 
+const ROOT = 'https://ccdp.example/ccdp/assets/0123456789ab/root.js'
+
 /** Start the worker on a scope double; `dispatch(type, event)` runs its listener for `type`. */
 function start(scope: Record<string, unknown> = {}) {
   const handlers = new Map<string, (event: unknown) => void>()
   startRootWorker({
-    location: { origin: 'https://ccdp.example' },
+    location: { origin: 'https://ccdp.example', href: ROOT },
+    registration: { active: null },
     addEventListener: (type: string, handler: (event: unknown) => void) =>
       handlers.set(type, handler),
     ...scope,
@@ -427,6 +430,20 @@ it('claims a same-origin client before acknowledging on its port', async () => {
   await waits[0]
   expect(reply.postMessage).toHaveBeenCalledExactlyOnceWith({ claimed: true })
   expect(reply.close).toHaveBeenCalledOnce()
+})
+
+it('a reinstall of the build already active waits; another build takes over at once', () => {
+  const waitUntil = () => {}
+  for (const [active, takesOver] of [
+    [ROOT, false],
+    ['https://ccdp.example/ccdp/assets/ba9876543210/root.js', true],
+  ] as const) {
+    const skipWaiting = vi.fn(async () => {})
+    start({ skipWaiting, registration: { active: { scriptURL: active } } })('install', {
+      waitUntil,
+    })
+    expect(skipWaiting).toHaveBeenCalledTimes(takesOver ? 1 : 0)
+  }
 })
 
 it('reconciles every allowed URL/range on activation while claiming clients [TEST-DIST-07]', async () => {

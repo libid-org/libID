@@ -23,7 +23,9 @@ The [Worker](../src/assets/rootWorker.ts) combines popup's port keeper with asse
 fetching. Activation reconciles only its managed asset cache against the union
 of every supported profile: exact URL/range entries still referenced stay intact;
 obsolete entries are deleted. Other origin storage is untouched. Storage denial
-or deletion failure never fails a ceremony. Install uses `skipWaiting` and, where the
+or deletion failure never fails a ceremony. Install uses `skipWaiting`, except when it
+reinstalls the build already active, which WebKit's update check does; that copy waits so the
+active Worker keeps any port a Prover handed it. Where the
 browser supports static routing, routes page loads (`requestMode: 'navigate'`) to the
 network so no document load waits on this Worker to start or activate; it serves only
 allowlisted assets. Activation also uses `clients.claim`, and Prover
