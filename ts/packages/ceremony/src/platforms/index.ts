@@ -50,9 +50,14 @@ export interface PlatformCeremonyVersion {
   ): { identity: Identity<string>; proof: unknown; expiresAt: number }
 }
 
-/** A platform's OAuth registration rules and ceremony versions. */
+/** A platform's OAuth registration rules, login behavior and ceremony versions. */
 interface PlatformEntry {
   requiresClientCredential: boolean
+  /**
+   * Whether the platform's login page isolates its window from the application (COOP): a window
+   * lost during authorization may then mean a login, not a close, as on X signed out of x.com.
+   */
+  loginIsolatesWindow: boolean
   isClientId(value: unknown): value is string
   versions: Readonly<Record<number, PlatformCeremonyVersion>>
 }
@@ -60,16 +65,19 @@ interface PlatformEntry {
 export const platforms = {
   google: {
     requiresClientCredential: false,
+    loginIsolatesWindow: false,
     isClientId: google.isClientId,
     versions: { 1: { ...googleUrl, ...googleEvents, ...resultAdapter(google) } },
   },
   x: {
     requiresClientCredential: false,
+    loginIsolatesWindow: true,
     isClientId: x.isClientId,
     versions: { 1: { ...xUrl, ...notarizedEvents, ...resultAdapter(x) } },
   },
   github: {
     requiresClientCredential: true,
+    loginIsolatesWindow: false,
     isClientId: github.isClientId,
     versions: { 1: { ...githubUrl, ...notarizedEvents, ...resultAdapter(github) } },
   },

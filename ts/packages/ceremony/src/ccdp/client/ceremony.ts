@@ -22,6 +22,7 @@ import {
   ceremonyFor,
   type IdentityResult,
   type PlatformId,
+  platforms,
   type SupportedCeremonyVersion,
 } from '../../platforms/index.js'
 import { ccdpError } from '../failure.js'
@@ -253,7 +254,7 @@ export class ClientCeremony<P extends PlatformId> implements Ceremony<P> {
     if (this.state === 'oauth')
       void this.connection
         .navigateAway(url)
-        .catch((error) => this.fail(ccdpError(error, 'authorization')))
+        .catch((error) => this.fail(this.failure(error, 'authorization')))
   }
 
   private proverReady(event: OperationEvent): void {
@@ -399,9 +400,24 @@ export class ClientCeremony<P extends PlatformId> implements Ceremony<P> {
 
   private fail(error: unknown): void {
     if (this.state === 'done') return
-    const failure = ccdpError(error, this.interruptedEvent())
+    const failure = this.failure(error, this.interruptedEvent())
     if (this.state === 'new') this.startFailure = failure
     this.finish(failureEvent(failure), failure)
+  }
+
+  /**
+   * A failure of `event` in CCDP text. The platform's window lost during authorization names the
+   * platform, and how to recover where its login page isolates the window.
+   */
+  private failure(error: unknown, event: string): CeremonyError {
+    const lost = error instanceof PopupError && error.code === 'popup-unavailable'
+    if (!lost || event !== 'authorization') return ccdpError(error, event)
+    const { platform } = this
+    const text = messages.windowLost(
+      messages.platformNames[platform],
+      platforms[platform].loginIsolatesWindow,
+    )
+    return new CeremonyError(event, text, { cause: error })
   }
 
   /** Release the run before its one terminal update, then settle with the captured resolvers. */

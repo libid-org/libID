@@ -46,10 +46,12 @@ describe.each(supportedPlatforms)('%s catalog contract', (platformId) => {
     expect(isPlatformId(platformId)).toBe(true)
     expect(Object.keys(platform).sort()).toEqual([
       'isClientId',
+      'loginIsolatesWindow',
       'requiresClientCredential',
       'versions',
     ])
     expect(typeof platform.requiresClientCredential).toBe('boolean')
+    expect(typeof platform.loginIsolatesWindow).toBe('boolean')
     expect(Object.keys(platform.versions)).toEqual(['1'])
     expect(commonVersions(platformId, [0, 2, 1])).toEqual([1])
     expect(() => ceremonyFor(platformId, 2 as 1)).toThrow('Unsupported platform version')

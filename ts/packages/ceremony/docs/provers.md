@@ -123,7 +123,10 @@ For another version-one platform:
    the catalog. The asset catalog derives its capacity-checked circuit list from those resource sets.
    Emitted JavaScript dependencies come from the compiler graph; do not copy
    those URLs into the resource set.
-4. Set `requiresClientCredential` in the catalog when token exchange needs one.
+4. Set `requiresClientCredential` in the catalog when token exchange needs one,
+   and `loginIsolatesWindow` when the platform's login page isolates the window
+   (COOP), as X's does for a browser signed out of it: a window lost during
+   authorization then tells the person to log in there first.
    Configure the platform's OAuth registration in the Bridge and its presentation
    in the [dev app](../../../apps/dev/README.md). The Distribution publishes
    versions; Bridge configuration names the client used by every version.
