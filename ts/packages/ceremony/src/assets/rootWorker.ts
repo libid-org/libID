@@ -220,8 +220,13 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
     // Prefetch waits for installation, so it never waits on Cache Storage: activation holds
     // these marks, which its own write follows on the journal's queue.
     const { id } = mark('root-worker-install', 'started')
+    // WebKit's update check can install the build already active again, about a second after a
+    // navigation: taking over then drops a port a Prover handed the active Worker to keep. That
+    // copy waits instead, and a new build, at its own URL, still takes over at once.
+    const active = scope.registration.active
+    const reinstall = active !== null && active.scriptURL === scope.location.href
     event.waitUntil(
-      Promise.all([scope.skipWaiting(), routeNavigations(event)]).then(() => {
+      Promise.all([reinstall || scope.skipWaiting(), routeNavigations(event)]).then(() => {
         mark('root-worker-install', 'finished', id)
       }),
     )
