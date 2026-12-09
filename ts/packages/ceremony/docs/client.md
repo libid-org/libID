@@ -180,7 +180,12 @@ caused it.
 [CCDP UI messages](../src/ccdp/uiMessages.ts) groups stage labels, document UI text,
 error-page text, and translations of popup error codes. Popup returns programmatic
 errors; ceremony translates them before display or forwarding. Unexpected
-exceptions retain their bounded opaque text for debugging.
+exceptions retain their bounded opaque text for debugging. A window lost while
+the person authorizes (`popup-unavailable`, `event` `authorization`) names the
+platform instead. Where the platform's login page isolates the window
+(`loginIsolatesWindow` in the [catalog](../src/platforms/index.ts)), as X's does
+for a browser signed out of x.com, the text says to log in there in this browser
+first, then try again. The error keeps its `PopupError` cause.
 
 `proveUserIdentity()` resolves either `{ status: 'denied' }` or an accepted result
 containing separate `identity` and `oauthProof` values:

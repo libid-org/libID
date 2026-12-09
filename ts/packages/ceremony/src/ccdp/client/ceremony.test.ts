@@ -3,7 +3,7 @@ import { type Message, type MessageType, PopupError } from '@libid/popup'
 import { type FakeConnection, fakeConnection } from '@libid/popup/testing'
 import { afterEach, describe, expect, it, type Mock, vi } from 'vitest'
 import { CeremonyError } from '../../errors.js'
-import type { CeremonyEvent } from '../../events.js'
+import type { CeremonyEvent, StageEvent } from '../../events.js'
 import { identityNodes } from '../../identity.js'
 import { LIBID_RS_ATTESTED_DATA } from '../../notary/fixtures/libid-rs.js'
 import { deriveAuthorizationDigest, deriveCodeChallenge } from '../../platforms/authorization.js'
@@ -601,6 +601,90 @@ it('keeps the Prefetch navigation error like the authorization navigation error'
   await expect(ceremony.proveUserIdentity()).rejects.toMatchObject({
     event: 'prefetch-dispatch',
     message: popupErrorMessages['keep-failed'],
+  })
+})
+
+describe('a window lost during authorization [LIBID-BROWSER-031]', () => {
+  // The agreed wording, written out. X's login page isolates the window from a browser signed out
+  // of x.com.
+  const lostText = {
+    x: 'The X window closed or lost its connection. If X asked you to log in, log in to X in this browser first, then try again.',
+    google: 'The Google window closed before you finished. Try again.',
+    github: 'The GitHub window closed before you finished. Try again.',
+  } satisfies Record<PlatformId, string>
+
+  const lost = { outcome: 'failed', code: 'popup-unavailable' } as const
+  const fromLoss = { name: 'PopupError', code: 'popup-unavailable' }
+
+  /** A run on `platformId`, started. */
+  async function started(platformId: PlatformId) {
+    const { connection, ceremony } = await setup({
+      client: await clientFor(platformId),
+      platformId,
+    })
+    const stages: StageEvent[] = []
+    ceremony.onStage((stage) => void stages.push(stage))
+    return { connection, stages, result: ceremony.proveUserIdentity() }
+  }
+
+  it.each(supportedPlatforms)('names %s, and what to do', async (platformId) => {
+    const { connection, stages, result } = await started(platformId)
+    prefetched(connection)
+    connection.end(lost)
+    const message = lostText[platformId]
+    await expect(result).rejects.toMatchObject({
+      name: 'CeremonyError',
+      status: 'failed',
+      event: 'authorization',
+      message,
+      cause: fromLoss,
+    })
+    expect(stages.at(-1)).toMatchObject({ status: 'failed', stage: 'authorization', message })
+  })
+
+  it('names the platform when the authorization navigation finds the window lost', async () => {
+    const { connection, result } = await started('x')
+    connection.navigateAway.mockRejectedValueOnce(new PopupError('popup-unavailable'))
+    prefetched(connection)
+    await expect(result).rejects.toMatchObject({
+      event: 'authorization',
+      message: lostText.x,
+      cause: fromLoss,
+    })
+  })
+
+  it.each([
+    ['before Prefetch is ready', 'prefetch-dispatch', () => {}],
+    [
+      'once Callback forwarded the return',
+      'prover',
+      (connection: FakeConnection) => {
+        prefetched(connection)
+        connection.peerOrigin = BRIDGE
+        connection.receive(event('authorization', 'finished', 2))
+      },
+    ],
+    ['while proving', 'prover', reachProving],
+  ])('keeps the transport text for a window lost %s', async (_name, blamed, reach) => {
+    const { connection, result } = await started('x')
+    reach(connection)
+    connection.end(lost)
+    await expect(result).rejects.toMatchObject({
+      event: blamed,
+      message: popupErrorMessages['popup-unavailable'],
+      cause: fromLoss,
+    })
+  })
+
+  it('keeps the transport text for any other popup failure during authorization', async () => {
+    const { connection, result } = await started('x')
+    prefetched(connection)
+    connection.end({ outcome: 'failed', code: 'popup-unsupported' })
+    await expect(result).rejects.toMatchObject({
+      event: 'authorization',
+      message: popupErrorMessages['popup-unsupported'],
+      cause: { name: 'PopupError', code: 'popup-unsupported' },
+    })
   })
 })
 

@@ -31,6 +31,15 @@ export const messages = {
   proofReceived: 'Proof received',
   proofDelivered: 'Proof delivered.',
   authorizationDeclined: 'Authorization declined.',
+  /**
+   * The platform's window lost during authorization, in place of `popup-unavailable`'s text. After
+   * a login page that isolates the window, the platform never returns to the authorization, so the
+   * person logs in first and tries again.
+   */
+  windowLost: (platform: string, loginIsolatesWindow: boolean) =>
+    loginIsolatesWindow
+      ? `The ${platform} window closed or lost its connection. If ${platform} asked you to log in, log in to ${platform} in this browser first, then try again.`
+      : `The ${platform} window closed before you finished. Try again.`,
   returnToApplication: (message: string) => `${message} Return to your application.`,
   /** A delivered proof still needs its opener, the previous tab when the popup is a tab, as in a handoff. */
   backToPreviousTab: (message: string) => `${message} Go back to the previous tab.`,
