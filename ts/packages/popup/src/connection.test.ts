@@ -335,6 +335,36 @@ describe('browsers whose new windows fail [POPUP-WINDOW-006]', () => {
     }
   })
 
+  it('reports a window that opened unreachable before it counts as none', async () => {
+    const pair = fakePair()
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const unreachable = new OpenedWindow(null, pair.appView, true)
+      unreachable.unreachable = true
+      const { connection, events } = connect(unreachable)
+      await expect(connection.closed).resolves.toEqual({
+        outcome: 'failed',
+        code: 'popup-unsupported',
+      })
+      expect(codes(events)).toEqual([
+        'window-unreachable',
+        'window-blocked',
+        'popup-unsupported',
+        'connection-failed',
+      ])
+      // Left to its anchor, it fails nothing at once.
+      const anchored = new OpenedWindow(null, pair.appView, true)
+      anchored.unreachable = true
+      anchored.anchor = { element: {} as HTMLAnchorElement, event: new Event('click') }
+      const pending = connect(anchored)
+      await tick()
+      expect(codes(pending.events)).toEqual(['window-unreachable', 'window-blocked'])
+      await pending.connection.close()
+    } finally {
+      error.mockRestore()
+    }
+  })
+
   it('fails nothing at once for a window blocked without an activation, or left to its anchor', async () => {
     const pair = fakePair()
     const blocked = connectApp(pair, { blocked: true })
@@ -1108,6 +1138,49 @@ describe('controls [POPUP-CONTROL-001/002/003/004]', () => {
     expect(pair.popupProxy.replaced).toEqual([
       'https://popup.example/p',
       'https://popup.example/isolated',
+    ])
+  })
+
+  it('fails a direct navigation the browser refuses with a stable code [POPUP-CONTROL-005]', async () => {
+    // WebKit's SecurityError for a window its opener may not navigate: "The operation is insecure."
+    const refuse = (pair: FakePair) => {
+      pair.popupProxy.location.replace = () => {
+        throw new DOMException('The operation is insecure.', 'SecurityError')
+      }
+    }
+    for (const [keepsOpener, code] of [
+      [true, 'popup-unsupported'],
+      [false, 'popup-unavailable'],
+    ] as const) {
+      const pair = fakePair()
+      refuse(pair)
+      const app = connectApp(pair, { keepsOpener })
+      // Still on its about:blank: nothing loaded, so with keepsOpener the loss is at once.
+      Object.defineProperty(app.popup, 'blank', { value: true })
+      await expect(app.connection.navigate('https://popup.example/p')).rejects.toMatchObject({
+        name: 'PopupError',
+        code,
+      })
+      await expect(app.connection.closed).resolves.toEqual({ outcome: 'failed', code })
+      expect(codes(app.events)).toEqual([
+        'window-opened',
+        'handle-unnavigable',
+        code,
+        'connection-failed',
+      ])
+    }
+    // Navigating away is refused alike.
+    const pair = fakePair()
+    const app = connectApp(pair)
+    await acceptPopup(pair).connection
+    refuse(pair)
+    await expect(app.connection.navigateAway('https://provider.example/')).rejects.toMatchObject({
+      code: 'popup-unavailable',
+    })
+    expect(codes(app.events).slice(-3)).toEqual([
+      'handle-unnavigable',
+      'popup-unavailable',
+      'connection-failed',
     ])
   })
 

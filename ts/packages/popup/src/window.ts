@@ -42,6 +42,20 @@ function unusable(handle: WindowProxy): Unusable | undefined {
 }
 
 /**
+ * Reading the window's location is refused as another origin's. A window this page just opened
+ * is on this page's own `about:blank`, unless the browser did not link it to this page: WebKit
+ * then gives its document an opaque origin, and refuses this page's navigation of it too.
+ */
+function foreign(handle: WindowProxy): boolean {
+  try {
+    void handle.location.href
+    return false
+  } catch (error) {
+    return (error as { name?: unknown } | null)?.name === 'SecurityError'
+  }
+}
+
+/**
  * A browser built into another app, whose new windows open where nothing reaches this page and the
  * person may find no way back (REQ-POPUP-LIFE-08): an Android WebView, by its client-hint brand,
  * which wallets that disguise their user agent keep, or its `wv` token; a React Native WebView, on
@@ -123,6 +137,14 @@ function openWindow(name: string, features: string): OpenedWindow | null {
   // REQ-POPUP-LIFE-07: a browser without separate windows (Android WebView by default) returns
   // this page, which it then navigates: no window came, whatever the activation, and none will.
   if (handle === window) return null
+  // REQ-POPUP-LIFE-07: a window that reads open on another origin's document from the start (some
+  // Safari on iOS) is one this page can neither navigate, close nor be reached from: it counts as
+  // no window, which an anchor can still make.
+  if (usable(handle) && foreign(handle)) {
+    const none = new OpenedWindow(null, window, true)
+    none.unreachable = true
+    return none
+  }
   if (handle && !positioned) {
     nextLeft = left + width + 32
     cascade = offset
@@ -295,6 +317,8 @@ export class OpenedWindow extends PopupWindow {
    * button), which a browser may open behind this page, unseen by design.
    */
   aside = modifiedActivation()
+  /** The browser opened a window this page cannot reach: no window came. */
+  unreachable = false
 
   constructor(
     handle: WindowProxy | null,
@@ -351,8 +375,14 @@ export class OpenedWindow extends PopupWindow {
     this.handle = source
   }
 
-  replace(url: string): void {
-    this.handle?.location.replace(url)
+  /** False where the browser refuses this page's navigation of the window (a SecurityError). */
+  replace(url: string): boolean {
+    try {
+      this.handle?.location.replace(url)
+      return true
+    } catch {
+      return false
+    }
   }
 
   /** Point a still-dispatching anchor activation at `url`, where its own navigation then goes. */
