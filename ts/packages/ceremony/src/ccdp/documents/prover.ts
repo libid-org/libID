@@ -14,7 +14,7 @@ import { ccdpError, endError, reportFailure } from '../failure.js'
 import { EventMessage, IdentityProof, ProveIdentity } from '../index.js'
 import { readProver } from '../navigation.js'
 import { messages, popupErrorMessages } from '../uiMessages.js'
-import { eventView, view } from './ui.js'
+import { eventView, failView } from './ui.js'
 
 type ProverState =
   | { phase: 'connecting' | 'ready'; input: ReturnType<typeof readProver> }
@@ -37,7 +37,7 @@ export async function startProver(fragment: string): Promise<void> {
     await new ProverDocument(connection, input, hop).start()
   } catch (error) {
     const failure = ccdpError(error, 'prover')
-    view(messages.returnToApplication(failure.message))
+    failView(messages.returnToApplication(failure.message))
     reportFailure(undefined, failure)
   }
 }

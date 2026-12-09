@@ -76,7 +76,7 @@ test('Prover rejects a changed Application origin in the same opener window [TES
   expect(new URL(page.url()).origin).toBe(ccdp)
 })
 
-test('provider isolation ends Application and returning Callback reports its own connection failure [TEST-CCDP-08] [LIBID-BROWSER-005] [LIBID-OAUTH-020] [LIBID-BROWSER-009]', async ({
+test('provider isolation ends Application and returning Callback reports its own connection failure [TEST-CCDP-08] [LIBID-BROWSER-005] [LIBID-OAUTH-020] [LIBID-BROWSER-009] [LIBID-BROWSER-033]', async ({
   bridge,
   page,
   googleProvider,
@@ -108,4 +108,7 @@ test('provider isolation ends Application and returning Callback reports its own
   await expect(popup).toHaveURL(`${bridge}/auth/callback`)
   expect(await popup.evaluate(() => window.opener)).toBeNull()
   expect(await page.evaluate(() => window.completed)).toEqual([])
+  // The script-opened window still closes on the person's tap after the switch.
+  await popup.getByRole('button', { name: 'Close this tab and go back' }).click()
+  await expect.poll(() => popup.isClosed()).toBe(true)
 })

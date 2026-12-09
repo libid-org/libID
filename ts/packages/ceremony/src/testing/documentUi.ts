@@ -14,6 +14,8 @@ export interface FakeDocumentUi extends DocumentView {
   readonly progress: [value: number, max: number][]
   readonly events: CeremonyEvent[]
   view(title: string): void
+  /** A failure page drawn from scratch; recorded with the shell's failures. */
+  failView(text: string): void
   adoptShell(title: string): Pick<ShellView, 'message' | 'progress' | 'fail'>
   eventView(events: EventFeed): DocumentView
 }
@@ -26,6 +28,9 @@ export function fakeDocumentUi(): FakeDocumentUi {
     events: [],
     view: (title) => {
       ui.views.push(title)
+    },
+    failView: (text) => {
+      ui.failures.push(text)
     },
     adoptShell: () => ({
       message: (text) => ui.message(text),
@@ -55,6 +60,7 @@ export function fakeDocumentUi(): FakeDocumentUi {
  */
 export const documentUi = (current: () => FakeDocumentUi) => ({
   view: (title: string) => current().view(title),
+  failView: (text: string) => current().failView(text),
   adoptShell: (title: string) => current().adoptShell(title),
   eventView: (events: EventFeed) => current().eventView(events),
 })

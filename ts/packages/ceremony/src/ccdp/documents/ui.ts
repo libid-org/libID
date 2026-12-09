@@ -26,6 +26,25 @@ export function view(title: string) {
 }
 
 /**
+ * A failure page's way out. Every CCDP document runs in the window the Application's script
+ * opened, which the person's tap may close even after an isolation switch hid its opener; a
+ * browser that refuses leaves the failure text in place.
+ */
+function closeButton(): HTMLButtonElement {
+  const button = document.createElement('button')
+  button.setAttribute('type', 'button')
+  button.className = 'libid-close'
+  button.textContent = messages.closeTab
+  button.addEventListener('click', () => window.close())
+  return button
+}
+
+/** A failure page drawn from scratch, before any shell is adopted. */
+export function failView(text: string) {
+  view(text).root.append(closeButton())
+}
+
+/**
  * Adopt the pre-rendered `#libid-root` shell in place when present so first-paint layout and the
  * indeterminate progress animation continue uninterrupted; build it when `#libid-root` is empty.
  */
@@ -56,6 +75,7 @@ export function adoptShell(fallbackTitle: string) {
     fail(text: string) {
       bar.remove()
       label.textContent = text
+      root.append(closeButton())
     },
   }
 }
@@ -118,6 +138,8 @@ export function eventView(feed: EventFeed) {
       hint.remove()
       foot.remove()
       bar.remove()
+      // A completed run is no failure: delivery decides what its window shows.
+      if (event.status !== 'completed') root.append(closeButton())
     }
   })
   return {
