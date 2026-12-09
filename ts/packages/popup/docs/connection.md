@@ -347,7 +347,13 @@ when:
 - scripted creation under transient activation returns no window and leaves no
   anchor to make one, or returns the application document itself, which the
   browser then navigates (the connection fails with `popup-unsupported` at
-  once);
+  once). A window whose handle reads open but whose location reads as another
+  origin's at creation counts as none: the browser did not link it to the
+  application document (some Safari on iOS), which can neither navigate it
+  (WebKit's SecurityError "The operation is insecure.") nor close it, nor be
+  reached from it. An anchor's activation then proceeds as for a blocked
+  window, and the connection reports `window-unreachable` before
+  `window-blocked`;
 - the connection was given `keepsOpener: true`, its first destination keeping
   the opener, and the retained handle first reads closed within 2 s of the
   window's creation, before anything loaded in the window and before any
@@ -574,7 +580,9 @@ for a moment while the destination loads; once a destination has committed, the 
 unusable reading fails. Before failing, the endpoint reports why the handle is unusable:
 `handle-closed` or `handle-unreadable` (reading `closed` threw), with `durationMs` since
 the first unusable reading. A usable reading after unusable ones reports `handle-recovered`
-with the same duration.
+with the same duration. A direct `navigate` or `navigateAway` the browser refuses, for a
+handle that reads open, reports `handle-unnavigable` and fails the connection as a lost
+window would, rejecting with that code instead of the browser's error.
 A pending authenticated handshake holds an unusable handle for `RENAVIGATE_MS` from the later of
 its first unusable reading and the handshake's answer, committed or not: an acknowledgement
 the popup already sent (as when COOP

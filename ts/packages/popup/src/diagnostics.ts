@@ -27,6 +27,7 @@ export type PopupErrorCode =
 export type DiagnosticCode =
   | PopupErrorCode
   | 'window-opened'
+  | 'window-unreachable'
   | 'window-blocked'
   | 'window-bound'
   | 'carrier-message-port'
@@ -37,6 +38,7 @@ export type DiagnosticCode =
   | 'window-uncommitted'
   | 'handle-closed'
   | 'handle-unreadable'
+  | 'handle-unnavigable'
   | 'handle-recovered'
   | 'control-connected'
   | 'keep-acknowledged'

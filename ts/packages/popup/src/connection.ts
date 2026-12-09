@@ -427,6 +427,8 @@ class ApplicationEndpoint<Out extends Message, In extends Message> extends Endpo
     this.keepsOpener = options.keepsOpener === true
     this.hidden = popup.view.document?.visibilityState === 'hidden'
 
+    // Why no window came, when one did but could not be reached.
+    if (popup.unreachable) this.report('window-unreachable')
     this.report(popup.opened ? 'window-opened' : 'window-blocked')
     this.stopListening = listenForPopupPorts(
       {
@@ -657,6 +659,21 @@ class ApplicationEndpoint<Out extends Message, In extends Message> extends Endpo
     return new PopupError(code)
   }
 
+  /**
+   * The browser refused to let this page navigate a window whose handle reads open (WebKit's
+   * SecurityError "The operation is insecure."): nothing links the window to this page, which may
+   * not close it either, and nothing it loads could reach this page. The connection ends as for a
+   * lost window.
+   */
+  private refusedAtNavigation(): PopupError {
+    this.report('handle-unnavigable')
+    // A diagnostics listener may have closed the connection as it heard why.
+    if (this.ended) return new PopupError('connection-closed')
+    const code = this.lostCode()
+    this.failLost(true)
+    return new PopupError(code)
+  }
+
   protected onControl(control: PopupControl): void {
     if (control.type === 'document-departed') this.release()
     else this.fail('control-rejected')
@@ -715,8 +732,9 @@ class ApplicationEndpoint<Out extends Message, In extends Message> extends Endpo
       // A recovery or a commit since the last poll counts before this navigation.
       this.checkWindow()
       if (this.ended) throw new PopupError('connection-closed')
-      if (this.popup.blank) this.navigatedAt = performance.now()
-      this.popup.replace(target)
+      const blank = this.popup.blank
+      if (!this.popup.replace(target)) throw this.refusedAtNavigation()
+      if (blank) this.navigatedAt = performance.now()
       this.report('control-direct')
       return
     }
@@ -741,8 +759,9 @@ class ApplicationEndpoint<Out extends Message, In extends Message> extends Endpo
     // Retire the carrier; the window listener stays armed for the next
     // participating document.
     this.dropCarrier()
-    if (this.popup.blank) this.navigatedAt = performance.now()
-    this.popup.replace(target)
+    const blank = this.popup.blank
+    if (!this.popup.replace(target)) throw this.refusedAtNavigation()
+    if (blank) this.navigatedAt = performance.now()
     this.report('control-direct')
   }
 

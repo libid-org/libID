@@ -528,6 +528,33 @@ test('[POPUP-CONTROL-005] navigateAway leaves for a provider page directly and t
   expect((await diag(page)).filter((c) => c === 'carrier-message-port')).toHaveLength(2)
 })
 
+test('[POPUP-CONTROL-005] a navigation the engine refuses fails with a stable code', async ({
+  page,
+  browserName,
+}) => {
+  const { popup } = await open(page)
+  await expectPong(page, 0)
+  await nextDocument(popup, () => navigateAway(page, `${POPUP}/external?disown=1`))
+  // Cut from its opener, the cross-origin window may not be navigated by the application in
+  // WebKit (SecurityError "The operation is insecure.") or Chromium; Firefox still allows it.
+  const refused = browserName !== 'firefox'
+  const outcome = await navigateAway(page, `${POPUP}/external`).then(
+    () => 'navigated',
+    (error: Error) => error.message,
+  )
+  if (!refused) {
+    expect(outcome).toBe('navigated')
+    expect((await diag(page)).at(-1)).toBe('control-direct')
+    return
+  }
+  expect(outcome).toContain('popup-unavailable')
+  expect((await diag(page)).slice(-3)).toEqual([
+    'handle-unnavigable',
+    'popup-unavailable',
+    'connection-failed',
+  ])
+})
+
 test('[POPUP-CONTROL-005] popup-side navigateAway keeps no port', async ({ page }) => {
   const { id, popup } = await open(page)
   await expectPong(page, 0)

@@ -395,6 +395,11 @@ origins, and the fallback authentication boundary of ASM-POPUP-06 when used.
   operation on the Popup and MAY point the activating anchor at the
   destination while that activation still dispatches; otherwise it MUST
   reject.
+  A Direct Control the browser refuses, raising a security error for a
+  handle that reads open, MUST NOT surface that error: the Application
+  Endpoint MUST fail the Logical Connection as for a lost window
+  (REQ-POPUP-LIFE-07), rejecting the navigation with that code.
+  The same holds for navigation away (REQ-POPUP-CONTROL-04A).
 - REQ-POPUP-CONTROL-04A:
   Navigation away, for a Non-participating destination: the Application
   Endpoint MUST navigate its retained handle through Direct Control without
@@ -479,6 +484,11 @@ origins, and the fallback authentication boundary of ASM-POPUP-06 when used.
   failed, when scripted creation under transient
   activation returns no window and leaves no activating anchor, or returns
   the Application Document's own window, which the browser then navigates;
+  a window whose handle reads open but whose location reads as another
+  origin's at creation is one the browser did not link to the Application
+  Document, which can neither navigate nor close it, nor be reached from
+  it: creation MUST count it as no window, which an activating anchor may
+  still make;
   when the
   application declared that its first destination keeps the opener and the
   retained handle first reports closed within 2 seconds of creation, before any destination was seen committing, before an authenticated
@@ -710,6 +720,8 @@ this specification.
   the Carrier, keeps nothing, rejects without Direct Control, and the next
   Participating Document authenticates afresh; closure works directly with a
   usable handle and over the Carrier after Opener Isolation, and is idempotent.
+  A Direct Control the browser refuses fails the connection with a stable
+  code, never the browser's error.
 
   The Carried Protocol cannot send or register `document-departed`. Explicit
   popup-local close and an observed unexpected departure attempt the
@@ -778,7 +790,9 @@ this specification.
 - TEST-POPUP-14 (exercises REQ-POPUP-LIFE-07):
   Scripted creation under activation that returns no window fails with
   `popup-unsupported`; one without activation, or left to its anchor, fails
-  nothing at once. Where the first destination keeps the opener, a handle
+  nothing at once. A window that reads open on another origin's document at
+  creation counts as no window, left to its anchor or failing with
+  `popup-unsupported`. Where the first destination keeps the opener, a handle
   lost within 2 seconds before any load fails with `popup-unsupported`, after
   the first navigation's grace; one that reads closed for a moment and
   recovers fails nothing, and one lost later, one lost after the application

@@ -419,6 +419,44 @@ describe('PopupWindow', () => {
       expect(event.preventDefault).not.toHaveBeenCalled()
     })
 
+    it('counts a window that opens on another origin as none, leaving an activation to its anchor', () => {
+      vi.stubGlobal('HTMLAnchorElement', class {})
+      // Some Safari on iOS: the handle reads open, but its document is not this page's.
+      const unlinked = () => ({
+        closed: false,
+        get location(): never {
+          throw new DOMException('Blocked a frame', 'SecurityError')
+        },
+      })
+      const scripted = unlinked()
+      browser(scripted, { userActivation: { isActive: false } })
+      const popup = PopupWindow.open() as OpenedWindow
+      expect([popup.opened, popup.refused, popup.unreachable, popup.anchor]).toEqual([
+        false,
+        true,
+        true,
+        null,
+      ])
+      // Nothing is kept: the next creation tries a window again.
+      expect(PopupWindow.supported).toBe(true)
+
+      const anchored = unlinked()
+      browser(anchored, { userActivation: { isActive: true } })
+      const anchor = new (globalThis.HTMLAnchorElement as unknown as new () => object)()
+      const event = { currentTarget: anchor, preventDefault: vi.fn() }
+      const fallback = PopupWindow.fromAnchor(event as unknown as MouseEvent) as OpenedWindow
+      expect([fallback.opened, fallback.unreachable, fallback.anchor?.element]).toEqual([
+        false,
+        true,
+        anchor,
+      ])
+      expect(event.preventDefault).not.toHaveBeenCalled()
+
+      // A handle whose location throws anything else is not judged here.
+      browser({ closed: false }, {})
+      expect(PopupWindow.open().opened).toBe(true)
+    })
+
     it("reads a modified anchor activation from its own event, which a shadow tree's listener gets", () => {
       vi.stubGlobal('HTMLAnchorElement', class {})
       browser({ closed: false }, { userActivation: { isActive: true } })
