@@ -1,7 +1,12 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { utf8 } from '../testing/index.js'
 import { frame, frameJson } from './fixtures/attestation.js'
-import { decodeAttestationFrame, deriveNotaryWebSocketUrl, socketIo } from './transport.js'
+import {
+  decodeAttestationFrame,
+  deriveNotaryWebSocketUrl,
+  socketIo,
+  waitForOpen,
+} from './transport.js'
 
 // Exact `write_msg` output for the smoke vector in libid-org/notary PR #6 at
 // d449da1e380a70c04d291d34bf0fe2bcf876d9ba (176-byte compact serde JSON).
@@ -103,5 +108,16 @@ describe('socketIo', () => {
     socket.dispatchEvent(event)
     await expect(read).resolves.toBeNull()
     expect(io.closed).toBe(closed)
+  })
+})
+
+describe('waitForOpen', () => {
+  it('names how long a failed open took', async () => {
+    vi.spyOn(performance, 'now').mockReturnValueOnce(1000).mockReturnValueOnce(20_400)
+    const socket = Object.assign(new EventTarget(), { readyState: 0 }) as WebSocket
+    const open = waitForOpen(socket)
+    socket.dispatchEvent(new Event('error'))
+    await expect(open).rejects.toThrow('Notary WebSocket failed to open after 19400 ms')
+    vi.restoreAllMocks()
   })
 })
