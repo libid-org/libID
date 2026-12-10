@@ -290,8 +290,9 @@ it.each(['no-opener', 'opener-timeout'])(
         `https://ccdp.test/ccdp/v1/diag/${cause}`,
       ),
     )
-    // The failure is drawn first, and stays if the move is refused.
+    // The failure is drawn first, and stays if the move is refused; the cause page closes the window.
     expect(ui.failures).toEqual([messages.returnToApplication(popupErrorMessages[error.code])])
+    expect(ui.closes).toEqual([false])
     expect(fetch).not.toHaveBeenCalled()
   },
 )
@@ -312,10 +313,13 @@ it.each(['connected', 'rejected'] as const)(
     }
     await vi.waitFor(() => expect(ui.failures).toHaveLength(1))
     expect(locationInput.replace).not.toHaveBeenCalled()
+    expect(ui.closes).toEqual([true])
   },
 )
 
-it('keeps the failure page when the move to the opener cause is refused [LIBID-BROWSER-034]', async () => {
+it('closes the failure page when the move to the opener cause is refused [LIBID-BROWSER-034]', async () => {
+  const close = vi.fn()
+  vi.stubGlobal('window', { close })
   locationInput.replace.mockImplementation(() => {
     throw new TypeError('blocked')
   })
@@ -326,6 +330,7 @@ it('keeps the failure page when the move to the opener cause is refused [LIBID-B
   connection.end({ outcome: 'failed', code: error.code })
   await vi.waitFor(() => expect(locationInput.replace).toHaveBeenCalledOnce())
   expect(ui.failures).toEqual([messages.returnToApplication(popupErrorMessages[error.code])])
+  expect(close).toHaveBeenCalledOnce()
 })
 
 it('ignores readiness that arrives after the connection closed [LIBID-BROWSER-022]', async () => {

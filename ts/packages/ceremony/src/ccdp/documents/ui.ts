@@ -32,13 +32,18 @@ export function view(title: string) {
  * The window closes in a later task, so a report sent in this one still leaves.
  */
 function closeFailed(root: HTMLElement): void {
+  closeButton(root)
+  window.close()
+}
+
+/** The button that closes a failure page's window on a tap. */
+function closeButton(root: HTMLElement): void {
   const button = document.createElement('button')
   button.setAttribute('type', 'button')
   button.className = 'libid-close'
   button.textContent = messages.closeTab
   button.addEventListener('click', () => window.close())
   root.append(button)
-  window.close()
 }
 
 /** A failure page drawn from scratch, before any shell is adopted. */
@@ -74,10 +79,15 @@ export function adoptShell(fallbackTitle: string) {
       bar.max = max
       bar.value = value
     },
-    fail(text: string) {
+    /**
+     * Show the failure and close the window, or with `close` false only draw the button: the page
+     * then moves on to one that closes the window itself.
+     */
+    fail(text: string, close = true) {
       bar.remove()
       label.textContent = text
-      closeFailed(root)
+      if (close) closeFailed(root)
+      else closeButton(root)
     },
   }
 }

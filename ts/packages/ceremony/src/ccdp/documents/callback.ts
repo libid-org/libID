@@ -135,11 +135,13 @@ class CallbackDocument {
     this.#ended = true
     this.#oauthReturn = null
     const failure = ccdpError(error, 'authorization')
-    this.#shell.fail(messages.returnToApplication(failure.message))
+    // Without an opener the Application never hears of this run; only the CCDP origin can count it,
+    // on a page that closes the window in place of this one.
+    const moving =
+      !this.#connected && error instanceof PopupError && error.code === 'fallback-unavailable'
+    this.#shell.fail(messages.returnToApplication(failure.message), !moving)
     reportFailure(this.connection, failure)
-    // Without an opener the Application never hears of this run; only the CCDP origin can count it.
-    if (!this.#connected && error instanceof PopupError && error.code === 'fallback-unavailable')
-      this.showOpenerCause(this.#openerTimedOut ? 'opener-timeout' : 'no-opener')
+    if (moving) this.showOpenerCause(this.#openerTimedOut ? 'opener-timeout' : 'no-opener')
   }
 
   /**
@@ -150,7 +152,8 @@ class CallbackDocument {
     try {
       location.replace(this.ccdpOrigin + openerCausePath(cause))
     } catch {
-      /* The failure stays drawn here. */
+      // The failure stays drawn here and closes like any other.
+      window.close()
     }
   }
 }

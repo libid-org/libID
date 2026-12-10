@@ -205,6 +205,20 @@ it.each([
   expect(close).toHaveBeenCalledTimes(2)
 })
 
+it('leaves the close to the page a failing shell moves on to [LIBID-BROWSER-033] [LIBID-BROWSER-034]', () => {
+  const root = element('main')
+  root.append(element('p', { role: 'status' }), element('progress'))
+  stubDocument(root)
+  const close = vi.fn()
+  vi.stubGlobal('window', { close })
+  adoptShell('Preparing').fail('Unable to continue.', false)
+  const buttons = root.children.filter((c) => c.tag === 'button')
+  expect(buttons).toHaveLength(1)
+  expect(close).not.toHaveBeenCalled()
+  buttons[0]!.listeners.click!()
+  expect(close).toHaveBeenCalledOnce()
+})
+
 it('offers no close while a run proves or once it has delivered [LIBID-BROWSER-033]', async () => {
   const root = element('main')
   root.append(element('p', { role: 'status' }), element('progress'))

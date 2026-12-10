@@ -11,6 +11,8 @@ import type { CeremonyEvent, EventFeed } from '../events.js'
 export interface FakeDocumentUi extends DocumentView {
   readonly views: string[]
   readonly failures: string[]
+  /** Per failure, whether its page closes the window itself rather than moving on. */
+  readonly closes: boolean[]
   readonly progress: [value: number, max: number][]
   readonly events: CeremonyEvent[]
   view(title: string): void
@@ -24,6 +26,7 @@ export function fakeDocumentUi(): FakeDocumentUi {
   const ui: FakeDocumentUi = {
     views: [],
     failures: [],
+    closes: [],
     progress: [],
     events: [],
     view: (title) => {
@@ -31,14 +34,16 @@ export function fakeDocumentUi(): FakeDocumentUi {
     },
     failView: (text) => {
       ui.failures.push(text)
+      ui.closes.push(true)
     },
     adoptShell: () => ({
       message: (text) => ui.message(text),
       progress: (value, max) => {
         ui.progress.push([value, max])
       },
-      fail: (text) => {
+      fail: (text, close = true) => {
         ui.failures.push(text)
+        ui.closes.push(close)
       },
     }),
     eventView: (events) => {
