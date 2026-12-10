@@ -187,6 +187,10 @@ class ProverDocument {
     if (this.ended) return
     this.connection.send(message)
     this.cleanup()
+    // `send` posted the proof synchronously, so closing cannot drop it. A hidden tab would
+    // otherwise cover the Application, whose suspended page reads the proof only once shown.
+    // A browser that refuses the close keeps the delivered text.
+    void this.connection.close().catch(() => {})
     this.ui.delivered()
   }
 

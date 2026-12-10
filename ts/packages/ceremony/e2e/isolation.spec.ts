@@ -1,5 +1,5 @@
 // Connections, origins and windows that must not stand in for one another.
-import { describePopup, expect, test } from './fixtures.js'
+import { describePopup, expect, refuseClose, test } from './fixtures.js'
 
 test('two independently supplied connections cannot replace each other [LIBID-BROWSER-014]', async ({
   app,
@@ -50,6 +50,7 @@ test('Prover rejects a changed Application origin in the same opener window [TES
   googleProvider,
   launch,
 }) => {
+  await refuseClose(context)
   await googleProvider()
   // A second origin admitted by Callback's deployment. The retained WindowProxy
   // is unchanged, but this new document is not the Application Callback bound.
@@ -72,6 +73,7 @@ test('Prover rejects a changed Application origin in the same opener window [TES
   })
   const popup = await launch()
   await expect(popup.locator('body')).toContainText('connection failed authentication')
+  expect(await popup.evaluate(() => window.closeCalls)).toBe(1)
   expect(await popup.evaluate(() => location.hash)).toBe('')
   expect(new URL(page.url()).origin).toBe(ccdp)
 })
@@ -80,9 +82,12 @@ test('provider isolation ends Application and returning Callback reports its own
   bridge,
   ccdp,
   page,
+  context,
   googleProvider,
   launch,
 }) => {
+  // A browser that refuses the close keeps the failure page.
+  await refuseClose(context)
   // Serve COOP over HTTP: WebKit does not apply it to the intercepted response.
   await googleProvider((state) => `${bridge}/isolating-provider?state=${encodeURIComponent(state)}`)
   const popup = await launch()
@@ -111,14 +116,38 @@ test('provider isolation ends Application and returning Callback reports its own
   expect(await popup.evaluate(() => document.referrer)).toBe('')
   expect(await popup.evaluate(() => window.opener)).toBeNull()
   expect(await page.evaluate(() => window.completed)).toEqual([])
-  // The script-opened window still closes on the person's tap after the switch.
-  const closed = popup.waitForEvent('close')
-  // Chromium may close the window before the click action returns; only that ending is accepted.
-  await popup
-    .getByRole('button', { name: 'Close this tab and go back' })
-    .click()
-    .catch((error) => {
-      if (!popup.isClosed()) throw error
-    })
-  await closed
+  // The cause page tried to close once drawn; the button tries again on a tap.
+  expect(await popup.evaluate(() => window.closeCalls)).toBe(1)
+  await popup.getByRole('button', { name: 'Close this tab and go back' }).click()
+  expect(await popup.evaluate(() => window.closeCalls)).toBe(2)
+})
+
+test('the returning Callback moves to its cause page, which closes the provider-isolated window with no tap [TEST-CCDP-08] [LIBID-BROWSER-033] [LIBID-BROWSER-034]', async ({
+  bridge,
+  ccdp,
+  page,
+  googleProvider,
+  launch,
+}) => {
+  // Serve COOP over HTTP: WebKit does not apply it to the intercepted response.
+  await googleProvider((state) => `${bridge}/isolating-provider?state=${encodeURIComponent(state)}`)
+  const popup = await launch()
+  await expect(popup.locator('#return')).toBeVisible()
+  expect(await popup.evaluate(() => window.opener === null)).toBe(true)
+  const moved = popup.waitForRequest(`${ccdp}/ccdp/v1/diag/no-opener`)
+  await popup.locator('#return').click()
+  await moved
+  await expect.poll(() => popup.isClosed()).toBe(true)
+  expect(await page.evaluate(() => window.completed)).toEqual([])
+})
+
+test('a denying Prover reports the denial, then closes its window with no tap [TEST-CCDP-08] [LIBID-BROWSER-033]', async ({
+  page,
+  googleProvider,
+  launch,
+}) => {
+  await googleProvider()
+  const popup = await launch()
+  await expect.poll(() => page.evaluate(() => window.result)).toEqual({ status: 'denied' })
+  await expect.poll(() => popup.isClosed()).toBe(true)
 })

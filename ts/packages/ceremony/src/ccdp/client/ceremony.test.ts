@@ -854,6 +854,25 @@ it.each(['success', 'denied', 'failed', 'closed', 'invalid-result', 'setup'] as 
   },
 )
 
+it.each(['same task', 'next task'] as const)(
+  "settles a proof completed before the Prover's departure that follows it in the %s [LIBID-BROWSER-032]",
+  async (when) => {
+    const { ceremony, connection } = await setup()
+    const events: CeremonyEvent[] = []
+    ceremony.onEvent((event) => events.push(event))
+    const result = ceremony.proveUserIdentity()
+    reachProving(connection)
+    connection.receive({ type: 'identity-proof', identity, proof: proofFor(connection) })
+    // The Prover closes itself after sending: its departure ends the connection closed.
+    if (when === 'next task') await new Promise((resolve) => setTimeout(resolve, 0))
+    connection.end({ outcome: 'closed' })
+    await expect(result).resolves.toMatchObject({ identity })
+    expect(events.filter((e) => e.status !== 'active')).toEqual([
+      expect.objectContaining({ event: 'prover', phase: 'finished', status: 'completed' }),
+    ])
+  },
+)
+
 it('closure terminates the feed and late messages cannot revive it [TEST-CCDP-08] [LIBID-OAUTH-024] [LIBID-OAUTH-025] [LIBID-BROWSER-009] [LIBID-BROWSER-022]', async () => {
   const { ceremony, connection } = await setup()
   const events: CeremonyEvent[] = []

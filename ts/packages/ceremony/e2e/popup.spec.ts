@@ -6,6 +6,7 @@ import {
   expect,
   expectApplicationContinues,
   expectIsolatedProver,
+  refuseClose,
   test,
 } from './fixtures.js'
 
@@ -20,6 +21,8 @@ for (const wildcard of [false, true])
       googleProvider,
       launch,
     }) => {
+      // The denial page stays where the browser refuses its close, so the Application continues in it.
+      await refuseClose(context)
       if (wildcard) {
         const artifact = await request.get(`${ccdp}/ccdp/callback.html`)
         const callback = prepareCallback(await artifact.text(), artifact.headers(), {
@@ -84,6 +87,7 @@ for (const wildcard of [false, true])
         throw error
       }
       await expectIsolatedProver(popup)
+      expect(await popup.evaluate(() => window.closeCalls)).toBe(1)
       expect(await page.evaluate(() => window.ceremonyClosed)).toBeUndefined()
       await expectApplicationContinues(page)
       expect(errors).toEqual([])

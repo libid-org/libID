@@ -96,6 +96,8 @@ it('adopts a pre-rendered shell in place without tearing down DOM or restarting 
   root.append(logo, label, bar)
   const replace = vi.spyOn(root, 'replaceChildren')
   const { createElement } = stubDocument(root)
+  const close = vi.fn()
+  vi.stubGlobal('window', { close })
 
   const shell = adoptShell(messages.preparation)
   expect(replace).not.toHaveBeenCalled()
@@ -107,9 +109,11 @@ it('adopts a pre-rendered shell in place without tearing down DOM or restarting 
 
   shell.message('Working')
   expect(label.textContent).toBe('Working')
+  expect(close).not.toHaveBeenCalled()
   shell.fail('Failed')
   expect(bar.removed).toBe(true)
   expect(label.textContent).toBe('Failed')
+  expect(close).toHaveBeenCalledOnce()
 })
 
 it('builds the shell when #libid-root is empty and throws when it is missing', () => {
@@ -180,7 +184,7 @@ it.each([
   ['a denied run', endedRun('denied')],
   ['a failed run', endedRun('failed')],
   ['a closed run', endedRun('closed')],
-])('closes the tab on one tap after %s [LIBID-BROWSER-033]', (_name, fail) => {
+])('closes the tab with no tap after %s [LIBID-BROWSER-033]', (_name, fail) => {
   const root = element('main')
   root.append(element('p', { role: 'status' }), element('progress'))
   stubDocument(root)
@@ -194,17 +198,19 @@ it.each([
     textContent: 'Close this tab and go back',
     attributes: { type: 'button' },
   })
-  // The failure text stays for a browser that refuses the close.
-  expect(root.children.find((c) => c.attributes.role === 'status')?.textContent).toMatch(/\S/)
-  expect(close).not.toHaveBeenCalled()
-  buttons[0]!.listeners.click!()
   expect(close).toHaveBeenCalledOnce()
+  // A browser that refuses keeps the failure text, and the button tries again.
+  expect(root.children.find((c) => c.attributes.role === 'status')?.textContent).toMatch(/\S/)
+  buttons[0]!.listeners.click!()
+  expect(close).toHaveBeenCalledTimes(2)
 })
 
 it('offers no close while a run proves or once it has delivered [LIBID-BROWSER-033]', async () => {
   const root = element('main')
   root.append(element('p', { role: 'status' }), element('progress'))
   stubDocument(root, true)
+  const close = vi.fn()
+  vi.stubGlobal('window', { close })
   const feed = new EventFeed()
   const ui = eventView(feed)
   feed.emit({ event: 'prover', phase: 'started', timestamp: 1, status: 'active' })
@@ -213,6 +219,7 @@ it('offers no close while a run proves or once it has delivered [LIBID-BROWSER-0
   feed.emit({ event: 'prover', phase: 'finished', timestamp: 2, status: 'completed' })
   ui.stop()
   expect(root.children.filter((c) => c.tag === 'button')).toEqual([])
+  expect(close).not.toHaveBeenCalled()
 })
 
 it('shows no hint while proving with a JIT, or once the run has ended', async () => {
