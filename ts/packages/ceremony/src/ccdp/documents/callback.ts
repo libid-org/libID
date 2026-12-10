@@ -1,5 +1,5 @@
-import { type Message, PopupConnection, PopupWindow } from '@libid/popup'
-import { route } from '../../assets/keys.js'
+import { type Message, PopupConnection, PopupError, PopupWindow } from '@libid/popup'
+import { type OpenerCause, openerCausePath, route } from '../../assets/keys.js'
 import { isOrigin } from '../../primitives.js'
 import { ccdpError, endError, reportFailure } from '../failure.js'
 import type { EventMessage } from '../index.js'
@@ -59,14 +59,7 @@ function callbackV1(oauthReturn: OAuthReturn, id: string, inputs: readonly unkno
     !allowedApplicationOrigins.includes(ccdpOrigin)
   )
     throw new TypeError(messages.invalidCallbackInputs)
-  // Popup owns validation and matching of the Bridge's admission patterns. Callback always arrives
-  // from a cross-origin OAuth provider, so no worker on the Bridge origin can hold a kept port.
-  const connection = PopupConnection.accept(PopupWindow.current(), {
-    connectionId: id,
-    allowedApplicationOrigins,
-    claim: false,
-  })
-  void new CallbackDocument(connection, id, oauthReturn, ccdpOrigin).start()
+  void new CallbackDocument(id, oauthReturn, ccdpOrigin, allowedApplicationOrigins).start()
 }
 
 /** Forwards the one OAuth return from the Bridge to the Prover, navigating the popup there. */
@@ -74,15 +67,29 @@ class CallbackDocument {
   /** The return until navigation hands it to the Prover. */
   #oauthReturn: OAuthReturn | null
   #ended = false
+  #connected = false
+  /** The connection asked an opener that never answered; failing unconnected without it, there was none. */
+  #openerTimedOut = false
   readonly #shell = adoptShell(messages.proofPreparation)
+  private readonly connection: PopupConnection<Message>
 
   constructor(
-    private readonly connection: PopupConnection<Message>,
     private readonly id: string,
     oauthReturn: OAuthReturn,
     private readonly ccdpOrigin: string,
+    allowedApplicationOrigins: readonly string[],
   ) {
     this.#oauthReturn = oauthReturn
+    // Popup owns validation and matching of the Bridge's admission patterns. Callback always arrives
+    // from a cross-origin OAuth provider, so no worker on the Bridge origin can hold a kept port.
+    this.connection = PopupConnection.accept(PopupWindow.current(), {
+      connectionId: id,
+      allowedApplicationOrigins,
+      claim: false,
+      onDiagnostic: ({ code }) => {
+        if (code === 'opener-timeout') this.#openerTimedOut = true
+      },
+    })
   }
 
   async start(): Promise<void> {
@@ -95,6 +102,7 @@ class CallbackDocument {
     })
     try {
       await this.connection.ready
+      this.#connected = true
       if (this.#ended || this.#oauthReturn === null) return
       const applicationOrigin = this.connection.peerOrigin
       if (!isOrigin(applicationOrigin)) throw new TypeError(messages.missingApplicationOrigin)
@@ -129,5 +137,27 @@ class CallbackDocument {
     const failure = ccdpError(error, 'authorization')
     this.#shell.fail(messages.returnToApplication(failure.message))
     reportFailure(this.connection, failure)
+    // Without an opener the Application never hears of this run; only the CCDP origin can count it.
+    if (!this.#connected && error instanceof PopupError && error.code === 'fallback-unavailable')
+      this.reportOpenerCause(this.#openerTimedOut ? 'opener-timeout' : 'no-opener')
+  }
+
+  /**
+   * One request whose path names the cause and nothing else: no credentials or Referer go with it,
+   * and the OAuth return never enters it.
+   */
+  private reportOpenerCause(cause: OpenerCause): void {
+    try {
+      fetch(this.ccdpOrigin + openerCausePath(cause), {
+        mode: 'no-cors',
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer',
+        cache: 'no-store',
+        // The person may close the tab at once.
+        keepalive: true,
+      }).catch(() => {})
+    } catch {
+      /* A lost count never changes the failure. */
+    }
   }
 }

@@ -9,6 +9,7 @@ export type ResponseProfile =
   | 'leafWorker'
   | 'asset'
   | 'versions'
+  | 'openerCause'
 
 import { createHash } from 'node:crypto'
 import * as shared from '../src/assets/headers.ts'
@@ -62,11 +63,20 @@ export function responseHeaders(
     ...(immutable ? shared.immutable : revalidated),
   }
   // Bridges compose Callback's policy: styles stay unpinned, so UI changes need no new hash, and
-  // no font source is admitted.
+  // no font source is admitted. Its one request, an opener cause, goes to the CCDP origin, which
+  // only the Bridge's inputs name.
   if (profile === 'callback')
     return {
       ...headers,
-      'Content-Security-Policy': `${base}; script-src ${inline.map(cspHash).join(' ')}; style-src 'unsafe-inline'`,
+      'Content-Security-Policy': `${base}; script-src ${inline.map(cspHash).join(' ')}; connect-src https:; style-src 'unsafe-inline'`,
+    }
+  // Counted, never read: nothing in it for a cache or another origin to keep.
+  if (profile === 'openerCause')
+    return {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'no-store',
+      'Cross-Origin-Resource-Policy': 'same-origin',
     }
   // The Application reads the version list cross-origin; the wildcard needs no Vary. It may also
   // time the read: DNS, connection and TLS to this host, which a slow setup can then tell apart.

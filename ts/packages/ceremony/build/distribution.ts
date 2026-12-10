@@ -3,7 +3,15 @@ import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 import type { Rollup } from 'vite'
 import type { AssetRequest, ExternalAsset } from '../src/assets/index.ts'
-import { assetKey, CALLBACK_PATH, requestKey, route, VERSIONS_PATH } from '../src/assets/keys.ts'
+import {
+  assetKey,
+  CALLBACK_PATH,
+  OPENER_CAUSES,
+  openerCausePath,
+  requestKey,
+  route,
+  VERSIONS_PATH,
+} from '../src/assets/keys.ts'
 import { messages } from '../src/ccdp/uiMessages.ts'
 import type { AssetManifest } from './assetPlugin.ts'
 import type { ResolvedAssets } from './assets.ts'
@@ -263,6 +271,7 @@ async function buildDistribution({
   // Every published pair has an emitted prover and asset profile.
   const proverPreloads = staticImports(prover.output, primary)
   tree.put(VERSIONS_PATH, JSON.stringify(versions), 'versions')
+  for (const cause of OPENER_CAUSES) tree.put(openerCausePath(cause), '', 'openerCause')
   tree.document(route('prover'), primary.code, 'prover', proverPreloads)
   tree.document(route('prover/fallback'), primary.code, 'proverFallback', proverPreloads)
   const callbackCode = inlineScript(singleEntry(callback.output, 'Callback'))

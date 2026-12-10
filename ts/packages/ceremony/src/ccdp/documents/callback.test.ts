@@ -77,6 +77,7 @@ it('clears before acceptance and preserves exact private return with shared depl
     connectionId: id,
     allowedApplicationOrigins: ['https://other-app.test', 'https://other-ccdp.test'],
     claim: false,
+    onDiagnostic: expect.any(Function),
   })
   expect(connection.navigations).toEqual([
     {
@@ -262,6 +263,68 @@ it.each(['ready-first', 'closed-first'])(
     expect(connection.navigations).toEqual([])
     expect(connection.sent).toEqual([])
     expect(console.error).toHaveBeenCalledExactlyOnceWith('[ceremony] failure report unavailable')
+  },
+)
+
+it.each(['no-opener', 'opener-timeout'])(
+  'counts a Callback left without its opener as %s at the CCDP origin, sending nothing else [LIBID-BROWSER-034]',
+  async (cause) => {
+    const fetch = vi.fn(async () => new Response())
+    vi.stubGlobal('fetch', fetch)
+    const error = new PopupError('fallback-unavailable')
+    connection = fakeConnection({ ready: 'pending', peerOrigin: null })
+    startCallback()
+    if (cause === 'opener-timeout')
+      accept.mock.calls[0][1].onDiagnostic({ code: 'opener-timeout', timestamp: 0 })
+    connection.settle(error)
+    connection.end({ outcome: 'failed', code: error.code })
+    await vi.waitFor(() => expect(ui.failures).toHaveLength(1))
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(`https://ccdp.test/ccdp/v1/diag/${cause}`, {
+      mode: 'no-cors',
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+      cache: 'no-store',
+      keepalive: true,
+    })
+  },
+)
+
+it.each(['connected', 'rejected'] as const)(
+  'counts no opener cause for a failure the Application can hear of or another refusal: %s [LIBID-BROWSER-034]',
+  async (kind) => {
+    const fetch = vi.fn(async () => new Response())
+    vi.stubGlobal('fetch', fetch)
+    if (kind === 'connected')
+      vi.spyOn(connection, 'navigate').mockImplementationOnce(async () => {
+        connection.end({ outcome: 'failed', code: 'fallback-unavailable' })
+      })
+    else connection = fakeConnection({ ready: 'pending', peerOrigin: null })
+    startCallback()
+    if (kind === 'rejected') {
+      const error = new PopupError('handshake-rejected')
+      connection.settle(error)
+      connection.end({ outcome: 'failed', code: error.code })
+    }
+    await vi.waitFor(() => expect(ui.failures).toHaveLength(1))
+    expect(fetch).not.toHaveBeenCalled()
+  },
+)
+
+it.each(['rejected', 'thrown'] as const)(
+  'keeps the failure page when the opener cause cannot be sent: %s [LIBID-BROWSER-034]',
+  async (refusal) => {
+    const fetch = vi.fn(() => {
+      if (refusal === 'thrown') throw new TypeError('blocked')
+      return Promise.reject(new TypeError('blocked'))
+    })
+    vi.stubGlobal('fetch', fetch)
+    const error = new PopupError('fallback-unavailable')
+    connection = fakeConnection({ ready: 'pending', peerOrigin: null })
+    startCallback()
+    connection.settle(error)
+    connection.end({ outcome: 'failed', code: error.code })
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce())
+    expect(ui.failures).toEqual([messages.returnToApplication(popupErrorMessages[error.code])])
   },
 )
 

@@ -20,6 +20,13 @@ test('fixed response policies admit runtime notaries without remote code permiss
     assert.ok(!responseHeaders(profile)['Content-Security-Policy'].includes('wss:'))
 })
 
+test('Callback connects over HTTPS alone, for its opener cause, and still runs only its pinned code [LIBID-BROWSER-034]', () => {
+  assert.equal(
+    responseHeaders('callback', { inline: ['void 0'] })['Content-Security-Policy'],
+    "default-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; script-src 'sha256-yyjq/GGlTvm0YhdkNx72uPxcwaIXqWZBYZftmpA6pYU='; connect-src https:; style-src 'unsafe-inline'",
+  )
+})
+
 test('all asset-fetching contexts explicitly admit their own origin [CSP-003]', () => {
   const policies = [
     ...(

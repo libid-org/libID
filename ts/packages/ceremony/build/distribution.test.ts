@@ -263,6 +263,19 @@ test("X's later requests carry their size on the wire; nothing else does [LIBID-
     assert.ok(!list.some((r) => 'wire' in r))
 })
 
+test('publishes one empty, uncached file per opener cause for Callback to request [LIBID-BROWSER-034]', () => {
+  for (const path of ['/ccdp/v1/diag/no-opener', '/ccdp/v1/diag/opener-timeout']) {
+    assert.equal(metadata.files[path], path)
+    assert.equal(statSync(join(out, 'public', path)).size, 0, path)
+    assert.deepEqual(metadata.headers[path], {
+      'content-type': 'text/plain; charset=utf-8',
+      'x-content-type-options': 'nosniff',
+      'cache-control': 'no-store',
+      'cross-origin-resource-policy': 'same-origin',
+    })
+  }
+})
+
 test('versions.json names the bundled platform ceremony versions, readable from any origin under the Callback cache policy [KIT-023] [LIBID-ASSET-008]', async () => {
   const path = '/ccdp/versions.json'
   const body = readFileSync(join(out, 'public', metadata.files[path]), 'utf8')
