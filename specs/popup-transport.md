@@ -425,7 +425,8 @@ origins, and the fallback authentication boundary of ASM-POPUP-06 when used.
   Control while the handle is usable and otherwise send `close-popup` over
   a selected Carrier, then release the Logical Connection. A Popup Endpoint
   receiving `close-popup`, or closing itself, MUST release the connection
-  and close its own window. Closure is idempotent.
+  and close its own window. The CCDP Prover closes itself once it has sent
+  its proof. Closure is idempotent.
 - REQ-POPUP-CONTROL-07:
   The Carried Protocol MUST invoke closure only for a Popup created as in
   ASM-POPUP-05. A same-tab or full-page presentation MUST NOT be closed

@@ -279,6 +279,52 @@ it.each(['delivered', 'send-failed', 'ui-failed', 'closed-during-paint'])(
   },
 )
 
+it.each(['delivered', 'ui-failed', 'denied', 'failed', 'send-failed', 'closed-during-paint'])(
+  'closes its own window only after sending a proof: %s [LIBID-BROWSER-032]',
+  async (outcome) => {
+    const close = vi.spyOn(connection, 'close')
+    if (outcome === 'failed') prove.mockRejectedValueOnce(new Error('Invalid Google id'))
+    if (outcome === 'ui-failed')
+      ui.delivered.mockImplementation(() => {
+        throw new Error('UI unavailable')
+      })
+    if (outcome === 'send-failed')
+      connection.send.mockImplementation((message) => {
+        if (message.type === 'identity-proof') throw new PopupError('send-unavailable')
+        connection.sent.push(message)
+      })
+    let painted!: () => void
+    if (outcome === 'closed-during-paint')
+      ui.finishProof.mockImplementation(
+        () =>
+          new Promise<void>((resolve) => {
+            painted = resolve
+          }),
+      )
+    await startProver(proverInput('google', outcome === 'denied' ? 'denied' : 'accepted'))
+    connection.receive(proveIdentity())
+    if (outcome === 'closed-during-paint') {
+      await vi.waitFor(() => expect(ui.finishProof).toHaveBeenCalledOnce())
+      connection.end()
+      painted()
+    }
+    await vi.waitFor(() => expect(ui.stop).toHaveBeenCalledOnce())
+    await Promise.resolve()
+    if (outcome === 'delivered' || outcome === 'ui-failed') {
+      expect(close).toHaveBeenCalledOnce()
+      const index = sentTypes().indexOf('identity-proof')
+      expect(connection.send.mock.invocationCallOrder[index]).toBeLessThan(
+        close.mock.invocationCallOrder[0],
+      )
+      expect(sentTypes().at(-1)).toBe('identity-proof')
+    } else {
+      expect(close).not.toHaveBeenCalled()
+      expect(sentTypes()).not.toContain('identity-proof')
+    }
+    if (outcome === 'send-failed') expect(sentTypes().at(-1)).toBe('ceremony-failed')
+  },
+)
+
 it.each(['before', 'after'])(
   'shows the transport failure locally %s readiness [TEST-CCDP-08]',
   async (when) => {
