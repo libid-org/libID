@@ -41,7 +41,7 @@ export const messages = {
       ? `The ${platform} window closed or lost its connection. If ${platform} asked you to log in, log in to ${platform} in this browser first, then try again.`
       : `The ${platform} window closed before you finished. Try again.`,
   returnToApplication: (message: string) => `${message} Return to your application.`,
-  /** The failure page's button: the window closes on the tap. */
+  /** The failure page's button, for a browser that refused to close it at once. */
   closeTab: 'Close this tab and go back',
   /** A delivered proof still needs its opener, the previous tab when the popup is a tab, as in a handoff. */
   backToPreviousTab: (message: string) => `${message} Go back to the previous tab.`,
