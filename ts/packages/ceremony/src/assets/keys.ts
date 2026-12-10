@@ -25,7 +25,7 @@ export const route = (name: 'prefetch' | 'prover' | 'prover/fallback') => `${ROU
 export const OPENER_CAUSES = ['no-opener', 'opener-timeout'] as const
 export type OpenerCause = (typeof OPENER_CAUSES)[number]
 
-/** The empty file a Callback requests once its cause is known, so request counts tell the causes apart. */
+/** The page a Callback moves to once its cause is known, so request counts tell the causes apart. */
 export const openerCausePath = (cause: OpenerCause) => `${ROUTE_SCOPE}diag/${cause}`
 
 /** The path prefix of every built local asset. */

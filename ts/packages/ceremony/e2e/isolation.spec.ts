@@ -76,8 +76,9 @@ test('Prover rejects a changed Application origin in the same opener window [TES
   expect(new URL(page.url()).origin).toBe(ccdp)
 })
 
-test('provider isolation ends Application and returning Callback reports its own connection failure [TEST-CCDP-08] [LIBID-BROWSER-005] [LIBID-OAUTH-020] [LIBID-BROWSER-009] [LIBID-BROWSER-033]', async ({
+test('provider isolation ends Application and returning Callback reports its own connection failure [TEST-CCDP-08] [LIBID-BROWSER-005] [LIBID-OAUTH-020] [LIBID-BROWSER-009] [LIBID-BROWSER-033] [LIBID-BROWSER-034]', async ({
   bridge,
+  ccdp,
   page,
   googleProvider,
   launch,
@@ -105,7 +106,9 @@ test('provider isolation ends Application and returning Callback reports its own
     'The sign-in provider may have isolated this window',
   )
   await expect(popup.locator('progress')).toHaveCount(0)
-  await expect(popup).toHaveURL(`${bridge}/auth/callback`)
+  // With no opener, Callback moves to the CCDP page that counts this cause, and the page sends no Referer.
+  await expect(popup).toHaveURL(`${ccdp}/ccdp/v1/diag/no-opener`)
+  expect(await popup.evaluate(() => document.referrer)).toBe('')
   expect(await popup.evaluate(() => window.opener)).toBeNull()
   expect(await page.evaluate(() => window.completed)).toEqual([])
   // The script-opened window still closes on the person's tap after the switch.

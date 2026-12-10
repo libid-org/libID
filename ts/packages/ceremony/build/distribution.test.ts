@@ -263,17 +263,27 @@ test("X's later requests carry their size on the wire; nothing else does [LIBID-
     assert.ok(!list.some((r) => 'wire' in r))
 })
 
-test('publishes one empty, uncached file per opener cause for Callback to request [LIBID-BROWSER-034]', () => {
-  for (const path of ['/ccdp/v1/diag/no-opener', '/ccdp/v1/diag/opener-timeout']) {
-    assert.equal(metadata.files[path], path)
-    assert.equal(statSync(join(out, 'public', path)).size, 0, path)
-    assert.deepEqual(metadata.headers[path], {
-      'content-type': 'text/plain; charset=utf-8',
-      'x-content-type-options': 'nosniff',
-      'cache-control': 'no-store',
-      'cross-origin-resource-policy': 'same-origin',
-    })
-  }
+test('publishes one page per opener cause, painting the Callback failure before its pinned script adds the close [LIBID-BROWSER-034]', () => {
+  const pages = ['/ccdp/v1/diag/no-opener', '/ccdp/v1/diag/opener-timeout'].map((path) => {
+    assert.equal(metadata.files[path], `${path}.html`)
+    const html = readFileSync(join(out, 'public', metadata.files[path]), 'utf8')
+    assert.ok(
+      html.includes(
+        '<p role="status">Unable to reconnect to the application. The sign-in provider may have isolated this window, preventing the ceremony from continuing. Return to your application.</p>',
+      ),
+      path,
+    )
+    assert.doesNotMatch(html, /<progress/)
+    const scripts = [...html.matchAll(/<script type="module">([\s\S]*?)<\/script>/g)]
+    assert.equal(scripts.length, 1, path)
+    const policy = parseCsp(metadata.headers[path]['content-security-policy'])
+    assert.deepEqual(policy.get('script-src'), [cspHash(scripts[0][1])], path)
+    assert.equal(policy.get('connect-src'), undefined, path)
+    assert.equal(metadata.headers[path]['referrer-policy'], 'no-referrer', path)
+    return html
+  })
+  // Only the path tells the causes apart.
+  assert.equal(pages[0], pages[1])
 })
 
 test('versions.json names the bundled platform ceremony versions, readable from any origin under the Callback cache policy [KIT-023] [LIBID-ASSET-008]', async () => {

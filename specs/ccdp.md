@@ -135,7 +135,7 @@ Worker. Authorization is an external document, not a CCDP resource.
 |---|---|
 | Location and context | OAuth Bridge origin at the fixed registered callback path `/auth/callback`; top-level, non-isolated document with complete bundled Callback code and bridge-owned deployment inputs |
 | Role | Authenticates the Application during [Authorization to Callback](#2-authorization-to-callback), then privately carries the captured OAuth return in popup navigation to Prover during [Callback to Prover](#3-callback-to-prover). It installs no Service Worker, retains no state across navigation, and does not classify, prefetch, prove, verify, persist a checkpoint, or close the popup. |
-| Failure and cleanup | Failure before connection acceptance is displayed locally and cannot release the return; observable failure after acceptance uses `CeremonyFailed`. Terminal cleanup clears retained return bytes and releases listeners and references. |
+| Failure and cleanup | Failure before connection acceptance is displayed locally and cannot release the return; observable failure after acceptance uses `CeremonyFailed`. A Callback that fails before acceptance because it had no opener, or one that never answered, then replaces itself with the Distribution's [opener-cause page](ccdp-distribution.md#protocol-resources) for that cause, after clearing the return; the navigation carries no query, fragment or Referer. Terminal cleanup clears retained return bytes and releases listeners and references. |
 
 ### Prover `GET /prover`
 

@@ -38,7 +38,13 @@ export function parseCsp(policy: string): Map<string, string[]> {
 
 const base = shared.csp.base
 
-const documents: readonly ResponseProfile[] = ['callback', 'prefetch', 'prover', 'proverFallback']
+const documents: readonly ResponseProfile[] = [
+  'callback',
+  'prefetch',
+  'prover',
+  'proverFallback',
+  'openerCause',
+]
 
 /** Revalidated scripts; documents already declare both in `shared.documentHeaders`. */
 const revalidated = { 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-cache' }
@@ -63,20 +69,11 @@ export function responseHeaders(
     ...(immutable ? shared.immutable : revalidated),
   }
   // Bridges compose Callback's policy: styles stay unpinned, so UI changes need no new hash, and
-  // no font source is admitted. Its one request, an opener cause, goes to the CCDP origin, which
-  // only the Bridge's inputs name.
+  // no font source is admitted.
   if (profile === 'callback')
     return {
       ...headers,
-      'Content-Security-Policy': `${base}; script-src ${inline.map(cspHash).join(' ')}; connect-src https:; style-src 'unsafe-inline'`,
-    }
-  // Counted, never read: nothing in it for a cache or another origin to keep.
-  if (profile === 'openerCause')
-    return {
-      'Content-Type': 'text/plain; charset=utf-8',
-      'X-Content-Type-Options': 'nosniff',
-      'Cache-Control': 'no-store',
-      'Cross-Origin-Resource-Policy': 'same-origin',
+      'Content-Security-Policy': `${base}; script-src ${inline.map(cspHash).join(' ')}; style-src 'unsafe-inline'`,
     }
   // The Application reads the version list cross-origin; the wildcard needs no Vary. It may also
   // time the read: DNS, connection and TLS to this host, which a slow setup can then tell apart.
@@ -90,6 +87,12 @@ export function responseHeaders(
     }
   headers['Cross-Origin-Resource-Policy'] = 'same-origin'
   if (profile === 'asset') return headers
+  // A failure page: its own inline code and stylesheet, nothing to fetch, spawn or frame.
+  if (profile === 'openerCause') {
+    headers['Content-Security-Policy'] =
+      `${base}; script-src ${inline.map(cspHash).join(' ')}; ${documentStyleSources}`
+    return headers
+  }
   headers['Content-Security-Policy'] = executableCsp(profile, inline, externalOrigins)
   if (profile === 'worker') headers['Service-Worker-Allowed'] = '/'
   if (isolatedWorkers.includes(profile)) headers['Cross-Origin-Embedder-Policy'] = 'require-corp'

@@ -86,6 +86,7 @@ with `pnpm exec vitest run src/testing/traceability.test.ts -u`.
 | LIBID-BROWSER-030 | [apps/dev/src/app.spec.ts](../../../apps/dev/src/app.spec.ts), [src/ccdp/client/ceremony.test.ts](../src/ccdp/client/ceremony.test.ts), [src/ccdp/documents/prover.test.ts](../src/ccdp/documents/prover.test.ts) |
 | LIBID-BROWSER-031 | [src/ccdp/client/ceremony.test.ts](../src/ccdp/client/ceremony.test.ts) |
 | LIBID-BROWSER-033 | [e2e/isolation.spec.ts](../e2e/isolation.spec.ts), [src/ccdp/documents/ui.test.ts](../src/ccdp/documents/ui.test.ts) |
+| LIBID-BROWSER-034 | [build/distribution.test.ts](../build/distribution.test.ts), [build/profiles.test.ts](../build/profiles.test.ts), [build/sws.test.ts](../build/sws.test.ts), [e2e/isolation.spec.ts](../e2e/isolation.spec.ts), [src/ccdp/documents/callback.test.ts](../src/ccdp/documents/callback.test.ts), [src/ccdp/documents/openerCause.test.ts](../src/ccdp/documents/openerCause.test.ts) |
 | LIBID-MOD-002 | [e2e/assets.spec.ts](../e2e/assets.spec.ts) |
 | LIBID-MOD-003 | [build/distribution.test.ts](../build/distribution.test.ts) |
 | LIBID-MOD-011 | [src/ccdp/client/client.test.ts](../src/ccdp/client/client.test.ts), [src/ccdp/client/config.test.ts](../src/ccdp/client/config.test.ts), [src/platforms/conformance/catalog.test.ts](../src/platforms/conformance/catalog.test.ts) |

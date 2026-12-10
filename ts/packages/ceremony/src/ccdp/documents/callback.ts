@@ -139,25 +139,18 @@ class CallbackDocument {
     reportFailure(this.connection, failure)
     // Without an opener the Application never hears of this run; only the CCDP origin can count it.
     if (!this.#connected && error instanceof PopupError && error.code === 'fallback-unavailable')
-      this.reportOpenerCause(this.#openerTimedOut ? 'opener-timeout' : 'no-opener')
+      this.showOpenerCause(this.#openerTimedOut ? 'opener-timeout' : 'no-opener')
   }
 
   /**
-   * One request whose path names the cause and nothing else: no credentials or Referer go with it,
-   * and the OAuth return never enters it.
+   * Moves to the CCDP page that shows this same failure under a path naming the cause and nothing
+   * else. The OAuth return is gone by now, and this document sends no Referer.
    */
-  private reportOpenerCause(cause: OpenerCause): void {
+  private showOpenerCause(cause: OpenerCause): void {
     try {
-      fetch(this.ccdpOrigin + openerCausePath(cause), {
-        mode: 'no-cors',
-        credentials: 'omit',
-        referrerPolicy: 'no-referrer',
-        cache: 'no-store',
-        // The person may close the tab at once.
-        keepalive: true,
-      }).catch(() => {})
+      location.replace(this.ccdpOrigin + openerCausePath(cause))
     } catch {
-      /* A lost count never changes the failure. */
+      /* The failure stays drawn here. */
     }
   }
 }
