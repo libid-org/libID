@@ -347,6 +347,23 @@ it.each([
   },
 )
 
+it('retries a backend whose memory reservation WebKit refuses with the iOS 1 GiB maximum', async () => {
+  mocks.initialize.mockRejectedValueOnce(new RangeError('Out of memory'))
+  const w = await worker()
+  await expect.poll(() => w.has('backend-ready')).toBe(true)
+  expect(mocks.create).toHaveBeenCalledTimes(2)
+  expect(mocks.create.mock.calls[0][0].memory).toBeUndefined()
+  expect(mocks.create.mock.calls[1][0]).toMatchObject({ threads: 4, memory: { maximum: 2 ** 14 } })
+  expect(w.errors()).toEqual([])
+})
+
+it('does not retry a backend failure other than a refused memory reservation', async () => {
+  mocks.initialize.mockRejectedValueOnce(new Error('wasm fetch failed'))
+  const w = await worker()
+  await expect.poll(() => w.has('error')).toBe(true)
+  expect(mocks.create).toHaveBeenCalledOnce()
+})
+
 it('releases the backend when its SRS cannot be loaded [LIBID-PROVER-014]', async () => {
   const backend = Promise.withResolvers<void>()
   mocks.initialize.mockReturnValueOnce(backend.promise)
