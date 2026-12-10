@@ -54,13 +54,33 @@ async function withHeartbeat<T>(call: () => Promise<T>): Promise<T> {
   }
 }
 
+/**
+ * Name the file a load failed on and how long it ran. A network failure names neither ("Failed
+ * to fetch"), and the root Worker answers only once it holds the whole file, so a failure can
+ * come minutes after the request. Seconds, since telemetry scrubs six-digit numbers.
+ */
+async function loading<T>(url: string, load: () => Promise<T>): Promise<T> {
+  const started = performance.now()
+  try {
+    return await load()
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error
+    const file = url.slice(url.lastIndexOf('/') + 1)
+    const seconds = ((performance.now() - started) / 1000).toFixed(1)
+    throw new TypeError(`${error.message} (${file} after ${seconds} s)`, { cause: error })
+  }
+}
+
 // The module and its thread pool are initialized once for this ceremony's sessions.
 let runtime: Promise<TlsnModule> | undefined
 
 function initialize(data: Prepare): Promise<TlsnModule> {
   runtime ??= (async () => {
-    const tlsn = (await import(/* @vite-ignore */ data.moduleUrl)) as TlsnModule
-    await tlsn.default({ module_or_path: data.wasmUrl })
+    const tlsn = await loading(
+      data.moduleUrl,
+      () => import(/* @vite-ignore */ data.moduleUrl) as Promise<TlsnModule>,
+    )
+    await loading(data.wasmUrl, () => tlsn.default({ module_or_path: data.wasmUrl }))
     await withHeartbeat(() => tlsn.initialize(null, workerThreads()))
     return tlsn
   })()
