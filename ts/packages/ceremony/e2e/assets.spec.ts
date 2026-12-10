@@ -4,6 +4,7 @@ import {
   artifactRequests,
   expect,
   expectApplicationContinues,
+  refuseClose,
   rootWorkerPath,
   test,
 } from './fixtures.js'
@@ -104,12 +105,15 @@ test("moves a returning browser to the next release's worker and joins a pending
     })
   })
   await seed.close()
+  // The denied popup closes itself; refusing the close keeps it to read its Worker and fetch.
+  await refuseClose(context)
   await googleProvider()
   const popup = await launch()
   // A failure shows its reason: once in CI, Firefox failed this run fast, before OAuth.
   await expect
     .poll(() => page.evaluate(() => ({ result: window.result, failure: window.failureMessage })))
     .toEqual({ result: { status: 'denied' } })
+  await expect.poll(() => popup.evaluate(() => window.closeCalls)).toBe(1)
   expect(
     await popup.evaluate(async () =>
       (await navigator.serviceWorker.getRegistrations()).map((r) => new URL(r.scope).pathname),
@@ -243,9 +247,12 @@ test('authenticated worker failure aborts before OAuth [LIBID-OAUTH-026]', async
 test('released TLSNotary initializes concurrently from mounted assets [CSP-010] [LIBID-ASSET-017] [LIBID-ASSET-009] [LIBID-PROVER-006]', async ({
   ccdp,
   page,
+  context,
   assetCount,
 }) => {
   test.setTimeout(90000)
+  // The fallback Prover opened with no run fails and closes; the page hosts the Workers below.
+  await refuseClose(context)
   const resources = artifactRequests('x/1')
   const moduleUrl = ccdp + resources.find((r) => r.url.endsWith('/tlsn_wasm.js'))!.url
   const wasmUrl = ccdp + resources.find((r) => r.url.endsWith('/tlsn_wasm_bg.wasm'))!.url
