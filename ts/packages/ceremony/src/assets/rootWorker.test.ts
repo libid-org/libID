@@ -253,13 +253,41 @@ it("pauses the profile's later downloads and continues them at its release [LIBI
   expect(pause).toHaveBeenLastCalledWith([])
 })
 
-it('continues a pause an earlier run left when the profile dispatches again [LIBID-BROWSER-029]', () => {
+it('continues at once a pause an earlier run left when the rest would soon finish [LIBID-BROWSER-029]', () => {
   gatedPrefetch(Promise.resolve())
+  pause.mockReturnValue(false)
   const dispatch = start()
   message(dispatch, 'ceremony-pause', 'x/2')
   message(dispatch, 'ceremony-prefetch', 'x/2')
   expect(resume).toHaveBeenCalledExactlyOnceWith([proof])
   expect(resume.mock.invocationCallOrder[0]).toBeLessThan(prefetch.mock.invocationCallOrder[0])
+})
+
+it('holds later downloads an earlier run left, as a failed one releases them, until the rest arrive [LIBID-BROWSER-029]', async () => {
+  const notary = Promise.withResolvers<void>()
+  gatedPrefetch(notary.promise)
+  pause.mockReturnValue(true)
+  message(start(), 'ceremony-prefetch', 'x/2')
+  expect(pause).toHaveBeenCalledExactlyOnceWith([proof])
+  expect(pause.mock.invocationCallOrder[0]).toBeLessThan(prefetch.mock.invocationCallOrder[0])
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(resume).not.toHaveBeenCalled()
+  notary.resolve()
+  await vi.waitFor(() => expect(resume).toHaveBeenCalledExactlyOnceWith([proof]))
+})
+
+it("leaves a pause the Prover takes before the rest arrive to the Prover's release [LIBID-BROWSER-029]", async () => {
+  const notary = Promise.withResolvers<void>()
+  gatedPrefetch(notary.promise)
+  pause.mockReturnValue(true)
+  const dispatch = start()
+  message(dispatch, 'ceremony-prefetch', 'x/2')
+  message(dispatch, 'ceremony-pause', 'x/2')
+  notary.resolve()
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(resume).not.toHaveBeenCalled()
+  message(dispatch, 'ceremony-release', 'x/2')
+  expect(resume).toHaveBeenCalledExactlyOnceWith([proof])
 })
 
 it.each(['ceremony-pause', 'ceremony-release'])(

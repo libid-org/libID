@@ -57,6 +57,8 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
   )
   /** Per profile, how long its last dispatch took until every request settled, if it fetched any. */
   const downloads = new Map<string, Promise<number>>()
+  /** Profiles whose Prover took a pause it has not released. */
+  const held = new Set<string>()
   const sameOriginClient = (source: ExtendableMessageEvent['source']) =>
     !!source && 'url' in source && new URL(source.url).origin === scope.location.origin
 
@@ -98,11 +100,19 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
     }
     const started = performance.now()
     // Requests marked later start once the rest have arrived; this reply does not wait for that.
-    // A pause left by an earlier run of the profile that never released ends with this run.
+    // Later downloads an earlier run of the profile left running, as a failed run releases them,
+    // or paused wait for that too, so a retry's first wave has the link; unless they would soon
+    // finish, as on a fast link. A pause this run's Prover takes meanwhile ends at its release.
     const later = requests.filter((r) => r.later)
-    cache.resume(later)
+    held.delete(profile)
+    const waiting = cache.pause(later)
+    if (!waiting) cache.resume(later)
     const first = requests.filter((r) => !r.later).map((r) => cache.prefetch(r))
     const arrived = Promise.all(first.map((j) => j.received))
+    if (waiting)
+      void arrived.then(() => {
+        if (!held.has(profile)) cache.resume(later)
+      })
     const jobs = [...first, ...later.map((r) => cache.prefetch(r, arrived))]
     const dispatch = Promise.all(jobs.map((j) => j.dispatched)).then((sources) => {
       const cached = sources.filter((source) => source === 'cache').length
@@ -168,25 +178,43 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
    * session needs the link; `ceremony-release` continues them.
    */
   function onPause(event: ExtendableMessageEvent, value: Record<string, unknown>): boolean {
-    return answerLater(event, value, (later) => cache.pause(later), { paused: true })
+    return answerLater(
+      event,
+      value,
+      (later, profile) => {
+        if (cache.pause(later)) held.add(profile)
+      },
+      { paused: true },
+    )
   }
 
   /** Continue the profile's paused later downloads from the bytes they hold. */
   function onRelease(event: ExtendableMessageEvent, value: Record<string, unknown>): boolean {
-    return answerLater(event, value, (later) => cache.resume(later), { released: true })
+    return answerLater(
+      event,
+      value,
+      (later, profile) => {
+        held.delete(profile)
+        cache.resume(later)
+      },
+      { released: true },
+    )
   }
 
   /** Apply `act` to a known profile's later requests and answer `reply`. */
   function answerLater(
     event: ExtendableMessageEvent,
     value: Record<string, unknown>,
-    act: (later: AssetRequest[]) => void,
+    act: (later: AssetRequest[], profile: string) => void,
     answer: Record<string, true>,
   ): boolean {
     const profile = profileOf(event, value)
     const requests = profile === undefined ? undefined : profiles.get(profile)
-    if (!requests) return false
-    act(requests.filter((r) => r.later))
+    if (profile === undefined || !requests) return false
+    act(
+      requests.filter((r) => r.later),
+      profile,
+    )
     const [reply] = event.ports
     reply.postMessage(answer)
     reply.close()

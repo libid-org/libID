@@ -818,7 +818,7 @@ it('pauses a running retrieval and continues it with the bytes it lacks [LIBID-B
   const load = cache.prefetch(crs)
   await vi.waitFor(() => expect(cache.received([crs])).toBe(2))
   clock(10_000)
-  cache.pause([crs])
+  expect(cache.pause([crs])).toBe(true)
   expect(initOf(fetching, 0).signal!.aborted).toBe(true)
   await new Promise((resolve) => setTimeout(resolve))
   expect(fetching).toHaveBeenCalledOnce()
@@ -947,7 +947,7 @@ it.each([
     await vi.waitFor(() => expect(cache.received([near, far])).toBe(4))
     // 4 bytes read in `at` ms leave 4 bytes for another `at` ms; alone, `far` would take 3 `at`.
     clock(at)
-    cache.pause([near, far])
+    expect(cache.pause([near, far])).toBe(paused)
     expect(initOf(fetching, 0).signal!.aborted).toBe(paused)
     expect(initOf(fetching, 1).signal!.aborted).toBe(paused)
   },
