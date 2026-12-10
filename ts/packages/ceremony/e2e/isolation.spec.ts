@@ -112,6 +112,13 @@ test('provider isolation ends Application and returning Callback reports its own
   expect(await popup.evaluate(() => window.opener)).toBeNull()
   expect(await page.evaluate(() => window.completed)).toEqual([])
   // The script-opened window still closes on the person's tap after the switch.
-  await popup.getByRole('button', { name: 'Close this tab and go back' }).click()
-  await expect.poll(() => popup.isClosed()).toBe(true)
+  const closed = popup.waitForEvent('close')
+  // Chromium may close the window before the click action returns; only that ending is accepted.
+  await popup
+    .getByRole('button', { name: 'Close this tab and go back' })
+    .click()
+    .catch((error) => {
+      if (!popup.isClosed()) throw error
+    })
+  await closed
 })
