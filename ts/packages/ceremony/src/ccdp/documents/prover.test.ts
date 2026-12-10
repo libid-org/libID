@@ -280,7 +280,7 @@ it.each(['delivered', 'send-failed', 'ui-failed', 'closed-during-paint'])(
 )
 
 it.each(['delivered', 'ui-failed', 'denied', 'failed', 'send-failed', 'closed-during-paint'])(
-  'closes its own window only after sending a proof: %s [LIBID-BROWSER-032]',
+  'ends its connection to close its window only after sending a proof: %s [LIBID-BROWSER-032]',
   async (outcome) => {
     const close = vi.spyOn(connection, 'close')
     if (outcome === 'failed') prove.mockRejectedValueOnce(new Error('Invalid Google id'))
