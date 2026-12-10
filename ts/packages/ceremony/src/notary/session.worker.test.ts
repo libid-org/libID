@@ -521,6 +521,27 @@ it.each(['runtime', 'socket-error', 'socket-close'])(
   },
 )
 
+it('names the file a network failure loading the runtime hit, and how long it ran', async () => {
+  const sdk = `export default async()=>{throw new TypeError('Failed to fetch')}`
+  const { scope } = await loadWorker(sdk)
+  const port = replyPort()
+  scope.deliver({
+    type: 'prepare',
+    port,
+    url: target,
+    moduleUrl: `data:text/javascript,${encodeURIComponent(sdk)}`,
+    wasmUrl: 'https://ccdp.test/ccdp/assets/tlsn/v0.7.0/tlsn_wasm_bg.wasm',
+    notaryAddress: 'https://notary.test',
+  })
+  await expect.poll(() => port.replied('error')).toBe(true)
+  expect(port.postMessage.mock.calls.map(([m]) => m)).toEqual([
+    {
+      type: 'error',
+      message: expect.stringMatching(/^Failed to fetch \(tlsn_wasm_bg\.wasm after \d+\.\d s\)$/),
+    },
+  ])
+})
+
 it('rejects a socket closed immediately after opening [LIBID-PROVER-018]', async () => {
   const w = await preparing()
   await w.resolve()
