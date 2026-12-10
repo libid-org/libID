@@ -268,7 +268,7 @@ for (const platform of platformIds) {
   })
 
   for (const corrupt of [false, true])
-    test(`${platform} browser ceremony with ${source}: ${corrupt ? `${corruption} ${requirements.corrupted}` : `accepts independently verified proof ${requirements.accepted} [LIBID-BROWSER-029]`} @proof`, async ({
+    test(`${platform} browser ceremony with ${source}: ${corrupt ? `${corruption} ${requirements.corrupted}` : `accepts independently verified proof ${requirements.accepted} [LIBID-BROWSER-029] [LIBID-BROWSER-032]`} @proof`, async ({
       bridge,
       page,
       context,
@@ -294,7 +294,9 @@ for (const platform of platformIds) {
       expect(status).toBe(corrupt ? 'failed' : 'accepted')
       expect(events.filter((event) => event.status !== 'active')).toHaveLength(1)
       expect(events.at(-1)?.status).toBe(corrupt ? 'failed' : 'completed')
-      await expectIsolatedProver(popup)
+      if (corrupt) await expectIsolatedProver(popup)
+      // The Prover closes its window once it has sent the proof.
+      else await expect.poll(() => popup.isClosed()).toBe(true)
       if (!corrupt) {
         // Prefetch counts every profile request; Prover reports still-running downloads once.
         const attributes = (name: string, phase?: string) =>
