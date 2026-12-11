@@ -135,6 +135,14 @@ it('selects an already waiting matching Worker instead of the old active one [TE
   expect(previous.postMessage).not.toHaveBeenCalled()
 })
 
+it('says the browser cannot run the sign-in when it has no Service Workers', async () => {
+  vi.stubGlobal('location', { origin: ORIGIN })
+  vi.stubGlobal('navigator', {})
+  await expect(registerRootWorker(SCRIPT)).rejects.toThrow(
+    "This browser can't run the sign-in. Open the site in Safari or Chrome.",
+  )
+})
+
 it('never falls back to an old Worker when installation stalls [TEST-DIST-08]', async () => {
   vi.useFakeTimers()
   const previous = serviceWorker('activated', { dispatched: true }, OLD_SCRIPT)

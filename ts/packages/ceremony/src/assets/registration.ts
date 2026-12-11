@@ -1,3 +1,4 @@
+import { messages } from '../ccdp/uiMessages.js'
 import { isMark, type Mark } from './journal.js'
 
 const SERVICE_WORKER_TIMEOUT_MS = 15000
@@ -66,6 +67,8 @@ export async function registerRootWorker(
   signal?: AbortSignal,
 ): Promise<ServiceWorker> {
   signal?.throwIfAborted()
+  // An app's embedded WebKit view, as on an iPad asking for desktop sites, has no container.
+  if (!navigator.serviceWorker) throw new Error(messages.serviceWorkerUnavailable)
   const script = new URL(url, location.origin).href
   const registration = await raceAbort(
     navigator.serviceWorker.register(script, {
