@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { AssetCache, PAUSE_WORTH_MS } from './cache.js'
+import { AssetCache, NETWORK_RETRIES, PAUSE_WORTH_MS } from './cache.js'
 import type { AssetRequest } from './index.js'
 
 const spec = { url: 'https://assets.example/g1', range: 'bytes=0-1', bytes: 2 }
@@ -762,6 +762,8 @@ interface Answer {
   chunks: number[][]
   /** The body stays open after its chunks, as a retrieval still running. */
   open?: true
+  /** The network drops the body after its chunks. */
+  drop?: true
 }
 
 /** A network whose nth call streams the nth answer; an abort of the call's signal errors it. */
@@ -771,8 +773,13 @@ function streaming(...answers: Answer[]) {
     const body = new ReadableStream<Uint8Array>({
       start(controller) {
         for (const chunk of answer.chunks) controller.enqueue(new Uint8Array(chunk))
+        if (answer.drop) return
         if (!answer.open) controller.close()
         else init.signal!.addEventListener('abort', () => controller.error(init.signal!.reason))
+      },
+      // A dropped body errors once its chunks are read: an error discards queued chunks.
+      pull(controller) {
+        if (answer.drop) controller.error(new TypeError('Load failed'))
       },
     })
     return new Response(body, { status: answer.status ?? 200, headers: answer.headers })
@@ -1028,4 +1035,45 @@ it('restarts a paused local asset with a plain request, as Cloudflare answers it
   expect(fetching).toHaveBeenCalledTimes(2)
   expect(initOf(fetching, 1).headers).toEqual({})
   expect(cache.received([local])).toBe(4)
+})
+
+it('retries a dropped mirror retrieval from the bytes it holds', async () => {
+  vi.useFakeTimers()
+  const stored = memoryCaches()
+  const fetching = streaming(
+    { headers: ranges, chunks: [[1, 2]], drop: true },
+    { status: 206, headers: { 'Content-Range': 'bytes 2-3/4' }, chunks: [[3, 4]] },
+  )
+  const load = new AssetCache('https://ccdp.example').prefetch(crs)
+  await vi.advanceTimersByTimeAsync(1000)
+  await load.complete
+  expect(fetching).toHaveBeenCalledTimes(2)
+  expect(initOf(fetching, 1).headers).toEqual({ Range: 'bytes=2-3' })
+  const [copy] = stored.values()
+  expect(new Uint8Array(await copy.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3, 4]))
+})
+
+it('starts a dropped local retrieval over, and fails it after two retries', async () => {
+  vi.useFakeTimers()
+  memoryCaches()
+  const fetching = streaming(
+    { chunks: [[1, 2]], drop: true },
+    { chunks: [[1]], drop: true },
+    { chunks: [[1, 2, 3]], drop: true },
+  )
+  const cache = new AssetCache('https://ccdp.example')
+  const failed = expect(cache.load(local).response).rejects.toThrow('Load failed')
+  await vi.advanceTimersByTimeAsync(NETWORK_RETRIES * 1500)
+  await failed
+  expect(fetching).toHaveBeenCalledTimes(1 + NETWORK_RETRIES)
+  expect(initOf(fetching, 1).headers).toEqual({})
+})
+
+it('does not retry a response the build refuses', async () => {
+  memoryCaches()
+  const fetching = streaming({ status: 404, chunks: [] })
+  await expect(new AssetCache('https://ccdp.example').load(local).response).rejects.toThrow(
+    'Invalid asset response',
+  )
+  expect(fetching).toHaveBeenCalledOnce()
 })

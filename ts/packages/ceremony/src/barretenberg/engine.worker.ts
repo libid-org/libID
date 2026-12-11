@@ -5,6 +5,7 @@ import { Noir } from '@noir-lang/noir_js'
 import initAbi from '@noir-lang/noirc_abi'
 import { errorMessage, toCeremonyError } from '../errors.js'
 import { now, type OperationEvent, operation } from '../events.js'
+import { loading } from '../response.js'
 import { MIN_PROOF_THREADS, workerThreads } from '../threads.js'
 import { FIELD_BYTES, PROVING_SETTINGS } from './parameters.js'
 import type { FromWorker, Preload, RawProof, ToWorker } from './protocol.js'
@@ -38,15 +39,19 @@ async function bn254Backend(
   // bb.js reserves 4 GiB of shared memory unless the user agent names an iPhone or iPad. Safari on
   // an iPad asking for desktop sites names a Mac, and WebKit throws RangeError "Out of memory" at
   // that reservation. Retry with the 1 GiB bb.js gives iOS, where every circuit proves.
-  const creating = Barretenberg.new(options).catch((error: unknown) => {
-    if (!(error instanceof RangeError)) throw error
-    return Barretenberg.new({ ...options, memory: { maximum: IOS_MAX_MEMORY_PAGES } })
-  })
-  const loading = Crs.new(srsPoints, crsPath)
+  const creating = loading(wasmPath, () =>
+    Barretenberg.new(options).catch((error: unknown) => {
+      if (!(error instanceof RangeError)) throw error
+      return Barretenberg.new({ ...options, memory: { maximum: IOS_MAX_MEMORY_PAGES } })
+    }),
+  )
+  const points = loading(new URL('g1_compressed.dat', crsPath).href, () =>
+    Crs.new(srsPoints, crsPath),
+  )
   let api: Api
   let crs: Crs
   try {
-    ;[api, crs] = await Promise.all([creating, loading])
+    ;[api, crs] = await Promise.all([creating, points])
   } catch (error) {
     void creating.then(
       (late) => late.destroy().catch(() => {}),

@@ -357,6 +357,20 @@ it('retries a backend whose memory reservation WebKit refuses with the iOS 1 GiB
   expect(w.errors()).toEqual([])
 })
 
+it.each([
+  [
+    'backend',
+    'bb.wasm',
+    () => mocks.initialize.mockRejectedValueOnce(new TypeError('Load failed')),
+  ],
+  ['SRS', 'g1_compressed.dat', () => mocks.crs.mockRejectedValueOnce(new TypeError('Load failed'))],
+])('names the file a network failure loading the %s hit', async (_, file, fail) => {
+  fail()
+  const w = await worker()
+  await expect.poll(() => w.has('error')).toBe(true)
+  expect(w.errors()[0].message).toMatch(new RegExp(`^Load failed \\(${file} after \\d+\\.\\d s\\)`))
+})
+
 it('does not retry a backend failure other than a refused memory reservation', async () => {
   mocks.initialize.mockRejectedValueOnce(new Error('wasm fetch failed'))
   const w = await worker()

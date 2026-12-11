@@ -6,6 +6,9 @@ const CACHE = 'libid-ceremony-assets-v1'
 /** A pause is left out when the profile's remaining downloads would finish sooner than this. */
 export const PAUSE_WORTH_MS = 1000
 const PREFIX = '/__libid_ceremony_cache__/'
+/** A retrieval the network drops is tried this many more times, the nth after n seconds. */
+export const NETWORK_RETRIES = 2
+const RETRY_DELAY_MS = 1000
 
 /** Validate status and exposed metadata before accepting an asset response. */
 function validateResponse(
@@ -404,6 +407,7 @@ export class AssetCache {
       const source = spec.mirror ?? spec.url
       const into = resumable(spec, this.origin)
       let body: Awaited<ReturnType<typeof fetchedBody>> | undefined
+      let retries = 0
       while (!body) {
         while (paused) await paused.promise
         const controller = new AbortController()
@@ -425,7 +429,12 @@ export class AssetCache {
         } catch (error) {
           if (error instanceof ResumeRefused) read = 0
           // A pause aborted it: wait for the resume, then continue from the bytes held.
-          else if (!controller.signal.aborted) throw error
+          else if (controller.signal.aborted) continue
+          // The network dropping it (a TypeError) is tried again, from the bytes held where its
+          // source answers ranges; a response the build refuses is not.
+          else if (error instanceof TypeError && retries < NETWORK_RETRIES)
+            await new Promise((resolve) => setTimeout(resolve, ++retries * RETRY_DELAY_MS))
+          else throw error
         }
       }
       this.fetched.set(key, { started: started ?? 0, settled: performance.now() })
