@@ -8,6 +8,9 @@ export const messages = {
   brandUrl: 'https://lib.id/',
   brandLink: 'libID (opens in a new tab)',
   preparation: 'Preparing your ceremony',
+  /** An app's embedded browser can have no Service Workers, which the sign-in needs. */
+  serviceWorkerUnavailable:
+    "This browser can't run the sign-in. Open the site in Safari or Chrome.",
   authorization: (platform: string) => `Authorize with ${platform}`,
   proofPreparation: 'Preparing your identity proof',
   notarization: 'Notarizing your identity data',
