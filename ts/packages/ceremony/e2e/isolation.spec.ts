@@ -122,7 +122,7 @@ test('provider isolation ends Application and returning Callback reports its own
   expect(await popup.evaluate(() => window.closeCalls)).toBe(2)
 })
 
-test('the returning Callback moves to its cause page, which closes the provider-isolated window with no tap [TEST-CCDP-08] [LIBID-BROWSER-033] [LIBID-BROWSER-034]', async ({
+test('the returning Callback moves to its cause page, which closes the provider-isolated window with no tap [TEST-CCDP-08A] [LIBID-BROWSER-033] [LIBID-BROWSER-034]', async ({
   bridge,
   ccdp,
   page,
@@ -141,7 +141,7 @@ test('the returning Callback moves to its cause page, which closes the provider-
   expect(await page.evaluate(() => window.completed)).toEqual([])
 })
 
-test('a denying Prover reports the denial, then closes its window with no tap [TEST-CCDP-08] [LIBID-BROWSER-033]', async ({
+test('a denying Prover reports the denial, then closes its window with no tap [TEST-CCDP-08A] [LIBID-BROWSER-033]', async ({
   page,
   googleProvider,
   launch,

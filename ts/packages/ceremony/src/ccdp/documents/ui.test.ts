@@ -184,7 +184,7 @@ it.each([
   ['a denied run', endedRun('denied')],
   ['a failed run', endedRun('failed')],
   ['a closed run', endedRun('closed')],
-])('closes the tab with no tap after %s [LIBID-BROWSER-033]', (_name, fail) => {
+])('closes the tab with no tap after %s [TEST-CCDP-08A] [LIBID-BROWSER-033]', (_name, fail) => {
   const root = element('main')
   root.append(element('p', { role: 'status' }), element('progress'))
   stubDocument(root)
@@ -219,7 +219,7 @@ it('leaves the close to the page a failing shell moves on to [LIBID-BROWSER-033]
   expect(close).toHaveBeenCalledOnce()
 })
 
-it('offers no close while a run proves or once it has delivered [LIBID-BROWSER-033]', async () => {
+it('offers no close while a run proves or once it has delivered [TEST-CCDP-08A] [LIBID-BROWSER-033]', async () => {
   const root = element('main')
   root.append(element('p', { role: 'status' }), element('progress'))
   stubDocument(root, true)
