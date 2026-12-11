@@ -278,7 +278,7 @@ for (const platform of platformIds) {
   })
 
   for (const corrupt of [false, true])
-    test(`${platform} browser ceremony with ${source}: ${corrupt ? `${corruption} ${requirements.corrupted}` : `accepts independently verified proof ${requirements.accepted} [LIBID-BROWSER-029] [LIBID-BROWSER-032]`} @proof`, async ({
+    test(`${platform} browser ceremony with ${source}: ${corrupt ? `${corruption} ${requirements.corrupted}` : `accepts independently verified proof ${requirements.accepted} [LIBID-BROWSER-029] [TEST-CCDP-08B] [LIBID-BROWSER-032]`} @proof`, async ({
       bridge,
       page,
       context,
