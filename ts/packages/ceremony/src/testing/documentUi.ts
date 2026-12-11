@@ -11,9 +11,13 @@ import type { CeremonyEvent, EventFeed } from '../events.js'
 export interface FakeDocumentUi extends DocumentView {
   readonly views: string[]
   readonly failures: string[]
+  /** Per failure, whether its page closes the window itself rather than moving on. */
+  readonly closes: boolean[]
   readonly progress: [value: number, max: number][]
   readonly events: CeremonyEvent[]
   view(title: string): void
+  /** A failure page drawn from scratch; recorded with the shell's failures. */
+  failView(text: string): void
   adoptShell(title: string): Pick<ShellView, 'message' | 'progress' | 'fail'>
   eventView(events: EventFeed): DocumentView
 }
@@ -22,18 +26,24 @@ export function fakeDocumentUi(): FakeDocumentUi {
   const ui: FakeDocumentUi = {
     views: [],
     failures: [],
+    closes: [],
     progress: [],
     events: [],
     view: (title) => {
       ui.views.push(title)
+    },
+    failView: (text) => {
+      ui.failures.push(text)
+      ui.closes.push(true)
     },
     adoptShell: () => ({
       message: (text) => ui.message(text),
       progress: (value, max) => {
         ui.progress.push([value, max])
       },
-      fail: (text) => {
+      fail: (text, close = true) => {
         ui.failures.push(text)
+        ui.closes.push(close)
       },
     }),
     eventView: (events) => {
@@ -55,6 +65,7 @@ export function fakeDocumentUi(): FakeDocumentUi {
  */
 export const documentUi = (current: () => FakeDocumentUi) => ({
   view: (title: string) => current().view(title),
+  failView: (text: string) => current().failView(text),
   adoptShell: (title: string) => current().adoptShell(title),
   eventView: (events: EventFeed) => current().eventView(events),
 })

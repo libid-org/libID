@@ -45,6 +45,23 @@ body {
   margin: 1rem 0;
 }
 
+.libid-close {
+  display: block;
+  margin: 1.5rem auto 0;
+  padding: 0.625rem 1.25rem;
+  border: 1px solid var(--border);
+  border-radius: 2rem;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.libid-close:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 4px;
+}
+
 .libid-hint,
 .libid-quip {
   color: var(--muted);

@@ -6,7 +6,7 @@ import type { EventMessage } from '../index.js'
 import { MAX_NAVIGATION_FRAGMENT_CHARS, MAX_OAUTH_RETURN_CHARS } from '../limits.js'
 import { type OAuthReturn, proverFragment, readOAuthState } from '../navigation.js'
 import { messages } from '../uiMessages.js'
-import { adoptShell, view } from './ui.js'
+import { adoptShell, failView } from './ui.js'
 
 /** The complete Callback artifact owns clearing and dispatch; the Bridge inserts data only. */
 export function startCallback(): void {
@@ -25,13 +25,13 @@ export function startCallback(): void {
     if (!returnState) throw new TypeError(messages.invalidOAuthState)
     // This closed dispatch retains only implementations supported by this artifact.
     if (returnState.ccdpVersion !== '1') {
-      view(messages.unsupportedVersion)
+      failView(messages.unsupportedVersion)
       return
     }
     callbackV1(oauthReturn, returnState.ceremonyId, deploymentInputs())
   } catch (error) {
     const failure = ccdpError(error, 'authorization')
-    view(messages.returnToApplication(failure.message))
+    failView(messages.returnToApplication(failure.message))
     reportFailure(undefined, failure)
   }
 }

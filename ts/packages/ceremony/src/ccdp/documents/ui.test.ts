@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { EventFeed } from '../../events.js'
 import { messages } from '../uiMessages.js'
 import { jitOff } from './jit.js'
-import { adoptShell, eventView, view } from './ui.js'
+import { adoptShell, eventView, failView, view } from './ui.js'
 
 vi.mock('./jit.js', () => ({ jitOff: vi.fn(async () => false) }))
 
@@ -96,6 +96,8 @@ it('adopts a pre-rendered shell in place without tearing down DOM or restarting 
   root.append(logo, label, bar)
   const replace = vi.spyOn(root, 'replaceChildren')
   const { createElement } = stubDocument(root)
+  const close = vi.fn()
+  vi.stubGlobal('window', { close })
 
   const shell = adoptShell(messages.preparation)
   expect(replace).not.toHaveBeenCalled()
@@ -107,9 +109,11 @@ it('adopts a pre-rendered shell in place without tearing down DOM or restarting 
 
   shell.message('Working')
   expect(label.textContent).toBe('Working')
+  expect(close).not.toHaveBeenCalled()
   shell.fail('Failed')
   expect(bar.removed).toBe(true)
   expect(label.textContent).toBe('Failed')
+  expect(close).toHaveBeenCalledOnce()
 })
 
 it('builds the shell when #libid-root is empty and throws when it is missing', () => {
@@ -160,6 +164,76 @@ it('drives stage updates, progress, the JIT hint, and terminal cleanup in eventV
   expect(hint?.removed).toBe(true)
   ui.stop()
   expect(vi.getTimerCount()).toBe(0)
+})
+
+/** A run's feed that has ended as `status`. */
+const endedRun = (status: 'denied' | 'failed' | 'closed') => () => {
+  const feed = new EventFeed()
+  eventView(feed)
+  feed.emit({ event: 'prover', phase: 'started', timestamp: 1, status: 'active' })
+  feed.emit(
+    status === 'denied'
+      ? { status, timestamp: 2 }
+      : { status, event: 'prover', message: 'Popup connection ended', timestamp: 2 },
+  )
+}
+
+it.each([
+  ['a shell that fails', () => adoptShell('Preparing').fail('Unable to continue.')],
+  ['a failure drawn from scratch', () => failView('Invalid OAuth state')],
+  ['a denied run', endedRun('denied')],
+  ['a failed run', endedRun('failed')],
+  ['a closed run', endedRun('closed')],
+])('closes the tab with no tap after %s [TEST-CCDP-08A] [LIBID-BROWSER-033]', (_name, fail) => {
+  const root = element('main')
+  root.append(element('p', { role: 'status' }), element('progress'))
+  stubDocument(root)
+  const close = vi.fn()
+  vi.stubGlobal('window', { close })
+  fail()
+  const buttons = root.children.filter((c) => c.tag === 'button')
+  expect(buttons).toHaveLength(1)
+  expect(buttons[0]).toMatchObject({
+    className: 'libid-close',
+    textContent: 'Close this tab and go back',
+    attributes: { type: 'button' },
+  })
+  expect(close).toHaveBeenCalledOnce()
+  // A browser that refuses keeps the failure text, and the button tries again.
+  expect(root.children.find((c) => c.attributes.role === 'status')?.textContent).toMatch(/\S/)
+  buttons[0]!.listeners.click!()
+  expect(close).toHaveBeenCalledTimes(2)
+})
+
+it('leaves the close to the page a failing shell moves on to [LIBID-BROWSER-033]', () => {
+  const root = element('main')
+  root.append(element('p', { role: 'status' }), element('progress'))
+  stubDocument(root)
+  const close = vi.fn()
+  vi.stubGlobal('window', { close })
+  adoptShell('Preparing').fail('Unable to continue.', false)
+  const buttons = root.children.filter((c) => c.tag === 'button')
+  expect(buttons).toHaveLength(1)
+  expect(close).not.toHaveBeenCalled()
+  buttons[0]!.listeners.click!()
+  expect(close).toHaveBeenCalledOnce()
+})
+
+it('offers no close while a run proves or once it has delivered [TEST-CCDP-08A] [LIBID-BROWSER-033]', async () => {
+  const root = element('main')
+  root.append(element('p', { role: 'status' }), element('progress'))
+  stubDocument(root, true)
+  const close = vi.fn()
+  vi.stubGlobal('window', { close })
+  const feed = new EventFeed()
+  const ui = eventView(feed)
+  feed.emit({ event: 'prover', phase: 'started', timestamp: 1, status: 'active' })
+  await ui.finishProof()
+  ui.delivered()
+  feed.emit({ event: 'prover', phase: 'finished', timestamp: 2, status: 'completed' })
+  ui.stop()
+  expect(root.children.filter((c) => c.tag === 'button')).toEqual([])
+  expect(close).not.toHaveBeenCalled()
 })
 
 it('shows no hint while proving with a JIT, or once the run has ended', async () => {

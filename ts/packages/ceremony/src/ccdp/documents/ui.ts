@@ -26,6 +26,32 @@ export function view(title: string) {
 }
 
 /**
+ * End a failure page by closing its window. Every CCDP document runs in the window the
+ * Application's script opened, which may close itself even after an isolation switch hid its
+ * opener. A browser that refuses keeps the failure text and a button that tries again on a tap.
+ * The window closes in a later task, so a report sent in this one still leaves.
+ */
+function closeFailed(root: HTMLElement): void {
+  closeButton(root)
+  window.close()
+}
+
+/** The button that closes a failure page's window on a tap. */
+function closeButton(root: HTMLElement): void {
+  const button = document.createElement('button')
+  button.setAttribute('type', 'button')
+  button.className = 'libid-close'
+  button.textContent = messages.closeTab
+  button.addEventListener('click', () => window.close())
+  root.append(button)
+}
+
+/** A failure page drawn from scratch, before any shell is adopted. */
+export function failView(text: string) {
+  closeFailed(view(text).root)
+}
+
+/**
  * Adopt the pre-rendered `#libid-root` shell in place when present so first-paint layout and the
  * indeterminate progress animation continue uninterrupted; build it when `#libid-root` is empty.
  */
@@ -53,9 +79,15 @@ export function adoptShell(fallbackTitle: string) {
       bar.max = max
       bar.value = value
     },
-    fail(text: string) {
+    /**
+     * Show the failure and close the window, or with `close` false only draw the button: the page
+     * then moves on to one that closes the window itself.
+     */
+    fail(text: string, close = true) {
       bar.remove()
       label.textContent = text
+      if (close) closeFailed(root)
+      else closeButton(root)
     },
   }
 }
@@ -118,6 +150,8 @@ export function eventView(feed: EventFeed) {
       hint.remove()
       foot.remove()
       bar.remove()
+      // A completed run is no failure: delivery decides what its window shows.
+      if (event.status !== 'completed') closeFailed(root)
     }
   })
   return {

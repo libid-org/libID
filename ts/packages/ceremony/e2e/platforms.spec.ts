@@ -12,7 +12,14 @@ import fixture from '../src/platforms/google/1/google-v1.fixture.json' with { ty
 import type { GoogleProofV1 } from '../src/platforms/google/1/validation.js'
 import { buildGooglePublicInputs } from '../src/platforms/google/1/validation.js'
 import type { PlatformId } from '../src/platforms/index.js'
-import { artifactRequests, expect, expectIsolatedProver, type Fixtures, test } from './fixtures.js'
+import {
+  artifactRequests,
+  expect,
+  expectIsolatedProver,
+  type Fixtures,
+  refuseClose,
+  test,
+} from './fixtures.js'
 import { type BrowserPlatform, browserPlatforms, platformIds } from './platforms.js'
 import { verifyBrowserProof } from './verify.js'
 
@@ -253,13 +260,16 @@ for (const platform of platformIds) {
 
   test(`${platform} bound denial crosses the actual popup and private Callback [TEST-CCDP-07]`, async ({
     page,
+    context,
     authorize,
     launch,
   }) => {
+    await refuseClose(context)
     await authorize(platform, { error: 'access_denied' })
     const popup = await launch(`?platform=${platform}`)
     await expect.poll(() => page.evaluate(() => window.result)).toEqual({ status: 'denied' })
     await expectIsolatedProver(popup)
+    expect(await popup.evaluate(() => window.closeCalls)).toBe(1)
     expect(
       await page.evaluate(() =>
         window.events.some((event) => 'event' in event && event.event === 'token-fetch'),
@@ -268,7 +278,7 @@ for (const platform of platformIds) {
   })
 
   for (const corrupt of [false, true])
-    test(`${platform} browser ceremony with ${source}: ${corrupt ? `${corruption} ${requirements.corrupted}` : `accepts independently verified proof ${requirements.accepted} [LIBID-BROWSER-029] [LIBID-BROWSER-032]`} @proof`, async ({
+    test(`${platform} browser ceremony with ${source}: ${corrupt ? `${corruption} ${requirements.corrupted}` : `accepts independently verified proof ${requirements.accepted} [LIBID-BROWSER-029] [TEST-CCDP-08B] [LIBID-BROWSER-032]`} @proof`, async ({
       bridge,
       page,
       context,
@@ -286,6 +296,7 @@ for (const platform of platformIds) {
         assetControl,
         authorize,
       })
+      if (corrupt) await refuseClose(context)
       const popup = await launch(`?platform=${platform}`)
       await page.waitForFunction(() => window.result, undefined, { timeout: 420000 })
       const events = await page.evaluate(() => window.events)
@@ -294,7 +305,11 @@ for (const platform of platformIds) {
       expect(status).toBe(corrupt ? 'failed' : 'accepted')
       expect(events.filter((event) => event.status !== 'active')).toHaveLength(1)
       expect(events.at(-1)?.status).toBe(corrupt ? 'failed' : 'completed')
-      if (corrupt) await expectIsolatedProver(popup)
+      if (corrupt) {
+        await expectIsolatedProver(popup)
+        // The failure page asked to close once it was drawn.
+        expect(await popup.evaluate(() => window.closeCalls)).toBe(1)
+      }
       // The Prover closes its window once it has sent the proof.
       else await expect.poll(() => popup.isClosed()).toBe(true)
       if (!corrupt) {

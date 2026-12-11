@@ -134,7 +134,7 @@ Worker. Authorization is an external document, not a CCDP resource.
 | Property | Contract |
 |---|---|
 | Location and context | OAuth Bridge origin at the fixed registered callback path `/auth/callback`; top-level, non-isolated document with complete bundled Callback code and bridge-owned deployment inputs |
-| Role | Authenticates the Application during [Authorization to Callback](#2-authorization-to-callback), then privately carries the captured OAuth return in popup navigation to Prover during [Callback to Prover](#3-callback-to-prover). It installs no Service Worker, retains no state across navigation, and does not classify, prefetch, prove, verify, persist a checkpoint, or close the popup. |
+| Role | Authenticates the Application during [Authorization to Callback](#2-authorization-to-callback), then privately carries the captured OAuth return in popup navigation to Prover during [Callback to Prover](#3-callback-to-prover). It installs no Service Worker, retains no state across navigation, and does not classify, prefetch, prove, verify, or persist a checkpoint. It closes the popup only after drawing its own failure ([REQ-CCDP-08A](#terminal-outcomes)). |
 | Failure and cleanup | Failure before connection acceptance is displayed locally and cannot release the return; observable failure after acceptance uses `CeremonyFailed`. Terminal cleanup clears retained return bytes and releases listeners and references. |
 
 ### Prover `GET /prover`
@@ -145,7 +145,7 @@ Worker. Authorization is an external document, not a CCDP resource.
 | Location and context | CCDP origin; versioned, top-level ceremony-popup participant; cross-origin isolated before protocol readiness |
 | Isolation replacement | `/prover/fallback` under the same versioned base path; the same Prover participant, parameters, and protocol, using the popup transport's isolation replacement when the primary response does not isolate |
 | Role | Accepts the logical Application connection during [Callback to Prover](#3-callback-to-prover), then validates the retained OAuth return under the Application-selected profile and runs [Prover execution](#4-prover-execution). The selected platform ceremony owns its proof and evidence semantics. |
-| Outcome and cleanup | Local proof delivery does not assert Application acceptance. Prover clears transient proving inputs and execution resources without navigating the popup, and closes it only after sending `IdentityProof`. UI is an implementation-owned projection of events. |
+| Outcome and cleanup | Local proof delivery does not assert Application acceptance. Prover clears transient proving inputs and execution resources without navigating the popup, and closes it only after sending `IdentityProof` ([REQ-CCDP-08B](#terminal-outcomes)) or drawing its denial or failure ([REQ-CCDP-08A](#terminal-outcomes)). UI is an implementation-owned projection of events. |
 
 ### Worker `GET /ccdp/worker.{hash}.js`
 
@@ -509,8 +509,9 @@ by Prover while validating `ProveIdentity`. The Application resolves
 or proving-operation events, never as a substitute for a failure.
 
 Malformed, mismatched, or otherwise invalid OAuth returns use `CeremonyFailed`, not
-`UserDenied`. Denial has no acknowledgement and does not close or navigate the
-popup. Application cancellation is local, not a CCDP message; see
+`UserDenied`. Denial has no acknowledgement and does not navigate the popup;
+Prover closes its window once the denial is drawn, as for a failure
+([REQ-CCDP-08A](#terminal-outcomes)). Application cancellation is local, not a CCDP message; see
 [Terminal outcomes](#terminal-outcomes).
 
 ### CeremonyFailed
@@ -871,14 +872,23 @@ second proof request; Application-local cancellation makes any later delivery in
 
 - REQ-CCDP-08 (upholds SP-CCDP-01): Each Participant MUST treat the first valid
   terminal outcome as final and perform the cleanup described below without
-  initiating popup closure or fabricating a successful operation finish. The
-  one exception is Prover, which closes its own window after sending
-  `IdentityProof`, so the tab cannot hide an Application that reads the proof
-  only once it is shown again.
+  fabricating a successful operation finish, and without initiating popup
+  closure except as REQ-CCDP-08A and REQ-CCDP-08B state.
+- REQ-CCDP-08A: The Participant that draws a denial or failure page MUST request
+  closure of its own window once that page is drawn, after sending any
+  `UserDenied` or `CeremonyFailed` it reports. Necessity: the person returns to
+  the Application without acting on a page that can no longer advance the
+  ceremony.
+- REQ-CCDP-08B: The Prover MUST request closure of its own window after sending
+  `IdentityProof`. Necessity: an Application that reads the proof only once its
+  tab is shown again stays hidden behind the popup otherwise.
+
+A browser may refuse a requested closure. The page then stays, and how it
+offers the person a way back is presentation outside CCDP.
 
 Outcome cleanup releases ceremony resources, not the composition-owned popup
 connection. That connection remains available for navigation or closure under
-the popup transport contract, including after isolation.
+the popup transport contract, including after isolation, until the window closes.
 
 Prover's `UserDenied` reports valid OAuth denial; an active document's
 `CeremonyFailed` reports failure; and `IdentityProof` delivers a proof. These outcomes are
@@ -900,9 +910,10 @@ Early failure, denial, and cancellation do not fabricate `prover.finished`;
 late traffic cannot reactivate the ceremony. Application-local event/status APIs
 are outside this protocol.
 
-CCDP initiates no further navigation: after denial or failure the Application
-composition alone decides whether to retain, navigate, or close the popup because
-any subsequent flow is outside CCDP; after a proof, Prover has already closed it. Terminal cleanup follows the [invariants](#invariants).
+CCDP initiates no further navigation. After a proof, denial or failure the
+document has already closed its window. Where the browser refused, the
+Application composition alone decides whether to retain, navigate, or close the
+popup, because any subsequent flow is outside CCDP. Terminal cleanup follows the [invariants](#invariants).
 
 ### Sequence (informative)
 
@@ -1038,3 +1049,12 @@ cryptographic properties delegated to the common and platform specifications.
   UserDenied/CeremonyFailed/IdentityProof and local-cancellation races settle once. Local cancellation sends no CCDP message; subsequent composition-owned navigation or closure cannot let late traffic revive the run. Errors are text-only, excluded from exported events, and undeliverable failures have a fixed local diagnostic.
   Outcome cleanup leaves the popup connection available, and its authenticated
   closure control still closes an isolated popup after the ceremony settles.
+- TEST-CCDP-08A (exercises REQ-CCDP-08A):
+  A denial or failure page requests closure of its own window once drawn, with
+  no input from the person, after any `UserDenied` or `CeremonyFailed` it sends.
+  A running run requests no closure under REQ-CCDP-08A, nor does a run that
+  delivered a proof; its closure is REQ-CCDP-08B's.
+- TEST-CCDP-08B (exercises REQ-CCDP-08B):
+  Prover requests closure of its window after sending `IdentityProof`, the
+  request following the send. Under REQ-CCDP-08B it requests none after any
+  other outcome; that closure is REQ-CCDP-08A's.

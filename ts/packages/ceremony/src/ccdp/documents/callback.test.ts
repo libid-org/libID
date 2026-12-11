@@ -46,7 +46,7 @@ beforeEach(() => {
     }),
   })
   vi.stubGlobal('document', { getElementById: () => ({ textContent: JSON.stringify(config) }) })
-  vi.spyOn(ui, 'view').mockImplementation(cleared)
+  vi.spyOn(ui, 'failView').mockImplementation(cleared)
   accept.mockImplementation(() => {
     cleared()
     return connection
@@ -101,7 +101,7 @@ it.each(['2', '99', '99999999999999999999'])(
   (version) => {
     locationInput.hash = `#state=v${version}.${id}`
     startCallback()
-    expect(ui.view).toHaveBeenCalledWith(expect.stringContaining('no longer supported'))
+    expect(ui.failView).toHaveBeenCalledWith(expect.stringContaining('no longer supported'))
     expect(accept).not.toHaveBeenCalled()
     expect(current).not.toHaveBeenCalled()
     expect(connection.sent).toEqual([])
@@ -122,7 +122,7 @@ it.each([
   (input) => {
     Object.assign(locationInput, input)
     startCallback()
-    expect(ui.view).toHaveBeenCalledWith(expect.stringMatching(/Return to your application/))
+    expect(ui.failView).toHaveBeenCalledWith(expect.stringMatching(/Return to your application/))
     expect(accept).not.toHaveBeenCalled()
   },
 )
@@ -146,7 +146,7 @@ it.each(
 )('rejects malformed deployment data before connection setup [KIT-010]', ({ input }) => {
   config = input
   startCallback()
-  expect(ui.view).toHaveBeenCalledWith(expect.stringMatching(/Return to your application/))
+  expect(ui.failView).toHaveBeenCalledWith(expect.stringMatching(/Return to your application/))
   expect(accept).not.toHaveBeenCalled()
 })
 
@@ -155,7 +155,7 @@ it.each([null, { textContent: '' }, { textContent: '[' }])(
   (slot) => {
     vi.stubGlobal('document', { getElementById: () => slot })
     startCallback()
-    expect(ui.view).toHaveBeenCalledExactlyOnceWith(
+    expect(ui.failView).toHaveBeenCalledExactlyOnceWith(
       messages.returnToApplication(messages.invalidCallbackInputs),
     )
     expect(accept).not.toHaveBeenCalled()
