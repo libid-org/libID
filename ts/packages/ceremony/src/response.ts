@@ -77,3 +77,20 @@ export async function fetchPublicJson(
   if (!response.ok) throw new Error(`${failure}: HTTP ${response.status}`)
   return readJson(response, maximum)
 }
+
+/**
+ * Name the file a load failed on and how long it ran. A network failure names neither ("Failed
+ * to fetch", "Load failed"), and the root Worker answers only once it holds the whole file, so a
+ * failure can come minutes after the request. Seconds, since telemetry scrubs six-digit numbers.
+ */
+export async function loading<T>(url: string, load: () => Promise<T>): Promise<T> {
+  const started = performance.now()
+  try {
+    return await load()
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error
+    const file = url.slice(url.lastIndexOf('/') + 1)
+    const seconds = ((performance.now() - started) / 1000).toFixed(1)
+    throw new TypeError(`${error.message} (${file} after ${seconds} s)`, { cause: error })
+  }
+}

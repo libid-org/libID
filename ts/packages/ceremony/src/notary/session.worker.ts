@@ -1,4 +1,5 @@
 import { errorMessage } from '../errors.js'
+import { loading } from '../response.js'
 import { workerThreads } from '../threads.js'
 import type { DecodedAttestedData, DecodedDirection } from './decode.js'
 import { responseSizes } from './http.js'
@@ -51,23 +52,6 @@ async function withHeartbeat<T>(call: () => Promise<T>): Promise<T> {
     return await call()
   } finally {
     if (--heartbeatHolders === 0) clearInterval(heartbeat)
-  }
-}
-
-/**
- * Name the file a load failed on and how long it ran. A network failure names neither ("Failed
- * to fetch"), and the root Worker answers only once it holds the whole file, so a failure can
- * come minutes after the request. Seconds, since telemetry scrubs six-digit numbers.
- */
-async function loading<T>(url: string, load: () => Promise<T>): Promise<T> {
-  const started = performance.now()
-  try {
-    return await load()
-  } catch (error) {
-    if (!(error instanceof TypeError)) throw error
-    const file = url.slice(url.lastIndexOf('/') + 1)
-    const seconds = ((performance.now() - started) / 1000).toFixed(1)
-    throw new TypeError(`${error.message} (${file} after ${seconds} s)`, { cause: error })
   }
 }
 
