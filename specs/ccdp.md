@@ -1052,7 +1052,8 @@ cryptographic properties delegated to the common and platform specifications.
 - TEST-CCDP-08A (exercises REQ-CCDP-08A):
   A denial or failure page requests closure of its own window once drawn, with
   no input from the person, after any `UserDenied` or `CeremonyFailed` it sends.
-  A running or completed run requests no closure.
+  A running run requests no closure under REQ-CCDP-08A, nor does a run that
+  delivered a proof; its closure is REQ-CCDP-08B's.
 - TEST-CCDP-08B (exercises REQ-CCDP-08B):
   Prover requests closure of its window after sending `IdentityProof`, the
   request following the send, and after no other outcome.
