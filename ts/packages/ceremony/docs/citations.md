@@ -87,6 +87,7 @@ with `pnpm exec vitest run src/testing/traceability.test.ts -u`.
 | LIBID-BROWSER-031 | [src/ccdp/client/ceremony.test.ts](../src/ccdp/client/ceremony.test.ts) |
 | LIBID-BROWSER-032 | [e2e/platforms.spec.ts](../e2e/platforms.spec.ts), [src/ccdp/client/ceremony.test.ts](../src/ccdp/client/ceremony.test.ts), [src/ccdp/documents/prover.test.ts](../src/ccdp/documents/prover.test.ts) |
 | LIBID-BROWSER-033 | [e2e/isolation.spec.ts](../e2e/isolation.spec.ts), [src/ccdp/documents/ui.test.ts](../src/ccdp/documents/ui.test.ts) |
+| LIBID-BROWSER-034 | [build/distribution.test.ts](../build/distribution.test.ts), [build/profiles.test.ts](../build/profiles.test.ts), [build/sws.test.ts](../build/sws.test.ts), [e2e/isolation.spec.ts](../e2e/isolation.spec.ts), [src/ccdp/documents/callback.test.ts](../src/ccdp/documents/callback.test.ts), [src/ccdp/documents/openerCause.test.ts](../src/ccdp/documents/openerCause.test.ts), [src/ccdp/documents/ui.test.ts](../src/ccdp/documents/ui.test.ts) |
 | LIBID-MOD-002 | [e2e/assets.spec.ts](../e2e/assets.spec.ts) |
 | LIBID-MOD-003 | [build/distribution.test.ts](../build/distribution.test.ts) |
 | LIBID-MOD-011 | [src/ccdp/client/client.test.ts](../src/ccdp/client/client.test.ts), [src/ccdp/client/config.test.ts](../src/ccdp/client/config.test.ts), [src/platforms/conformance/catalog.test.ts](../src/platforms/conformance/catalog.test.ts) |
@@ -170,6 +171,7 @@ with `pnpm exec vitest run src/testing/traceability.test.ts -u`.
 | TEST-CCDP-01 | [src/ccdp/client/ceremony.test.ts](../src/ccdp/client/ceremony.test.ts) |
 | TEST-CCDP-02 | [e2e/popup.spec.ts](../e2e/popup.spec.ts) |
 | TEST-CCDP-03 | [build/fragment.test.ts](../build/fragment.test.ts), [src/ccdp/documents/callback.test.ts](../src/ccdp/documents/callback.test.ts), [src/ccdp/index.test.ts](../src/ccdp/index.test.ts), [src/ccdp/navigation.test.ts](../src/ccdp/navigation.test.ts) |
+| TEST-CCDP-03A | [e2e/isolation.spec.ts](../e2e/isolation.spec.ts), [src/ccdp/documents/callback.test.ts](../src/ccdp/documents/callback.test.ts) |
 | TEST-CCDP-04 | [e2e/isolation.spec.ts](../e2e/isolation.spec.ts), [src/ccdp/documents/callback.test.ts](../src/ccdp/documents/callback.test.ts), [src/ccdp/navigation.test.ts](../src/ccdp/navigation.test.ts) |
 | TEST-CCDP-05 | [src/ccdp/client/ceremony.test.ts](../src/ccdp/client/ceremony.test.ts), [src/ccdp/index.test.ts](../src/ccdp/index.test.ts) |
 | TEST-CCDP-06 | [src/ccdp/client/ceremony.test.ts](../src/ccdp/client/ceremony.test.ts), [src/ccdp/index.test.ts](../src/ccdp/index.test.ts), [src/events.test.ts](../src/events.test.ts) |

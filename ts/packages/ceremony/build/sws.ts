@@ -91,9 +91,10 @@ export async function writeDistribution(out: string, records: ReadonlyMap<string
   ]
   const tasks: Promise<void>[] = []
   for (const [path, { bytes, headers }] of records) {
-    const physical = /^\/ccdp\/v[1-9][0-9]*\/(prefetch|prover|prover\/fallback)$/.test(path)
-      ? `${path.replace(/\/fallback$/, '-fallback')}.html`
-      : path
+    const physical =
+      /^\/ccdp\/v[1-9][0-9]*\/(prefetch|prover|prover\/fallback|diag\/[a-z-]+)$/.test(path)
+        ? `${path.replace(/\/fallback$/, '-fallback')}.html`
+        : path
     files[path] = physical
     if (physical !== path) rewrites.push({ source: path, destination: physical })
     const target = join(out, 'public', physical)

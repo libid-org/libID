@@ -119,6 +119,10 @@ test('emitted header rules: the error policy catch-all, then one exact rule per 
       new Map([
         ['/ccdp/assets/a.js', { bytes: Buffer.from('a'), headers }],
         ['/ccdp/v1/prefetch', { bytes: Buffer.from('<p>p</p>'), headers: { ...documentHeaders } }],
+        [
+          '/ccdp/v1/diag/no-opener',
+          { bytes: Buffer.from('<p>d</p>'), headers: { ...documentHeaders } },
+        ],
       ]),
     )
     const config = structuredClone(parse(readFileSync(join(dir, 'sws.toml'), 'utf8')))
@@ -126,8 +130,10 @@ test('emitted header rules: the error policy catch-all, then one exact rule per 
     assert.equal((config.general as TomlTable)['security-headers'], false)
     // Plain-path matching of the rules below depends on the trailing-slash redirect staying on.
     assert.equal((config.general as TomlTable)['redirect-trailing-slash'], true)
+    // Documents are served from `.html` files, so the server sends their HTML type [LIBID-BROWSER-034].
     assert.deepEqual((config.advanced as TomlTable).rewrites, [
       { source: '/ccdp/v1/prefetch', destination: '/ccdp/v1/prefetch.html' },
+      { source: '/ccdp/v1/diag/no-opener', destination: '/ccdp/v1/diag/no-opener.html' },
     ])
     // The catch-all first, so every later exact rule overwrites it on its own file. Exact
     // physical paths only: no route (rewritten before matching) and no appended-name form
@@ -136,6 +142,7 @@ test('emitted header rules: the error policy catch-all, then one exact rule per 
       { source: '/**', headers: errorHeaders },
       { source: '/ccdp/assets/a.js', headers },
       { source: '/ccdp/v1/prefetch.html', headers: documentHeaders },
+      { source: '/ccdp/v1/diag/no-opener.html', headers: documentHeaders },
     ])
   } finally {
     rmSync(dir, { recursive: true, force: true })

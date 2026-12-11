@@ -205,7 +205,7 @@ it.each([
   expect(close).toHaveBeenCalledTimes(2)
 })
 
-it('leaves the close to the page a failing shell moves on to [LIBID-BROWSER-033]', () => {
+it('leaves the close to the page a failing shell moves on to [LIBID-BROWSER-033] [LIBID-BROWSER-034]', () => {
   const root = element('main')
   root.append(element('p', { role: 'status' }), element('progress'))
   stubDocument(root)

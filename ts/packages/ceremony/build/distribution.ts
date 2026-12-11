@@ -3,8 +3,16 @@ import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 import type { Rollup } from 'vite'
 import type { AssetRequest, ExternalAsset } from '../src/assets/index.ts'
-import { assetKey, CALLBACK_PATH, requestKey, route, VERSIONS_PATH } from '../src/assets/keys.ts'
-import { messages } from '../src/ccdp/uiMessages.ts'
+import {
+  assetKey,
+  CALLBACK_PATH,
+  OPENER_CAUSES,
+  openerCausePath,
+  requestKey,
+  route,
+  VERSIONS_PATH,
+} from '../src/assets/keys.ts'
+import { messages, popupErrorMessages } from '../src/ccdp/uiMessages.ts'
 import type { AssetManifest } from './assetPlugin.ts'
 import type { ResolvedAssets } from './assets.ts'
 import { externalRequest, mediaType, resolveAssets } from './assets.ts'
@@ -223,7 +231,7 @@ async function buildDistribution({
   tree.put(documentFontPath, documentFontBytes, 'asset')
   tree.put(documentFontLicensePath, documentFontLicense, 'asset')
   for (const [path, record] of data.local) tree.put(path, record.bytes, record.headers)
-  const [prover, callback] = await Promise.all([
+  const [prover, callback, openerCause] = await Promise.all([
     bundle('src/ccdp/documents/prover.ts', data, {
       invoke: 'startProver',
       fragment: true,
@@ -231,6 +239,10 @@ async function buildDistribution({
     bundle('src/ccdp/documents/callback.ts', data, {
       selfContained: true,
       invoke: 'startCallback',
+    }),
+    bundle('src/ccdp/documents/openerCause.ts', data, {
+      selfContained: true,
+      invoke: 'startOpenerCause',
     }),
   ])
   // Every prover the Prover can load is its own emitted chunk; the published set comes from them.
@@ -275,6 +287,18 @@ async function buildDistribution({
     ),
     responseHeaders('callback', { ...options, inline: [callbackCode] }),
   )
+  // The same failure under each cause's path; its first paint already shows it.
+  const openerCauseCode = inlineScript(singleEntry(openerCause.output, 'Opener cause'))
+  const failure = messages.returnToApplication(popupErrorMessages['fallback-unavailable'])
+  for (const cause of OPENER_CAUSES)
+    tree.put(
+      openerCausePath(cause),
+      page(
+        messages.brand,
+        `<main id="libid-root">${logo}<p role="status">${failure}</p></main><script type="module">${openerCauseCode}</script>`,
+      ),
+      responseHeaders('openerCause', { ...options, inline: [openerCauseCode] }),
+    )
   // Hash the final, self-contained bytes before building the Prefetch that pins them.
   const worker = await bundle('src/assets/worker.entry.ts', data, {
     selfContained: true,
