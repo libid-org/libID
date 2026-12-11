@@ -21,6 +21,9 @@ const emit = (event: OperationEvent) => send({ type: 'event', event })
 
 const span = <T>(event: string, work: () => Promise<T>) => operation(emit, event, work)
 
+/** bb.js's iOS maximum: 2^14 WebAssembly pages, 1 GiB. */
+const IOS_MAX_MEMORY_PAGES = 2 ** 14
+
 /**
  * A backend holding only the BN254 SRS. bb.js's own setup also fetches 4 MiB of Grumpkin points,
  * which ZK-Honk/Keccak proofs never read; this mirrors the rest of that setup, overlapping WASM
@@ -31,12 +34,13 @@ async function bn254Backend(
   threads: number,
   { wasmPath, crsPath, srsPoints }: Preload,
 ): Promise<{ api: Api; caching: Promise<void> }> {
-  const creating = Barretenberg.new({
-    backend: BackendType.Wasm,
-    threads,
-    wasmPath,
-    crsPath,
-    skipSrsInit: true,
+  const options = { backend: BackendType.Wasm, threads, wasmPath, crsPath, skipSrsInit: true }
+  // bb.js reserves 4 GiB of shared memory unless the user agent names an iPhone or iPad. Safari on
+  // an iPad asking for desktop sites names a Mac, and WebKit throws RangeError "Out of memory" at
+  // that reservation. Retry with the 1 GiB bb.js gives iOS, where every circuit proves.
+  const creating = Barretenberg.new(options).catch((error: unknown) => {
+    if (!(error instanceof RangeError)) throw error
+    return Barretenberg.new({ ...options, memory: { maximum: IOS_MAX_MEMORY_PAGES } })
   })
   const loading = Crs.new(srsPoints, crsPath)
   let api: Api

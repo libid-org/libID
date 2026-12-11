@@ -333,9 +333,9 @@ export class AssetCache {
    * (`wire`): what these retrievals carried, settled ones included, since the first of them
    * started. A spec without `wire`, or a wave with nothing fetching yet, pauses. A taken pause
    * also holds a retrieval of `specs` that starts later, such as one the Worker lost; a stored
-   * copy is still served at once.
+   * copy is still served at once. Returns whether it took the pause.
    */
-  pause(specs: Iterable<AssetRequest>): void {
+  pause(specs: Iterable<AssetRequest>): boolean {
     const all = Array.from(specs)
     const running: Running[] = []
     const done: Done[] = []
@@ -346,12 +346,13 @@ export class AssetCache {
       if (load && load.stage() !== 'settled') running.push({ spec, load })
       else if (span) done.push({ spec, span })
     }
-    if (shortTail(running, done)) return
+    if (shortTail(running, done)) return false
     for (const spec of all) {
       const key = requestKey(spec)
       if (!this.holding.has(key)) this.holding.set(key, Promise.withResolvers<void>())
     }
     for (const { load } of running) load.pause()
+    return true
   }
 
   /** Continue the paused retrievals of `specs` from the bytes they hold, and lift their hold. */
