@@ -1069,4 +1069,5 @@ cryptographic properties delegated to the common and platform specifications.
   delivered a proof; its closure is REQ-CCDP-08B's.
 - TEST-CCDP-08B (exercises REQ-CCDP-08B):
   Prover requests closure of its window after sending `IdentityProof`, the
-  request following the send, and after no other outcome.
+  request following the send. Under REQ-CCDP-08B it requests none after any
+  other outcome; that closure is REQ-CCDP-08A's.
