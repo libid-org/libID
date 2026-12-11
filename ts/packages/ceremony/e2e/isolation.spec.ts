@@ -78,7 +78,7 @@ test('Prover rejects a changed Application origin in the same opener window [TES
   expect(new URL(page.url()).origin).toBe(ccdp)
 })
 
-test('provider isolation ends Application and returning Callback reports its own connection failure [TEST-CCDP-08] [LIBID-BROWSER-005] [LIBID-OAUTH-020] [LIBID-BROWSER-009] [LIBID-BROWSER-033] [LIBID-BROWSER-034]', async ({
+test('provider isolation ends Application and returning Callback reports its own connection failure [TEST-CCDP-08] [TEST-CCDP-03A] [LIBID-BROWSER-005] [LIBID-OAUTH-020] [LIBID-BROWSER-009] [LIBID-BROWSER-033] [LIBID-BROWSER-034]', async ({
   bridge,
   ccdp,
   page,

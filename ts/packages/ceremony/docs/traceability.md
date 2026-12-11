@@ -183,6 +183,7 @@ and [Platforms](https://github.com/libid-org/libID/blob/66096eb1d31ea7007c2749ab
 | TEST-CCDP-01 | LIBID-OAUTH-029, LIBID-BROWSER-013; terminal settlement/connection ownership in client tests. |
 | TEST-CCDP-02 | LIBID-ASSET-007/015, KIT-007/008; Callback retirement, version/state codecs. Two executable versions remain a gap. |
 | TEST-CCDP-03 | LIBID-OAUTH-005/011, CSP-006/014; capture/clearing and private navigation. Optional-carrier inspection remains external. |
+| TEST-CCDP-03A | LIBID-BROWSER-034; Callback's move to the opener-cause page, its exact URL and empty Referer. |
 | TEST-CCDP-04 | LIBID-OAUTH-017; actual same-window origin change, exact authenticated peer and wildcard admission. |
 | TEST-CCDP-05 | LIBID-MOD-016, LIBID-OAUTH-013/019/021/022; exact message shapes, state gates and selected proof validators. |
 | TEST-CCDP-06 | LIBID-PROVER-007/013, LIBID-BROWSER-006/008/030; independent operations, instrumentation and readiness gates. |

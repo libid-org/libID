@@ -274,7 +274,7 @@ it.each(['ready-first', 'closed-first'])(
 )
 
 it.each(['no-opener', 'opener-timeout'])(
-  'moves a Callback left without its opener to the CCDP page for %s, carrying nothing else [LIBID-BROWSER-034]',
+  'moves a Callback left without its opener to the CCDP page for %s, carrying nothing else [TEST-CCDP-03A] [LIBID-BROWSER-034]',
   async (cause) => {
     const fetch = vi.fn()
     vi.stubGlobal('fetch', fetch)
@@ -298,7 +298,7 @@ it.each(['no-opener', 'opener-timeout'])(
 )
 
 it.each(['connected', 'rejected'] as const)(
-  'stays on a failure the Application can hear of or another refusal: %s [LIBID-BROWSER-034]',
+  'stays on a failure the Application can hear of or another refusal: %s [TEST-CCDP-03A] [LIBID-BROWSER-034]',
   async (kind) => {
     if (kind === 'connected')
       vi.spyOn(connection, 'navigate').mockImplementationOnce(async () => {
