@@ -18,7 +18,7 @@ export interface ProofEngineOptions {
   threads?: number
 }
 
-/** One boot, one witness, one proof, then unconditional worker destruction. */
+/** One boot, one witness, one proof. The worker closes itself on success. */
 export class ProofEngine {
   #worker?: Worker
   readonly #emit: (event: OperationEvent) => void
@@ -139,7 +139,8 @@ export class ProofEngine {
         break
       case 'result':
         this.#phase = 'settled'
-        this.#worker?.terminate()
+        // Leave the worker its bounded grace period for the decompressed CRS write.
+        this.#worker = undefined
         this.#result.resolve(message.result)
         break
       case 'error':
