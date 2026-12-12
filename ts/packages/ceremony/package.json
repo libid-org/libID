@@ -35,7 +35,6 @@
     "@noir-lang/noir_js": "1.0.0",
     "@noir-lang/noirc_abi": "1.0.0",
     "@playwright/test": "catalog:",
-    "@types/estree": "^1.0.11",
     "@types/node": "catalog:",
     "@vitest/coverage-v8": "catalog:",
     "smol-toml": "^1.9.1",

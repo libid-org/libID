@@ -1,10 +1,9 @@
 import { dirname, join, resolve } from 'node:path'
-import type { CallExpression, Node, ObjectExpression } from 'estree'
-import type { Plugin } from 'vite'
+import type { ESTree, Plugin } from 'vite'
 import type { AssetRequest } from '../src/assets/index.ts'
 import { assetKey } from '../src/assets/keys.ts'
 import type { ResolvedAssets } from './assets.ts'
-import { applyEdits, type Edit, parseModule, replacement, span, walk } from './ast.ts'
+import { applyEdits, type Edit, parseModule, replacement, walk } from './ast.ts'
 import { packageDir } from './sources.ts'
 
 /** Exact request sets per profile and the Worker allowlist, derived from the emitted Prover. */
@@ -13,8 +12,40 @@ export type AssetManifest = {
   allowedRequests: AssetRequest[]
 }
 
-const stringLiteral = (node: Node | undefined): string | undefined =>
+const stringLiteral = (node: ESTree.Node | undefined): string | undefined =>
   node?.type === 'Literal' && typeof node.value === 'string' ? node.value : undefined
+
+/** Recognize named and namespace imports of this package's asset helpers. */
+function assetImports(body: ESTree.Program['body'], id: string) {
+  const namespaces = new Set<string>()
+  const bindings = new Map<string, string>()
+  for (const node of body) {
+    if (
+      node.type !== 'ImportDeclaration' ||
+      resolve(dirname(id), node.source.value) !== join(packageDir, 'src/assets/index.js')
+    )
+      continue
+    for (const spec of node.specifiers) {
+      if (spec.type === 'ImportNamespaceSpecifier') namespaces.add(spec.local.name)
+      if (spec.type === 'ImportSpecifier')
+        bindings.set(
+          spec.local.name,
+          spec.imported.type === 'Identifier' ? spec.imported.name : spec.imported.value,
+        )
+    }
+  }
+  if (!namespaces.size && !bindings.size) return
+  return (node: ESTree.Node): string | undefined => {
+    if (node.type === 'Identifier') return bindings.get(node.name)
+    if (
+      node.type === 'MemberExpression' &&
+      node.object.type === 'Identifier' &&
+      namespaces.has(node.object.name) &&
+      node.property.type === 'Identifier'
+    )
+      return node.property.name
+  }
+}
 
 /** Without `manifest`, a bundle importing it fails to build instead of reading an empty one. */
 export function assetPlugin(
@@ -27,127 +58,74 @@ export function assetPlugin(
     async transform(source, id) {
       if (!data || !id.endsWith('.ts') || !source.includes('assets/index.js')) return
       const { code, ast } = await parseModule(this, source, id)
-      const namespaces = new Set<string>()
-      const bindings = new Map<string, string>()
-      const archives = new Set<string>()
-      const archiveMounts = new Map<string, string>()
-      for (const node of ast.body) {
-        if (
-          node.type !== 'ImportDeclaration' ||
-          typeof node.source.value !== 'string' ||
-          resolve(dirname(id), node.source.value) !== join(packageDir, 'src/assets/index.js')
-        )
-          continue
-        for (const spec of node.specifiers) {
-          if (spec.type === 'ImportNamespaceSpecifier') namespaces.add(spec.local.name)
-          if (spec.type === 'ImportSpecifier')
-            bindings.set(
-              spec.local.name,
-              spec.imported.type === 'Identifier'
-                ? spec.imported.name
-                : String(spec.imported.value),
-            )
-        }
+      const method = assetImports(ast.body, id)
+      if (!method) return
+
+      // A named archive and a chained archive(...).member(...) share the same call shape.
+      const archives = new Map<string, ESTree.CallExpression>()
+      const archive = (node: ESTree.Node) => {
+        if (node.type === 'Identifier') return archives.get(node.name)
+        if (node.type === 'CallExpression' && method(node.callee) === 'archive') return node
       }
-      if (!namespaces.size && !bindings.size) return
-      const method = (node: Node): string | undefined => {
-        if (node.type === 'Identifier') return bindings.get(node.name)
-        if (
-          node.type === 'MemberExpression' &&
-          node.object.type === 'Identifier' &&
-          namespaces.has(node.object.name) &&
-          node.property.type === 'Identifier'
-        )
-          return node.property.name
-      }
-      const archiveMountOf = (node: Node): string | undefined => {
-        if (node.type === 'Identifier') return archiveMounts.get(node.name)
-        if (node.type === 'CallExpression' && method(node.callee) === 'archive')
-          return stringLiteral(node.arguments[1])
-      }
-      const isArchive = (node: Node) =>
-        (node.type === 'Identifier' && archives.has(node.name)) ||
-        (node.type === 'CallExpression' && method(node.callee) === 'archive')
-      const edits: Edit[] = []
-      const lowered: [number, number][] = []
-      const isLowered = (node: Node) => {
-        const { start, end } = span(node)
-        return lowered.some(([s, e]) => start >= s && end <= e)
-      }
-      // Replace each local asset declaration in-place with its resolved URL so modules carry
-      // only their own asset URLs and never pull a monolithic cross-platform URL table into shared.
-      const lowerCall = (node: CallExpression) => {
-        if (isLowered(node)) return
-        const args = node.arguments
-        const name = method(node.callee)
-        if (name === 'file') {
-          const [sourceArg, mountArg] = args
-          if (!sourceArg || !mountArg) throw new Error('Missing resource source/mount')
-          const mount = stringLiteral(mountArg)
-          const resolved = mount === undefined ? undefined : data.urls[assetKey({ mount })]
-          if (resolved === undefined)
+      const lower = ({ callee, arguments: args }: ESTree.CallExpression) => {
+        const name = method(callee)
+        let url: string | undefined
+        if (name === 'file' || name === 'archive') {
+          if (args.length < 2) throw new Error('Missing resource source/mount')
+          if (name === 'archive') return 'undefined'
+          const mount = stringLiteral(args[1])
+          if (mount !== undefined) url = data.urls[assetKey({ mount })]
+          if (url === undefined)
             throw new Error(`Static local asset URL not resolved: ${mount ?? id}`)
-          edits.push(replacement(node, `({url:${JSON.stringify(resolved)}})`))
-          lowered.push([span(node).start, span(node).end])
-          return
-        }
-        const callee = node.callee
-        if (
-          callee.type === 'MemberExpression' &&
-          callee.property.type === 'Identifier' &&
-          callee.property.name === 'member' &&
-          isArchive(callee.object)
-        ) {
-          const mount = archiveMountOf(callee.object)
+        } else {
+          if (
+            callee.type !== 'MemberExpression' ||
+            callee.property.type !== 'Identifier' ||
+            callee.property.name !== 'member'
+          )
+            return
+          const release = archive(callee.object)
+          if (!release) return
+          const mount = stringLiteral(release.arguments[1])
           const member = stringLiteral(args[0])
-          const resolved =
-            mount !== undefined && member !== undefined
-              ? data.urls[assetKey({ mount, member })]
-              : undefined
-          if (resolved === undefined)
+          if (mount !== undefined && member !== undefined)
+            url = data.urls[assetKey({ mount, member })]
+          if (url === undefined)
             throw new Error(
               `Static archive member URL not resolved: ${mount ?? id}/${member ?? ''}`,
             )
-          edits.push(replacement(node, `({url:${JSON.stringify(resolved)}})`))
-          lowered.push([span(node).start, span(node).end])
-          return
         }
-        if (name === 'archive') {
-          const [sourceArg, mountArg] = args
-          if (!sourceArg || !mountArg) throw new Error('Missing resource source/mount')
-          edits.push(replacement(node, 'undefined'))
-          lowered.push([span(node).start, span(node).end])
-        }
+        return `({url:${JSON.stringify(url)}})`
       }
-      const stripBundledUrlModules = (node: ObjectExpression) => {
-        if (isLowered(node)) return
-        const props = node.properties
-        for (let i = 0; i < props.length; i++) {
-          const prop = props[i]
-          if (
-            prop.type === 'Property' &&
-            prop.key.type === 'Identifier' &&
-            prop.key.name === 'bundledUrlModules'
-          )
-            edits.push([
-              i ? span(props[i - 1]).end : span(prop).start,
-              i ? span(prop).end : props.length > 1 ? span(props[1]).start : span(prop).end,
-              '',
-            ])
-        }
-      }
-      walk(ast, (node) => {
+
+      const edits: Edit[] = []
+      walk(ast, (node, parent) => {
         if (
           node.type === 'VariableDeclarator' &&
           node.id.type === 'Identifier' &&
           node.init?.type === 'CallExpression' &&
           method(node.init.callee) === 'archive'
         ) {
-          archives.add(node.id.name)
-          const mount = stringLiteral(node.init.arguments[1])
-          if (mount !== undefined) archiveMounts.set(node.id.name, mount)
-        } else if (node.type === 'CallExpression') lowerCall(node)
-        else if (node.type === 'ObjectExpression') stripBundledUrlModules(node)
+          archives.set(node.id.name, node.init)
+        } else if (node.type === 'CallExpression') {
+          const text = lower(node)
+          if (text === undefined) return
+          edits.push(replacement(node, text))
+          return false
+        } else if (
+          node.type === 'Property' &&
+          node.key.type === 'Identifier' &&
+          node.key.name === 'bundledUrlModules' &&
+          parent?.type === 'ObjectExpression'
+        ) {
+          // Remove the build-only property and one adjacent comma.
+          const props: readonly ESTree.Node[] = parent.properties
+          const i = props.indexOf(node)
+          const start = i ? props[i - 1].end : node.start
+          const end = i === 0 && props.length > 1 ? props[1].start : node.end
+          edits.push([start, end, ''])
+          return false
+        }
       })
       if (!edits.length) return
       return { code: applyEdits(code, edits), map: null }

@@ -1,20 +1,25 @@
-import type { Node } from 'estree'
-import { type Rollup, transformWithOxc } from 'vite'
+import { type ESTree, type Rollup, transformWithOxc } from 'vite'
 
 export type Edit = readonly [start: number, end: number, replacement: string]
 
-// The bundler's parser supplies offsets on every parsed node; ESTree's base types omit them.
-export const span = (node: Node) => node as Node & { start: number; end: number }
-
-export function replacement(node: Node, text: string): Edit {
-  return [span(node).start, span(node).end, text]
+export function replacement(node: ESTree.Node, text: string): Edit {
+  return [node.start, node.end, text]
 }
 
-/** Visit every node depth-first, parents before children and in source order. */
-export function walk(value: unknown, visit: (node: Node) => void): void {
+/** Visit parents before children. Return false to skip a replaced subtree. */
+export function walk(
+  value: unknown,
+  visit: (node: ESTree.Node, parent?: ESTree.Node) => false | undefined,
+  parent?: ESTree.Node,
+): void {
   if (!value || typeof value !== 'object') return
-  if (!Array.isArray(value)) visit(value as Node)
-  for (const child of Object.values(value)) walk(child, visit)
+  if (Array.isArray(value)) {
+    for (const child of value) walk(child, visit, parent)
+    return
+  }
+  const node = value as ESTree.Node
+  if (visit(node, parent) === false) return
+  for (const child of Object.values(node)) walk(child, visit, node)
 }
 
 /** Apply non-overlapping edits back to front, so pending offsets stay valid. */
@@ -29,7 +34,7 @@ export async function parseModule(
   context: Pick<Rollup.PluginContext, 'parse'>,
   source: string,
   id: string,
-): Promise<{ code: string; ast: ReturnType<Rollup.PluginContext['parse']> }> {
+): Promise<{ code: string; ast: ESTree.Program }> {
   const code = id.endsWith('.ts')
     ? (await transformWithOxc(source, id, { lang: 'ts', target: 'es2022' })).code
     : source
