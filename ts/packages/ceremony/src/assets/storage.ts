@@ -137,16 +137,17 @@ export class AssetStorage {
     // A shorter seed is checked once the mirror supplies the rest.
     if (prefix && (prefix.from < spec.bytes || (await matchesPin(spec, prefix.bytes))))
       return prefix
+    return null // A stored candidate was rejected before dispatch.
   }
 
   async lookup(spec: AssetRequest): Promise<{
     hit?: Response
-    prefix?: PartialBody
+    prefix?: PartialBody | null
     save?: (response: Response) => Promise<void>
   }> {
     const key = this.storageKey(spec)
     let cache: Cache | undefined
-    let prefix: PartialBody | undefined
+    let prefix: PartialBody | null | undefined
     try {
       cache = await this.openCache()
       const hit = await cachedResponse(cache, key, spec)

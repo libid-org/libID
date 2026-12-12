@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { afterEach, expect, it, vi } from 'vitest'
 import { AssetCache, PAUSE_WORTH_MS } from './cache.js'
+import { takeCrs } from './crs.js'
 import { NETWORK_RETRIES } from './download.js'
 import type { AssetRequest } from './index.js'
 import { Journal } from './journal.js'
@@ -1438,6 +1439,7 @@ it('uses a full response to Range without making a third request', async () => {
 // SHA-256 pins of [1, 2] and [1, 2, 3, 4], standing in for the two G1 mirrors.
 const small = {
   ...spec,
+  url: 'https://crs.example/g1_compressed.dat',
   mirror:
     '/ccdp/assets/mirror/a12871fee210fb8619291eaea194581cbd2531e4b23759d225f6806923f63222/g1.dat',
 }
@@ -1448,6 +1450,60 @@ const large = {
     '/ccdp/assets/mirror/9f64a747e1b97f131fabb6b447296c9b6f0201e79fb3c5356e6c77e89b6a806a/g1.dat',
 }
 const prefixCache = () => new AssetCache('https://ccdp.example', [small, large])
+
+it('reports G1 bytes once per flight, distinguishing browser cache from Cache Storage', async () => {
+  memoryCaches()
+  streaming({ chunks: [[1, 2]] })
+  const cache = prefixCache()
+  const cold = cache.prefetch(small)
+  const joined = cache.prefetch(small)
+  await cold.complete
+  const timing = vi.spyOn(performance, 'getEntriesByName').mockReturnValue([
+    {
+      startTime: cold.crs!.timing!.start,
+      decodedBodySize: 2,
+      transferSize: 0,
+    } as PerformanceResourceTiming,
+  ])
+  expect(takeCrs(joined.crs)).toEqual({
+    'crs-source': 'full',
+    'crs-size': 2,
+    'crs-reused-bytes': 0,
+    'crs-fetch-bytes': 2,
+    'crs-attempts': 1,
+    'crs-transfer-bytes': 0,
+  })
+  expect(takeCrs(cold.crs)).toBeUndefined()
+  const warm = cache.prefetch(small)
+  await warm.complete
+  expect(takeCrs(warm.crs)).toEqual({
+    'crs-source': 'exact',
+    'crs-size': 2,
+    'crs-reused-bytes': 2,
+    'crs-fetch-bytes': 0,
+    'crs-attempts': 0,
+    'crs-transfer-bytes': 0,
+  })
+  expect(timing).toHaveBeenCalledExactlyOnceWith(`https://ccdp.example${small.mirror}`, 'resource')
+})
+
+it('reports a failed G1 body without crediting reuse or guessing its transfer size', async () => {
+  memoryCaches()
+  streaming({ chunks: [[1, 2]] }, { status: 416, chunks: [] }, { status: 503, chunks: [] })
+  await prefixCache().prefetch(small).complete
+  const job = prefixCache().prefetch(large)
+  expect(await job.received).toBe('failed')
+  vi.spyOn(performance, 'getEntriesByName').mockImplementation(() => {
+    throw new Error('Unavailable')
+  })
+  expect(takeCrs(job.crs)).toEqual({
+    'crs-source': 'failed',
+    'crs-size': 4,
+    'crs-reused-bytes': 0,
+    'crs-fetch-bytes': 0,
+    'crs-attempts': 2,
+  })
+})
 
 it('extends a persisted G1 prefix once for prefetch and joined readers [LIBID-ASSET-021]', async () => {
   const stored = memoryCaches()
@@ -1465,6 +1521,13 @@ it('extends a persisted G1 prefix once for prefetch and joined readers [LIBID-AS
   expect(initOf(fetching, 0).headers).toEqual({})
   expect(initOf(fetching, 1).headers).toEqual({ Range: 'bytes=2-3' })
   expect(stored.size).toBe(2)
+  expect(takeCrs(prefetch.crs)).toEqual({
+    'crs-source': 'suffix',
+    'crs-size': 4,
+    'crs-reused-bytes': 2,
+    'crs-fetch-bytes': 2,
+    'crs-attempts': 1,
+  })
   for (const response of [await load.response, await prefixCache().load(large).response]) {
     expect(response.status).toBe(206)
     expect(response.headers.get('content-length')).toBe('4')
@@ -1483,6 +1546,14 @@ it('serves the smaller prefix from a larger G1 even while paused [LIBID-ASSET-02
   const prefetch = cache.prefetch(small, new Promise(() => {}))
   expect(await prefetch.dispatched).toBe('cache')
   await prefetch.complete
+  expect(takeCrs(prefetch.crs)).toEqual({
+    'crs-source': 'prefix',
+    'crs-size': 2,
+    'crs-reused-bytes': 2,
+    'crs-fetch-bytes': 0,
+    'crs-attempts': 0,
+    'crs-transfer-bytes': 0,
+  })
   const hit = await prefixCache().load(small).response
   expect(hit.status).toBe(206)
   expect(hit.headers.get('content-length')).toBe('2')
@@ -1501,19 +1572,37 @@ it.each([
   memoryCaches()
   const fetching = streaming({ chunks: [[1, 2]] }, answer, { chunks: [[1, 2, 3, 4]] })
   await prefixCache().prefetch(small).complete
-  const result = await prefixCache().load(large).response
+  const cache = prefixCache()
+  const job = cache.prefetch(large)
+  const result = await cache.load(large).response
   expect([...(await result.bytes())]).toEqual([1, 2, 3, 4])
   expect(initOf(fetching, 1).headers).toEqual({ Range: 'bytes=2-3' })
   expect(initOf(fetching, 2).headers).toEqual({})
+  const discarded =
+    answer.headers?.['Content-Range'] === 'bytes 2-3/4' ? answer.chunks.flat().length : 0
+  expect(takeCrs(job.crs)).toMatchObject({
+    'crs-source': 'fallback',
+    'crs-reused-bytes': 0,
+    'crs-fetch-bytes': 4 + discarded,
+    'crs-attempts': 2,
+  })
 })
 
 it('accepts a complete G1 mirror when the server ignores the suffix range', async () => {
   memoryCaches()
   const fetching = streaming({ chunks: [[1, 2]] }, { chunks: [[1, 2, 3, 4]] })
   await prefixCache().prefetch(small).complete
-  const result = await prefixCache().load(large).response
+  const cache = prefixCache()
+  const job = cache.prefetch(large)
+  const result = await cache.load(large).response
   expect([...(await result.bytes())]).toEqual([1, 2, 3, 4])
   expect(fetching).toHaveBeenCalledTimes(2)
+  expect(takeCrs(job.crs)).toMatchObject({
+    'crs-source': 'fallback',
+    'crs-reused-bytes': 0,
+    'crs-fetch-bytes': 4,
+    'crs-attempts': 1,
+  })
 })
 
 it('rejects a stale larger G1 prefix and keeps unrelated ranges separate', async () => {
@@ -1521,9 +1610,11 @@ it('rejects a stale larger G1 prefix and keeps unrelated ranges separate', async
   const fetching = streaming({ chunks: [[9, 9, 3, 4]] }, { chunks: [[1, 2]] }, { chunks: [[3, 4]] })
   await prefixCache().prefetch(large).complete
   const cache = prefixCache()
+  const job = cache.prefetch(small)
   const load = cache.load(small)
   expect(await load.dispatched).toBe('network')
   expect([...(await (await load.response).bytes())]).toEqual([1, 2])
+  expect(takeCrs(job.crs)?.['crs-source']).toBe('fallback')
   await cache.prefetch({ ...small, range: 'bytes=2-3' }).complete
   expect(fetching).toHaveBeenCalledTimes(3)
 })
@@ -1544,6 +1635,24 @@ it('resumes a paused G1 suffix after both cached and downloaded bytes', async ()
   cache.resume([large])
   expect([...(await (await load.response).bytes())]).toEqual([1, 2, 3, 4])
   expect(initOf(fetching, 2).headers).toEqual({ Range: 'bytes=3-3' })
+  vi.spyOn(performance, 'getEntriesByName').mockReturnValue(
+    [0, 1].map(
+      () =>
+        ({
+          startTime: job.crs!.timing!.start,
+          decodedBodySize: 1,
+          transferSize: 301,
+        }) as PerformanceResourceTiming,
+    ),
+  )
+  expect(takeCrs(job.crs)).toEqual({
+    'crs-source': 'suffix',
+    'crs-size': 4,
+    'crs-reused-bytes': 2,
+    'crs-fetch-bytes': 2,
+    'crs-attempts': 2,
+    'crs-transfer-bytes': 602,
+  })
 })
 
 it('keeps both cached and downloaded G1 bytes across a stall and checks the combined pin', async () => {

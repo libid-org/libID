@@ -1,3 +1,4 @@
+import type { CrsObservation, CrsReport } from './crs.js'
 import { Download, Stalled } from './download.js'
 import type { AssetRequest } from './index.js'
 import { requestKey } from './keys.js'
@@ -14,6 +15,7 @@ type Recovery = Promise<{ outcome: Outcome; resumed: boolean }>
 export type StallObserver = (spec: AssetRequest, error: Stalled, retry?: Recovery) => Promise<void>
 
 interface PendingLoad {
+  crs?: CrsObservation
   dispatched: Promise<AssetSource>
   received: Promise<Outcome>
   retry?: Recovery
@@ -121,7 +123,9 @@ export class AssetCache {
     // An unordered prefetch, such as another profile's, needs the asset now.
     if (!after) this.startNow(spec, load)
     const { download } = load
+    if (spec.mirror && spec.bytes && spec.url.endsWith('/g1_compressed.dat')) load.crs ??= {}
     return {
+      crs: load.crs,
       dispatched: source(load),
       received: load.received,
       watch: () => download.watch(),
@@ -205,14 +209,17 @@ export class AssetCache {
     if (this.holding.has(key)) download.pause()
     const held = after && Promise.withResolvers<void>()
     let writing: Promise<void> | undefined
+    let source: CrsReport['crs-source'] = 'full'
     const response = (async () => {
       const { hit, prefix, save } = await this.storage.lookup(spec)
       if (hit) {
+        source = 'exact'
         dispatched.resolve('cache')
         return hit
       }
       let stored: Response
       if (prefix && prefix.from === spec.bytes) {
+        source = 'prefix'
         dispatched.resolve('cache')
         stored = new Response(prefix.bytes, {
           headers: {
@@ -224,7 +231,8 @@ export class AssetCache {
         stage = 'retrieving'
         dispatched.resolve('network')
         if (held) await Promise.race([after, held.promise])
-        const { bytes, headers } = await download.run(spec, this.origin, prefix)
+        const { bytes, headers } = await download.run(spec, this.origin, prefix ?? undefined)
+        if (prefix !== undefined) source = download.reused ? 'suffix' : 'fallback'
         this.fetched.set(key, { started: download.started!, settled: performance.now() })
         stored = new Response(bytes, { headers })
       }
@@ -257,6 +265,23 @@ export class AssetCache {
           }))
         }
         reported = this.onStall?.(spec, stall, load.retry).catch(() => {})
+      }
+      if (load.crs && spec.bytes && spec.mirror) {
+        const { attempts, fetched, reused, started } = download
+        load.crs.report = {
+          'crs-source': outcome === 'received' ? source : 'failed',
+          'crs-size': spec.bytes,
+          'crs-reused-bytes': outcome !== 'received' ? 0 : attempts ? reused : spec.bytes,
+          'crs-fetch-bytes': fetched,
+          'crs-attempts': attempts,
+          ...(!attempts && { 'crs-transfer-bytes': 0 }),
+        }
+        if (started !== undefined)
+          load.crs.timing = {
+            url: new URL(spec.mirror, this.origin).href,
+            start: started,
+            end: performance.now(),
+          }
       }
       download.read = outcome === 'received' ? (spec.bytes ?? download.read) : 0
       return outcome

@@ -429,6 +429,30 @@ it('asks the controlling worker how many downloads were still running, without a
   expect(await report).toEqual({ pending: 2, missing: 0 })
 })
 
+it('accepts only bounded G1 metrics without losing the rest of the download report', async () => {
+  const crs = {
+    'crs-source': 'prefix',
+    'crs-size': 2,
+    'crs-reused-bytes': 2,
+    'crs-fetch-bytes': 0,
+    'crs-transfer-bytes': 0,
+    'crs-attempts': 0,
+  }
+  const base = { pending: 0, missing: 0 }
+  const read = (fields: object) => {
+    install(undefined).controller = serviceWorker('activated', { ...base, crs: fields })
+    return remainingDownloads('google/1')
+  }
+  expect(await read(crs)).toEqual({ ...base, crs })
+  for (const bad of [
+    { url: 'private' },
+    { 'crs-source': 'other' },
+    { 'crs-fetch-bytes': -1 },
+    { 'crs-attempts': 0.5 },
+  ])
+    expect(await read({ ...crs, ...bad })).toEqual(base)
+})
+
 it.each([
   [
     { pending: 0, missing: 0, took: 1500 },
