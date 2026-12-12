@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
+import { CeremonyError } from '../../errors.js'
 import { fixtures, oidcPlatforms } from '../../testing/index.js'
 import type { EvidenceChange } from './fixtures.js'
-import { destroy, generate, notarization } from './mocks.js'
+import { destroy, engineOutcome, generate, notarization } from './mocks.js'
 import {
   beforeProving,
   expectNoProvingWork,
@@ -77,6 +78,31 @@ describe.each(oidcPlatforms)('%s OIDC prover', (platformId) => {
       expect(notarization).not.toHaveBeenCalled()
     },
   )
+
+  it('aborts a stalled signing key request when the proof backend fails', async () => {
+    const staged = stageOidc(platformId, 'accepted')
+    const backend = Promise.withResolvers<void>()
+    engineOutcome.mockReturnValueOnce(backend.promise)
+    const failure = new CeremonyError('zk-proof-preparation', 'Backend unavailable')
+    staged.keys.mockImplementationOnce(async (_url, init) => {
+      const signal = init!.signal!
+      return new Response(
+        new ReadableStream({
+          start(stream) {
+            signal.addEventListener('abort', () =>
+              stream.error(new DOMException('Aborted', 'AbortError')),
+            )
+            backend.reject(failure)
+          },
+        }),
+      )
+    })
+    await expect((await proverOf(platformId)).prove(staged.context)).rejects.toBe(failure)
+    expect(staged.keys.mock.calls[0][1]?.signal?.aborted).toBe(true)
+    expect(staged.context.signal.aborted).toBe(false)
+    expect(generate).not.toHaveBeenCalled()
+    expect(destroy).toHaveBeenCalledOnce()
+  })
 
   it.each(Object.keys(oidcFailures) as (keyof typeof oidcFailures)[])(
     tagged('rejects %s before generating a proof', tags),

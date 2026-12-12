@@ -12,16 +12,25 @@ import { acceptGoogleIdToken, fetchSigningKey } from './token.js'
 import { isGooglePublicInputs } from './validation.js'
 
 export async function prove(context: ProverContext<'google'>) {
-  const { signal, emit } = context
+  const { emit } = context
   const token = acceptGoogleIdToken(context.credential, context.request.clientId)
+  const controller = new AbortController()
+  const signal = AbortSignal.any([context.signal, controller.signal])
   const engine = new ProofEngine({
     circuitUrl: assetUrl(circuit),
     verificationKeyUrl: assetUrl(verificationKey),
     srsPoints: SRS_POINTS,
     emit,
   })
+  // A failed backend should not wait for the signing key, even mid-response.
+  void engine.outcome.catch((error) => controller.abort(error))
   try {
-    const key = await operation(emit, 'signing-key-fetch', () => fetchSigningKey(token.kid, signal))
+    const key = await operation(emit, 'signing-key-fetch', () =>
+      fetchSigningKey(token.kid, signal).catch((error) => {
+        // Aborting a response body can surface a generic AbortError.
+        throw signal.reason ?? error
+      }),
+    )
     const { inputs, authorizationDigest, identity, proofFields } = await operation(
       emit,
       'circuit-inputs',
@@ -33,6 +42,7 @@ export async function prove(context: ProverContext<'google'>) {
       throw new Error('Google public input mismatch')
     return { identity, proof }
   } finally {
+    controller.abort()
     engine.destroy()
   }
 }
