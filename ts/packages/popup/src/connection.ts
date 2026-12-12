@@ -520,7 +520,10 @@ class ApplicationEndpoint<Out extends Message, In extends Message> extends Endpo
   }
 
   private checkWindow(): void {
-    if (!this.ended && this.committed) {
+    // Reading a cross-origin location throws. Once we know the window loaded, only a
+    // pending navigation timing still needs that probe (a handshake can arrive first).
+    const observing = !this.loaded || this.navigatedAt !== undefined
+    if (!this.ended && observing && this.committed) {
       this.loaded = true
       this.settleCommit('window-committed')
     }

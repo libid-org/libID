@@ -2911,8 +2911,10 @@ describe('first destination commit [POPUP-CONTROL-001]', () => {
       await vi.advanceTimersByTimeAsync(1000)
       expect(codes(app.events)).not.toContain('window-committed')
       app.commit()
+      const href = vi.spyOn(app.handle.location, 'href', 'get')
       elapsed = 1350
       await vi.advanceTimersByTimeAsync(1000)
+      expect(href).toHaveBeenCalledOnce()
       const committed = app.events.filter((e) => e.code === 'window-committed')
       expect(committed).toEqual([expect.objectContaining({ durationMs: 1250 })])
       await app.connection.close()
@@ -2922,6 +2924,22 @@ describe('first destination commit [POPUP-CONTROL-001]', () => {
       vi.restoreAllMocks()
     }
   })
+
+  it('stops polling the location once a carrier establishes that the window loaded', () =>
+    withClock(async () => {
+      const pair = fakePair()
+      const [carrier, peer] = carrierPair()
+      const { connection } = connectApp(pair, { fallback: carrier })
+      try {
+        await connection.ready
+        const href = vi.spyOn(pair.popupProxy.location, 'href', 'get')
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(href).not.toHaveBeenCalled()
+      } finally {
+        await connection.close()
+        peer.close()
+      }
+    }))
 
   it('drops the carrier, and reports nothing more, when a listener closes as the commit is heard', async () => {
     const pair = fakePair()
