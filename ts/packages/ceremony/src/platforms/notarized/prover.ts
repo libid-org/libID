@@ -7,7 +7,16 @@ import type { TokenRequest } from '../../notary/oauth/token.js'
 import type { ProverContext } from '../context.js'
 import type { PlatformId } from '../index.js'
 import type { Identity } from '../validation.js'
+import type { NotarizedPlatform } from './provider.js'
+import { notarizedRequests } from './requests.js'
 import type { NotarizedProofV1 } from './validation.js'
+
+export function notarizedProver<P extends PlatformId>(provider: NotarizedPlatform<P>) {
+  const requests = notarizedRequests(provider)
+  const prove = (context: ProverContext<P> & { codeVerifier: string }) =>
+    proveNotarized(context, provider.platform, requests)
+  return { prove, requests }
+}
 
 /**
  * Prove a platform identity from its PKCE code flow: start the circuit backend, notarize the
@@ -16,7 +25,7 @@ import type { NotarizedProofV1 } from './validation.js'
  * profile's later downloads pause until the token request is answered; the backend starts at once
  * and waits for any paused asset it needs.
  */
-export async function proveNotarized<P extends PlatformId>(
+async function proveNotarized<P extends PlatformId>(
   context: ProverContext<P> & { codeVerifier: string },
   platformId: P,
   requests: { token: TokenRequest; identity: IdentityRequest },

@@ -77,7 +77,7 @@ Only identity HTTP depends on the token. Session setup and proof initialization
 do not. Every provisional branch is observed immediately so a failure aborts
 siblings rather than leaving work or a promise rejection behind.
 
-GitHub's [token request](../src/platforms/github/1/requests.ts) includes the
+GitHub's [token request](../src/platforms/notarized/requests.ts) includes the
 public application credential frozen from Bridge configuration and forwarded in
 `ProveIdentity`. The complete request is revealed; the response bearer and every
 commitment opening remain private. Both platforms exchange the code through
@@ -85,17 +85,11 @@ browser TLSNotary Proxy sessions, without a Bridge token endpoint or ordinary
 browser HTTP exchange. The [public-client profile](https://github.com/libid-org/libid/blob/66096eb1d31ea7007c2749ab1e26d15da5714f4d/specs/platform-ceremonies.md)
 owns GitHub's request layout; deployed verifiers must accept it.
 
-The catalog reads only the [X](../src/platforms/x/1/provider.ts) and
-[GitHub](../src/platforms/github/1/provider.ts) provider definitions for these
-versions. They declare the authorization endpoint, scope, issuer policy, code
-lifetime and [validators](../src/platforms/notarized/validation.ts).
-
-Each lazy prover loads its own `requests.ts` for token values, headers and
-identity checks. [X](../src/platforms/x/1/requests.ts) sends
-`grant_type=authorization_code` and checks a string ID under `data`.
-[GitHub](../src/platforms/github/1/requests.ts) validates the public application
-credential before sending it as `client_secret` and checks a numeric ID at the
-root of the response.
+[X](../src/platforms/x/1/provider.ts) and [GitHub](../src/platforms/github/1/provider.ts)
+each declare their browser policy once. [defineNotarizedPlatform](../src/platforms/notarized/provider.ts)
+combines that policy with the released profile to produce the catalog entry
+and inputs for the lazy prover. X rejects an issuer and selects the identity
+under `data`. GitHub requires its exact issuer and selects the root object.
 
 The shared [request builder](../src/platforms/notarized/requests.ts) reads the
 session URLs, form field order, identity keys and ID type directly from the
@@ -108,35 +102,39 @@ the proof, both attestations and a convenience view of the identity.
 
 ## Adding a platform
 
-For another version-one platform:
+For a v1 notarized PKCE platform using the bearer-link circuit, start with
+the [X definition](../src/platforms/x/1/provider.ts). The contract package must
+already supply the platform table entry, both sessions and the proof lifetime.
 
-1. Add `platforms/<id>/1/`. For a notarized PKCE flow matching X or GitHub,
-   define the catalog settings in `provider.ts`, adapt the released profile in
-   `requests.ts` and pass those requests to the shared prover from `prover.ts`.
-   For other flows, supply the authorization URL, return rules, validators,
-   proof expiry, events, progress weights and prover for that version.
-2. Register its lightweight definition in [the catalog](../src/platforms/index.ts).
-   Select an existing `assetSet` for each version or define a new resource set in
-   [the asset catalog](../src/platforms/platforms.assets.ts). For a bearer-link
-   platform, pass the provider's `expiredCode.lifetimeSeconds` to
-   [`notarizedProfile`](../src/platforms/notarized/profile.ts). It selects the
-   shared asset set and the schedule for Prefetch, download pauses and TLS setup.
-   The build derives each version's asset profile and the list of circuits to check
-   from these selections.
-3. Add the lazy import to [the platform provers](../src/platforms/provers.ts).
-   Type checking verifies that each catalog version has a prover and that every
-   resource set name in the catalog has a matching definition.
-   Emitted JavaScript dependencies come from the compiler graph; do not copy
-   those URLs into the resource set.
-4. Set `requiresClientCredential` in the catalog when token exchange needs one,
-   and `loginIsolatesWindow` when the platform's login page isolates the window
-   (COOP), as X's does for a browser signed out of it: a window lost during
-   authorization then tells the person to log in there first.
+1. **Define the provider** in `platforms/<id>/1/provider.ts`. Supply the platform
+   key, profile and proof lifetime from the contract package. Set the authorization
+   endpoint, scope and any leading query fields. Set `issuer` to the exact value
+   required on both success and error, or to `null` to reject `iss`. Set
+   `loginIsolatesWindow` for a login page that severs the opener through COOP.
+   Set `requiresClientCredential` only for a public credential. Registration
+   rejects a mismatch with `client_secret` in the disclosed form. Supply the
+   identity headers and use `selectIdentity` to locate the record in the response.
+2. **Register the entry** in [the catalog](../src/platforms/index.ts) with
+   `[provider.platform]: provider.entry`, aliasing the import for that platform.
+   The helper supplies the [validators](../src/platforms/notarized/validation.ts),
+   events, weights and [asset schedule](../src/platforms/notarized/profile.ts).
+   The schedule uses the authorization code lifetime. Proof retention uses the
+   separate released proof lifetime.
+3. **Register the lazy prover** by copying [the adapter](../src/platforms/x/1/prover.ts)
+   unchanged into the new directory and adding its dynamic import to
+   [provers.ts](../src/platforms/provers.ts). The build checks the emitted
+   `<id>/<version>/prover.ts` entry against the catalog and asset profiles.
+4. **Add independent fixtures** to [the conformance table](../src/platforms/conformance/fixtures.ts)
+   for the URL and return rules, form bytes, response shape, proof lifetime,
+   expected token priority and actual expiry response. The shared suite tests
+   the same selectors the prover uses. Include the lazy module in the
+   [document test doubles](../src/ccdp/documents/prover.test.ts). Add browser cases to
+   [e2e/platforms.ts](../e2e/platforms.ts) and [e2e/runtime.ts](../e2e/runtime.ts).
    Configure the platform's OAuth registration in the Bridge and its presentation
    in the [dev app](../../../apps/dev/README.md). The Distribution publishes
-   versions; Bridge configuration names the client used by every version.
-5. For a notarized token and identity platform, measure its authorization codes
-   before release: redeem real codes at increasing ages, from the moment the platform
+   versions. Bridge configuration names the client used by every version.
+5. **Measure code lifetime** before release. Redeem real codes at increasing
+   ages, from the moment the platform
    redirects back, to bracket how long a code stays redeemable, and record the
    platform's exact answer to an expired code (HTTP status, OAuth `error` and
    `error_description`). Declare both in `provider.ts` as `expiredCode`, with the
@@ -144,11 +142,16 @@ For another version-one platform:
    failures. Without them a slow connection's expired code fails as an unexplained
    refusal instead of `authorization-expired`. A documented lifetime stands in only until
    measured, and says so.
-6. Add canonical vectors, malformed-return/input cases, selected-asset/native-loader
+6. **Verify the integration.** Run `pnpm -C ts --filter @libid/ceremony typecheck`
+   and `pnpm -C ts --filter @libid/ceremony exec vitest run src/platforms`
+   from the repository root for a first check.
+   Add canonical vectors, malformed-return/input cases, selected-asset/native-loader
    checks, actual-popup browser flows and released-key-verified real proofs.
    Map applicable [stable test IDs](test-plan.md) in [traceability](traceability.md).
    Complete authenticated-service/device qualification before claiming support.
 
+For a different proof flow, provide its own authorization and return rules,
+validators, events, [asset set](../src/platforms/platforms.assets.ts) and prover.
 For another version of an existing platform, add its leaf and the same catalog,
 prover and asset registrations. Type checking enforces table coverage; the build
 checks that the emitted prover chunks and asset profiles match the published

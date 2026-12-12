@@ -1,29 +1,16 @@
 import type { IdentityProof } from '../ccdp/index.js'
 import type { CoreEvent } from '../events.js'
 import { type IdentityNodes, identityNodes } from '../identity.js'
-import * as github from './github/1/provider.js'
+import { provider as github } from './github/1/provider.js'
 import * as googleEvents from './google/1/events.js'
 import * as googleUrl from './google/1/url.js'
 import * as google from './google/1/validation.js'
 import type { ReturnRules } from './oauthReturn.js'
-import type { Identity } from './validation.js'
-import * as x from './x/1/provider.js'
+import { type Identity, resultAdapter } from './validation.js'
+import { provider as x } from './x/1/provider.js'
 
 export type { IdentityNodes } from '../identity.js'
 export type { Identity } from './validation.js'
-
-/** Validate each version's proof before deriving its retention metadata. */
-const resultAdapter = <I, P>(validation: {
-  validateIdentity(value: unknown): I
-  validateProof(value: unknown, identity: I, authorizationDigest: Uint8Array): P
-  proofExpiresAt(proof: P): number
-}) => ({
-  acceptResult(identityValue: unknown, proofValue: unknown, authorizationDigest: Uint8Array) {
-    const identity = validation.validateIdentity(identityValue)
-    const proof = validation.validateProof(proofValue, identity, authorizationDigest)
-    return { identity, proof, expiresAt: validation.proofExpiresAt(proof) }
-  },
-})
 
 /** One platform ceremony version: its authorization request, return rules, events and result adapter. */
 export interface PlatformCeremonyVersion {
@@ -78,22 +65,8 @@ export const platforms = {
       },
     },
   },
-  x: {
-    requiresClientCredential: false,
-    loginIsolatesWindow: true,
-    isClientId: x.validation.isClientId,
-    versions: {
-      1: { ...x.version, ...resultAdapter(x.validation) },
-    },
-  },
-  github: {
-    requiresClientCredential: true,
-    loginIsolatesWindow: false,
-    isClientId: github.validation.isClientId,
-    versions: {
-      1: { ...github.version, ...resultAdapter(github.validation) },
-    },
-  },
+  [x.platform]: x.entry,
+  [github.platform]: github.entry,
 } as const satisfies Record<string, PlatformEntry>
 
 export type PlatformId = keyof typeof platforms

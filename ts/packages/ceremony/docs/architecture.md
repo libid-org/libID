@@ -128,9 +128,10 @@ bound acceptance; [its protocol](../src/notary/protocol.ts) owns encoding widths
 Local deadlines, UI timings and instrumentation caps stay beside their consumers.
 Names distinguish bytes, characters, milliseconds, seconds and CRS points.
 
-For X and GitHub, `provider.ts` supplies authorization settings and validators.
-The lazy prover uses `requests.ts` to combine provider headers and response
-shape with the released request layout. Both the layout and the proof lifetime
+For X and GitHub, each `provider.ts` supplies the browser settings to
+[defineNotarizedPlatform](../src/platforms/notarized/provider.ts). The catalog
+uses the resulting entry. Only the lazy prover loads the shared
+[request builders](../src/platforms/notarized/requests.ts). Both the layout and the proof lifetime
 come from the pinned, data-only `@libid/contracts/ceremony` entry point.
 These lifetime constants describe the released policy, not live governance state.
 [Proving parameters](proving.md#circuits) belong to the released circuit/backend,

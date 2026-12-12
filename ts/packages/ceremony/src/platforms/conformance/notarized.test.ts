@@ -1,4 +1,3 @@
-import { PROOF_LIFETIME_SECONDS_GITHUB, PROOF_LIFETIME_SECONDS_X } from '@libid/contracts/ceremony'
 import { describe, expect, it, vi } from 'vitest'
 import { MAX_BEARER_BYTES } from '../../barretenberg/circuits/bearer-link/parameters.js'
 import { CeremonyError } from '../../errors.js'
@@ -30,7 +29,6 @@ import {
   releaseDownloads,
 } from './mocks.js'
 import {
-  expiredCodeAnswers,
   fieldsOf,
   notarizedFailures,
   overLength,
@@ -40,6 +38,7 @@ import {
   requestHead,
   returnOf,
   setField,
+  shiftIdentitySelection,
   stageNotarized,
   tagged,
 } from './stages.js'
@@ -101,22 +100,13 @@ function formChanges(original: string, code: string) {
   return changes
 }
 
-const proofLifetime = { x: PROOF_LIFETIME_SECONDS_X, github: PROOF_LIFETIME_SECONDS_GITHUB }
-
-/**
- * Platforms whose code expires too soon to share the uplink: identity setup follows the token's,
- * and the later downloads pause until the token request was answered.
- */
-const tokenSetupFirst = { x: true, github: false } as const satisfies Record<
-  (typeof notarizedPlatforms)[number],
-  boolean
->
-
-describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
+describe.each(notarizedPlatforms)('%s notarized prover', async (platformId) => {
   const fixture = fixtures[platformId]
-  const { requests, config, evidence, identity, longest, rejectedIdentity } = fixture
+  const { config, evidence, identity, longest, rejectedIdentity } = fixture
+  const { requests } = await fixture.prover()
   const tags = `${proverKinds.notarized.tags} ${fixture.specTests.prover}`
-  const setups = tokenSetupFirst[platformId] ? 1 : 2
+  const { tokenSetupFirst, proofLifetime } = fixture
+  const setups = tokenSetupFirst ? 1 : 2
 
   it.each([
     ['a space', 'a+b'],
@@ -571,7 +561,7 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
       )
 
     it('expiry uses only token attestation time and the launch lifetime [LIBID-OAUTH-012]', () => {
-      const lifetime = proofLifetime[platformId]
+      const lifetime = proofLifetime
       for (const [tokenTime, identityTime, expiresAt] of [
         [1_770_000_000, 1_770_000_100, 1_770_000_000 + lifetime],
         [1_770_000_000, 1_769_999_900, 1_770_000_000 + lifetime],
@@ -586,7 +576,7 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
     it('rejects malformed token attestation bytes or unrepresentable expiry [LIBID-OAUTH-012]', () => {
       for (const tokenAttestation of [
         { attestedData: new Uint8Array([1]), signature: new Uint8Array(NOTARY_SIGNATURE_BYTES) },
-        createdAt(BigInt(Number.MAX_SAFE_INTEGER - proofLifetime[platformId] + 1)),
+        createdAt(BigInt(Number.MAX_SAFE_INTEGER - proofLifetime + 1)),
         createdAt(0xffffffffffffffffn),
       ])
         expect(() => accept(tokenAttestation)).toThrow(
@@ -674,8 +664,8 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
         ])
         expect(engine.mock.invocationCallOrder[0]).toBeLessThan(prepare.mock.invocationCallOrder[0])
         // A short-lived code's downloads pause before the token session's first byte.
-        expect(pauseDownloads).toHaveBeenCalledTimes(tokenSetupFirst[platformId] ? 1 : 0)
-        if (tokenSetupFirst[platformId])
+        expect(pauseDownloads).toHaveBeenCalledTimes(tokenSetupFirst ? 1 : 0)
+        if (tokenSetupFirst)
           expect(pauseDownloads.mock.invocationCallOrder[0]).toBeLessThan(
             prepare.mock.invocationCallOrder[0],
           )
@@ -798,7 +788,7 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
         const identitySetup = Promise.withResolvers<never>()
         // An identity setup that follows the token's needs the token session set up to fail.
         const closed = failure === 'closed'
-        const heldInSetup = closed || !tokenSetupFirst[platformId]
+        const heldInSetup = closed || !tokenSetupFirst
         prepare
           .mockImplementationOnce(heldInSetup ? pending : prepare.getMockImplementation()!)
           .mockImplementationOnce(closed ? pending : () => identitySetup.promise)
@@ -818,7 +808,7 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
       },
     )
 
-    it.runIf(tokenSetupFirst[platformId])(
+    it.runIf(tokenSetupFirst)(
       tagged('continues its paused downloads when the token session fails', tags),
       async () => {
         const staged = stageNotarized(platformId, 'accepted')
@@ -880,8 +870,8 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
     )
 
     describe('a refused token request', () => {
-      const answer = expiredCodeAnswers[platformId]
-      const expiredCode = fixture.requests.token.expiredCode!
+      const answer = evidence.expiredCodeAnswer
+      const expiredCode = requests.token.expiredCode!
       const platformSaid = `Platform request failed: HTTP/1.1 ${answer.statusLine} ${answer.body}`
       /** Prove with the Prover document `proverMs` old; restore the clock afterwards. */
       async function refusedAt(
@@ -956,6 +946,7 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
     it.each(Object.keys(notarizedFailures) as (keyof typeof notarizedFailures)[])(
       tagged('rejects %s and destroys its engine', tags),
       async (outcome) => {
+        if (outcome === 'shifted-range') shiftIdentitySelection(requests.identity)
         const staged = stageNotarized(platformId, outcome)
         const pending = (await proverOf(platformId)).prove(staged.context)
         await expect(pending).rejects.toThrow(notarizedFailures[outcome])

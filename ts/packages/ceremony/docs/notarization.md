@@ -97,7 +97,7 @@ Each caller keeps its own field policy: [transcript.ts](../src/notary/transcript
 selects JSON fields from raw bytes, and the X/GitHub
 [token](../src/notary/oauth/token.ts) and [identity](../src/notary/oauth/identity.ts)
 requests own their checks. They consume the fixed
-layouts each platform's `requests.ts` imports, plus the platform's identity grammar and
+layouts each platform's `provider.ts` imports, plus the platform's identity grammar and
 the input and bearer rules `platforms/notarized` supplies. JSON whitespace and header
 order do not establish identity: selectors work from actual wire offsets, and numeric GitHub IDs are
 preserved losslessly. Additional headers are admitted subject to the layout's
