@@ -4,7 +4,7 @@ import { dirname, extname, join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import * as headers from '../src/assets/headers.ts'
 import type { Asset, AssetRequest, ExternalAsset, LocalAsset } from '../src/assets/index.ts'
-import { ASSETS_PREFIX, assetKey, profileKey, requestKey } from '../src/assets/keys.ts'
+import { ASSETS_PREFIX, assetKey, requestKey } from '../src/assets/keys.ts'
 import { G1_POINT_BYTES } from '../src/barretenberg/parameters.ts'
 import { readArchive, safePath, selectMember } from './archive.ts'
 import { assetPlugin } from './assetPlugin.ts'
@@ -16,7 +16,7 @@ import type { PublicRecord } from './sws.ts'
 
 export function loadAssetCatalog() {
   return importSource<{
-    assetsByPlatform: Record<string, Record<number, readonly Asset[]>>
+    profiles: Record<string, readonly Asset[]>
     circuits: readonly LocalAsset[]
   }>(join(packageDir, 'src/platforms/platforms.assets.ts'), [assetPlugin()])
 }
@@ -156,13 +156,7 @@ export async function resolveAssets({
   /** Retain Noir `debug_symbols` and `file_map` for local DevTools debugging (off by default). */
   keepCircuitDebugSymbols?: boolean
 } = {}) {
-  const catalog = await loadAssetCatalog()
-  const circuitAssets = new Set(catalog.circuits)
-  const profiles = Object.fromEntries(
-    Object.entries(catalog.assetsByPlatform).flatMap(([p, vs]) =>
-      Object.entries(vs).map(([v, as]) => [profileKey(p, v), as]),
-    ),
-  )
+  const { profiles, circuits: circuitAssets } = await loadAssetCatalog()
   const declarations = uniqueDeclarations(Object.values(profiles).flat())
   const archives = new Map<string, Promise<Map<string, Buffer>>>()
   const urls: Record<string, string> = {}
@@ -224,7 +218,7 @@ export async function resolveAssets({
       path = `${ASSETS_PREFIX}${safePath(asset.mount)}`
       bytes = await readSource(asset.source, asset.sha256)
     }
-    if (circuitAssets.has(asset) && !keepCircuitDebugSymbols) {
+    if (circuitAssets.includes(asset) && !keepCircuitDebugSymbols) {
       bytes = stripCircuitDebugInfo(bytes)
       // Transformed circuit bytes publish at a fresh immutable URL while keeping their filename.
       path = contentHashedPath(path, bytes)
@@ -236,8 +230,8 @@ export async function resolveAssets({
   // Each profile proves one circuit under the one G1 range it fetches.
   const circuits = new Map<string, { bytes: Buffer; srsPoints: number }>()
   for (const [profile, assets] of Object.entries(profiles)) {
-    const circuit = assets.filter((a): a is LocalAsset =>
-      catalog.circuits.includes(a as LocalAsset),
+    const circuit = assets.filter(
+      (a): a is LocalAsset => !a.isExternal && circuitAssets.includes(a),
     )
     const g1 = assets.filter(
       (a): a is ExternalAsset => a.isExternal === true && a.source.endsWith('/g1_compressed.dat'),

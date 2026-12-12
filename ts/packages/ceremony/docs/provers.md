@@ -115,12 +115,12 @@ For another version-one platform:
    notary sessions and circuit adapters only where their contracts fit. Keep
    platform-specific selectors and fixtures beside their tests.
 2. Register its lightweight definition in [the catalog](../src/platforms/index.ts).
-   It derives discovery, supported versions and result types.
-3. Add the lazy import to [the platform provers](../src/platforms/provers.ts)
-   and resource set to [the asset catalog](../src/platforms/platforms.assets.ts).
-   Both are typed against the platform catalog: `typecheck` fails on a catalog
-   version without a prover or resource set, and on either outside
-   the catalog. The asset catalog derives its capacity-checked circuit list from those resource sets.
+   Select an existing `assetSet` for each version or define a new resource set in
+   [the asset catalog](../src/platforms/platforms.assets.ts). The build derives
+   each version's asset profile and the list of circuits to check from these selections.
+3. Add the lazy import to [the platform provers](../src/platforms/provers.ts).
+   Type checking verifies that each catalog version has a prover and that every
+   resource set name in the catalog has a matching definition.
    Emitted JavaScript dependencies come from the compiler graph; do not copy
    those URLs into the resource set.
 4. Set `requiresClientCredential` in the catalog when token exchange needs one,

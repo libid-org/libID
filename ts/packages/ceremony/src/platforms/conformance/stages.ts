@@ -1,7 +1,8 @@
 import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex } from '@noble/hashes/utils.js'
 import { afterEach, expect, vi } from 'vitest'
-import { type Asset, assetUrl } from '../../assets/index.js'
+import { assetUrl } from '../../assets/index.js'
+import { profileKey } from '../../assets/keys.js'
 import {
   MAX_BEARER_BYTES,
   MAX_HANDLE_BYTES,
@@ -36,7 +37,7 @@ import {
 import type { ProverContext } from '../context.js'
 import type { PlatformId } from '../index.js'
 import type { ReturnRules } from '../oauthReturn.js'
-import { assetsByPlatform, circuits } from '../platforms.assets.js'
+import { circuits, profiles } from '../platforms.assets.js'
 import type { ProverModule } from '../provers.js'
 import type { PlatformFixture } from './fixtures.js'
 import {
@@ -88,7 +89,7 @@ export function expectNoProvingWork(fetch: unknown = globalThis.fetch) {
 
 /** Resources a prover's proof engine loaded must belong to the platform's asset set. */
 export function expectEngineAssets(platformId: PlatformId) {
-  const assets: readonly Asset[] = assetsByPlatform[platformId][1]
+  const assets = profiles[profileKey(platformId, 1)]
   const urls = assets.map(assetUrl)
   expect(engine).toHaveBeenCalledOnce()
   const [{ circuitUrl, verificationKeyUrl }] = engine.mock.calls[0] as [ProofEngineOptions]
