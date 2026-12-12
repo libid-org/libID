@@ -2,7 +2,7 @@ import { BearerLinkCircuit } from '../../barretenberg/circuits/bearer-link/circu
 import { CeremonyError } from '../../errors.js'
 import { platformTable } from '../../identity.js'
 import type { IdentityRequest } from '../../notary/oauth/identity.js'
-import { notarizeOAuth, shortLived } from '../../notary/oauth/sessions.js'
+import { notarizeOAuth } from '../../notary/oauth/sessions.js'
 import type { TokenRequest } from '../../notary/oauth/token.js'
 import type { ProverContext } from '../context.js'
 import type { PlatformId } from '../index.js'
@@ -26,6 +26,7 @@ export async function proveNotarized<P extends PlatformId>(
     request,
     credential: code,
     codeVerifier,
+    tokenFirst,
     pauseDownloads,
     releaseDownloads,
   } = context
@@ -36,7 +37,7 @@ export async function proveNotarized<P extends PlatformId>(
   const controller = new AbortController()
   const signal = AbortSignal.any([context.signal, controller.signal])
   // The token session's setup cannot share the link with a short-lived code's downloads.
-  if (shortLived(requests.token)) pauseDownloads()
+  if (tokenFirst) pauseDownloads()
   // The backend initializes while the network work runs.
   const circuit = new BearerLinkCircuit(emit)
   // Observe every provisional branch immediately; any failure retires sibling work.
@@ -50,6 +51,7 @@ export async function proveNotarized<P extends PlatformId>(
     const { bearer, token, identity, attestations } = await notarizeOAuth({
       notaryAddress,
       ...requests,
+      tokenFirst,
       input,
       tokenRequest,
       signal,

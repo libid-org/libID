@@ -15,6 +15,8 @@ export interface ProverContext<P extends PlatformId = PlatformId> {
   /** The admitted OAuth return's credential: an authorization code or an ID token. */
   credential: string
   codeVerifier: CodeVerifier<P>
+  /** The schedule selected by the platform version, shared with its built asset profile. */
+  tokenFirst: boolean
   signal: AbortSignal
   emit(event: OperationEvent): void
   /**

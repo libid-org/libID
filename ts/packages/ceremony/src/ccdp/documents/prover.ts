@@ -123,8 +123,9 @@ class ProverDocument {
       if (!released) releaseDownloads(profile)
       released = true
     }
+    const { progressWeights, tokenFirst } = ceremonyFor(prover.platformId, prover.version)
     try {
-      this.ui.trackProof(ceremonyFor(prover.platformId, prover.version).progressWeights)
+      this.ui.trackProof(progressWeights)
     } catch {
       /* Presentation cannot prevent proof execution. */
     }
@@ -133,6 +134,7 @@ class ProverDocument {
     const result = await module.prove({
       request,
       ...accepted,
+      tokenFirst,
       signal: this.signal,
       emit: (event) => this.emit(event),
       pauseDownloads: pause,

@@ -39,14 +39,19 @@ for response bodies or persistence. Only after that acknowledgement and popup
 authentication may Prefetch emit `prefetch-dispatch.finished` and Client navigate
 to Authorization.
 
-X's profile declares the notary client first, which marks its other declared assets
-later: the proof engine, circuit and SRS start once the notary client and the code
-have arrived. X's code lasts 25 seconds and waits only for those, and the proof
-needs the rest only after notarization, so on a slow link the notary client no
-longer shares it with about 7 MB of proof assets. A load of a queued asset joins its
-flight and waits with it; another profile's prefetch of it starts it at once.
-GitHub's code lasts 10 minutes, so its profile fetches everything at once, keeping
-parallel connections on lossy links.
+X and GitHub share the same declared assets. The [platform catalog](../src/platforms/index.ts)
+uses the [code lifetime](../src/platforms/notarized/profile.ts) to select one
+schedule for both the build and the Prover. A lifetime under 60 seconds sets
+`tokenFirst`. At 60 seconds or more, or when the lifetime is unknown, downloads
+and session setup stay parallel.
+
+X's 25-second code selects `tokenFirst`. The build marks the notary client
+first, so the proof engine, circuit and SRS wait until the notary client and
+JavaScript arrive. This keeps about 7 MB of proof assets off the link during
+the first wave. The Prover also uses `tokenFirst` to pause competing downloads
+and stagger [session setup](provers.md#x-and-github). GitHub's 10-minute code
+allows all downloads to start together. A load of a queued asset joins its
+flight and waits with it. Another profile's prefetch of it starts it at once.
 
 Prefetch then holds authorization until that first wave arrives, so the code's 25
 seconds never include its download. The Worker uses the same reply port for dispatch
