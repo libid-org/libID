@@ -171,6 +171,7 @@ it.each(['application/wasm', 'text/javascript'])(
     })
     const result = await loaded.response
     await loaded.dispatched
+    expect(result).toBe(hit)
     expect(hit.bodyUsed).toBe(false)
     expect(fetching).not.toHaveBeenCalled()
     expect(result.headers.get('content-security-policy')).toBe("default-src 'none'")
@@ -189,7 +190,10 @@ it.each(['miss', 'denied'])(
     })
     const fetching = vi.fn(async () => new Response(new Uint8Array([4, 5]), { status: 206 }))
     vi.stubGlobal('fetch', fetching)
-    await new AssetCache('https://ccdp.example').load(spec).response
+    const clone = vi.spyOn(Response.prototype, 'clone')
+    const response = await new AssetCache('https://ccdp.example').load(spec).response
+    if (storage === 'denied') expect(clone).not.toHaveBeenCalled()
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(new Uint8Array([4, 5]))
     expect(fetching).toHaveBeenCalledWith(spec.url, {
       credentials: 'omit',
       mode: 'cors',
@@ -473,6 +477,7 @@ it('streams ranged cached bodies as 206 without eagerly consuming them', async (
   vi.stubGlobal('fetch', fetching)
   const loaded = new AssetCache('https://ccdp.example').load(spec)
   const result = await loaded.response
+  expect(result.body).toBe(hit.body)
   expect(await loaded.dispatched).toBe('cache')
   expect(hit.bodyUsed).toBe(false)
   expect(fetching).not.toHaveBeenCalled()
@@ -480,6 +485,42 @@ it('streams ranged cached bodies as 206 without eagerly consuming them', async (
   expect(result.headers.get('content-range')).toBe('bytes 0-1/100')
   expect(new Uint8Array(await result.arrayBuffer())).toEqual(new Uint8Array([4, 5]))
   await loaded.complete
+})
+
+it('propagates a lone reader cancelling to the cached stream', async () => {
+  const cancel = vi.fn()
+  const hit = new Response(new ReadableStream({ cancel }), { headers: { 'Content-Length': '2' } })
+  vi.stubGlobal('caches', { open: async () => ({ match: async () => hit }) })
+  const result = await new AssetCache('https://ccdp.example').load(spec).response
+  const cancelled = result.body!.cancel('stopped')
+  expect(cancel).toHaveBeenCalledExactlyOnceWith('stopped')
+  await cancelled
+})
+
+it('clones only for additional readers of a cache hit and retires the shared lookup', async () => {
+  const match = vi.fn(
+    async () =>
+      new Response(new Uint8Array([4, 5]), {
+        headers: { 'Content-Length': '2' },
+      }),
+  )
+  vi.stubGlobal('caches', { open: async () => ({ match }) })
+  const clone = vi.spyOn(Response.prototype, 'clone')
+  const cache = new AssetCache('https://ccdp.example')
+  const job = cache.prefetch(spec)
+  const first = cache.load(spec)
+  const second = cache.load(spec)
+  expect(await job.dispatched).toBe('cache')
+  expect(second.complete).toBe(first.complete)
+  const [a, b] = await Promise.all([first.response, second.response])
+  expect(match).toHaveBeenCalledOnce()
+  expect(clone).toHaveBeenCalledOnce()
+  expect(new Uint8Array(await b.arrayBuffer())).toEqual(new Uint8Array([4, 5]))
+  expect(new Uint8Array(await a.arrayBuffer())).toEqual(new Uint8Array([4, 5]))
+  const next = await cache.load(spec).response
+  expect(match).toHaveBeenCalledTimes(2)
+  expect(new Uint8Array(await next.arrayBuffer())).toEqual(new Uint8Array([4, 5]))
+  expect(clone).toHaveBeenCalledOnce()
 })
 
 it('warm prefetch validates ranged cached metadata without consuming or locking the body', async () => {

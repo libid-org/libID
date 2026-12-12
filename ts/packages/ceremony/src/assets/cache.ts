@@ -11,7 +11,8 @@ export type AssetSource = 'cache' | 'network'
 
 interface PendingLoad {
   dispatched: Promise<AssetSource>
-  response: Promise<Response>
+  received: Promise<void>
+  read: () => Promise<Response>
   complete: Promise<void>
   /** A cache lookup, a network retrieval, then a settled response while persistence finishes. */
   stage: () => 'lookup' | 'retrieving' | 'settled'
@@ -92,7 +93,7 @@ export class AssetCache {
     ])
     for (let i = 0; i < lookups.length; i++)
       if (sources[i] === 'network') retrieving.push(lookups[i])
-    await Promise.all(retrieving.map((load) => load.response.catch(() => {})))
+    await Promise.all(retrieving.map((load) => load.received))
     return { pending: retrieving.length, missing }
   }
 
@@ -126,10 +127,7 @@ export class AssetCache {
     }
     return {
       dispatched: source(load),
-      received: load.response.then(
-        () => {},
-        () => {},
-      ),
+      received: load.received,
       complete: load.complete,
     }
   }
@@ -147,7 +145,7 @@ export class AssetCache {
     const load = this.flight(spec)
     return {
       dispatched: source(load),
-      response: load.response.then((r) => r.clone()),
+      response: load.read(),
       complete: load.complete,
     }
   }
@@ -216,20 +214,30 @@ export class AssetCache {
       // Save clones synchronously before a ranged reply takes the remaining stream.
       writing = save?.(stored)
       return forRequest(stored, spec)
-    })().finally(() => {
+    })()
+    const remove = () => {
+      this.pending.delete(key)
+    }
+    // Stop admitting readers before handing out the original body. Only a pending write
+    // keeps this entry open for late joiners, who also need an independent clone.
+    const settle = () => {
       stage = 'settled'
       dispatched.resolve('network')
-    })
-    const complete = response
-      .catch(() => {})
-      .then(() => writing)
-      .finally(() => {
-        this.pending.delete(key)
-      })
+      if (!writing) remove()
+    }
+    const received = response.then(settle, settle)
+    let readers = 0
     const load: PendingLoad = {
       dispatched: dispatched.promise,
-      response,
-      complete,
+      received,
+      complete: received.then(() => writing?.finally(remove)),
+      read: () => {
+        readers++
+        return response.then((r) => {
+          readers--
+          return readers === 0 && !writing ? r : r.clone()
+        })
+      },
       stage: () => stage,
       release: held?.resolve,
       download,
