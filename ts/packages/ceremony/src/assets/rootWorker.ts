@@ -9,6 +9,8 @@ import { requestKey } from './keys.js'
 
 /** How often a first-wave report repeats; Prefetch ends its wait after far longer silence. */
 const PROGRESS_INTERVAL_MS = 250
+/** Only codes with a lifetime under a minute can need a pause. A vanished client cannot renew it. */
+const MAX_PAUSE_MS = 60_000
 
 /** Page loads bypass this Worker, which serves only allowlisted assets (Static Routing API). */
 function routeNavigations(event: ExtendableEvent): Promise<void> {
@@ -57,8 +59,8 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
   )
   /** Per profile, how long its last dispatch took until every request settled, if it fetched any. */
   const downloads = new Map<string, Promise<number>>()
-  /** Profiles whose Prover took a pause it has not released. */
-  const held = new Set<string>()
+  /** Each Prover owns its pause by browser client ID, independent of other runs of the profile. */
+  const held = new Map<string, Map<string, ReturnType<typeof setTimeout>>>()
   const sameOriginClient = (source: ExtendableMessageEvent['source']) =>
     !!source && 'url' in source && new URL(source.url).origin === scope.location.origin
 
@@ -99,17 +101,18 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
       return true
     }
     const started = performance.now()
-    // Requests marked later start once the rest have arrived; this reply does not wait for that.
+    // Requests marked later start once the rest settle; this reply does not wait for that.
     // Later downloads an earlier run of the profile left running, as a failed run releases them,
     // or paused wait for that too, so a retry's first wave has the link; unless they would soon
     // finish, as on a fast link. A pause this run's Prover takes meanwhile ends at its release.
     const later = requests.filter((r) => r.later)
-    held.delete(profile)
     const waiting = cache.pause(later)
-    if (!waiting) cache.resume(later)
+    if (!waiting && !held.has(profile)) cache.resume(later)
     const immediate = requests.filter((r) => !r.later)
     const first = immediate.map((r) => cache.prefetch(r))
-    const arrived = Promise.all(first.map((j) => j.received))
+    const arrived = Promise.all(first.map((j) => j.received)).then((outcomes) =>
+      outcomes.every((outcome) => outcome === 'received'),
+    )
     if (waiting)
       void arrived.then(() => {
         if (!held.has(profile)) cache.resume(later)
@@ -129,7 +132,7 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
       // when to release later downloads, even if another popup dispatches the same profile.
       if (later.length && sources.slice(0, first.length).includes('network')) {
         reply.postMessage({ ...ack, firstWave: true })
-        return reportFirstWave(reply, immediate, arrived)
+        return reportFirstWave(reply, immediate, first, arrived)
       }
       reply.postMessage(ack)
       reply.close()
@@ -160,65 +163,59 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
   async function reportFirstWave(
     reply: MessagePort,
     first: AssetRequest[],
-    arrived: Promise<unknown>,
+    jobs: ReturnType<AssetCache['prefetch']>[],
+    arrived: Promise<boolean>,
   ): Promise<void> {
     const total = first.reduce((sum, r) => sum + (r.bytes ?? 0), 0)
-    const report = () => reply.postMessage({ received: cache.received(first), total })
+    // Keep tracking these flights even if the document leaves or another run retries a URL.
+    for (const job of jobs) job.watch()
+    const progress = () => jobs.reduce((sum, job) => sum + job.progress(), 0)
+    const report = () => reply.postMessage({ received: progress(), total })
     report()
     const timer = setInterval(report, PROGRESS_INTERVAL_MS)
     try {
-      await arrived
-      reply.postMessage({ received: total, total, arrived: true })
+      const success = await arrived
+      reply.postMessage({ received: success ? total : progress(), total, arrived: success })
     } finally {
       clearInterval(timer)
       reply.close()
     }
   }
 
-  /**
-   * Stop the profile's later downloads, keeping their bytes, while a short-lived code's token
-   * session needs the link; `ceremony-release` continues them.
-   */
-  function onPause(event: ExtendableMessageEvent, value: Record<string, unknown>): boolean {
-    return answerLater(
-      event,
-      value,
-      (later, profile) => {
-        if (cache.pause(later)) held.add(profile)
-      },
-      { paused: true },
-    )
+  /** Release only this client's pause. A duplicate or late release cannot lift another's. */
+  function release(profile: string, owner: string, later: AssetRequest[]) {
+    const owners = held.get(profile)
+    if (!owners?.has(owner)) return
+    clearTimeout(owners.get(owner))
+    owners.delete(owner)
+    if (owners.size === 0) {
+      held.delete(profile)
+      cache.resume(later)
+    }
   }
 
-  /** Continue the profile's paused later downloads from the bytes they hold. */
-  function onRelease(event: ExtendableMessageEvent, value: Record<string, unknown>): boolean {
-    return answerLater(
-      event,
-      value,
-      (later, profile) => {
-        held.delete(profile)
-        cache.resume(later)
-      },
-      { released: true },
-    )
-  }
-
-  /** Apply `act` to a known profile's later requests and answer `reply`. */
-  function answerLater(
-    event: ExtendableMessageEvent,
-    value: Record<string, unknown>,
-    act: (later: AssetRequest[], profile: string) => void,
-    answer: Record<string, true>,
-  ): boolean {
+  /** Keep competing proof downloads off the link while a short-lived token request is sent. */
+  function onPriority(event: ExtendableMessageEvent, value: Record<string, unknown>): boolean {
     const profile = profileOf(event, value)
     const requests = profile === undefined ? undefined : profiles.get(profile)
-    if (profile === undefined || !requests) return false
-    act(
-      requests.filter((r) => r.later),
-      profile,
-    )
+    const source = event.source
+    if (profile === undefined || !requests || !source || !('id' in source)) return false
+    const owner = source.id
+    const later = requests.filter((r) => r.later)
+    const pause = value.type === 'ceremony-pause'
+    if (!pause) release(profile, owner, later)
+    else if (cache.pause(later) && later.length) {
+      const owners = held.get(profile) ?? new Map<string, ReturnType<typeof setTimeout>>()
+      if (!owners.has(owner)) {
+        owners.set(
+          owner,
+          setTimeout(() => release(profile, owner, later), MAX_PAUSE_MS),
+        )
+        held.set(profile, owners)
+      }
+    }
     const [reply] = event.ports
-    reply.postMessage(answer)
+    reply.postMessage(pause ? { paused: true } : { released: true })
     reply.close()
     return true
   }
@@ -241,8 +238,8 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
     'ceremony-prefetch': onPrefetch,
     'ceremony-downloads': onDownloads,
     'ceremony-journal': onJournal,
-    'ceremony-pause': onPause,
-    'ceremony-release': onRelease,
+    'ceremony-pause': onPriority,
+    'ceremony-release': onPriority,
   }
 
   scope.addEventListener('install', (event) => {
@@ -281,7 +278,25 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
       }),
     )
     if (!spec) return
-    const { response, complete } = cache.load(spec)
+    const { response, complete, startNow } = cache.load(spec)
+    // The Prover's own dedicated proof worker has a different client ID too. Only a
+    // different window proves independent demand without another profile's prefetch.
+    if (event.clientId && held.size) {
+      for (const [profile, owners] of held) {
+        if (owners.has(event.clientId)) continue
+        if (!profiles.get(profile)!.some((r) => r.later && requestKey(r) === requestKey(spec)))
+          continue
+        event.waitUntil(
+          scope.clients
+            .get(event.clientId)
+            .then((client) => {
+              if (client?.type === 'window' && held.get(profile) === owners) startNow()
+            })
+            .catch(() => {}),
+        )
+        break
+      }
+    }
     event.respondWith(response)
     event.waitUntil(complete)
   })

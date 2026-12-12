@@ -1,4 +1,4 @@
-import { Download } from './download.js'
+import { Download, Stalled } from './download.js'
 import type { AssetRequest } from './index.js'
 import { requestKey } from './keys.js'
 import { AssetStorage, forRequest } from './storage.js'
@@ -9,9 +9,11 @@ export const PAUSE_WORTH_MS = 1000
 /** Where a load's bytes come from: stored bytes, or a network retrieval (possibly joined). */
 export type AssetSource = 'cache' | 'network'
 
+type Outcome = 'received' | 'failed' | 'stalled'
+
 interface PendingLoad {
   dispatched: Promise<AssetSource>
-  received: Promise<void>
+  received: Promise<Outcome>
   read: () => Promise<Response>
   complete: Promise<void>
   /** A cache lookup, a network retrieval, then a settled response while persistence finishes. */
@@ -78,7 +80,7 @@ export class AssetCache {
 
   /**
    * Settle the running network retrievals of `specs`. `pending` counts them; `missing` counts
-   * specs neither loading nor stored, such as a retrieval lost with a stopped worker.
+   * failed retrievals and specs neither loading nor stored, including work lost on Worker stop.
    */
   async remaining(specs: Iterable<AssetRequest>): Promise<{ pending: number; missing: number }> {
     const retrieving: PendingLoad[] = []
@@ -96,21 +98,11 @@ export class AssetCache {
     ])
     for (let i = 0; i < lookups.length; i++)
       if (sources[i] === 'network') retrieving.push(lookups[i])
-    await Promise.all(retrieving.map((load) => load.received))
-    return { pending: retrieving.length, missing }
-  }
-
-  /**
-   * Decoded bytes of `specs` received so far; a settled, stored or never requested spec counts
-   * whole. It measures the progress of the first wave while its downloads run.
-   */
-  received(specs: Iterable<AssetRequest>): number {
-    let bytes = 0
-    for (const spec of specs) {
-      const load = this.pending.get(requestKey(spec))
-      bytes += !load || load.stage() === 'settled' ? (spec.bytes ?? 0) : load.download.read
+    const outcomes = await Promise.all(retrieving.map((load) => load.received))
+    return {
+      pending: retrieving.length,
+      missing: missing + outcomes.filter((outcome) => outcome !== 'received').length,
     }
-    return bytes
   }
 
   /**
@@ -118,19 +110,16 @@ export class AssetCache {
    * Joins any running flight for the same URL/range; a miss starts the same single-flight fetch
    * that `load` can join.
    */
-  prefetch(
-    spec: AssetRequest,
-    after?: Promise<unknown>,
-  ): { dispatched: Promise<AssetSource>; received: Promise<void>; complete: Promise<void> } {
+  prefetch(spec: AssetRequest, after?: Promise<unknown>) {
     const load = this.flight(spec, after)
     // An unordered prefetch, such as another profile's, needs the asset now.
-    if (!after) {
-      load.release?.()
-      this.resume([spec])
-    }
+    if (!after) this.startNow(spec, load)
+    const { download } = load
     return {
       dispatched: source(load),
       received: load.received,
+      watch: () => download.watch(),
+      progress: () => download.read,
       complete: load.complete,
     }
   }
@@ -144,13 +133,21 @@ export class AssetCache {
    * entry alive through best-effort cache persistence, without delaying delivery.
    */
   load(spec: AssetRequest) {
-    // A paused flight stays paused: its release, or the profile's next dispatch, continues it.
+    // A paused flight stays paused until release, expiry or another client's demand.
     const load = this.flight(spec)
     return {
       dispatched: source(load),
       response: load.read(),
       complete: load.complete,
+      startNow: () => this.startNow(spec, load),
     }
+  }
+
+  /** A late client lookup can only release the flight that client actually joined. */
+  private startNow(spec: AssetRequest, load: PendingLoad) {
+    if (load.stage() === 'settled') return
+    load.release?.()
+    this.resume([spec])
   }
 
   /**
@@ -192,7 +189,7 @@ export class AssetCache {
    * miss waits for `after`, or a prefetch without one, before fetching, already dispatched and
    * retrieving.
    */
-  private flight(spec: AssetRequest, after?: Promise<unknown>): PendingLoad {
+  private flight(spec: AssetRequest, after?: Promise<unknown>, retry = false): PendingLoad {
     const key = requestKey(spec)
     const existing = this.pending.get(key)
     if (existing) return existing
@@ -230,27 +227,44 @@ export class AssetCache {
       return forRequest(stored, spec)
     })()
     const remove = () => {
-      this.pending.delete(key)
+      if (this.pending.get(key) === load) this.pending.delete(key)
     }
     // Stop admitting readers before handing out the original body. Only a pending write
     // keeps this entry open for late joiners, who also need an independent clone.
-    const settle = () => {
+    let replacement: PendingLoad | undefined
+    let readers = 0
+    const settle = (outcome: Outcome) => {
       stage = 'settled'
+      download.read = outcome === 'received' ? (spec.bytes ?? download.read) : 0
       dispatched.resolve('network')
       if (!writing) remove()
+      // Release the speculative gate now. Existing readers share one bounded cold retry.
+      if (outcome === 'stalled' && readers && !retry) {
+        replacement = this.flight(spec, undefined, true)
+        replacement.download.watch()
+      }
+      return outcome
     }
-    const received = response.then(settle, settle)
-    let readers = 0
+    const received = response.then(
+      () => settle('received'),
+      (error) => settle(error instanceof Stalled ? 'stalled' : 'failed'),
+    )
     const load: PendingLoad = {
       dispatched: dispatched.promise,
       received,
-      complete: received.then(() => writing?.finally(remove)),
+      complete: received.then(() => replacement?.complete ?? writing?.finally(remove)),
       read: () => {
         readers++
-        return response.then((r) => {
-          readers--
-          return readers === 0 && !writing ? r : r.clone()
-        })
+        return response.then(
+          (r) => {
+            readers--
+            return readers === 0 && !writing ? r : r.clone()
+          },
+          (error) => {
+            if (replacement) return replacement.read()
+            throw error
+          },
+        )
       },
       stage: () => stage,
       release: held?.resolve,

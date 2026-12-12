@@ -658,3 +658,17 @@ it('cancels registerRootWorker, dispatchPrefetch, drainJournal and claimRootWork
   await expect(claimCall).rejects.toBe(reason)
   expect(vi.getTimerCount()).toBe(0)
 })
+
+it('continues cold immediately on a failed first wave after dispatch', async () => {
+  vi.useFakeTimers()
+  const worker = serviceWorker('activated')
+  worker.postMessage.mockImplementation((_message, [port]) => {
+    port.postMessage({ dispatched: true, firstWave: true, cached: 1, fetched: 1 })
+    port.postMessage({ received: 1, total: 4, arrived: false })
+  })
+  const progress = vi.fn()
+  const waiting = dispatchPrefetch(worker, 'x/1', undefined, progress)
+  await vi.advanceTimersByTimeAsync(0)
+  expect((await waiting).assets).toEqual({ cached: 1, fetched: 1 })
+  expect(progress).toHaveBeenCalledExactlyOnceWith(1, 4, 0)
+})

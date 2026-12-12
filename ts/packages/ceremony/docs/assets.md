@@ -50,18 +50,29 @@ first, so the proof engine, circuit and SRS wait until the notary client and
 JavaScript arrive. This keeps about 7 MB of proof assets off the link during
 the first wave. The Prover also uses `tokenFirst` to pause competing downloads
 and stagger [session setup](provers.md#x-and-github). GitHub's 10-minute code
-allows all downloads to start together. A load of a queued asset joins its
-flight and waits with it. Another profile's prefetch of it starts it at once.
+allows all downloads to start together. The Worker tracks each Prover's pause
+by browser client ID. The last owner releases the profile. Each pause expires
+after one minute if its release never arrives. An independent window's
+execution request or an unordered prefetch can lift the hold on the specific
+asset it needs. A dedicated worker may belong to the paused Prover, so its
+client ID alone cannot establish independent demand.
 
-Prefetch then holds authorization until that first wave arrives, so the code's 25
-seconds never include its download. The Worker uses the same reply port for dispatch
-and first-wave progress. It ends the exchange at dispatch for a cached or absent
+Prefetch normally waits for the first wave before starting the 25-second clock.
+The Worker uses the same reply port for dispatch and first-wave progress.
+It ends the exchange at dispatch for a cached or absent
 wave. Otherwise it reports received bytes four times a second until the same
 downloads that release later requests settle, without another storage lookup.
-After 300 ms of waiting, Prefetch shows them on its progress
-bar, the one the Prover's proof progress uses. A cached wave arrives at once, and
-ten seconds without new bytes end the wait, leaving what is missing to the Prover.
-A profile without later requests has no first wave.
+After 300 ms Prefetch shows the progress bar. Only validated responses count
+as arrivals. A failed retrieval drops its partial byte count and counts as
+missing, even when a new flight has already started at the same URL.
+
+The Worker retires a first-wave network attempt after ten seconds without
+new bytes, including the wait for headers. Progress extends the wait.
+Paused time does not count. A stall counts as settled for the first-wave gate.
+Execution readers already waiting share one bounded retry. A later reader
+can fetch cold. Leaving Prefetch never cancels a shared download. Prefetch
+also stops waiting after ten seconds without progress if the Worker stops
+answering. A profile without later requests has no first wave.
 
 ## Delivery and lifetime
 

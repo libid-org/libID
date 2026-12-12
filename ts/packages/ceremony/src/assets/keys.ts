@@ -15,6 +15,9 @@ export const profileKey = (platformId: string, version: number | string) =>
 /** The CCDP version this build's documents and routes implement. */
 export const CCDP_VERSION = 1
 
+/** Maximum silence during first-wave retrieval or while awaiting Worker progress. */
+export const FIRST_WAVE_SILENCE_MS = 10_000
+
 /** The path prefix of this version's documents. */
 export const ROUTE_SCOPE = `/ccdp/v${CCDP_VERSION}/`
 

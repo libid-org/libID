@@ -152,6 +152,42 @@ test("holds X's authorization until its notary client arrives, showing the downl
   expect(authorizations).toHaveLength(1)
 })
 
+test('a silent first wave releases later assets and permits a cold execution read [LIBID-BROWSER-029]', async ({
+  context,
+  page,
+  request,
+  assetControl,
+  assetCount,
+  authorize,
+  launch,
+}) => {
+  const profile = artifactRequests('x/1')
+  const first = profile.find((r) => r.url.endsWith('/tlsn_wasm_bg.wasm'))!
+  const later = profile.find((r) => r.later && r.url.endsWith('.wasm'))!
+  const before = await assetCount(first.url)
+  const queued = await assetCount(later.url)
+  const control = assetControl(first.url)
+  await request.get(`${control}&hold=1`)
+  await refuseClose(context)
+  const authorizations = await authorize('x', { error: 'access_denied' })
+  const popup = await launch('?platform=x')
+  await expect(popup.locator('progress[value]')).toBeAttached()
+  expect(authorizations).toHaveLength(0)
+  await expect
+    .poll(() => page.evaluate(() => window.result), { timeout: 30_000 })
+    .toEqual({ status: 'denied' })
+  await expect.poll(() => assetCount(later.url)).toBeGreaterThan(queued)
+  // Keep the original request blocked until the Worker receives a second network request.
+  const read = popup.evaluate(
+    async (url) => (await (await fetch(url)).arrayBuffer()).byteLength,
+    first.url,
+  )
+  void read.catch(() => {})
+  await expect.poll(() => assetCount(first.url)).toBeGreaterThanOrEqual(before + 2)
+  await request.get(`${control}&release=1`)
+  expect(await read).toBe(first.bytes)
+})
+
 test('immutable assets reuse the HTTP cache after Cache Storage eviction [LIBID-ASSET-017] [LIBID-PROVER-016]', async ({
   ccdp,
   browser,

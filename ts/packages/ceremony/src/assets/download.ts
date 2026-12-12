@@ -1,6 +1,6 @@
 import { readBody } from '../response.js'
 import type { AssetRequest } from './index.js'
-import { ASSETS_PREFIX } from './keys.js'
+import { ASSETS_PREFIX, FIRST_WAVE_SILENCE_MS } from './keys.js'
 
 export type PartialBody = {
   bytes: Uint8Array<ArrayBuffer>
@@ -15,6 +15,8 @@ export async function matchesMirror(spec: AssetRequest, bytes: Uint8Array<ArrayB
   const hex = Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('')
   return spec.mirror?.startsWith(`${ASSETS_PREFIX}mirror/${hex}/`)
 }
+
+export class Stalled extends Error {}
 
 /** A retrieval the network drops is tried this many more times, the nth after n seconds. */
 export const NETWORK_RETRIES = 2
@@ -136,10 +138,39 @@ export class Download {
   started?: number
   private paused?: PromiseWithResolvers<void>
   private running?: AbortController
+  private watched = false
+  private timer?: ReturnType<typeof setTimeout>
+  private lastProgress = 0
+  private readonly expired = Promise.withResolvers<never>()
+
+  /** A first-wave joiner can start the clock, but cannot extend an existing deadline. */
+  watch(): void {
+    if (this.watched) return
+    this.watched = true
+    this.arm()
+  }
+
+  private arm(): void {
+    if (!this.watched || !this.running || this.paused) return
+    clearTimeout(this.timer)
+    this.lastProgress = performance.now()
+    const check = () => {
+      const left = FIRST_WAVE_SILENCE_MS - (performance.now() - this.lastProgress)
+      if (left > 0) {
+        this.timer = setTimeout(check, left)
+        return
+      }
+      const error = new Stalled('Asset download stalled')
+      this.expired.reject(error)
+      this.running?.abort(error)
+    }
+    this.timer = setTimeout(check, FIRST_WAVE_SILENCE_MS)
+  }
 
   pause(): void {
     if (this.paused) return
     this.paused = Promise.withResolvers<void>()
+    clearTimeout(this.timer)
     this.running?.abort()
   }
 
@@ -148,7 +179,12 @@ export class Download {
     this.paused = undefined
   }
 
-  async run(spec: AssetRequest, origin: string, into?: PartialBody) {
+  run(spec: AssetRequest, origin: string, into?: PartialBody) {
+    // Retire the flight even if the browser delivers the abort to the body reader late.
+    return Promise.race([this.retrieve(spec, origin, into), this.expired.promise])
+  }
+
+  private async retrieve(spec: AssetRequest, origin: string, into?: PartialBody) {
     const source = spec.mirror ?? spec.url
     this.read = into?.from ?? 0
     let retries = 0
@@ -160,6 +196,7 @@ export class Download {
       const range = rangeFrom(spec, this.read)
       const controller = new AbortController()
       this.running = controller
+      this.arm()
       this.started ??= performance.now()
       try {
         const received = await fetch(source, {
@@ -170,20 +207,32 @@ export class Download {
           cache: 'force-cache',
           signal: controller.signal,
         })
-        return await fetchedBody(received, spec, (length) => (this.read = length), into)
+        controller.signal.throwIfAborted()
+        return await fetchedBody(
+          received,
+          spec,
+          (length) => {
+            controller.signal.throwIfAborted()
+            if (this.watched && length > this.read) this.lastProgress = performance.now()
+            this.read = length
+          },
+          into,
+        )
       } catch (error) {
-        // A pause does not spend a retry. Only a network failure is retried.
+        if (controller.signal.reason instanceof Stalled) throw controller.signal.reason
+        // A pause does not spend a retry. A bad cached prefix gets one full fetch.
         if (controller.signal.aborted && !(error instanceof ResumeRefused)) continue
-        if (error instanceof TypeError && retries < NETWORK_RETRIES)
-          await new Promise((resolve) => setTimeout(resolve, ++retries * RETRY_DELAY_MS))
-        else if (into?.cached || error instanceof ResumeRefused) {
-          // A stale prefix, malformed remainder or refused range gets a normal full fetch.
+        if (!(error instanceof TypeError) || retries >= NETWORK_RETRIES) {
+          if (!into?.cached && !(error instanceof ResumeRefused)) throw error
           if (into) into.cached = false
           this.read = 0
-        } else throw error
+          continue
+        }
       } finally {
+        clearTimeout(this.timer)
         this.running = undefined
       }
+      await new Promise((resolve) => setTimeout(resolve, ++retries * RETRY_DELAY_MS))
     }
   }
 }
