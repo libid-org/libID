@@ -275,7 +275,7 @@ export function shiftIdentitySelection(identity: IdentityRequest) {
 
 /**
  * A synthetic TLSN backend over real planning, correlation and attestation encoding. `held` sessions
- * wait on `gates` for the token response, token openings and final token attestation, and `log`
+ * wait on `gates` for the token response, token openings and each final attestation, and `log`
  * records each session call as it happens.
  */
 export function fakeNotarization(
@@ -289,7 +289,12 @@ export function fakeNotarization(
     if (!held) gate.resolve()
     return gate
   }
-  const gates = { tokenResponse: gate(), tokenOpenings: gate(), tokenAttestation: gate() }
+  const gates = {
+    tokenResponse: gate(),
+    tokenOpenings: gate(),
+    tokenAttestation: gate(),
+    identityAttestation: gate(),
+  }
   const log: string[] = []
   const session = (index: number) => (index === 0 ? 'token' : 'identity')
   const attestations: NotaryAttestation[] = []
@@ -369,12 +374,10 @@ export function fakeNotarization(
           signature: new Uint8Array(NOTARY_SIGNATURE_BYTES).fill(index + 1),
         }
         attestations[index] = attestation
+        const final = index === 0 ? gates.tokenAttestation : gates.identityAttestation
         return {
           openings: openings.reverse(),
-          attestation:
-            index === 0
-              ? gates.tokenAttestation.promise.then(() => attestation)
-              : Promise.resolve(attestation),
+          attestation: final.promise.then(() => attestation),
         }
       },
     }

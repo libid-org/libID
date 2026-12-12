@@ -23,15 +23,17 @@ connection failures reject `send`.
 | `session.reveal(ranges)` | Private commitment openings and a pending `attestation` promise. |
 | `await result.attestation` | Original signed bytes after final correlation. |
 
-Transcript parsing and circuit input construction can use early material while final
-attestations remain pending. That material is provisional: delivery must join
-all final attestations and the generated proof. A late failure discards the
-speculative result. See [X/GitHub scheduling](provers.md).
+The [OAuth sessions](../src/notary/oauth/sessions.ts) return both sets of private
+openings and one promise for the final token and identity attestations. The
+[prover](../src/platforms/notarized/prover.ts) uses the openings immediately and
+waits for both the proof and that promise before returning. A late failure discards
+the speculative result. See [X/GitHub scheduling](provers.md).
 
 The supplied abort signal releases the shared worker, including idle prepared
 sessions. Any session failure aborts sibling work. Successful sessions release
-their own prover/channel; the platform's `finally` abort releases the shared
-runtime. Notarization sets no deadline of its own: setup, send, reveal and
+their own prover and channel. The OAuth sessions release the shared runtime as
+soon as both attestations arrive, even if proving continues. The platform's
+`finally` also covers failed or abandoned work. Setup, send, reveal and
 finalization take as long as the network needs, because a slow link is not a
 failed one. The Application bounds the whole ceremony: closing its connection
 closes the popup, and Prover's cleanup aborts this signal. X enforces its own
