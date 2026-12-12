@@ -79,6 +79,16 @@ async function bn254Backend(
   }
 }
 
+/** Decode the circuit in one allocation where supported, without iterating a large string. */
+function decodeBytecode(encoded: string): Uint8Array {
+  const bytes = Uint8Array as typeof Uint8Array & { fromBase64?(text: string): Uint8Array }
+  if (bytes.fromBase64) return bytes.fromBase64(encoded)
+  const binary = atob(encoded)
+  const result = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i++) result[i] = binary.charCodeAt(i)
+  return result
+}
+
 async function inflate(bytes: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
   // Response rejects SharedArrayBuffer views; copy only when backed by shared memory.
   const input =
@@ -157,9 +167,7 @@ class EngineWorker {
           compiled,
           circuit: {
             name: 'circuit',
-            bytecode: await inflate(
-              Uint8Array.from(atob(compiled.bytecode), (c) => c.charCodeAt(0)),
-            ),
+            bytecode: await inflate(decodeBytecode(compiled.bytecode)),
             verificationKey: new Uint8Array(key),
           },
         }
