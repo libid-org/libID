@@ -1,7 +1,7 @@
 import { Download } from './download.js'
 import type { AssetRequest } from './index.js'
 import { requestKey } from './keys.js'
-import { AssetStorage } from './storage.js'
+import { AssetStorage, forRequest } from './storage.js'
 
 /** A pause is left out when the profile's remaining downloads would finish sooner than this. */
 export const PAUSE_WORTH_MS = 1000
@@ -213,8 +213,9 @@ export class AssetCache {
       const { bytes, headers } = await download.run(spec, this.origin)
       this.fetched.set(key, { started: download.started!, settled: performance.now() })
       const stored = new Response(bytes, { headers })
+      // Save clones synchronously before a ranged reply takes the remaining stream.
       writing = save?.(stored)
-      return spec.range ? new Response(bytes, { status: 206, headers }) : stored
+      return forRequest(stored, spec)
     })().finally(() => {
       stage = 'settled'
       dispatched.resolve('network')

@@ -58,6 +58,11 @@ it('joins pending downloads and preserves independent readers and worker CSP in 
     }),
   )
   const [a, b] = await Promise.all([first.response, second.response])
+  expect([a.status, b.status]).toEqual([206, 206])
+  expect(a.headers.get('content-range')).toBe('bytes 0-1/100')
+  const [saved] = stored.values()
+  expect(saved.status).toBe(200)
+  expect(new Uint8Array(await saved.clone().arrayBuffer())).toEqual(new Uint8Array([4, 5]))
   expect(new Uint8Array(await a.arrayBuffer())).toEqual(new Uint8Array([4, 5]))
   expect(new Uint8Array(await b.arrayBuffer())).toEqual(new Uint8Array([4, 5]))
   const hit = await cache.load(spec).response
