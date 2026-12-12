@@ -60,7 +60,7 @@ export function defineNotarizedPlatform<P extends string, C extends boolean>(opt
           buildAuthorizationUrl: pkceAuthorizationUrlBuilder(
             authorization.endpoint,
             authorization.scope,
-            authorization.leading,
+            { leading: authorization.leading },
           ),
           events,
           progressWeights,
