@@ -144,6 +144,20 @@ it('uses the released VK with exact ZK Keccak settings and preserves proof encod
   expect(mocks.destroy).toHaveBeenCalledOnce()
 })
 
+it('loads the same circuit on browsers without Uint8Array.fromBase64', async () => {
+  const native = Object.getOwnPropertyDescriptor(Uint8Array, 'fromBase64')
+  try {
+    if (native) Object.defineProperty(Uint8Array, 'fromBase64', { value: undefined })
+    const w = await worker()
+    await expect.poll(() => w.has('witness-ready')).toBe(true)
+    w.prove({})
+    await expect.poll(() => w.has('result')).toBe(true)
+    expect(mocks.prove.mock.calls[0][0].circuit.bytecode).toEqual(Uint8Array.of(1, 2, 3))
+  } finally {
+    if (native) Object.defineProperty(Uint8Array, 'fromBase64', native)
+  }
+})
+
 it('delivers a finished proof even when releasing the backend fails', async () => {
   const w = await worker()
   mocks.destroy.mockRejectedValue(new Error('destroy failed'))

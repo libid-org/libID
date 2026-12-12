@@ -16,7 +16,7 @@ import { setTimeout } from 'node:timers/promises'
 import { parse, stringify, type TomlTable } from 'smol-toml'
 import { documentHeaders } from '../src/assets/headers.ts'
 import { cache } from './sources.ts'
-import { errorHeaders, writeDistribution } from './sws.ts'
+import { errorHeaders, wireBytes, writeDistribution } from './sws.ts'
 import { nativeSkip } from './testing.ts'
 
 // The native tests below start their own SWS on this port and the next one, clear of the dev
@@ -104,6 +104,37 @@ test('rebuild removes obsolete compression sidecars and skips already-compressed
     assert.equal(readFileSync(join(dir, 'public/index.html'), 'utf8'), 'short')
     for (const extension of ['br', 'gz'])
       assert.ok(!existsSync(join(dir, `public/index.html.${extension}`)))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('only mirrored CRS data skips compression in both wire sizing and publication', async () => {
+  mkdirSync(cache, { recursive: true })
+  const dir = mkdtempSync(join(cache, 'sws-crs-'))
+  const mirror = `/ccdp/assets/mirror/${'a'.repeat(64)}`
+  const points = [`${mirror}/g1_compressed.dat`, `${mirror}/g2.dat`]
+  const other = [`${mirror}/other.dat`, '/ccdp/assets/g2.dat']
+  // Compressible stand-ins make an accidental attempt visible in both results.
+  const bytes = Buffer.alloc(1024)
+  try {
+    mkdirSync(join(dir, 'public', mirror), { recursive: true })
+    for (const path of points) {
+      const file = join(dir, 'public', path)
+      for (const extension of ['br', 'gz']) writeFileSync(`${file}.${extension}`, 'stale')
+    }
+    await writeDistribution(
+      dir,
+      new Map([...points, ...other].map((path) => [path, { bytes, headers: {} }])),
+    )
+    for (const path of [...points, ...other]) {
+      const compress = other.includes(path)
+      assert.equal((await wireBytes(path, bytes)) < bytes.length, compress)
+      const file = join(dir, 'public', path)
+      assert.deepEqual(readFileSync(file), bytes)
+      for (const extension of ['br', 'gz'])
+        assert.equal(existsSync(`${file}.${extension}`), compress)
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
