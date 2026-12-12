@@ -67,8 +67,11 @@ size after a pause or network failure. Other transfers restart from the beginnin
 `prefetch` joins or starts the same single-flight entry without cloning or
 reading a cached body. Its promises separate dispatch, validated response
 delivery and best-effort persistence; Worker `waitUntil` and the pending entry
-remain alive through persistence. A failed Cache Storage write cannot delay or
-invalidate a valid response.
+remain alive through persistence. On a cache hit or when storage is unavailable,
+the last reader takes the original response, so a single reader needs no clone.
+While a write is pending,
+each reader gets a clone so later requests can still join. A failed Cache
+Storage write cannot delay or invalidate a valid response.
 
 Bodies are validated and length-tagged (with `Content-Encoding` stripped) before
 insertion, so both ordinary and ranged CRS cache hits validate stored metadata
