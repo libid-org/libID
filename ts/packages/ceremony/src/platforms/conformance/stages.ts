@@ -243,18 +243,6 @@ export const notarizedFailures = {
     'Platform request failed: HTTP/1.1 400 Bad Request {"error":"invalid_grant","error_description":"Bad Request"}',
 }
 
-/** Each platform's real answer to a token request with an expired code, measured 2026-11-20. */
-export const expiredCodeAnswers = {
-  x: {
-    statusLine: '400 Bad Request',
-    body: '{"error":"invalid_request","error_description":"Value passed for the authorization code was invalid."}',
-  },
-  github: {
-    statusLine: '200 OK',
-    body: '{"error":"bad_verification_code","error_description":"The code passed is incorrect or expired.","error_uri":"https://docs.github.com/apps/managing-oauth-apps/troubleshooting-oauth-app-access-token-request-errors/#bad-verification-code"}',
-  },
-} as const
-
 export type NotarizedOutcome = SharedOutcome | keyof typeof notarizedFailures
 
 /**
@@ -322,7 +310,7 @@ export function fakeNotarization(
           index !== 0
             ? undefined
             : outcome === 'token-refused'
-              ? expiredCodeAnswers[platformId]
+              ? evidence.expiredCodeAnswer
               : outcome === 'token-refused-other'
                 ? {
                     statusLine: '400 Bad Request',
@@ -470,8 +458,6 @@ export function stageNotarized(
     change = {},
   }: { held?: boolean; change?: Parameters<typeof proverContext>[1] } = {},
 ) {
-  const fixture = fixtures[platformId]
-  if (outcome === 'shifted-range') shiftIdentitySelection(fixture.requests.identity)
   const notarized = fakeNotarization(platformId, outcome, held)
   fakeBearerProof(platformId, outcome)
   return {

@@ -10,10 +10,12 @@ import { SRS_POINTS } from '../src/barretenberg/circuits/bearer-link/parameters.
 import { ProofEngine } from '../src/barretenberg/engine.js'
 import type { ExactHttpRequest } from '../src/notary/protocol.js'
 import { NotaryRuntime } from '../src/notary/session.js'
-import { identity } from '../src/platforms/github/1/identity.js'
-import { token } from '../src/platforms/github/1/token.js'
+import { provider as github } from '../src/platforms/github/1/provider.js'
+import { notarizedRequests } from '../src/platforms/notarized/requests.js'
 import type { NotaryPlatform } from './platforms.js'
 import { notary, origins } from './topology.js'
+
+const requests = notarizedRequests(github)
 
 /** The index-th unauthenticated request of a real-notary run, per table platform with sessions. */
 const notaryRequests: { [P in NotaryPlatform]: (index: number) => ExactHttpRequest } = {
@@ -30,14 +32,14 @@ const notaryRequests: { [P in NotaryPlatform]: (index: number) => ExactHttpReque
   // exchange and an authenticated identity stay live-qualification cases.
   github: (index) =>
     index === 0
-      ? token.build({
+      ? requests.token.build({
           clientId: 'fixture',
           code: 'fixture',
           redirectUri: `${origins(false).bridge}/auth/callback`,
           codeVerifier: 'A'.repeat(43),
           clientCredential: 'fixture',
         })
-      : identity.build('fixture'),
+      : requests.identity.build('fixture'),
 }
 
 Object.assign(window, {
