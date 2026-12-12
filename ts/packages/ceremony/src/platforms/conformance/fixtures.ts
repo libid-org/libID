@@ -7,17 +7,15 @@ import { LIBID_RS_ATTESTED_DATA } from '../../notary/fixtures/libid-rs.js'
 import type { IdentityRequest } from '../../notary/oauth/identity.js'
 import type { TokenRequest, TokenRequestInput } from '../../notary/oauth/token.js'
 import { b64urlDecode, b64urlEncode } from '../../primitives.js'
-import { identity as githubIdentity } from '../github/1/identity.js'
-import { token as githubToken } from '../github/1/token.js'
-import * as githubValidation from '../github/1/validation.js'
+import { validation as githubValidation } from '../github/1/provider.js'
+import { requests as githubRequests } from '../github/1/requests.js'
 import * as googleValidation from '../google/1/validation.js'
 import type { PlatformId, ProofByPlatformVersion, platforms } from '../index.js'
 import type { ReturnRules } from '../oauthReturn.js'
 import type { ProverModule } from '../provers.js'
 import type { Identity } from '../validation.js'
-import { identity as xIdentity } from '../x/1/identity.js'
-import { token as xToken } from '../x/1/token.js'
-import * as xValidation from '../x/1/validation.js'
+import { validation as xValidation } from '../x/1/provider.js'
+import { requests as xRequests } from '../x/1/requests.js'
 
 type Proof<P extends PlatformId> = ProofByPlatformVersion[P] extends { 1: infer T } ? T : never
 
@@ -608,7 +606,7 @@ export const fixtures = {
     },
     returns: codeReturns(),
     prover: () => import('../x/1/prover.js'),
-    requests: { token: xToken, identity: xIdentity },
+    requests: xRequests,
     tags: { userId: 'libid.x.user-id', handle: 'libid.x.handle' },
     tokenRequest: {
       url: 'https://api.x.com/2/oauth2/token',
@@ -689,7 +687,7 @@ export const fixtures = {
       'application_suspended',
     ),
     prover: () => import('../github/1/prover.js'),
-    requests: { token: githubToken, identity: githubIdentity },
+    requests: githubRequests,
     tags: { userId: 'libid.github.user-id', handle: 'libid.github.handle' },
     tokenRequest: {
       url: 'https://github.com/login/oauth/access_token',

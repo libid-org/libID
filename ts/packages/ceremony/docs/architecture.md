@@ -128,9 +128,10 @@ bound acceptance; [its protocol](../src/notary/protocol.ts) owns encoding widths
 Local deadlines, UI timings and instrumentation caps stay beside their consumers.
 Names distinguish bytes, characters, milliseconds, seconds and CRS points.
 
-Each platform version’s `provider.ts` owns its endpoints and request layout; its `validation.ts` owns identity constraints.
-X/GitHub import request layouts and launch lifetimes from the pinned, data-only
-`@libid/contracts/ceremony` entry point; no EVM client or on-chain lookup is used.
+For X and GitHub, `provider.ts` supplies authorization settings and validators.
+The lazy prover uses `requests.ts` to combine provider headers and response
+shape with the released request layout. Both the layout and the proof lifetime
+come from the pinned, data-only `@libid/contracts/ceremony` entry point.
 These lifetime constants describe the released policy, not live governance state.
 [Proving parameters](proving.md#circuits) belong to the released circuit/backend,
 while asset declarations keep their own release locations and headers. None of

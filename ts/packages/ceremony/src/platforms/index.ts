@@ -1,19 +1,13 @@
 import type { IdentityProof } from '../ccdp/index.js'
 import type { CoreEvent } from '../events.js'
 import { type IdentityNodes, identityNodes } from '../identity.js'
-import { provider as githubProvider } from './github/1/provider.js'
-import * as githubUrl from './github/1/url.js'
-import * as github from './github/1/validation.js'
+import * as github from './github/1/provider.js'
 import * as googleEvents from './google/1/events.js'
 import * as googleUrl from './google/1/url.js'
 import * as google from './google/1/validation.js'
-import * as notarizedEvents from './notarized/events.js'
-import { notarizedProfile } from './notarized/profile.js'
 import type { ReturnRules } from './oauthReturn.js'
 import type { Identity } from './validation.js'
-import { provider as xProvider } from './x/1/provider.js'
-import * as xUrl from './x/1/url.js'
-import * as x from './x/1/validation.js'
+import * as x from './x/1/provider.js'
 
 export type { IdentityNodes } from '../identity.js'
 export type { Identity } from './validation.js'
@@ -87,27 +81,17 @@ export const platforms = {
   x: {
     requiresClientCredential: false,
     loginIsolatesWindow: true,
-    isClientId: x.isClientId,
+    isClientId: x.validation.isClientId,
     versions: {
-      1: {
-        ...notarizedProfile(xProvider.expiredCode.lifetimeSeconds),
-        ...xUrl,
-        ...notarizedEvents,
-        ...resultAdapter(x),
-      },
+      1: { ...x.version, ...resultAdapter(x.validation) },
     },
   },
   github: {
     requiresClientCredential: true,
     loginIsolatesWindow: false,
-    isClientId: github.isClientId,
+    isClientId: github.validation.isClientId,
     versions: {
-      1: {
-        ...notarizedProfile(githubProvider.expiredCode.lifetimeSeconds),
-        ...githubUrl,
-        ...notarizedEvents,
-        ...resultAdapter(github),
-      },
+      1: { ...github.version, ...resultAdapter(github.validation) },
     },
   },
 } as const satisfies Record<string, PlatformEntry>

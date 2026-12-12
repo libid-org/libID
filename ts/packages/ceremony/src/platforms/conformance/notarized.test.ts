@@ -310,13 +310,19 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
         },
       )
 
-      if (input.clientCredential !== undefined)
-        it.each(['', 'has space', 'trailing\n', '\tcredential', 'é', '\x7f'])(
+      if (input.clientCredential !== undefined) {
+        it.each([undefined, '', 'has space', 'trailing\n', '\tcredential', 'é', '\x7f'])(
           'rejects an invalid public credential %j before request construction',
           (clientCredential) => {
             expect(() => requests.token.build({ ...input, clientCredential })).toThrow()
           },
         )
+      } else {
+        it('omits an unsolicited credential from the fully disclosed form', () => {
+          const request = requests.token.build({ ...input, clientCredential: 'unsolicited' })
+          expect(request.body).toEqual(requests.token.build(input).body)
+        })
+      }
     })
 
     describe('token response', () => {
@@ -453,6 +459,18 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
     })
 
     describe('identity response', () => {
+      it('checks the selected ID at the expected JSON location and with its original type', () => {
+        const selected = identityOf(evidence.identityBody)
+        const matches = (body: string) => requests.identity.isResponse(JSON.parse(body), selected)
+        expect(matches(evidence.identityBody)).toBe(true)
+        expect(matches(`{"other":${evidence.identityBody}}`)).toBe(false)
+        const quoted = JSON.stringify(identity.userId)
+        const changed = evidence.identityBody.includes(quoted)
+          ? evidence.identityBody.replace(quoted, identity.userId)
+          : evidence.identityBody.replace(identity.userId, quoted)
+        expect(matches(changed)).toBe(false)
+      })
+
       it.each([
         ['its fixture', evidence.identityBody, evidence.identityAnchors],
         ['the reordered', evidence.reorderedIdentityBody, evidence.reorderedIdentityAnchors],

@@ -18,8 +18,8 @@ admission, denial, delivery and cleanup. Its private capture never reaches a
 prover.
 
 Validate the return, state and required inputs before credential use. Each
-`url.ts` declares its return rules (transport, credential field, rejected
-fields, issuer); [one parser](../src/platforms/oauthReturn.ts) decodes every value
+version declares its return rules (transport, credential field, rejected
+fields, issuer). [One parser](../src/platforms/oauthReturn.ts) decodes every value
 once, bounds decoded values, and ignores provider metadata it does not need while
 rejecting malformed encoding, duplicate fields, extra credentials, mixed outcomes
 and wrong transport. GitHub also requires its exact issuer on success and error
@@ -57,8 +57,8 @@ verify the proof or establish trust in the signing key; the ledger remains autho
 
 ## X and GitHub
 
-[X](../src/platforms/x/1/prover.ts) and [GitHub](../src/platforms/github/1/prover.ts)
-validate their returns and supply their token and identity requests to
+After return validation, the [X](../src/platforms/x/1/prover.ts) and
+[GitHub](../src/platforms/github/1/prover.ts) adapters supply their token and identity requests to
 [the notarized prover](../src/platforms/notarized/prover.ts), which runs the
 [OAuth sessions](../src/notary/oauth/sessions.ts) and, last, the bearer-link proof. It overlaps:
 
@@ -77,7 +77,7 @@ Only identity HTTP depends on the token. Session setup and proof initialization
 do not. Every provisional branch is observed immediately so a failure aborts
 siblings rather than leaving work or a promise rejection behind.
 
-GitHub's [token request](../src/platforms/github/1/token.ts) includes the
+GitHub's [token request](../src/platforms/github/1/requests.ts) includes the
 public application credential frozen from Bridge configuration and forwarded in
 `ProveIdentity`. The complete request is revealed; the response bearer and every
 commitment opening remain private. Both platforms exchange the code through
@@ -85,40 +85,37 @@ browser TLSNotary Proxy sessions, without a Bridge token endpoint or ordinary
 browser HTTP exchange. The [public-client profile](https://github.com/libid-org/libid/blob/66096eb1d31ea7007c2749ab1e26d15da5714f4d/specs/platform-ceremonies.md)
 owns GitHub's request layout; deployed verifiers must accept it.
 
-X and GitHub share the notarized flow: the [token](../src/notary/oauth/token.ts) and
-[identity](../src/notary/oauth/identity.ts) requests, then the `bearer_link` circuit.
-Each platform's `provider.ts` owns endpoints, request fields and identity headers;
-its `token.ts` and `identity.ts` build the two requests. The identity response
-reveals only the anchors around the id and the handle and commits each value; the
-circuit opens both and outputs their nodes. [identity.ts](../src/identity.ts)
-applies the platform table's id and handle checks and derives the nodes.
-The token request checks its own form inputs, client ID and code, with
-[notary/oauth/validation.ts](../src/notary/oauth/validation.ts); both sessions' four
-[operations](../src/notary/oauth/events.ts) live beside them. The coordinator's
-[notarizedToken](../src/platforms/notarized/token.ts) adds the redirect URI and PKCE
-verifier checks and the circuit-width bearer;
-[notarized/validation.ts](../src/platforms/notarized/validation.ts) composes the client ID,
-identity and proof validators from each platform's grammar. Neither names a platform. Delivery
-includes proof and both attestations; the shared identity is a convenience view, not an additional circuit output.
+The catalog reads only the [X](../src/platforms/x/1/provider.ts) and
+[GitHub](../src/platforms/github/1/provider.ts) provider definitions for these
+versions. They declare the authorization endpoint, scope, issuer policy, code
+lifetime and [validators](../src/platforms/notarized/validation.ts).
+
+Each lazy prover loads its own `requests.ts`. The shared
+[request builder](../src/platforms/notarized/requests.ts) takes the session
+URLs, ordered form fields, identity keys and ID type from the released contract
+profile. It checks redirect URI, PKCE verifier and bearer width. Each provider
+supplies its identity headers and selects the record to cross-check against
+the transcript. X uses `data` and GitHub uses the root object.
+The [token](../src/notary/oauth/token.ts) and [identity](../src/notary/oauth/identity.ts)
+selectors preserve the original bytes, including integer IDs beyond JavaScript's
+safe range. The identity response reveals the anchors around the ID and handle.
+The circuit opens both commitments and outputs their nodes. Delivery includes
+the proof, both attestations and a convenience view of the identity.
 
 ## Adding a platform
 
 For another version-one platform:
 
-1. Add `platforms/<id>/1/` with `provider.ts` (endpoints and request
-   layout), `url.ts` (including PKCE choice and return rules), `validation.ts`
-   (client ID, identity and proof validation, plus a `proofExpiresAt` adapter),
-   `events.ts` (core events and separate UI weights), `<id>.assets.ts`
-   and `prover.ts`;
-   X/GitHub share `platforms/notarized/` instead: `notary/oauth/` requests, then the
-   `bearer_link` circuit in `barretenberg/circuits/bearer-link/`. Reuse shared parsers,
-   notary sessions and circuit adapters only where their contracts fit. Keep
-   platform-specific selectors and fixtures beside their tests.
+1. Add `platforms/<id>/1/`. For a notarized PKCE flow matching X or GitHub,
+   define the catalog settings in `provider.ts`, adapt the released profile in
+   `requests.ts` and pass those requests to the shared prover from `prover.ts`.
+   For other flows, supply the authorization URL, return rules, validators,
+   proof expiry, events, progress weights and prover for that version.
 2. Register its lightweight definition in [the catalog](../src/platforms/index.ts).
    Select an existing `assetSet` for each version or define a new resource set in
    [the asset catalog](../src/platforms/platforms.assets.ts). For a bearer-link
-   platform, pass the provider's code lifetime in seconds to
-   [`notarizedProfile`](../src/platforms/notarized/profile.ts). It selects the
+   platform, pass the provider's `expiredCode` to
+   [`notarizedVersion`](../src/platforms/notarized/profile.ts). It selects the
    shared asset set and the schedule for Prefetch, download pauses and TLS setup.
    The build derives each version's asset profile and the list of circuits to check
    from these selections.
@@ -153,5 +150,4 @@ prover and asset registrations. Type checking enforces table coverage; the build
 checks that the emitted prover chunks and asset profiles match the published
 catalog. Client and Prefetch remain free of execution imports.
 
-`acceptReturn` checks each request against its own version's return rules, so a
-version with different OAuth return rules declares them in its own `url.ts`.
+`acceptReturn` checks each request against its own version's return rules.
