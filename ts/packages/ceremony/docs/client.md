@@ -91,7 +91,9 @@ The Bridge and the CCDP are both admitted popup origins. Prefetch/Prover gates,
 proof delivery, denial, fallback observations, and proving operations require the
 CCDP origin; `authorization.finished` requires the Bridge origin. When both share
 an origin, normal protocol state still determines which occurrences are valid.
-The code verifier is sent only after CCDP-origin Prover readiness.
+The [ceremony sequence](../src/ccdp/client/sequence.ts) checks message order
+and origin before the client navigates or sends a request. Only CCDP-origin
+Prover readiness releases the code verifier.
 
 `new(connection, platformId, ledger, operationDomain, transactionData, version?)`
 is synchronous and snapshots its inputs before OAuth. It reads
