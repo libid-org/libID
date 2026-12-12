@@ -8,9 +8,14 @@ The engine has no popup, ledger or transaction-submission dependency.
 ## Worker lifecycle
 
 [ProofEngine](../src/barretenberg/engine.ts) boots once, accepts one input map,
-returns one proof and destroys its worker. Platform owners call `destroy()` in
-`finally` to cover abandoned or failed work. AbortSignals retire pending work;
-late initialization cannot resurrect a settled engine.
+and returns one proof. Platform owners call `destroy()` in `finally` to cover
+abandoned or failed work. Aborting a pending proof terminates its worker immediately.
+
+On success the worker releases the backend and posts the proof without waiting
+for bb.js to finish caching decompressed BN254 points in IndexedDB. The worker
+closes itself when the write settles or one second after posting the result,
+whichever comes first. A cache failure or early page close can leave the next
+ceremony to decompress the points again.
 
 [BearerLinkCircuit](../src/barretenberg/circuits/bearer-link/circuit.ts) owns the
 bearer circuit/key selection, circuit input preparation and public-input check. Its
@@ -65,12 +70,15 @@ cannot safely infer their original sibling paths. Noir reuses those initialized
 module instances. The build emits decoded bb WASM and removes unused embedded
 WASM copies through the compiler plugin. HTTP compression belongs to SWS.
 
-**CRS requests go to Aztec's CDN.** The engine already passes the declared CRS
-base as `crsPath`, but the pinned bb.js browser loaders ignore it until a pending
-upstream patch lands, and request Aztec's primary and fallback URLs. So the CRS
-is declared external at exactly those URLs and ranges, and Prefetch and execution
-request the same bytes. Distributing the CRS needs that patched release, proven
-by the loader probe before the declarations change.
+**CRS requests name Aztec's CDN, and the CCDP origin answers them.** The engine
+already passes the declared CRS base as `crsPath`, but the pinned bb.js browser
+loaders ignore it until a pending upstream patch lands, and request Aztec's
+primary and fallback URLs. So the CRS is declared external at exactly those URLs
+and ranges, with the pin of each response. The build mirrors those bytes under
+`/ccdp/assets/mirror/<sha256>/`, and the root worker fills each request's cache
+entry from its mirror, on the connection the rest of the profile already uses.
+bb.js's requests then hit that cache. Without a controlling worker, bb.js still
+reaches Aztec's hosts, which CSP keeps admitting.
 
 **Only the BN254 SRS loads.** bb.js's own setup also fetches 4 MiB of Grumpkin
 points, which these ZK-Honk/Keccak proofs never read. The engine starts bb.js

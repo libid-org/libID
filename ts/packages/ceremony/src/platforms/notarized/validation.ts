@@ -13,7 +13,7 @@ export interface NotarizedProofV1 {
   identityAttestation: NotaryAttestation
 }
 
-interface NotarizedValidation<P extends string> {
+export interface NotarizedValidation<P extends string> {
   isClientId(value: unknown): value is string
   validateIdentity(value: unknown): Identity<P>
   validateProof(value: unknown): NotarizedProofV1

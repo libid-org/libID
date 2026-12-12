@@ -23,15 +23,17 @@ connection failures reject `send`.
 | `session.reveal(ranges)` | Private commitment openings and a pending `attestation` promise. |
 | `await result.attestation` | Original signed bytes after final correlation. |
 
-Transcript parsing and circuit input construction can use early material while final
-attestations remain pending. That material is provisional: delivery must join
-all final attestations and the generated proof. A late failure discards the
-speculative result. See [X/GitHub scheduling](provers.md).
+The [OAuth sessions](../src/notary/oauth/sessions.ts) return both sets of private
+openings and one promise for the final token and identity attestations. The
+[prover](../src/platforms/notarized/prover.ts) uses the openings immediately and
+waits for both the proof and that promise before returning. A late failure discards
+the speculative result. See [X/GitHub scheduling](provers.md).
 
 The supplied abort signal releases the shared worker, including idle prepared
 sessions. Any session failure aborts sibling work. Successful sessions release
-their own prover/channel; the platform's `finally` abort releases the shared
-runtime. Notarization sets no deadline of its own: setup, send, reveal and
+their own prover and channel. The OAuth sessions release the shared runtime as
+soon as both attestations arrive, even if proving continues. The platform's
+`finally` also covers failed or abandoned work. Setup, send, reveal and
 finalization take as long as the network needs, because a slow link is not a
 failed one. The Application bounds the whole ceremony: closing its connection
 closes the popup, and Prover's cleanup aborts this signal. X enforces its own
@@ -95,7 +97,7 @@ Each caller keeps its own field policy: [transcript.ts](../src/notary/transcript
 selects JSON fields from raw bytes, and the X/GitHub
 [token](../src/notary/oauth/token.ts) and [identity](../src/notary/oauth/identity.ts)
 requests own their checks. They consume the fixed
-layouts each platform's `provider.ts` declares, plus the platform's identity grammar and
+layouts each platform's `provider.ts` imports, plus the platform's identity grammar and
 the input and bearer rules `platforms/notarized` supplies. JSON whitespace and header
 order do not establish identity: selectors work from actual wire offsets, and numeric GitHub IDs are
 preserved losslessly. Additional headers are admitted subject to the layout's
@@ -108,7 +110,7 @@ ASM-PROV-06. Delivered IDs come from selected transcript bytes, never rounded JS
 numbers. Byte selectors still reject duplicate disclosure delimiters.
 
 Both X and GitHub obtain token and identity through browser Proxy sessions.
-GitHub's [token selector](../src/platforms/github/1/token.ts) checks the complete
+GitHub's [token selector](../src/notary/oauth/token.ts) checks the complete
 request against the frozen canonical form before using the returned bearer.
 GitHub's identity request uses a fixed, generic User-Agent without browser or OS details. Exact header values and forbidden
 names are owned by code and the specification, not copied here.
@@ -124,8 +126,17 @@ deadlocks; [runtime browser tests](../e2e/runtime.spec.ts) use real sessions, wh
 finish when the session is prepared: the notary WebSocket is open and TLSNotary
 setup with the notary is done. Their `finished` events carry `connect-ms`, the
 worker-measured time for the WebSocket to open; the rest of the interval is
-setup, which needs many round trips to the notary. Both sessions set up at
-once. A failed setup leaves its operation unfinished and fails as the session's
+setup, which needs many round trips to the notary. Setup's turns are timed from
+the mux frames on the socket: a turn runs from the prover's first Data frame to
+the notary's next Data frame, and WindowUpdate and Ping frames never end one.
+`commit-rtt-ms` is the first turn, the commit request and its acceptance;
+`up-turn-ms` and `up-turn-bytes` are the turn that wrote the most bytes, the
+oblivious-transfer upload; `notary-turn-ms` is the slowest turn under 1 KiB
+each way. A field with no such turn is absent. Both sessions set up at
+once, unless the authorization code expires within a minute, as X's does: each
+setup uploads a fixed ~1.25 MB, so on a slow uplink two at once would each take
+about twice as long, and the identity session sets up once the token session is
+set up. A failed setup leaves its operation unfinished and fails as the session's
 fetch.
 
 ## Attestation measurements

@@ -163,7 +163,11 @@ Provider documents cannot send `DocumentDeparted`. The application polls its
 retained handle every 250 ms. Without a carrier, pending authenticated handshake,
 or pending fallback carrier, an unavailable handle terminates the connection with
 `popup-unavailable` on the
-first observation. This means closure or opener severance (including COOP), not
+first observation, or once it stayed unavailable for 3 s while the first navigation from
+`about:blank` has not committed, or with `popup-unsupported` where, with `keepsOpener`, it
+was first lost within 2 s of the window's creation before anything loaded, the application
+page never hidden nor unfocused by then, and no modifier key or button asked for the window.
+This means closure or opener severance (including COOP), not
 a confirmed physical close or denial. The application never closes the window
 as a side effect of this failure.
 

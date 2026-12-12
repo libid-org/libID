@@ -31,6 +31,10 @@ test('released circuit statistics fit the SRS each circuit declares [LIBID-ASSET
     oidc_google: { gates: 197462, dyadic: 2 ** 18 },
     oidc_telegram: { gates: 248207, dyadic: 2 ** 18 },
   })
-  await assert.rejects(validateCircuitCapacity(sized('oidc_google', 2 ** 17)), /exceeds/)
+  // A second profile shares the measurement, but its smaller SRS must still fail.
+  const bytes = releases.get('oidc_google')!
+  const shared = sized('oidc_google', 2 ** 18)
+  shared.set('undersized', { bytes, srsPoints: 2 ** 17 })
+  await assert.rejects(validateCircuitCapacity(shared), /exceeds its SRS: undersized/)
   await assert.rejects(validateCircuitCapacity(sized('bearer_link', 2 ** 16)), /loader floor/)
 })

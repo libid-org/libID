@@ -22,6 +22,13 @@ test('runtime lowering preserves named/chained calls and external request option
         const a=release('https://secret-build-source.test/a.tar.gz','a/v1','sha256:secret-pin-a').member('snippets/x-*/worker.js',headers.executionWorker);
         const b=assets.archive('https://secret-build-source.test/b.tar.gz','b/v1','sha256:secret-pin-b');
         const c=file('npm:build-only/file.wasm','file/v1.wasm',headers.wasm);
+        const buildOnly = 'npm:build-only/module';
+        export const metadata = [
+          {bundledUrlModules:[buildOnly],keep:1},
+          {keep:2,bundledUrlModules:[file(buildOnly,'unused',headers.wasm).source],also:3},
+          {...c,bundledUrlModules:[buildOnly]},
+          {bundledUrlModules:[buildOnly]},
+        ];
         const request=external('https://CDN.test:443/g1',{range:'bytes=0-31',bytes:32,fallback:['https://fallback.test/g1']});
         export const resolved=[assetUrl(a),assetUrl(b.member('data.json',headers.json)),assetUrl(c),assetUrl(request)];
         export const options={range:request.range,bytes:request.bytes,fallback:request.fallback};
@@ -67,6 +74,12 @@ test('runtime lowering preserves named/chained calls and external request option
       bytes: 32,
       fallback: ['https://fallback.test/g1'],
     })
+    assert.deepEqual(runtime.metadata, [
+      { keep: 1 },
+      { keep: 2, also: 3 },
+      { url: '/ccdp/assets/file/v1.wasm' },
+      {},
+    ])
   } finally {
     if (descriptor) Object.defineProperty(globalThis, 'location', descriptor)
     else Reflect.deleteProperty(globalThis, 'location')

@@ -22,10 +22,8 @@ export async function cacheCrs() {
   const { loadAssetCatalog, externalRequest } = await import('../build/assets.ts')
   const catalog = await loadAssetCatalog()
   const assets = new Map()
-  for (const versions of Object.values(catalog.assetsByPlatform))
-    for (const list of Object.values(versions))
-      for (const asset of list)
-        if (asset.isExternal) assets.set(`${asset.source} ${asset.range ?? ''}`.trim(), asset)
+  for (const asset of Object.values(catalog.profiles).flat())
+    if (asset.isExternal) assets.set(`${asset.source} ${asset.range ?? ''}`.trim(), asset)
   mkdirSync(cacheDir, { recursive: true })
   const manifest = []
   const unpinned = []

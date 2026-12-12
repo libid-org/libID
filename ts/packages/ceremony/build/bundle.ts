@@ -1,6 +1,5 @@
 import { dirname, join, posix, relative } from 'node:path'
-import type { NewExpression } from 'estree'
-import type { Plugin, Rollup } from 'vite'
+import type { ESTree, Plugin, Rollup } from 'vite'
 import { build } from 'vite'
 import { ASSETS_PREFIX } from '../src/assets/keys.ts'
 import { type AssetManifest, assetPlugin } from './assetPlugin.ts'
@@ -72,7 +71,7 @@ function absoluteImports(): Plugin {
 }
 
 /** The literal of `new Worker(new URL('<literal>', import.meta.url))`, if `node` is one. */
-function workerUrlLiteral({ callee, arguments: [url] }: NewExpression): string | undefined {
+function workerUrlLiteral({ callee, arguments: [url] }: ESTree.NewExpression): string | undefined {
   if (
     callee.type === 'Identifier' &&
     callee.name === 'Worker' &&
@@ -110,6 +109,23 @@ function workerImports(): Plugin {
       })
       if (!edits.length) return
       return { code: `${imports.join('\n')}\n${applyEdits(parsed.code, edits)}`, map: null }
+    },
+  }
+}
+
+const polyfills = join(packageDir, 'src/polyfills.ts')
+const polyfilled = /\b(?:Promise\.withResolvers|AbortSignal\.any|Response\.json)\b/
+
+/** A CCDP module using an API `src/polyfills.ts` installs imports it first. */
+function polyfillImports(): Plugin {
+  return {
+    name: 'ceremony-polyfills',
+    transform(code, id) {
+      // The package declares no side effects; the shim is nothing else.
+      if (id === polyfills) return { code, map: null, moduleSideEffects: true }
+      // One line keeps the module's line numbers.
+      if (polyfilled.test(code))
+        return { code: `import ${JSON.stringify(polyfills)};${code}`, map: null }
     },
   }
 }
@@ -194,6 +210,7 @@ export async function bundle(
   const start = fragment ? consumeFragment(invoke!) : `${invoke}()`
   const plugins = (worker: boolean) => [
     workerImports(),
+    polyfillImports(),
     virtualModule(
       'ceremony-entry',
       `import {${invoke}} from ${JSON.stringify(join(packageDir, entry))};${start}`,

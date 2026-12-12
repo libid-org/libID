@@ -105,6 +105,8 @@ const acvm = assets.file(
 const crs = assets.external('https://crs.aztec-cdn.foundation/g1_compressed.dat', {
   range: 'bytes=0-8388607',
   fallback: ['https://crs.aztec-labs.com/g1_compressed.dat'],
+  // Optional: the build mirrors these exact bytes on the CCDP origin.
+  sha256: 'sha256:5107a7926d504236331b4872b7218a1ca18921b5358d894822576e1aeb684934',
 })
 
 // Execution resolves the same handle synchronously; this does not fetch.
@@ -135,16 +137,30 @@ page show each asset's digest. Developers own release URLs and immutable mounts.
 Browsers do no asset hashing.
 
 External declarations retain their URL, range, optional exact byte count and
-fallback URLs. They emit no local body or response headers. They contribute to
-the request lists, the fetch allowlist and generated CSP. Native bb.js chooses
-its fallback on failure; Prefetch does not speculatively download both mirrors.
-The [pinned browser loader limitation](proving.md#dependency-asset-resolution)
-means current CRS resources must remain external.
+fallback URLs. They contribute to the request lists, the fetch allowlist and
+generated CSP. Native bb.js chooses its fallback on failure; Prefetch does not
+speculatively download both hosts. The
+[pinned browser loader limitation](proving.md#dependency-asset-resolution)
+means current CRS resources keep their external URLs. For a declaration with a
+`sha256` pin the build verifies the exact bytes and publishes them at
+`/ccdp/assets/mirror/<sha256>/<name>`. When the build has already read a larger
+range starting at byte zero from the same URL, it can reuse a shorter prefix
+if it matches the shorter range's own pin. Otherwise it fetches the declared
+range. Each range keeps its own download cache entry and mirror. Its
+requests, and the allowlist's fallback entries, name that path as `mirror`, and
+the root worker fetches it whole in the request's place, storing the response
+under the request itself.
 
 Each platform/version composes shared handles and its circuit/key in an asset
 leaf; X and GitHub share the bearer-link leaf.
-[platforms.assets.ts](../src/platforms/platforms.assets.ts) collects those sets and
-derives the circuit list whose capacity the build checks. The compiler adds the selected execution chunks and nested-worker
+[platforms.assets.ts](../src/platforms/platforms.assets.ts) resolves each catalog
+version's `assetSet` into a profile. The build downloads from different origins
+concurrently, with one transfer per origin through body reads and retries.
+Declarations with the same source, SHA-256 pin and byte range share a read.
+The build processes results and reports errors in declaration order, so download
+timing cannot change the manifest. It checks each profile's SRS capacity against
+its circuit's measured size.
+The compiler adds the selected execution chunks and nested-worker
 edges, so their filenames are not declared again. A profile's chunks stop at other
 platforms' provers, which the prover table reaches only lazily, and the notary runtime
 has its own chunk, so Google fetches no notary runtime. Prefetch consumes the request

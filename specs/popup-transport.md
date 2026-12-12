@@ -32,6 +32,13 @@ Popup: The one separate top-level browsing context the Application Document
    activation's anchor. It is script-closable and remains so across
    navigation and a browsing-context-group switch.
 
+Embedded Browser: A user agent hosted inside another application, such as a
+   wallet's in-app browser, whose new windows are not separate top-level
+   traversables: creation returns no window, replaces the Application
+   Document, or yields a window the application cannot reach. It is told
+   before any window where its engine says so (REQ-POPUP-LIFE-08), and
+   otherwise only by these outcomes.
+
 Participating Document: A document shown in the Popup which runs a Popup
    Endpoint for the Logical Connection.
 
@@ -388,6 +395,11 @@ origins, and the fallback authentication boundary of ASM-POPUP-06 when used.
   operation on the Popup and MAY point the activating anchor at the
   destination while that activation still dispatches; otherwise it MUST
   reject.
+  A Direct Control the browser refuses, raising a security error for a
+  handle that reads open, MUST NOT surface that error: the Application
+  Endpoint MUST fail the Logical Connection as for a lost window
+  (REQ-POPUP-LIFE-07), rejecting the navigation with that code.
+  The same holds for navigation away (REQ-POPUP-CONTROL-04A).
 - REQ-POPUP-CONTROL-04A:
   Navigation away, for a Non-participating destination: the Application
   Endpoint MUST navigate its retained handle through Direct Control without
@@ -413,7 +425,11 @@ origins, and the fallback authentication boundary of ASM-POPUP-06 when used.
   Control while the handle is usable and otherwise send `close-popup` over
   a selected Carrier, then release the Logical Connection. A Popup Endpoint
   receiving `close-popup`, or closing itself, MUST release the connection
-  and close its own window. Closure is idempotent.
+  and request closure of its own window. The CCDP Prover uses this operation
+  once it has sent its proof. Closure is idempotent. The browser can refuse
+  the window request even after endpoint release. A document calling
+  `window.close()` directly leaves the endpoint in place until departure
+  or another transport end condition.
 - REQ-POPUP-CONTROL-07:
   The Carried Protocol MUST invoke closure only for a Popup created as in
   ASM-POPUP-05. A same-tab or full-page presentation MUST NOT be closed
@@ -465,6 +481,64 @@ origins, and the fallback authentication boundary of ASM-POPUP-06 when used.
 - REQ-POPUP-LIFE-06:
   Closing the Logical Connection MUST abort every pending authentication,
   continuity, and fallback operation of that connection.
+- REQ-POPUP-LIFE-07:
+  Beyond REQ-POPUP-LIFE-08, an Application Endpoint MUST NOT infer an
+  Embedded Browser from the user agent, client hints, or page globals. It
+  MUST fail the Logical Connection with `popup-unsupported`, as new windows
+  failed, when scripted creation under transient
+  activation returns no window and leaves no activating anchor, or returns
+  the Application Document's own window, which the browser then navigates;
+  a window whose handle reads open but whose location reads as another
+  origin's at creation is one the browser did not link to the Application
+  Document, which can neither navigate nor close it, nor be reached from
+  it: creation MUST count it as no window, which an activating anchor may
+  still make;
+  when the
+  application declared that its first destination keeps the opener and the
+  retained handle first reports closed within 2 seconds of creation, before any destination was seen committing, before an authenticated
+  handshake request arrived from the window, and before any carrier was
+  selected,
+  and stays closed until that loss fails the Logical Connection with the
+  Application Document by then neither hidden nor unfocused, for an
+  activation without a modifier or button that asks for a tab of its own;
+  when, with that
+  declaration, the window is still on its initial `about:blank` and unfocused
+  or hidden 2 seconds after creation, while the Application Document is visible
+  and was neither hidden nor lost focus, for an activation without a modifier
+  or button that asks for a tab or window of its own, before any carrier was
+  selected and once no handshake or fallback is pending; when an
+  activating anchor's navigation leaves the Application Document visible,
+  never hidden, 2 seconds after creation, with no window bound, for an
+  activation without a modifier or button that asks for a tab of its own, before any
+  carrier was selected and once no handshake or fallback is pending; or when,
+  with that
+  declaration, the Application Document becomes visible again before both,
+  after a direct navigation of a handle that still reports open, or after an
+  activating anchor's navigation that bound no window, as when another
+  application opened the window, once no handshake or fallback is pending.
+  A pending authenticated handshake MUST hold an unusable handle for no
+  longer than the first navigation's grace, counted from the later of its first
+  unusable reading and the handshake's answer, before the loss is judged.
+  A navigation that finds the handle lost while a carrier, handshake,
+  fallback or the first navigation's grace could still recover MUST fail
+  only that navigation, with `popup-unavailable`; the later judgment of the
+  loss decides. An Application Endpoint MUST NOT persist such a failure
+  beyond the Logical Connection; the next creation tries a window again.
+- REQ-POPUP-LIFE-08:
+  Before any window, creation MUST NOT create a window or let an anchor
+  navigate in an Embedded Browser its engine tells: an Android WebView, by
+  the client-hint brand `Android WebView` or the `wv` token of its user
+  agent, a React Native WebView on any platform, by the bridge it gives the
+  page (`window.ReactNativeWebView`), which no browser has (MetaMask's on iOS
+  exposes service workers), or WebKit on iOS or iPadOS exposing no service workers in a secure
+  context, which WebKit gives only to the browsers Apple admits, and an
+  app's script message handlers (`window.webkit.messageHandlers`), which
+  Safari never exposes, even in Lockdown Mode, where it hides service
+  workers too. Such a window opens, if at all, where the Application
+  Document cannot reach it, in a tab the person may find no way back from.
+  This MUST NOT be recorded, and MUST be exposed before any activation, so
+  the application can offer another path. The application MAY let a
+  document try one window anyway, for a creation the person asked for there.
 
 ## 10. Continuity
 
@@ -650,6 +724,8 @@ this specification.
   the Carrier, keeps nothing, rejects without Direct Control, and the next
   Participating Document authenticates afresh; closure works directly with a
   usable handle and over the Carrier after Opener Isolation, and is idempotent.
+  A Direct Control the browser refuses fails the connection with a stable
+  code, never the browser's error.
 
   The Carried Protocol cannot send or register `document-departed`. Explicit
   popup-local close and an observed unexpected departure attempt the
@@ -715,6 +791,40 @@ this specification.
   fragments reach no Application Endpoint, signaling, or diagnostics;
   application-selected fragments travel only in the intended Control and
   destination URL, not in durable continuity records.
+- TEST-POPUP-14 (exercises REQ-POPUP-LIFE-07):
+  Scripted creation under activation that returns no window fails with
+  `popup-unsupported`; one without activation, or left to its anchor, fails
+  nothing at once. A window that reads open on another origin's document at
+  creation counts as no window, left to its anchor or failing with
+  `popup-unsupported`. Where the first destination keeps the opener, a handle
+  lost within 2 seconds before any load fails with `popup-unsupported`, after
+  the first navigation's grace; one that reads closed for a moment and
+  recovers fails nothing, and one lost later, one lost after the application
+  page was hidden or lost focus, or one without that declaration fails with
+  `popup-unavailable`. With that declaration, a window still blank and
+  unfocused or hidden 2 seconds after creation, the application page
+  visible and never hidden or unfocused, fails with `popup-unsupported`; one
+  focused and visible, however slow, one after the page was hidden or lost
+  focus, or one a modified activation asked for, fails nothing. An anchor's
+  navigation that leaves the application page visible for 2 seconds after
+  the activation with no window bound fails with `popup-unsupported`, judged
+  once a pending fallback fails; one that hid the page, even if the person
+  came back, one whose fallback connected, one a modified activation asked
+  for, or one left without an activation fails nothing. With that
+  declaration, the application page visible again after a direct navigation
+  that never committed, or after an anchor's navigation that bound no
+  window, fails with `popup-unsupported`. None of these failures is stored:
+  the next creation tries a window again. Beyond TEST-POPUP-15, client hints
+  brands and native bridges change none of this.
+- TEST-POPUP-15 (exercises REQ-POPUP-LIFE-08):
+  An Android WebView by its brand, also one whose user agent claims Chrome,
+  or by its `wv` token, a page with React Native's bridge, also on iOS with
+  service workers, and WebKit on iOS or iPadOS without service workers
+  in a secure context and with an app's message handlers create no window
+  and record nothing; Chrome by its brand, iOS with service workers, iOS
+  without message handlers (Safari in Lockdown Mode), a Mac without touch,
+  and an insecure context create one, as does the next creation of a
+  document that asked to try anyway, and only that one.
 
 ## 13. Security Considerations
 
@@ -782,6 +892,7 @@ from; those documents keep the mechanics.
 | REQ-POPUP-LIFE-01, LIFE-02 | connection.md, Selection |
 | REQ-POPUP-CONTROL-01 to CONTROL-07 | control.md, Records; Execution; Security boundary |
 | REQ-POPUP-LIFE-03 to LIFE-06 | connection.md, navigate rules; Continuity across navigations |
+| REQ-POPUP-LIFE-07, LIFE-08 | connection.md, Popup creation and native-anchor binding |
 | REQ-POPUP-CONT-01 to CONT-08 | connection.md, Continuity across navigations and isolation fallback; message-port.md, Continuity across navigations |
 | REQ-POPUP-FAIL-01 to FAIL-03 | connection.md, Failure and security rules; METRICS.md, Privacy and failure handling |
 

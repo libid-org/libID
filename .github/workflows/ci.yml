@@ -221,7 +221,7 @@ jobs:
         with:
           version: 11.25.0
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26 # Workers Builds' NODE_VERSION (site/README.md).
           cache: pnpm
@@ -306,9 +306,23 @@ jobs:
       - name: Build the ceremony and its dependencies
         run: pnpm -C ts --filter '@libid/ceremony...' build
 
+      # Quality-11 Brotli takes about 30 s per build, here and again for each browser job's runtime
+      # page, which gets these entries with the assets. Entries are named by the content's hash, so
+      # any earlier run's are safe to reuse; each is redone a week after it was written, so the cache
+      # holds only recent content.
+      - name: Restore the Brotli cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ts/packages/ceremony/.cache/brotli-q11-w24
+          key: ceremony-brotli-${{ github.run_id }}
+          restore-keys: ceremony-brotli-
+
       - name: Build the qualification Distribution
         working-directory: ts/packages/ceremony
-        run: node build/distribution.ts --out-dir .cache/qualification-assets
+        run: |
+          mkdir -p .cache/brotli-q11-w24
+          find .cache/brotli-q11-w24 -type f -mtime +7 -delete
+          node build/distribution.ts --out-dir .cache/qualification-assets
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -316,6 +330,7 @@ jobs:
           path: |
             ts/packages/ceremony/.cache/qualification-assets
             ts/packages/ceremony/.cache/downloads
+            ts/packages/ceremony/.cache/brotli-q11-w24
           include-hidden-files: true
           retention-days: 1
           if-no-files-found: error
@@ -350,8 +365,31 @@ jobs:
       - name: Build workspace and dependencies
         run: pnpm -C ts --filter '@libid/${{ matrix.workspace }}...' build
 
+      # Playwright installs the engine's Ubuntu packages with apt. The runner's Azure mirror sometimes
+      # serves them at under 200 kB/s (WebKit's 151 MB then takes 14 minutes), so the Actions cache
+      # keeps them; apt fetches only what changed since the cached runner image.
+      - name: Note the runner image
+        id: runner-image
+        run: echo "version=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the browser's Ubuntu packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/browser-debs
+          key: browser-debs-${{ matrix.engine }}-${{ steps.runner-image.outputs.version }}
+          restore-keys: browser-debs-${{ matrix.engine }}-
+
       - name: Install browser
-        run: pnpm -C ts --filter '@libid/${{ matrix.workspace }}' exec playwright install --with-deps ${{ matrix.engine }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/browser-debs
+          sudo cp ~/browser-debs/*.deb /var/cache/apt/archives/ 2>/dev/null || true
+          pnpm -C ts --filter '@libid/${{ matrix.workspace }}' exec playwright install --with-deps ${{ matrix.engine }}
+          # Keep only packages the mirror still offers, so the cache doesn't grow across images.
+          sudo apt-get autoclean -qq
+          rm -f ~/browser-debs/*.deb
+          cp /var/cache/apt/archives/*.deb ~/browser-debs/ 2>/dev/null || true
+          echo "Cached $(find ~/browser-debs -name '*.deb' | wc -l) packages for the next run"
 
       - name: Check browser test types
         run: pnpm -C ts --filter '@libid/${{ matrix.workspace }}' --if-present run typecheck:e2e

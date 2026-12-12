@@ -18,8 +18,8 @@ admission, denial, delivery and cleanup. Its private capture never reaches a
 prover.
 
 Validate the return, state and required inputs before credential use. Each
-`url.ts` declares its return rules (transport, credential field, rejected
-fields, issuer); [one parser](../src/platforms/oauthReturn.ts) decodes every value
+version declares its return rules (transport, credential field, rejected
+fields, issuer). [One parser](../src/platforms/oauthReturn.ts) decodes every value
 once, bounds decoded values, and ignores provider metadata it does not need while
 rejecting malformed encoding, duplicate fields, extra credentials, mixed outcomes
 and wrong transport. GitHub also requires its exact issuer on success and error
@@ -57,14 +57,15 @@ verify the proof or establish trust in the signing key; the ledger remains autho
 
 ## X and GitHub
 
-[X](../src/platforms/x/1/prover.ts) and [GitHub](../src/platforms/github/1/prover.ts)
-validate their returns and supply their token and identity requests to
+After return validation, the [X](../src/platforms/x/1/prover.ts) and
+[GitHub](../src/platforms/github/1/prover.ts) adapters supply their token and identity requests to
 [the notarized prover](../src/platforms/notarized/prover.ts), which runs the
 [OAuth sessions](../src/notary/oauth/sessions.ts) and, last, the bearer-link proof. It overlaps:
 
 1. Start the [bearer-link circuit](../src/barretenberg/circuits/bearer-link/circuit.ts),
    then prepare token/identity sessions in one
-   ceremony-owned notary runtime. Each TLS session has its own channel.
+   ceremony-owned notary runtime; for a code that expires within a minute, the
+   identity session once the token session is set up. Each TLS session has its own channel.
 2. Send the token request and parse its bearer. Start token reveal/finalization;
    the prepared identity session can immediately send its request with the bearer.
 3. Parse identity and reveal its selected transcript ranges. Once both sets of
@@ -76,7 +77,7 @@ Only identity HTTP depends on the token. Session setup and proof initialization
 do not. Every provisional branch is observed immediately so a failure aborts
 siblings rather than leaving work or a promise rejection behind.
 
-GitHub's [token request](../src/platforms/github/1/token.ts) includes the
+GitHub's [token request](../src/platforms/notarized/requests.ts) includes the
 public application credential frozen from Bridge configuration and forwarded in
 `ProveIdentity`. The complete request is revealed; the response bearer and every
 commitment opening remain private. Both platforms exchange the code through
@@ -84,50 +85,56 @@ browser TLSNotary Proxy sessions, without a Bridge token endpoint or ordinary
 browser HTTP exchange. The [public-client profile](https://github.com/libid-org/libid/blob/66096eb1d31ea7007c2749ab1e26d15da5714f4d/specs/platform-ceremonies.md)
 owns GitHub's request layout; deployed verifiers must accept it.
 
-X and GitHub share the notarized flow: the [token](../src/notary/oauth/token.ts) and
-[identity](../src/notary/oauth/identity.ts) requests, then the `bearer_link` circuit.
-Each platform's `provider.ts` owns endpoints, request fields and identity headers;
-its `token.ts` and `identity.ts` build the two requests. The identity response
-reveals only the anchors around the id and the handle and commits each value; the
-circuit opens both and outputs their nodes. [identity.ts](../src/identity.ts)
-applies the platform table's id and handle checks and derives the nodes.
-The token request checks its own form inputs, client ID and code, with
-[notary/oauth/validation.ts](../src/notary/oauth/validation.ts); both sessions' four
-[operations](../src/notary/oauth/events.ts) live beside them. The coordinator's
-[notarizedToken](../src/platforms/notarized/token.ts) adds the redirect URI and PKCE
-verifier checks and the circuit-width bearer;
-[notarized/validation.ts](../src/platforms/notarized/validation.ts) composes the client ID,
-identity and proof validators from each platform's grammar. Neither names a platform. Delivery
-includes proof and both attestations; the shared identity is a convenience view, not an additional circuit output.
+[X](../src/platforms/x/1/provider.ts) and [GitHub](../src/platforms/github/1/provider.ts)
+each declare their browser policy once. [defineNotarizedPlatform](../src/platforms/notarized/provider.ts)
+combines that policy with the released profile to produce the catalog entry
+and inputs for the lazy prover. X rejects an issuer and selects the identity
+under `data`. GitHub requires its exact issuer and selects the root object.
+
+The shared [request builder](../src/platforms/notarized/requests.ts) reads the
+session URLs, form field order, identity keys and ID type directly from the
+released contract profile. It checks the redirect URI, PKCE verifier and bearer width.
+The [token](../src/notary/oauth/token.ts) and [identity](../src/notary/oauth/identity.ts)
+selectors preserve the original bytes, including integer IDs beyond JavaScript's
+safe range. The identity response reveals the anchors around the ID and handle.
+The circuit opens both commitments and outputs their nodes. Delivery includes
+the proof, both attestations and a convenience view of the identity.
 
 ## Adding a platform
 
-For another version-one platform:
+For a v1 notarized PKCE platform using the bearer-link circuit, start with
+the [X definition](../src/platforms/x/1/provider.ts). The contract package must
+already supply the platform table entry, both sessions and the proof lifetime.
 
-1. Add `platforms/<id>/1/` with `provider.ts` (endpoints and request
-   layout), `url.ts` (including PKCE choice and return rules), `validation.ts`
-   (client ID, identity and proof validation, plus a `proofExpiresAt` adapter),
-   `events.ts` (core events and separate UI weights), `<id>.assets.ts`
-   and `prover.ts`;
-   X/GitHub share `platforms/notarized/` instead: `notary/oauth/` requests, then the
-   `bearer_link` circuit in `barretenberg/circuits/bearer-link/`. Reuse shared parsers,
-   notary sessions and circuit adapters only where their contracts fit. Keep
-   platform-specific selectors and fixtures beside their tests.
-2. Register its lightweight definition in [the catalog](../src/platforms/index.ts).
-   It derives discovery, supported versions and result types.
-3. Add the lazy import to [the platform provers](../src/platforms/provers.ts)
-   and resource set to [the asset catalog](../src/platforms/platforms.assets.ts).
-   Both are typed against the platform catalog: `typecheck` fails on a catalog
-   version without a prover or resource set, and on either outside
-   the catalog. The asset catalog derives its capacity-checked circuit list from those resource sets.
-   Emitted JavaScript dependencies come from the compiler graph; do not copy
-   those URLs into the resource set.
-4. Set `requiresClientCredential` in the catalog when token exchange needs one.
+1. **Define the provider** in `platforms/<id>/1/provider.ts`. Supply the platform
+   key, profile and proof lifetime from the contract package. Set the authorization
+   endpoint, scope and any leading query fields. Set `issuer` to the exact value
+   required on both success and error, or to `null` to reject `iss`. Set
+   `loginIsolatesWindow` for a login page that severs the opener through COOP.
+   Set `requiresClientCredential` only for a public credential. Registration
+   rejects a mismatch with `client_secret` in the disclosed form. Supply the
+   identity headers and use `selectIdentity` to locate the record in the response.
+2. **Register the entry** in [the catalog](../src/platforms/index.ts) with
+   `[provider.platform]: provider.entry`, aliasing the import for that platform.
+   The helper supplies the [validators](../src/platforms/notarized/validation.ts),
+   events, weights and [asset schedule](../src/platforms/notarized/profile.ts).
+   The schedule uses the authorization code lifetime. Proof retention uses the
+   separate released proof lifetime.
+3. **Register the lazy prover** by copying [the adapter](../src/platforms/x/1/prover.ts)
+   unchanged into the new directory and adding its dynamic import to
+   [provers.ts](../src/platforms/provers.ts). The build checks the emitted
+   `<id>/<version>/prover.ts` entry against the catalog and asset profiles.
+4. **Add independent fixtures** to [the conformance table](../src/platforms/conformance/fixtures.ts)
+   for the URL and return rules, form bytes, response shape, proof lifetime,
+   expected token priority and actual expiry response. The shared suite tests
+   the same selectors the prover uses. Include the lazy module in the
+   [document test doubles](../src/ccdp/documents/prover.test.ts). Add browser cases to
+   [e2e/platforms.ts](../e2e/platforms.ts) and [e2e/runtime.ts](../e2e/runtime.ts).
    Configure the platform's OAuth registration in the Bridge and its presentation
    in the [dev app](../../../apps/dev/README.md). The Distribution publishes
-   versions; Bridge configuration names the client used by every version.
-5. For a notarized token and identity platform, measure its authorization codes
-   before release: redeem real codes at increasing ages, from the moment the platform
+   versions. Bridge configuration names the client used by every version.
+5. **Measure code lifetime** before release. Redeem real codes at increasing
+   ages, from the moment the platform
    redirects back, to bracket how long a code stays redeemable, and record the
    platform's exact answer to an expired code (HTTP status, OAuth `error` and
    `error_description`). Declare both in `provider.ts` as `expiredCode`, with the
@@ -135,15 +142,19 @@ For another version-one platform:
    failures. Without them a slow connection's expired code fails as an unexplained
    refusal instead of `authorization-expired`. A documented lifetime stands in only until
    measured, and says so.
-6. Add canonical vectors, malformed-return/input cases, selected-asset/native-loader
+6. **Verify the integration.** Run `pnpm -C ts --filter @libid/ceremony typecheck`
+   and `pnpm -C ts --filter @libid/ceremony exec vitest run src/platforms`
+   from the repository root for a first check.
+   Add canonical vectors, malformed-return/input cases, selected-asset/native-loader
    checks, actual-popup browser flows and released-key-verified real proofs.
    Map applicable [stable test IDs](test-plan.md) in [traceability](traceability.md).
    Complete authenticated-service/device qualification before claiming support.
 
+For a different proof flow, provide its own authorization and return rules,
+validators, events, [asset set](../src/platforms/platforms.assets.ts) and prover.
 For another version of an existing platform, add its leaf and the same catalog,
 prover and asset registrations. Type checking enforces table coverage; the build
 checks that the emitted prover chunks and asset profiles match the published
 catalog. Client and Prefetch remain free of execution imports.
 
-`acceptReturn` checks each request against its own version's return rules, so a
-version with different OAuth return rules declares them in its own `url.ts`.
+`acceptReturn` checks each request against its own version's return rules.

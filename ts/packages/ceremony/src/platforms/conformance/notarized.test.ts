@@ -1,4 +1,3 @@
-import { PROOF_LIFETIME_SECONDS_GITHUB, PROOF_LIFETIME_SECONDS_X } from '@libid/contracts/ceremony'
 import { describe, expect, it, vi } from 'vitest'
 import { MAX_BEARER_BYTES } from '../../barretenberg/circuits/bearer-link/parameters.js'
 import { CeremonyError } from '../../errors.js'
@@ -19,9 +18,17 @@ import {
 } from '../../testing/index.js'
 import { ceremonyFor, platforms } from '../index.js'
 import { parseOAuthReturn } from '../oauthReturn.js'
-import { destroy, engine, engineOutcome, generate, notarization, prepare } from './mocks.js'
 import {
-  expiredCodeAnswers,
+  destroy,
+  engine,
+  engineOutcome,
+  generate,
+  notarization,
+  pauseDownloads,
+  prepare,
+  releaseDownloads,
+} from './mocks.js'
+import {
   fieldsOf,
   notarizedFailures,
   overLength,
@@ -31,6 +38,7 @@ import {
   requestHead,
   returnOf,
   setField,
+  shiftIdentitySelection,
   stageNotarized,
   tagged,
 } from './stages.js'
@@ -92,12 +100,13 @@ function formChanges(original: string, code: string) {
   return changes
 }
 
-const proofLifetime = { x: PROOF_LIFETIME_SECONDS_X, github: PROOF_LIFETIME_SECONDS_GITHUB }
-
-describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
+describe.each(notarizedPlatforms)('%s notarized prover', async (platformId) => {
   const fixture = fixtures[platformId]
-  const { requests, config, evidence, identity, longest, rejectedIdentity } = fixture
+  const { config, evidence, identity, longest, rejectedIdentity } = fixture
+  const { requests } = await fixture.prover()
   const tags = `${proverKinds.notarized.tags} ${fixture.specTests.prover}`
+  const { tokenSetupFirst, proofLifetime } = fixture
+  const setups = tokenSetupFirst ? 1 : 2
 
   it.each([
     ['a space', 'a+b'],
@@ -291,13 +300,19 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
         },
       )
 
-      if (input.clientCredential !== undefined)
-        it.each(['', 'has space', 'trailing\n', '\tcredential', 'é', '\x7f'])(
+      if (input.clientCredential !== undefined) {
+        it.each([undefined, '', 'has space', 'trailing\n', '\tcredential', 'é', '\x7f'])(
           'rejects an invalid public credential %j before request construction',
           (clientCredential) => {
             expect(() => requests.token.build({ ...input, clientCredential })).toThrow()
           },
         )
+      } else {
+        it('omits an unsolicited credential from the fully disclosed form', () => {
+          const request = requests.token.build({ ...input, clientCredential: 'unsolicited' })
+          expect(request.body).toEqual(requests.token.build(input).body)
+        })
+      }
     })
 
     describe('token response', () => {
@@ -434,6 +449,18 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
     })
 
     describe('identity response', () => {
+      it('checks the selected ID at the expected JSON location and with its original type', () => {
+        const selected = identityOf(evidence.identityBody)
+        const matches = (body: string) => requests.identity.isResponse(JSON.parse(body), selected)
+        expect(matches(evidence.identityBody)).toBe(true)
+        expect(matches(`{"other":${evidence.identityBody}}`)).toBe(false)
+        const quoted = JSON.stringify(identity.userId)
+        const changed = evidence.identityBody.includes(quoted)
+          ? evidence.identityBody.replace(quoted, identity.userId)
+          : evidence.identityBody.replace(identity.userId, quoted)
+        expect(matches(changed)).toBe(false)
+      })
+
       it.each([
         ['its fixture', evidence.identityBody, evidence.identityAnchors],
         ['the reordered', evidence.reorderedIdentityBody, evidence.reorderedIdentityAnchors],
@@ -534,7 +561,7 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
       )
 
     it('expiry uses only token attestation time and the launch lifetime [LIBID-OAUTH-012]', () => {
-      const lifetime = proofLifetime[platformId]
+      const lifetime = proofLifetime
       for (const [tokenTime, identityTime, expiresAt] of [
         [1_770_000_000, 1_770_000_100, 1_770_000_000 + lifetime],
         [1_770_000_000, 1_769_999_900, 1_770_000_000 + lifetime],
@@ -549,7 +576,7 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
     it('rejects malformed token attestation bytes or unrepresentable expiry [LIBID-OAUTH-012]', () => {
       for (const tokenAttestation of [
         { attestedData: new Uint8Array([1]), signature: new Uint8Array(NOTARY_SIGNATURE_BYTES) },
-        createdAt(BigInt(Number.MAX_SAFE_INTEGER - proofLifetime[platformId] + 1)),
+        createdAt(BigInt(Number.MAX_SAFE_INTEGER - proofLifetime + 1)),
         createdAt(0xffffffffffffffffn),
       ])
         expect(() => accept(tokenAttestation)).toThrow(
@@ -636,6 +663,13 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
           ],
         ])
         expect(engine.mock.invocationCallOrder[0]).toBeLessThan(prepare.mock.invocationCallOrder[0])
+        // A short-lived code's downloads pause before the token session's first byte.
+        expect(pauseDownloads).toHaveBeenCalledTimes(tokenSetupFirst ? 1 : 0)
+        if (tokenSetupFirst)
+          expect(pauseDownloads.mock.invocationCallOrder[0]).toBeLessThan(
+            prepare.mock.invocationCallOrder[0],
+          )
+        expect(releaseDownloads).not.toHaveBeenCalled()
         expect(notarization).toHaveBeenCalledWith(
           staged.context.request.notaryAddress,
           expect.any(AbortSignal),
@@ -644,7 +678,10 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
         // The identity request waits for the bearer, then overlaps the token openings.
         gates.tokenResponse.resolve()
         await vi.waitFor(() => expect(log).toContain('identity reveal'))
+        // The token answer continues the downloads.
+        expect(releaseDownloads).toHaveBeenCalledOnce()
         expect(generate).not.toHaveBeenCalled()
+        gates.identityAttestation.resolve()
         gates.tokenOpenings.resolve()
         await vi.waitFor(() => expect(generate).toHaveBeenCalledOnce())
         expect(settled).toBe(false)
@@ -652,6 +689,30 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
         else gates.tokenAttestation.reject(new Error('Final attestation failed'))
         await checked
         // Settling retires both notary sessions and the proof engine.
+        expect(notarization.mock.calls[0][1].aborted).toBe(true)
+        expect(destroy).toHaveBeenCalledOnce()
+      },
+    )
+
+    it.each(['token', 'identity'] as const)(
+      tagged(
+        'discards a finished proof if %s attestation fails while the other is pending [LIBID-PROVER-014]',
+        tags,
+      ),
+      async (session) => {
+        const staged = stageNotarized(platformId, 'accepted', { held: true })
+        const { gates } = staged.notarized
+        const pending = (await proverOf(platformId)).prove(staged.context)
+        gates.tokenResponse.resolve()
+        gates.tokenOpenings.resolve()
+        await vi.waitFor(() => expect(generate).toHaveBeenCalledOnce())
+        await generate.mock.results[0].value
+        expect(destroy).not.toHaveBeenCalled()
+        gates[`${session}Attestation`].reject(new Error('Final attestation failed'))
+        await expect(pending).rejects.toMatchObject({
+          event: `${session}-attestation`,
+          message: 'Final attestation failed',
+        })
         expect(notarization.mock.calls[0][1].aborted).toBe(true)
         expect(destroy).toHaveBeenCalledOnce()
       },
@@ -675,15 +736,42 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
         const pending = (await proverOf(platformId)).prove(staged.context)
         gates.tokenResponse.resolve()
         gates.tokenOpenings.resolve()
+        gates.tokenAttestation.resolve()
         await vi.waitFor(() => expect(generate).toHaveBeenCalledOnce())
         expect(notarization.mock.calls[0][1].aborted).toBe(false)
-        gates.tokenAttestation.resolve()
+        gates.identityAttestation.resolve()
         await vi.waitFor(() => expect(notarization.mock.calls[0][1].aborted).toBe(true))
         // The proof engine is still running while the TLSN worker is already freed.
         expect(destroy).not.toHaveBeenCalled()
         proof.resolve(await resolved(...callArgs!))
         await expect(pending).resolves.toMatchObject({ identity })
         expect(destroy).toHaveBeenCalledOnce()
+      },
+    )
+
+    it(
+      tagged(
+        'sets up the identity session beside the token session, or after it for a short-lived code',
+        tags,
+      ),
+      async () => {
+        const staged = stageNotarized(platformId, 'accepted')
+        const session = prepare.getMockImplementation()!
+        const tokenSetup = Promise.withResolvers<void>()
+        prepare.mockImplementationOnce((...args) => {
+          const prepared = session(...args)
+          return tokenSetup.promise.then(() => prepared)
+        })
+        const result = (await proverOf(platformId)).prove(staged.context)
+        await vi.waitFor(() => expect(prepare).toHaveBeenCalled())
+        await new Promise((resolve) => setTimeout(resolve))
+        expect(prepare).toHaveBeenCalledTimes(setups)
+        tokenSetup.resolve()
+        await expect(result).resolves.toMatchObject({ identity })
+        expect(prepare.mock.calls.map(([url]) => url)).toEqual([
+          fixture.tokenRequest.url,
+          fixture.identityRequest.url,
+        ])
       },
     )
 
@@ -698,19 +786,42 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
             signal.addEventListener('abort', () => reject(signal.reason), { once: true })
           })
         const identitySetup = Promise.withResolvers<never>()
-        prepare.mockImplementationOnce(pending).mockReturnValueOnce(identitySetup.promise)
+        // An identity setup that follows the token's needs the token session set up to fail.
+        const closed = failure === 'closed'
+        const heldInSetup = closed || !tokenSetupFirst
+        prepare
+          .mockImplementationOnce(heldInSetup ? pending : prepare.getMockImplementation()!)
+          .mockImplementationOnce(closed ? pending : () => identitySetup.promise)
         const result = (await proverOf(platformId)).prove(staged.context)
         const checked = expect(result).rejects.toMatchObject({
-          event: failure === 'closed' ? 'token-fetch' : 'identity-fetch',
+          event: closed ? 'token-fetch' : 'identity-fetch',
           message: failure,
         })
-        await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(2))
-        if (failure === 'closed') staged.abort(new Error(failure))
-        identitySetup.reject(new Error(failure))
+        await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(closed ? setups : 2))
+        if (closed) staged.abort(new Error(failure))
+        else identitySetup.reject(new Error(failure))
         await checked
         expect(notarization.mock.calls[0][1].aborted).toBe(true)
         expect(generate).not.toHaveBeenCalled()
         expect(destroy).toHaveBeenCalledOnce()
+        expect(releaseDownloads).toHaveBeenCalled()
+      },
+    )
+
+    it.runIf(tokenSetupFirst)(
+      tagged('continues its paused downloads when the token session fails', tags),
+      async () => {
+        const staged = stageNotarized(platformId, 'accepted')
+        prepare.mockImplementationOnce(() => Promise.reject(new Error('token setup failed')))
+        const result = (await proverOf(platformId)).prove(staged.context)
+        await expect(result).rejects.toMatchObject({ message: 'token setup failed' })
+        expect(engine).toHaveBeenCalledOnce()
+        expect(destroy).toHaveBeenCalledOnce()
+        // The engine's loads of paused assets finish once the downloads continue.
+        expect(pauseDownloads).toHaveBeenCalledOnce()
+        expect(releaseDownloads.mock.invocationCallOrder.at(-1)).toBeGreaterThan(
+          pauseDownloads.mock.invocationCallOrder[0],
+        )
       },
     )
 
@@ -720,7 +831,7 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
         const staged = stageNotarized(platformId, 'accepted')
         const backend = Promise.withResolvers<void>()
         engineOutcome.mockReturnValueOnce(backend.promise)
-        // Both sessions stay in setup until the notary signal aborts.
+        // Sessions stay in setup until the notary signal aborts.
         prepare.mockImplementation(
           () =>
             new Promise<never>((_, reject) => {
@@ -734,7 +845,7 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
           'Multithreaded backend unavailable',
         )
         const checked = expect(result).rejects.toBe(failure)
-        await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(2))
+        await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(setups))
         backend.reject(failure)
         await checked
         expect(notarization.mock.calls[0][1].aborted).toBe(true)
@@ -759,8 +870,8 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
     )
 
     describe('a refused token request', () => {
-      const answer = expiredCodeAnswers[platformId]
-      const expiredCode = fixture.requests.token.expiredCode!
+      const answer = evidence.expiredCodeAnswer
+      const expiredCode = requests.token.expiredCode!
       const platformSaid = `Platform request failed: HTTP/1.1 ${answer.statusLine} ${answer.body}`
       /** Prove with the Prover document `proverMs` old; restore the clock afterwards. */
       async function refusedAt(
@@ -835,6 +946,7 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
     it.each(Object.keys(notarizedFailures) as (keyof typeof notarizedFailures)[])(
       tagged('rejects %s and destroys its engine', tags),
       async (outcome) => {
+        if (outcome === 'shifted-range') shiftIdentitySelection(requests.identity)
         const staged = stageNotarized(platformId, outcome)
         const pending = (await proverOf(platformId)).prove(staged.context)
         await expect(pending).rejects.toThrow(notarizedFailures[outcome])

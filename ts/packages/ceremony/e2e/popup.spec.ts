@@ -6,6 +6,7 @@ import {
   expect,
   expectApplicationContinues,
   expectIsolatedProver,
+  refuseClose,
   test,
 } from './fixtures.js'
 
@@ -20,6 +21,8 @@ for (const wildcard of [false, true])
       googleProvider,
       launch,
     }) => {
+      // The denial page stays where the browser refuses its close, so the Application continues in it.
+      await refuseClose(context)
       if (wildcard) {
         const artifact = await request.get(`${ccdp}/ccdp/callback.html`)
         const callback = prepareCallback(await artifact.text(), artifact.headers(), {
@@ -84,11 +87,36 @@ for (const wildcard of [false, true])
         throw error
       }
       await expectIsolatedProver(popup)
+      expect(await popup.evaluate(() => window.closeCalls)).toBe(1)
       expect(await page.evaluate(() => window.ceremonyClosed)).toBeUndefined()
       await expectApplicationContinues(page)
       expect(errors).toEqual([])
       expect(callbackScripts).toEqual([])
     })
+
+test('a refused denial close allows another OAuth run only with direct control [TEST-CCDP-08]', async ({
+  context,
+  page,
+  googleProvider,
+  launch,
+}) => {
+  await refuseClose(context)
+  await googleProvider()
+  const popup = await launch()
+  await expect.poll(() => page.evaluate(() => window.result)).toEqual({ status: 'denied' })
+  const detached = await popup.evaluate(() => window.opener === null)
+  const navigations: string[] = []
+  popup.on('framenavigated', (frame) => navigations.push(new URL(frame.url()).pathname))
+  const retry = await page.evaluate(() => window.retry())
+  if (detached) {
+    expect(retry).toEqual({ status: 'failed', event: 'prefetch-dispatch', events: ['failed'] })
+    expect(navigations).toEqual([])
+  } else {
+    expect(retry.status).toBe('denied')
+    expect(navigations).toContain('/ccdp/v1/prefetch')
+  }
+  await expectApplicationContinues(page)
+})
 
 /** A `#rrggbb` palette color as computed styles report it. */
 const rgb = (hex: string) =>
@@ -135,7 +163,6 @@ test('popup progress follows operation events independently of stage labels [LIB
   app,
   page,
 }) => {
-  await page.clock.install()
   await page.goto(`${app}/ui`)
   const bar = page.getByRole('progressbar')
   await expect(bar).toHaveAttribute('value', '0')
@@ -153,8 +180,12 @@ test('popup progress follows operation events independently of stage labels [LIB
       window.testFeed.emit({ event, phase: 'finished', timestamp: 1, status: 'active' })
   })
   expect(await bar.evaluate((node: HTMLProgressElement) => node.value)).toBe(value)
-  await page.clock.runFor(15000)
-  await expect(page.getByText(/Still proving/)).toBeVisible()
+  // Every engine here runs with a JIT, so the proving probe adds no hint.
+  await expect(page.locator('.libid-hint')).toHaveCount(0)
+  // A decorative phrase rotates under the label, out of the accessibility tree.
+  await expect(page.locator('.libid-quip')).toHaveText(/\S…$/)
+  await expect(page.locator('.libid-quip')).toHaveAttribute('aria-hidden', 'true')
+  await expect(page.locator('.libid-stay')).toHaveText("(keep this page open until it's done)")
   await page.evaluate(() => {
     window.testFeed.emit({
       event: 'zk-proof-generation',
@@ -193,8 +224,9 @@ test('popup progress follows operation events independently of stage labels [LIB
     window.testView.delivered()
   })
   await expect(bar).toHaveAttribute('value', '1')
-  await expect(page.getByText('Proof delivered. Return to your application.')).toBeVisible()
-  await expect(page.getByText(/Still proving/)).toHaveCount(0)
+  await expect(page.getByText('Proof delivered. Go back to the previous tab.')).toBeVisible()
+  await expect(page.locator('.libid-hint')).toHaveCount(0)
+  await expect(page.locator('.libid-foot')).toHaveCount(0)
   await expect(page.locator('.libid-activity')).toHaveCount(0)
 })
 

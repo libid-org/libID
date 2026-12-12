@@ -4,17 +4,50 @@ import type { CeremonyStage as Stage } from '../events.js'
 /** Package-owned CCDP display text: document UI, client stages, failure text and the build's inline fallbacks. */
 export const messages = {
   brand: 'libID',
+  /** The logo opens this in a new tab, so the popup document never navigates. */
+  brandUrl: 'https://lib.id/',
+  brandLink: 'libID (opens in a new tab)',
   preparation: 'Preparing your ceremony',
+  /** An app's embedded browser can have no Service Workers, which the sign-in needs. */
+  serviceWorkerUnavailable:
+    "This browser can't run the sign-in. Open the site in Safari or Chrome.",
   authorization: (platform: string) => `Authorize with ${platform}`,
   proofPreparation: 'Preparing your identity proof',
   notarization: 'Notarizing your identity data',
   zkProving: 'Creating your identity proof with ZK',
   progress: 'Ceremony in progress',
-  slowProving: 'Still proving. In Vanadium, enabling JavaScript JIT in site controls may help.',
+  slowProving:
+    'Proving is slower because JavaScript JIT is off for this site. To prove faster next time, turn it on in the site settings next to the address bar.',
+  /** Below the proving phrases: closing the page ends the run. */
+  keepOpen: "(keep this page open until it's done)",
+  /** Rotates under the stage label while proving, in this order. */
+  provingQuips: [
+    "Proving it's you without telling anyone…",
+    "Convincing the internet you're you…",
+    'Keeping your data to yourself…',
+    "Making sure you're really you…",
+    "Showing it's your account, nothing more…",
+    'Your secrets stay yours…',
+    'Vouching for you, privately…',
+    'Packing your proof with care…',
+  ],
   proofReceived: 'Proof received',
   proofDelivered: 'Proof delivered.',
   authorizationDeclined: 'Authorization declined.',
+  /**
+   * The platform's window lost during authorization, in place of `popup-unavailable`'s text. After
+   * a login page that isolates the window, the platform never returns to the authorization, so the
+   * person logs in first and tries again.
+   */
+  windowLost: (platform: string, loginIsolatesWindow: boolean) =>
+    loginIsolatesWindow
+      ? `The ${platform} window closed or lost its connection. If ${platform} asked you to log in, log in to ${platform} in this browser first, then try again.`
+      : `The ${platform} window closed before you finished. Try again.`,
   returnToApplication: (message: string) => `${message} Return to your application.`,
+  /** The failure page's button, for a browser that refused to close it at once. */
+  closeTab: 'Close this tab and go back',
+  /** A delivered proof still needs its opener, the previous tab when the popup is a tab. */
+  backToPreviousTab: (message: string) => `${message} Go back to the previous tab.`,
   unsupportedVersion:
     'This ceremony version is no longer supported. Update the application and try again.',
   unableToContinue: 'Unable to continue.',
@@ -28,14 +61,19 @@ export const messages = {
   callbackClosed: 'Callback connection closed',
   proverClosed: 'Prover connection closed',
   connectionEnded: 'Popup connection ended',
+  newWindowRequired: 'This window can no longer start sign-in. Try again in a new popup.',
+  cancelled: 'Ceremony cancelled',
   connectionInitializationFailed: 'Unable to initialize ceremony connection',
   invalidProvingRequest: 'Invalid proving request',
+  platformNames: { google: 'Google', x: 'X', github: 'GitHub', telegram: 'Telegram' },
 } as const
 
 /** Translate transport codes here; popup owns codes, CCDP owns their presentation. */
 export const popupErrorMessages = {
   'popup-unavailable':
     'Popup is unavailable. It may have been closed or isolated by the provider (COOP). If you did not close it, the popup connection was lost.',
+  'popup-unsupported':
+    'This browser could not open the sign-in window. Try again, or open this page in Safari or Chrome.',
   'fallback-unavailable':
     'Unable to reconnect to the application. The sign-in provider may have isolated this window, preventing the ceremony from continuing.',
   'fallback-failed': 'This popup could not establish a fallback connection to the application.',

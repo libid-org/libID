@@ -7,6 +7,21 @@ social accounts and using those identities in applications on verifiable ledgers
 The specifications describe identity ceremonies, browser transport, and services.
 Read each specification's status and assumptions before treating it as implemented.
 
+## When to use
+
+Use libID when a task needs one of these:
+
+- Prove that a user controls an existing Google, X, or GitHub account and bind
+  that proof to one transaction on a verifiable ledger, without creating a new
+  identity for the user.
+- Run that identity ceremony in a browser application: `@libid/ceremony` on npm,
+  over the cross-origin popup connection from `@libid/popup`.
+- Read a libID handle as an ENS name under handles.link: `@libid/ens` on npm.
+- Check a protocol rule: start at the protocol specification below.
+
+libID offers no hosted API or OAuth login service. The home page and every page
+written in Markdown, including the specs, answer `Accept: text/markdown`.
+
 ## Main materials
 
 - [Home](https://lib.id/): Project overview.
@@ -15,5 +30,8 @@ Read each specification's status and assumptions before treating it as implement
 - [Common ceremony rules](https://lib.id/specs/ceremony-common/): Shared identity-ceremony constructions and invariants.
 - [Identity-platform ceremonies](https://lib.id/specs/platform-ceremonies/): Google, X, GitHub, and Telegram ceremony profiles.
 - [Browser transport](https://lib.id/specs/popup-transport/): Connections between applications and popup documents.
+- [About](https://lib.id/about/): Who builds libID, what it publishes, and its licenses.
+- [Contact](https://lib.id/contact/): Security reports, bugs, and questions.
+- [Privacy](https://lib.id/privacy/): What the website records.
 - [Source code](https://github.com/libid-org/libID): Code, specifications, licenses, and links to related repositories.
 - [handles.link](https://handles.link/): Separate application using libID.

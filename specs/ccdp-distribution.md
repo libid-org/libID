@@ -31,8 +31,11 @@ and `127.0.0.1` hosts. It contains:
 - their bundled JavaScript, workers, WASM, circuits, and libID-owned assets.
 
 The resource graph distinguishes distributed assets from external assets.
-Browsers prefetch and fetch external resources at their declared absolute
-URLs; the static build does not download or mirror them. External asset availability and readable CORS remain release-qualified
+Loaders request external resources at their declared absolute URLs. An
+external asset declared with a content pin is mirrored: the build downloads
+those exact bytes, refuses others, and serves them under `/ccdp/assets/mirror/`,
+and the Worker fetches that copy in the external request's place. Unpinned
+external asset availability and readable CORS remain release-qualified
 dependencies rather than guarantees supplied by this host.
 
 The OAuth Bridge separately serves ceremony configuration and the registered
@@ -113,9 +116,10 @@ markup, executable code, or styling input is part of this contract.
 | Resource | Form | Additional response contract |
 |---|---|---|
 | [Callback artifact](#callback-artifact) | self-contained HTML template at `/ccdp/callback.html`, retrieved server-side by OAuth Bridges | `text/html; charset=utf-8`, `no-cache` and ETag, with exact executable hashes in CSP. No browser CORS permission is needed for this retrieval. The configured response follows [Served response](#served-response). |
-| [Version list](#version-list) | JSON at `/ccdp/versions.json`, fetched cross-origin by the Application | `application/json; charset=utf-8`, `no-cache` and ETag, `Access-Control-Allow-Origin: *`, and `Cross-Origin-Resource-Policy: cross-origin`. No other Distribution resource sends a CORS header. |
+| [Version list](#version-list) | JSON at `/ccdp/versions.json`, fetched cross-origin by the Application | `application/json; charset=utf-8`, `no-cache` and ETag, `Access-Control-Allow-Origin: *`, `Cross-Origin-Resource-Policy: cross-origin`, and `Timing-Allow-Origin: *`, so the Application can time the read. No other Distribution resource sends a CORS header. |
 | Prefetch | top-level non-isolated HTML | `Cross-Origin-Opener-Policy: unsafe-none` and no COEP. Script/worker sources remain same-origin; `connect-src` admits local assets and the pinned external asset origins. |
 | Prover | top-level HTML | `Document-Isolation-Policy: isolate-and-require-corp`, `Cross-Origin-Opener-Policy: unsafe-none`, and no COEP. |
+| Opener cause | top-level HTML at `/ccdp/v{CCDPVersion}/diag/no-opener` and `/ccdp/v{CCDPVersion}/diag/opener-timeout`, where a Callback with no answering opener moves | Identical bytes at both paths: Callback's own failure text and a close button; the page closes its window once drawn. CSP admits its inline script hash and the document stylesheet and font, and no connect, worker or frame source. The request count per path estimates each cause; anyone can request either path. |
 | Prover isolation fallback | top-level HTML at `/ccdp/v{CCDPVersion}/prover/fallback` | `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. Same Prover entrypoint, fragment contract, and non-isolation response rules. |
 | [Worker](#worker-selection) | self-contained module Service Worker JavaScript at `/ccdp/worker.{hash}.js` | `text/javascript; charset=utf-8`, immutable caching, and `Service-Worker-Allowed: /`. Every Prefetch in a release registers this same script with `scope: '/'`; it remains compatible with every included CCDP version and passes unrelated requests through unchanged. Code is same-origin; `connect-src` also admits the pinned Aztec CRS origins for asset caching. |
 
@@ -397,8 +401,15 @@ to accept dispatch before Prefetch proceeds; a timeout cannot select the old
 Worker instead.
 
 Only the matching Worker's dispatch acknowledgement permits
-`Event(prefetch-dispatch, finished)`; downloads need not finish. Failure follows
-[Prefetch to Authorization](ccdp.md#1-prefetch-to-authorization), before OAuth.
+`Event(prefetch-dispatch, finished)`; downloads need not finish. The exception is
+a profile's first wave: the requests its other requests are fetched after, X's
+notary client, which a code that lasts 25 seconds waits for. Prefetch waits until
+the Worker reports that wave settled, showing progress from its reports.
+Ten seconds without new bytes also ends the wait. Only validated responses
+count as arrivals. A failed or stalled retrieval releases its place in the
+wave so later assets can start and execution can fetch missing bytes.
+Before dispatch acknowledgement, failure follows
+[Prefetch to Authorization](ccdp.md#1-prefetch-to-authorization).
 This adds no CCDP message or runtime content-hash verification. Immutable paths
 identify release bytes; they do not guarantee retention of earlier releases.
 
@@ -436,7 +447,7 @@ separate popup-transport concern.
 `GET /ccdp/assets/*` is the Distribution's static proving-resource namespace,
 not a CCDP API or versioned protocol route. Locally served proving resources
 other than the protocol resources resolve there; Aztec CRS requests
-retain their upstream URLs. CCDP
+retain their upstream URLs, and the Worker answers them from their mirrors there. CCDP
 assigns no structure to the suffix: versioned code pins each exact path, while
 protocol code neither enumerates nor parses the namespace.
 
@@ -491,9 +502,9 @@ protocol resource or Worker is retrievable with its final bytes and response
 metadata before that update becomes reachable. The version list becomes
 reachable no earlier than all named CCDP resources, their compatible shared
 Worker, and the resources of every platform/version pair it names.
-The external Aztec request set is qualified before promotion; CDN availability
-cannot be made atomic with local deployment, and a later outage still fails
-proving if no usable cache is present.
+The external Aztec request set is mirrored, so promotion does not depend on
+its CDN. A loader that runs without the Worker still requests the upstream
+URLs, which an Aztec outage fails.
 
 An origin serves one release at a time; activation switches it whole. An
 unchanged asset retains its URL across compatible releases. Changed bytes or
@@ -556,7 +567,8 @@ these observable responses.
 - TEST-DIST-06 (exercises REQ-DIST-06):
   GET and HEAD serve the exact version-list record as
   `application/json; charset=utf-8` with `no-cache`, an ETag, `nosniff`,
-  `Access-Control-Allow-Origin: *`, and `Cross-Origin-Resource-Policy: cross-origin`,
+  `Access-Control-Allow-Origin: *`, `Cross-Origin-Resource-Policy: cross-origin`, and
+  `Timing-Allow-Origin: *`,
   without redirect; no other resource sends a CORS header. Every advertised
   CCDP version has all its resources, supports exactly the shared platform
   pairs, and uses the release's same root Worker script. A missing CCDP version

@@ -306,7 +306,9 @@ test('GitHub consent-page closure fails the run', async ({ page, context }) => {
   await expect(popup).toHaveURL(/^https:\/\/github\.com\/login\/oauth\/authorize/)
   await popup.close()
   await expect(row.locator('.run-outcome')).toHaveText('Failed (authorization)')
-  await expect(row.locator('.run-status')).toContainText('closed or isolated')
+  await expect(row.locator('.run-status')).toHaveText(
+    'The GitHub window closed before you finished. Try again.',
+  )
   await expect(row.locator('.run-actions')).toBeEmpty()
   await expect.poll(() => results(page)).toEqual([{ status: 'failed' }])
 })

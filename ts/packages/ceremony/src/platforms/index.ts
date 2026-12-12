@@ -1,38 +1,26 @@
 import type { IdentityProof } from '../ccdp/index.js'
 import type { CoreEvent } from '../events.js'
 import { type IdentityNodes, identityNodes } from '../identity.js'
-import * as githubUrl from './github/1/url.js'
-import * as github from './github/1/validation.js'
+import { provider as github } from './github/1/provider.js'
 import * as googleEvents from './google/1/events.js'
 import * as googleUrl from './google/1/url.js'
 import * as google from './google/1/validation.js'
-import * as notarizedEvents from './notarized/events.js'
 import type { ReturnRules } from './oauthReturn.js'
 import * as telegramEvents from './telegram/1/events.js'
 import * as telegramUrl from './telegram/1/url.js'
 import * as telegram from './telegram/1/validation.js'
-import type { Identity } from './validation.js'
-import * as xUrl from './x/1/url.js'
-import * as x from './x/1/validation.js'
+import { type Identity, resultAdapter } from './validation.js'
+import { provider as x } from './x/1/provider.js'
 
 export type { IdentityNodes } from '../identity.js'
 export type { Identity } from './validation.js'
 
-/** Validate each version's proof before deriving its retention metadata. */
-const resultAdapter = <I, P>(validation: {
-  validateIdentity(value: unknown): I
-  validateProof(value: unknown, identity: I, authorizationDigest: Uint8Array): P
-  proofExpiresAt(proof: P): number
-}) => ({
-  acceptResult(identityValue: unknown, proofValue: unknown, authorizationDigest: Uint8Array) {
-    const identity = validation.validateIdentity(identityValue)
-    const proof = validation.validateProof(proofValue, identity, authorizationDigest)
-    return { identity, proof, expiresAt: validation.proofExpiresAt(proof) }
-  },
-})
-
 /** One platform ceremony version: its authorization request, return rules, events and result adapter. */
 export interface PlatformCeremonyVersion {
+  /** The build resolves this name. The Client imports no resource declarations. */
+  assetSet: string
+  /** Prioritize notary assets and token setup before competing work. */
+  tokenFirst: boolean
   /** Whether the authorization request carries a PKCE challenge and the exchange its verifier. */
   pkce: boolean
   returnRules: ReturnRules
@@ -53,9 +41,14 @@ export interface PlatformCeremonyVersion {
   ): { identity: Identity<string>; proof: unknown; expiresAt: number }
 }
 
-/** A platform's OAuth registration rules and ceremony versions. */
+/** A platform's OAuth registration rules, login behavior and ceremony versions. */
 interface PlatformEntry {
   requiresClientCredential: boolean
+  /**
+   * Whether the platform's login page isolates its window from the application (COOP): a window
+   * lost during authorization may then mean a login, not a close, as on X signed out of x.com.
+   */
+  loginIsolatesWindow: boolean
   isClientId(value: unknown): value is string
   versions: Readonly<Record<number, PlatformCeremonyVersion>>
 }
@@ -63,23 +56,33 @@ interface PlatformEntry {
 export const platforms = {
   google: {
     requiresClientCredential: false,
+    loginIsolatesWindow: false,
     isClientId: google.isClientId,
-    versions: { 1: { ...googleUrl, ...googleEvents, ...resultAdapter(google) } },
+    versions: {
+      1: {
+        assetSet: 'google',
+        tokenFirst: false,
+        ...googleUrl,
+        ...googleEvents,
+        ...resultAdapter(google),
+      },
+    },
   },
-  x: {
-    requiresClientCredential: false,
-    isClientId: x.isClientId,
-    versions: { 1: { ...xUrl, ...notarizedEvents, ...resultAdapter(x) } },
-  },
-  github: {
-    requiresClientCredential: true,
-    isClientId: github.isClientId,
-    versions: { 1: { ...githubUrl, ...notarizedEvents, ...resultAdapter(github) } },
-  },
+  [x.platform]: x.entry,
+  [github.platform]: github.entry,
   telegram: {
     requiresClientCredential: false,
+    loginIsolatesWindow: false,
     isClientId: telegram.isClientId,
-    versions: { 1: { ...telegramUrl, ...telegramEvents, ...resultAdapter(telegram) } },
+    versions: {
+      1: {
+        assetSet: 'telegram',
+        tokenFirst: false,
+        ...telegramUrl,
+        ...telegramEvents,
+        ...resultAdapter(telegram),
+      },
+    },
   },
 } as const satisfies Record<string, PlatformEntry>
 

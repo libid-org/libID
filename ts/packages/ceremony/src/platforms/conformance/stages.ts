@@ -1,7 +1,8 @@
 import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex } from '@noble/hashes/utils.js'
 import { afterEach, expect, vi } from 'vitest'
-import { type Asset, assetUrl } from '../../assets/index.js'
+import { assetUrl } from '../../assets/index.js'
+import { profileKey } from '../../assets/keys.js'
 import {
   MAX_BEARER_BYTES,
   MAX_HANDLE_BYTES,
@@ -36,10 +37,18 @@ import {
 import type { ProverContext } from '../context.js'
 import type { PlatformId } from '../index.js'
 import type { ReturnRules } from '../oauthReturn.js'
-import { assetsByPlatform, circuits } from '../platforms.assets.js'
+import { circuits, profiles } from '../platforms.assets.js'
 import type { ProverModule } from '../provers.js'
 import type { EvidenceChange, PlatformFixture } from './fixtures.js'
-import { destroy, engine, generate, notarization, prepare } from './mocks.js'
+import {
+  destroy,
+  engine,
+  generate,
+  notarization,
+  pauseDownloads,
+  prepare,
+  releaseDownloads,
+} from './mocks.js'
 
 /** A PKCE value of the specification's exact 43 base64url characters (REQ-COMMON-12). */
 export const PKCE_VALUE = 'A'.repeat(43)
@@ -85,7 +94,7 @@ export function expectNoProvingWork(fetch: unknown = globalThis.fetch, engineSta
 
 /** Resources a prover's proof engine loaded must belong to the platform's asset set. */
 export function expectEngineAssets(platformId: PlatformId) {
-  const assets: readonly Asset[] = assetsByPlatform[platformId][1]
+  const assets = profiles[profileKey(platformId, 1)]
   const urls = assets.map(assetUrl)
   expect(engine).toHaveBeenCalledOnce()
   const [{ circuitUrl, verificationKeyUrl }] = engine.mock.calls[0] as [ProofEngineOptions]
@@ -222,6 +231,8 @@ export function runContext(
       events.push(event)
       if (outcome === 'startup-cancel') controller.abort(new Error('Closed during startup'))
     },
+    pauseDownloads: () => pauseDownloads(),
+    releaseDownloads: () => releaseDownloads(),
     ...change,
   })
   return { context, events, abort: (reason: Error) => controller.abort(reason) }
@@ -236,18 +247,6 @@ export const notarizedFailures = {
   'token-refused-other':
     'Platform request failed: HTTP/1.1 400 Bad Request {"error":"invalid_grant","error_description":"Bad Request"}',
 }
-
-/** Each platform's real answer to a token request with an expired code, measured 2026-11-20. */
-export const expiredCodeAnswers = {
-  x: {
-    statusLine: '400 Bad Request',
-    body: '{"error":"invalid_request","error_description":"Value passed for the authorization code was invalid."}',
-  },
-  github: {
-    statusLine: '200 OK',
-    body: '{"error":"bad_verification_code","error_description":"The code passed is incorrect or expired.","error_uri":"https://docs.github.com/apps/managing-oauth-apps/troubleshooting-oauth-app-access-token-request-errors/#bad-verification-code"}',
-  },
-} as const
 
 export type NotarizedOutcome = SharedOutcome | keyof typeof notarizedFailures
 
@@ -269,7 +268,7 @@ export function shiftIdentitySelection(identity: IdentityRequest) {
 
 /**
  * A synthetic TLSN backend over real planning, correlation and attestation encoding. `held` sessions
- * wait on `gates` for the token response, token openings and final token attestation, and `log`
+ * wait on `gates` for the token response, token openings and each final attestation, and `log`
  * records each session call as it happens.
  */
 export function fakeNotarization(
@@ -283,7 +282,12 @@ export function fakeNotarization(
     if (!held) gate.resolve()
     return gate
   }
-  const gates = { tokenResponse: gate(), tokenOpenings: gate(), tokenAttestation: gate() }
+  const gates = {
+    tokenResponse: gate(),
+    tokenOpenings: gate(),
+    tokenAttestation: gate(),
+    identityAttestation: gate(),
+  }
   const log: string[] = []
   const session = (index: number) => (index === 0 ? 'token' : 'identity')
   const attestations: NotaryAttestation[] = []
@@ -296,6 +300,8 @@ export function fakeNotarization(
     let transcript: Transcript
     return {
       async send(request: ExactHttpRequest) {
+        // As a real session, a send after the runtime's signal aborted fails at once.
+        notarization.mock.calls.at(-1)?.[1].throwIfAborted()
         log.push(`${session(index)} send`)
         if (index === 0) await gates.tokenResponse.promise
         expect(request.url).toBe(url)
@@ -309,7 +315,7 @@ export function fakeNotarization(
           index !== 0
             ? undefined
             : outcome === 'token-refused'
-              ? expiredCodeAnswers[platformId]
+              ? evidence.expiredCodeAnswer
               : outcome === 'token-refused-other'
                 ? {
                     statusLine: '400 Bad Request',
@@ -361,12 +367,10 @@ export function fakeNotarization(
           signature: new Uint8Array(NOTARY_SIGNATURE_BYTES).fill(index + 1),
         }
         attestations[index] = attestation
+        const final = index === 0 ? gates.tokenAttestation : gates.identityAttestation
         return {
           openings: openings.reverse(),
-          attestation:
-            index === 0
-              ? gates.tokenAttestation.promise.then(() => attestation)
-              : Promise.resolve(attestation),
+          attestation: final.promise.then(() => attestation),
         }
       },
     }
@@ -459,8 +463,6 @@ export function stageNotarized(
     change = {},
   }: { held?: boolean; change?: Parameters<typeof proverContext>[1] } = {},
 ) {
-  const fixture = fixtures[platformId]
-  if (outcome === 'shifted-range') shiftIdentitySelection(fixture.requests.identity)
   const notarized = fakeNotarization(platformId, outcome, held)
   fakeBearerProof(platformId, outcome)
   return {

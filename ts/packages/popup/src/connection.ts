@@ -3,6 +3,7 @@
 // endpoint per document. Both share handler routes and closure; the
 // popup side consumes navigation/close controls and reports document departure.
 
+import { type LaunchCheck, PopupAvailability } from './availability.js'
 import {
   createReporter,
   type DiagnosticCode,
@@ -62,6 +63,11 @@ export interface PopupConnection<Out extends Message, In extends Message = Out> 
   readonly closed: Promise<ConnectionEnd>
   /** Authenticated peer of the selected carrier; null before selection or after retirement. */
   readonly peerOrigin: string | null
+  /**
+   * Snapshot of Application control for navigateAway. A live carrier can outlast the handle.
+   * Unknown before native anchor binding, on the popup side or on older implementations.
+   */
+  readonly canNavigateAway?: boolean | undefined
   send(message: Out): void
   on<N extends In>(message: MessageType<N>, handler: (message: N) => void): () => void
   /**
@@ -85,6 +91,15 @@ export interface ConnectOptions {
   allowedPopupOrigins: OriginAllowlist
   /** Armed once; pending recovery survives handle loss without a connection-layer timeout. */
   fallback?: CarrierConstructor
+  /**
+   * The first destination keeps its opener (sends no isolating COOP). Before anything loaded, a
+   * window then lost at once with this page neither hidden nor unfocused or a blank window nobody
+   * sees (neither where a modified activation asked for it), or this page visible again with the
+   * window still open, means this browser cannot keep one: the connection fails
+   * `popup-unsupported` (REQ-POPUP-LIFE-07). Otherwise a loss could be that destination's own
+   * isolation.
+   */
+  keepsOpener?: boolean
   onDiagnostic?: (event: PopupDiagnostic) => void
 }
 
@@ -348,6 +363,8 @@ abstract class Endpoint<Out extends Message, In extends Message>
     if (this.ended) return
     if (viaOperation) this.report(code)
     else reportUndeliverable(this.report, code)
+    // A diagnostics listener may close the connection as it hears so: it has ended, closed.
+    if (this.ended) return
     this.end({ outcome: 'failed', code })
   }
 
@@ -373,10 +390,7 @@ abstract class Endpoint<Out extends Message, In extends Message>
 class ApplicationEndpoint<Out extends Message, In extends Message> extends Endpoint<Out, In> {
   private readonly stopListening: () => void
   private stopReplacement: (() => void) | null = null
-  private fallbackPending: boolean
-  private handshakePending = false
-  /** When a direct navigation left the initial `about:blank`, until its destination commits. */
-  private navigatedAt: number | undefined
+  private readonly availability: PopupAvailability
 
   constructor(
     private readonly popup: OpenedWindow,
@@ -387,8 +401,16 @@ class ApplicationEndpoint<Out extends Message, In extends Message> extends Endpo
     super(createReporter(options.onDiagnostic), allowedPopupOrigins, true, connectionId)
     if (popup.connected) throw new Error('PopupWindow is already connected')
     popup.connected = true
-    this.fallbackPending = options.fallback !== undefined
+    this.availability = new PopupAvailability({
+      createdAt: popup.createdAt,
+      keepsOpener: options.keepsOpener === true,
+      activatedAnchor: popup.anchor !== null && popup.refused,
+      hidden: popup.view.document?.visibilityState === 'hidden',
+      fallbackPending: options.fallback !== undefined,
+    })
 
+    // Why no window came, when one did but could not be reached.
+    if (popup.unreachable) this.report('window-unreachable')
     this.report(popup.opened ? 'window-opened' : 'window-blocked')
     this.stopListening = listenForPopupPorts(
       {
@@ -405,11 +427,35 @@ class ApplicationEndpoint<Out extends Message, In extends Message> extends Endpo
         onPort: (port, peerOrigin) =>
           this.install(new PortCarrier(port, peerOrigin), 'carrier-message-port'),
         onFail: () => this.fail('handshake-rejected'),
-        onPending: (pending) => {
-          this.handshakePending = pending
-        },
+        onPending: (pending) =>
+          this.availability.handshake(pending ? performance.now() : undefined),
       },
     )
+    // REQ-POPUP-LIFE-07: no window came for the activation, and no anchor will make one.
+    if (popup.refused && !popup.anchor) {
+      this.fail('popup-unsupported')
+      return
+    }
+    popup.view.addEventListener(
+      'visibilitychange',
+      () => {
+        if (popup.view.document?.visibilityState !== 'visible') {
+          this.availability.hide()
+          return
+        }
+        this.checkWindow()
+        this.checkLaunch('return')
+      },
+      { signal: this.controller.signal },
+    )
+    popup.view.addEventListener('blur', () => this.availability.blur(), {
+      signal: this.controller.signal,
+    })
+    const delay = this.availability.launchDelay(popup.opened, performance.now())
+    if (delay !== undefined) {
+      const due = setTimeout(() => this.checkLaunch('deadline'), delay)
+      this.controller.signal.addEventListener('abort', () => clearTimeout(due), { once: true })
+    }
 
     // Provider pages cannot report departure. A closed handle also means COOP
     // severance, so fail only when neither a carrier nor recovery is available.
@@ -421,24 +467,82 @@ class ApplicationEndpoint<Out extends Message, In extends Message> extends Endpo
       const { fallback } = options
       new Promise<Carrier>((resolve) => resolve(fallback(this.controller.signal))).then(
         (carrier) => {
-          this.fallbackPending = false
+          this.availability.fallbackSettled()
           if (this.ended) carrier.close()
           else this.install(carrier, 'carrier-fallback')
         },
         () => {
           // Losing standby alone is harmless while the opener/carrier still works.
-          this.fallbackPending = false
+          this.availability.fallbackSettled()
           this.checkWindow()
+          this.checkLaunch('fallback')
         },
       )
     }
   }
 
+  private checkLaunch(event: LaunchCheck): void {
+    if (this.ended) return
+    const visible = this.popup.view.document?.visibilityState === 'visible'
+    if (
+      this.availability.unsupported(event, this.popup, {
+        visible,
+        connected: this.carrier !== null,
+      })
+    )
+      this.fail('popup-unsupported')
+  }
+
   private checkWindow(): void {
-    if (!this.ended && this.committed) this.settleCommit('window-committed')
-    if (this.ended || this.carrier || this.fallbackPending || this.handshakePending) return
-    // Native-anchor creation has no handle until the first authenticated binding.
-    if (this.popup.opened && !this.popup.direct) this.fail('popup-unavailable')
+    if (this.ended) return
+    if (this.availability.needsCommitProbe && this.committed) {
+      this.availability.committed()
+      this.settleCommit('window-committed')
+    }
+    // A carrier outlives a lost handle. An unbound anchor has no handle yet.
+    if (this.ended || this.carrier || !this.popup.opened) return
+    const reason = this.popup.unusable
+    const now = performance.now()
+    if (reason === undefined) {
+      const duration = this.availability.usable(now)
+      if (duration !== undefined) this.report('handle-recovered', duration)
+      return
+    }
+    const duration = this.availability.unusable(now)
+    if (duration === undefined) return
+    this.report(reason, duration)
+    this.failLost()
+  }
+
+  private failLost(viaOperation = false): PopupErrorCode {
+    // A diagnostics listener may close the connection as it hears why the handle is unusable.
+    if (this.ended) return 'connection-closed'
+    const code = this.availability.lossCode(performance.now(), this.popup.aside)
+    this.fail(code, viaOperation)
+    return code
+  }
+
+  /** A recoverable loss fails only this navigation. Polling continues to judge that same loss. */
+  private lostAtNavigation(): PopupError {
+    const duration = this.carrier ? undefined : this.availability.unusable(performance.now())
+    if (duration === undefined) {
+      this.report('popup-unavailable')
+      return new PopupError('popup-unavailable')
+    }
+    const reason = this.popup.unusable
+    if (reason !== undefined) this.report(reason, duration)
+    return new PopupError(this.failLost(true))
+  }
+
+  /**
+   * The browser refused to let this page navigate a window whose handle reads open (WebKit's
+   * SecurityError "The operation is insecure."): nothing links the window to this page, which may
+   * not close it either, and nothing it loads could reach this page. The connection ends as for a
+   * lost window.
+   */
+  private refusedAtNavigation(): PopupError {
+    this.report('handle-unnavigable')
+    return new PopupError(this.failLost(true))
   }
 
   protected onControl(control: PopupControl): void {
@@ -452,9 +556,14 @@ class ApplicationEndpoint<Out extends Message, In extends Message> extends Endpo
    * installs the authenticated result under the same logical connection.
    */
   protected override install(carrier: Carrier, code?: DiagnosticCode): void {
-    // A carrier comes from a document that committed and ran.
     if (!this.ended) this.settleCommit('window-committed')
+    // A diagnostics listener may close the connection as it hears so: the carrier goes unused.
+    if (this.ended) {
+      this.discard(carrier)
+      return
+    }
     super.install(carrier, code)
+    if (this.carrier === carrier) this.availability.carrierSelected()
     if (this.ended || !isNavigationCarrier(carrier)) return
     this.stopReplacement = carrier[onReplacement]((pending) => {
       pending.then(
@@ -486,8 +595,12 @@ class ApplicationEndpoint<Out extends Message, In extends Message> extends Endpo
       return
     }
     if (this.popup.direct) {
-      if (this.popup.blank) this.navigatedAt = performance.now()
-      this.popup.replace(target)
+      // A recovery or a commit since the last poll counts before this navigation.
+      this.checkWindow()
+      if (this.ended) throw new PopupError('connection-closed')
+      const blank = this.popup.blank
+      if (!this.popup.replace(target)) throw this.refusedAtNavigation()
+      if (blank) this.availability.navigatedFromBlank(performance.now())
       this.report('control-direct')
       return
     }
@@ -496,8 +609,12 @@ class ApplicationEndpoint<Out extends Message, In extends Message> extends Endpo
       this.popup.pointAnchor(target)
       return
     }
-    this.report('popup-unavailable')
-    throw new PopupError('popup-unavailable')
+    throw this.lostAtNavigation()
+  }
+
+  get canNavigateAway(): boolean | undefined {
+    if (this.ended) return false
+    return this.popup.opened ? this.popup.direct : undefined
   }
 
   async navigateAway(url: string, fragment?: URLSearchParams): Promise<void> {
@@ -507,14 +624,15 @@ class ApplicationEndpoint<Out extends Message, In extends Message> extends Endpo
       this.popup.pointAnchor(target)
       return
     }
-    if (!this.popup.direct) {
-      this.report('popup-unavailable')
-      throw new PopupError('popup-unavailable')
-    }
+    if (!this.popup.direct) throw this.lostAtNavigation()
+    this.checkWindow()
+    if (this.ended) throw new PopupError('connection-closed')
     // Retire the carrier; the window listener stays armed for the next
     // participating document.
     this.dropCarrier()
-    this.popup.replace(target)
+    const blank = this.popup.blank
+    if (!this.popup.replace(target)) throw this.refusedAtNavigation()
+    if (blank) this.availability.navigatedFromBlank(performance.now())
     this.report('control-direct')
   }
 
@@ -530,6 +648,9 @@ class ApplicationEndpoint<Out extends Message, In extends Message> extends Endpo
         // A dead carrier cannot carry the control; local release still runs.
       }
     }
+    // A blocked anchor's activation still dispatching would open the popup at its placeholder.
+    const pending = this.popup.anchor
+    if (pending && pending.event.eventPhase !== Event.NONE) pending.event.preventDefault()
     this.release()
   }
 
@@ -558,9 +679,9 @@ class ApplicationEndpoint<Out extends Message, In extends Message> extends Endpo
    * never seen committing.
    */
   private settleCommit(code: 'window-committed' | 'window-uncommitted'): void {
-    if (this.navigatedAt === undefined) return
-    this.report(code, performance.now() - this.navigatedAt)
-    this.navigatedAt = undefined
+    const at = this.availability.takeNavigationStart()
+    if (at === undefined) return
+    this.report(code, performance.now() - at)
   }
 }
 

@@ -1,5 +1,6 @@
 import { rootWorkerUrl } from 'virtual:ceremony-worker'
 import { type Message, PopupConnection, PopupWindow } from '@libid/popup'
+import { journalEvent } from '../../assets/journal.js'
 import { profileKey } from '../../assets/keys.js'
 import { dispatchPrefetch, drainJournal, registerRootWorker } from '../../assets/registration.js'
 import { ccdpError, endError, reportFailure } from '../failure.js'
@@ -7,6 +8,9 @@ import type { EventMessage } from '../index.js'
 import { readPrefetch } from '../navigation.js'
 import { messages } from '../uiMessages.js'
 import { adoptShell } from './ui.js'
+
+/** A first-wave wait shorter than this keeps the bar indeterminate, so fast links see no flash. */
+const SHOW_PROGRESS_MS = 300
 
 /** Authenticate the Prefetch page and acknowledge selected fetch dispatch before OAuth navigation. */
 export async function startPrefetch(fragment: string): Promise<void> {
@@ -30,29 +34,25 @@ export async function startPrefetch(fragment: string): Promise<void> {
     // that Worker's claim arrives first, the Worker stays redundant here though active.
     const worker = await registerRootWorker(rootWorkerUrl, controller.signal)
     const workerReady = performance.now()
-    const [assets, marks] = await Promise.all([
-      dispatchPrefetch(worker, profile, controller.signal),
+    const [{ assets, firstWaveMs }, marks] = await Promise.all([
+      dispatchPrefetch(worker, profile, controller.signal, (received, total, elapsedMs) => {
+        if (received < total && elapsedMs >= SHOW_PROGRESS_MS) shell.progress(received, total)
+      }),
       drainJournal(worker, controller.signal),
     ])
     controller.signal.throwIfAborted()
-    const dispatched = performance.now()
+    const arrived = performance.now()
     // Before readiness: the Application may navigate away as soon as Prefetch finishes.
-    for (const { event, phase, timestamp, operationId } of marks) {
-      const kept: EventMessage = {
-        type: 'event',
-        event,
-        ...(phase && { phase }),
-        timestamp,
-        instrumentation: { operationId },
-      }
-      connection.send(kept)
-    }
+    for (const mark of marks) connection.send({ type: 'event', ...journalEvent(mark) })
     const [navigation] = performance.getEntriesByType('navigation') as PerformanceNavigationTiming[]
+    // Chromium's estimate of the link: downlink capped at 10 Mbit/s, both rounded.
+    const { downlink, rtt } =
+      (navigator as { connection?: { downlink?: number; rtt?: number } }).connection ?? {}
     const ready: EventMessage = {
       type: 'event',
       event: 'prefetch-dispatch',
       phase: 'finished',
-      timestamp: performance.timeOrigin + dispatched,
+      timestamp: performance.timeOrigin + arrived,
       instrumentation: {
         attributes: {
           // Navigation to entry execution includes document and module loading.
@@ -72,18 +72,23 @@ export async function startPrefetch(fragment: string): Promise<void> {
           }),
           'connection-ms': connected - started,
           'worker-ready-ms': workerReady - connected,
-          'dispatch-ms': dispatched - workerReady,
+          'dispatch-ms': arrived - workerReady - firstWaveMs,
+          'first-wave-ms': firstWaveMs,
           // Requests served from Cache Storage, and those fetched or joined to a fetch.
           ...(assets && { 'assets-cached': assets.cached, 'assets-fetched': assets.fetched }),
+          ...(Number.isFinite(downlink) && { 'downlink-mbps': downlink }),
+          ...(Number.isFinite(rtt) && { 'rtt-ms': rtt }),
         },
       },
     }
     connection.send(ready)
+    return
   } catch (error) {
     const failure = ccdpError(error, 'prefetch-dispatch')
-    shell.fail(messages.returnToApplication(failure.message))
     reportFailure(connection, failure)
+    shell.fail(messages.returnToApplication(failure.message))
   } finally {
     controller.abort()
   }
+  window.close()
 }

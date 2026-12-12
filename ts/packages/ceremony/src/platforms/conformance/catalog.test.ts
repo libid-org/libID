@@ -1,7 +1,7 @@
 // Catalog contract: members, authorization request, configuration and prover registration.
 import { isDeepStrictEqual } from 'node:util'
 import { describe, expect, it, vi } from 'vitest'
-import type { Asset } from '../../assets/index.js'
+import { profileKey } from '../../assets/keys.js'
 import { proofAssets } from '../../barretenberg/barretenberg.assets.js'
 import { proofEvents, proofWeights } from '../../barretenberg/events.js'
 import { fetchCeremonyConfig } from '../../ccdp/client/config.js'
@@ -21,7 +21,8 @@ import {
   platforms,
   supportedPlatforms,
 } from '../index.js'
-import { assetsByPlatform, circuits } from '../platforms.assets.js'
+import { notarizedProfile } from '../notarized/profile.js'
+import { circuits, profiles } from '../platforms.assets.js'
 import { provers } from '../provers.js'
 import { overLength, recordViolations, sharedTextRejections, state } from './stages.js'
 
@@ -33,14 +34,14 @@ vi.mock('../../notary/session.js', async () => (await import('./mocks.js')).sess
 
 it('covers exactly the catalog platforms', () => {
   expect(Object.keys(fixtures)).toEqual([...supportedPlatforms])
-  expect(Object.keys(assetsByPlatform)).toEqual([...supportedPlatforms])
+  expect(Object.keys(profiles)).toEqual(supportedPlatforms.map((id) => profileKey(id, 1)))
   expect([...notarizedPlatforms, ...oidcPlatforms].sort()).toEqual([...supportedPlatforms].sort())
 })
 
 it('ships telegram/1 the libid-circuits v0.9.0 oidc_telegram circuit and key, pinned by sha256', () => {
   const release =
     'https://github.com/libid-org/libid-circuits/releases/download/v0.9.0/libid-circuits-0.9.0-oidc-telegram.tar.gz'
-  const pinned = (assetsByPlatform.telegram[1] as readonly Asset[]).flatMap((asset) =>
+  const pinned = profiles[profileKey('telegram', 1)].flatMap((asset) =>
     asset.source === release &&
     !asset.isExternal &&
     /^sha256:[0-9a-f]{64}$/.test(String(asset.sha256))
@@ -48,6 +49,14 @@ it('ships telegram/1 the libid-circuits v0.9.0 oidc_telegram circuit and key, pi
       : [],
   )
   expect(pinned.sort()).toEqual(['oidc_telegram.json', 'vk'])
+})
+
+it.each([
+  [59, true],
+  [60, false],
+  [undefined, false],
+] as const)('selects token priority for a code lifetime of %s seconds', (seconds, tokenFirst) => {
+  expect(notarizedProfile(seconds)).toEqual({ assetSet: 'notarized', tokenFirst })
 })
 
 describe.each(supportedPlatforms)('%s catalog contract', (platformId) => {
@@ -59,20 +68,24 @@ describe.each(supportedPlatforms)('%s catalog contract', (platformId) => {
     expect(isPlatformId(platformId)).toBe(true)
     expect(Object.keys(platform).sort()).toEqual([
       'isClientId',
+      'loginIsolatesWindow',
       'requiresClientCredential',
       'versions',
     ])
     expect(typeof platform.requiresClientCredential).toBe('boolean')
+    expect(typeof platform.loginIsolatesWindow).toBe('boolean')
     expect(Object.keys(platform.versions)).toEqual(['1'])
     expect(commonVersions(platformId, [0, 2, 1])).toEqual([1])
     expect(() => ceremonyFor(platformId, 2 as 1)).toThrow('Unsupported platform version')
     expect(Object.keys(ceremony).sort()).toEqual([
       'acceptResult',
+      'assetSet',
       'buildAuthorizationUrl',
       'events',
       'pkce',
       'progressWeights',
       'returnRules',
+      'tokenFirst',
     ])
   })
 
@@ -195,9 +208,16 @@ describe.each(supportedPlatforms)('%s catalog contract', (platformId) => {
       expect(Number.isInteger(weight) && weight > 0).toBe(true)
     expect(events).toEqual(expect.arrayContaining([...proofEvents]))
     for (const event of events) expect(isCoreEvent(event)).toBe(true)
-    const assets: readonly Asset[] = assetsByPlatform[platformId][1]
+    const assets = profiles[profileKey(platformId, 1)]
     const proverAssets = fixture.proverKind === 'notarized' ? notaryAssets : []
-    expect(assets).toEqual(expect.arrayContaining([...proofAssets, ...proverAssets]))
+    const first = assets.filter((asset) => !asset.isExternal && asset.first)
+    expect(first).toEqual(
+      ceremony.tokenFirst ? notaryAssets.map((asset) => ({ ...asset, first: true })) : [],
+    )
+    // Ordering marks aside, it ships the shared declarations.
+    expect(assets.map((a) => ({ ...a, first: undefined }))).toEqual(
+      expect.arrayContaining([...proofAssets, ...proverAssets]),
+    )
     expect(circuits.filter((circuit) => assets.includes(circuit))).toHaveLength(1)
   })
 })

@@ -22,9 +22,20 @@ const proofOf = (platformId: PlatformId = 'google'): Omit<IdentityProof, 'type'>
   proof: {},
 })
 
-const { accept, claimRootWorker, remainingDownloads, prove } = vi.hoisted(() => ({
+const {
+  accept,
+  claimRootWorker,
+  drainJournal,
+  pauseDownloads,
+  releaseDownloads,
+  remainingDownloads,
+  prove,
+} = vi.hoisted(() => ({
   accept: vi.fn(),
   claimRootWorker: vi.fn(),
+  drainJournal: vi.fn(),
+  pauseDownloads: vi.fn(),
+  releaseDownloads: vi.fn(),
   remainingDownloads: vi.fn(),
   prove: vi.fn(
     async (_context: ProverContext): Promise<Omit<IdentityProof, 'type'>> => ({
@@ -40,7 +51,13 @@ vi.mock('@libid/popup', async (original) => ({
   PopupWindow: { current: vi.fn() },
 }))
 
-vi.mock('../../assets/registration.js', () => ({ claimRootWorker, remainingDownloads }))
+vi.mock('../../assets/registration.js', () => ({
+  claimRootWorker,
+  drainJournal,
+  pauseDownloads,
+  releaseDownloads,
+  remainingDownloads,
+}))
 
 vi.mock('../../platforms/google/1/prover.js', () => ({ prove }))
 
@@ -84,6 +101,7 @@ const proverInput = (
 const sentTypes = () => connection.sent.map((message) => message.type)
 
 beforeEach(() => {
+  vi.stubGlobal('window', { close: vi.fn() })
   connection = spiedConnection()
   ui = fakeDocumentUi() as typeof ui
   for (const method of ['stop', 'message', 'trackProof', 'finishProof', 'delivered'] as const)
@@ -126,6 +144,7 @@ it.each(supportedPlatforms)(
       platforms[platformId].versions[1].progressWeights,
     )
     expect(context.request.notaryAddress).toBe('https://local-notary.test')
+    expect(context.tokenFirst).toBe(platforms[platformId].versions[1].tokenFirst)
     expect(context).not.toHaveProperty('ledgerId')
     // The prover gets the admitted credential, never the raw return or the ceremony state.
     expect(context.credential).toBe(returnSamples(platformId).accepted.credential)
@@ -273,6 +292,61 @@ it.each(['delivered', 'send-failed', 'ui-failed', 'closed-during-paint'])(
   },
 )
 
+it.each(['delivered', 'ui-failed', 'denied', 'failed', 'send-failed', 'closed-during-paint'])(
+  'ends its connection to close its window only after sending a proof: %s [TEST-CCDP-08B] [LIBID-BROWSER-032]',
+  async (outcome) => {
+    const close = vi.spyOn(connection, 'close')
+    if (outcome === 'failed') prove.mockRejectedValueOnce(new Error('Invalid Google id'))
+    if (outcome === 'ui-failed')
+      ui.delivered.mockImplementation(() => {
+        throw new Error('UI unavailable')
+      })
+    if (outcome === 'send-failed')
+      connection.send.mockImplementation((message) => {
+        if (message.type === 'identity-proof') throw new PopupError('send-unavailable')
+        connection.sent.push(message)
+      })
+    let painted!: () => void
+    if (outcome === 'closed-during-paint')
+      ui.finishProof.mockImplementation(
+        () =>
+          new Promise<void>((resolve) => {
+            painted = resolve
+          }),
+      )
+    await startProver(proverInput('google', outcome === 'denied' ? 'denied' : 'accepted'))
+    connection.receive(proveIdentity())
+    if (outcome === 'closed-during-paint') {
+      await vi.waitFor(() => expect(ui.finishProof).toHaveBeenCalledOnce())
+      connection.end()
+      painted()
+    }
+    await vi.waitFor(() => expect(ui.stop).toHaveBeenCalledOnce())
+    await Promise.resolve()
+    if (outcome === 'delivered' || outcome === 'ui-failed') {
+      expect(close).toHaveBeenCalledOnce()
+      expect(window.close).not.toHaveBeenCalled()
+      const index = sentTypes().indexOf('identity-proof')
+      expect(connection.send.mock.invocationCallOrder[index]).toBeLessThan(
+        close.mock.invocationCallOrder[0],
+      )
+      expect(sentTypes().at(-1)).toBe('identity-proof')
+    } else {
+      expect(close).not.toHaveBeenCalled()
+      expect(window.close).toHaveBeenCalledOnce()
+      expect(ui.stop).toHaveBeenCalledBefore(vi.mocked(window.close))
+      if (outcome !== 'closed-during-paint') {
+        expect(sentTypes().at(-1)).toBe(outcome === 'denied' ? 'user-denied' : 'ceremony-failed')
+        expect(connection.send.mock.invocationCallOrder.at(-1)).toBeLessThan(
+          ui.stop.mock.invocationCallOrder[0],
+        )
+      }
+      expect(sentTypes()).not.toContain('identity-proof')
+    }
+    if (outcome === 'send-failed') expect(sentTypes().at(-1)).toBe('ceremony-failed')
+  },
+)
+
 it.each(['before', 'after'])(
   'shows the transport failure locally %s readiness [TEST-CCDP-08]',
   async (when) => {
@@ -353,7 +427,7 @@ it('reports an unreadable Prover fragment locally without accepting a connection
   const log = vi.spyOn(console, 'error').mockImplementation(() => {})
   await startProver('ceremonyId=invalid')
   expect(accept).not.toHaveBeenCalled()
-  expect(ui.views).toEqual([messages.returnToApplication('Invalid navigation fields')])
+  expect(ui.failures).toEqual([messages.returnToApplication('Invalid navigation fields')])
   expect(log).toHaveBeenCalledExactlyOnceWith('[ceremony] failure report unavailable')
 })
 
@@ -466,7 +540,48 @@ it.each([
   expect(ui.events.some((e) => 'event' in e && e.event === event)).toBe(!core)
 })
 
+it("releases the profile's held downloads once per run, however often the prover asks [LIBID-BROWSER-029]", async () => {
+  prove.mockImplementationOnce(async (context) => {
+    context.releaseDownloads()
+    context.releaseDownloads()
+    return proofOf('x')
+  })
+  await startProver(proverInput('x'))
+  const handler = connection.on.mock.calls.find(([codec]) => codec.type === 'prove-identity')?.[1]
+  handler(proveIdentity('x'))
+  await vi.waitFor(() => expect(sentTypes()).toContain('identity-proof'))
+  expect(releaseDownloads).toHaveBeenCalledExactlyOnceWith('x/1')
+})
+
+it("pauses the profile's downloads only before the run releases them [LIBID-BROWSER-029]", async () => {
+  prove.mockImplementationOnce(async (context) => {
+    context.pauseDownloads()
+    context.releaseDownloads()
+    context.pauseDownloads()
+    return proofOf('x')
+  })
+  await startProver(proverInput('x'))
+  const handler = connection.on.mock.calls.find(([codec]) => codec.type === 'prove-identity')?.[1]
+  handler(proveIdentity('x'))
+  await vi.waitFor(() => expect(sentTypes()).toContain('identity-proof'))
+  expect(pauseDownloads).toHaveBeenCalledExactlyOnceWith('x/1')
+  expect(pauseDownloads.mock.invocationCallOrder[0]).toBeLessThan(
+    releaseDownloads.mock.invocationCallOrder[0],
+  )
+})
+
+const crs = {
+  'crs-source': 'suffix',
+  'crs-size': 4,
+  'crs-reused-bytes': 2,
+  'crs-fetch-bytes': 2,
+  'crs-attempts': 1,
+}
 it.each([
+  [
+    { pending: 1, missing: 0, crs },
+    { pending: 1, missing: 0, 'remaining-ms': 3000, ...crs },
+  ],
   [
     { pending: 2, missing: 0 },
     { pending: 2, missing: 0, 'remaining-ms': 3000 },
@@ -475,9 +590,13 @@ it.each([
     { pending: 0, missing: 0 },
     { pending: 0, missing: 0, 'remaining-ms': 0 },
   ],
-  // A lost retrieval leaves the wait unknown, never zero.
   [
-    { pending: 0, missing: 2 },
+    { pending: 1, missing: 0, took: 9000 },
+    { pending: 1, missing: 0, 'remaining-ms': 3000, 'download-ms': 9000 },
+  ],
+  // A lost or failed retrieval leaves the wait and the download time unknown, never zero.
+  [
+    { pending: 0, missing: 2, took: 150 },
     { pending: 0, missing: 2 },
   ],
   [new Error('Missing controlling Service Worker'), undefined],
@@ -562,4 +681,35 @@ it('does not claim the root worker before readiness when not isolated', async ()
     },
   ])
   expect(ui.stop).toHaveBeenCalledOnce()
+})
+
+it('forwards a journaled stall while proving continues after a missing download [LIBID-BROWSER-029]', async () => {
+  const worker = {}
+  vi.stubGlobal('navigator', { serviceWorker: { controller: worker } })
+  remainingDownloads.mockResolvedValueOnce({ pending: 1, missing: 1 })
+  const attributes = {
+    file: 'client.wasm',
+    'bytes-held': 1024,
+    'silent-ms': 30000,
+    retry: 'succeeded',
+    resumed: false,
+  }
+  drainJournal.mockResolvedValueOnce([
+    { event: 'asset-download-stall', operationId: 'op', timestamp: 7, attributes },
+  ])
+  const proof = Promise.withResolvers<Omit<IdentityProof, 'type'>>()
+  prove.mockReturnValueOnce(proof.promise)
+  await startProver(proverInput('x'))
+  connection.receive(proveIdentity('x'))
+  await vi.waitFor(() =>
+    expect(connection.sent).toContainEqual({
+      type: 'event',
+      event: 'asset-download-stall',
+      timestamp: 7,
+      instrumentation: { operationId: 'op', attributes },
+    }),
+  )
+  expect(drainJournal).toHaveBeenCalledExactlyOnceWith(worker, expect.any(AbortSignal))
+  proof.resolve(proofOf('x'))
+  await vi.waitFor(() => expect(sentTypes()).toContain('identity-proof'))
 })

@@ -105,17 +105,24 @@ export async function proveOidc<
     ): boolean
   },
 ) {
-  const { signal, emit } = context
+  const { emit } = context
+  const controller = new AbortController()
+  const signal = AbortSignal.any([context.signal, controller.signal])
   const engine = new ProofEngine({
     circuitUrl: assetUrl(oidc.assets.circuit),
     verificationKeyUrl: assetUrl(oidc.assets.verificationKey),
     srsPoints: oidc.srsPoints,
     emit,
   })
+  // A failed backend should not wait for the signing key, even mid-response.
+  void engine.outcome.catch((error) => controller.abort(error))
   try {
     const token = await oidc.token()
     const key = await operation(emit, 'signing-key-fetch', () =>
-      oidc.fetchSigningKey(token.kid, signal),
+      oidc.fetchSigningKey(token.kid, signal).catch((error) => {
+        // Aborting a response body can surface a generic AbortError.
+        throw signal.reason ?? error
+      }),
     )
     const { inputs, authorizationDigest, identity, proofFields } = await operation(
       emit,
@@ -128,6 +135,7 @@ export async function proveOidc<
       throw new Error(`${oidc.name} public input mismatch`)
     return { identity, proof }
   } finally {
+    controller.abort()
     engine.destroy()
   }
 }

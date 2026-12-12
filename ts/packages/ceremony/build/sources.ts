@@ -46,13 +46,14 @@ const pinOf = (bytes: Uint8Array) => `sha256:${hash(bytes)}`
 const DOWNLOAD_ATTEMPTS = 4
 
 /** Download `source`, retrying network, server and rate-limit failures; no attempt is timed. */
-async function download(source: string): Promise<Buffer> {
+async function download(source: string, range?: string): Promise<Buffer> {
   for (let attempt = 1; ; attempt++) {
     let failure: string
     let retryable = true
     try {
-      const response = await fetch(source)
-      if (response.ok) return Buffer.from(await response.arrayBuffer())
+      const response = await fetch(source, range ? { headers: { Range: range } } : {})
+      if (range ? response.status === 206 : response.ok)
+        return Buffer.from(await response.arrayBuffer())
       failure = `HTTP ${response.status}`
       // Other client errors will not change on another attempt.
       retryable = response.status >= 500 || response.status === 429
@@ -67,9 +68,15 @@ async function download(source: string): Promise<Buffer> {
 
 /**
  * Read an HTTPS source through the download cache, or a path relative to this package. An
- * HTTPS source must carry a pin and match it; a cached copy that does not is downloaded again.
+ * HTTPS source requires a pin. Try the exact cache entry, then a candidate prefix, then the
+ * requested download. Each must match the requested source or range's own pin.
  */
-export async function readSource(source: string, sha256?: string): Promise<Buffer> {
+export async function readSource(
+  source: string,
+  sha256?: string,
+  range?: string,
+  prefix?: Buffer,
+): Promise<Buffer> {
   if (sha256 !== undefined && !PIN.test(sha256)) throw new Error(`Invalid sha256 pin: ${source}`)
   const checked = (bytes: Buffer) => {
     if (sha256 !== undefined && pinOf(bytes) !== sha256)
@@ -78,12 +85,12 @@ export async function readSource(source: string, sha256?: string): Promise<Buffe
   }
   if (!source.startsWith('https:')) return checked(readFileSync(resolve(packageDir, source)))
   if (sha256 === undefined) throw new Error(`HTTPS source needs a sha256 pin: ${source}`)
-  const path = join(cache, 'downloads', encodeURIComponent(source))
+  const path = join(cache, 'downloads', encodeURIComponent(range ? `${source} ${range}` : source))
   if (existsSync(path)) {
     const cached = readFileSync(path)
     if (pinOf(cached) === sha256) return cached
   }
-  const bytes = checked(await download(source))
+  const bytes = prefix && pinOf(prefix) === sha256 ? prefix : checked(await download(source, range))
   mkdirSync(join(cache, 'downloads'), { recursive: true })
   writeFileSync(path, bytes)
   return bytes

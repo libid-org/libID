@@ -1,12 +1,10 @@
-import { type Message, type PopupConnection, PopupError } from '@libid/popup'
+import { type ConnectionEnd, type Message, type PopupConnection, PopupError } from '@libid/popup'
 import { route } from '../../assets/keys.js'
 import { CeremonyError } from '../../errors.js'
 import {
   type CeremonyEvent,
-  type CoreEvent,
   EventFeed,
   failureEvent,
-  isCoreEvent,
   now,
   type OperationEvent,
   type StageEvent,
@@ -22,6 +20,7 @@ import {
   ceremonyFor,
   type IdentityResult,
   type PlatformId,
+  platforms,
   type SupportedCeremonyVersion,
 } from '../../platforms/index.js'
 import { ccdpError } from '../failure.js'
@@ -35,6 +34,7 @@ import {
 import { oauthState, prefetchFragment } from '../navigation.js'
 import { messages } from '../uiMessages.js'
 import type { CeremonyConfig } from './config.js'
+import { CeremonySequence } from './sequence.js'
 
 /** One ceremony over a caller-supplied connection; the application owns the window. */
 export interface Ceremony<P extends PlatformId = PlatformId> {
@@ -44,8 +44,12 @@ export interface Ceremony<P extends PlatformId = PlatformId> {
   onEvent(listener: (event: CeremonyEvent) => void): () => void
   /** Subscribe to the sequential UI projection, including terminal status and error text. */
   onStage(listener: (event: StageEvent) => void): () => void
-  /** Start once; resolve accepted/denied output, or reject connection loss and technical failures. */
-  proveUserIdentity(): Promise<IdentityResult<P>>
+  /**
+   * Start once; resolve accepted/denied output, or reject connection loss and technical failures.
+   * Aborting `signal` rejects with status `closed`: the run stops as `connection.close()` stops it,
+   * closing the connection.
+   */
+  proveUserIdentity(signal?: AbortSignal): Promise<IdentityResult<P>>
 }
 
 /** Validated `new` arguments; byte inputs are read only while deriving the digest. */
@@ -57,14 +61,12 @@ interface CeremonyInput<P extends PlatformId> {
   transactionData: Uint8Array
 }
 
-/** Ordering violations only; other handler failures keep their own, possibly localized, text. */
-const sequenceError = (reason: string) => new Error(`Invalid ceremony sequence: ${reason}`)
-
 /** The CCDP messages a run receives. */
 type Inbound = EventMessage | IdentityProof | UserDenied | CeremonyFailed
 
 /** A channel's current run, as the channel sees it. */
 interface Run {
+  ended(end: ConnectionEnd): void
   receive(message: Inbound): void
 }
 
@@ -80,23 +82,32 @@ class CeremonyChannel {
 
   private constructor(private readonly connection: PopupConnection<Message>) {}
 
-  /** The connection's channel; a registration failure leaves no handler and no channel. */
+  /** Subscribe once per connection. A pending closed promise must not retain every past run. */
   static of(connection: PopupConnection<Message>): CeremonyChannel {
     const existing = CeremonyChannel.#channels.get(connection)
     if (existing) return existing
     const channel = new CeremonyChannel(connection)
+    CeremonyChannel.#channels.set(connection, channel)
+    void connection.closed.then((end) => {
+      CeremonyChannel.#channels.delete(connection)
+      channel.#unlisten()
+      channel.#run?.ended(end)
+    })
+    return channel
+  }
+
+  /** Install routes only on start. A partial registration can be retried by the next run. */
+  listen(): void {
+    if (this.#remove.length) return
     try {
       for (const type of [EventMessage, IdentityProof, UserDenied, CeremonyFailed])
-        channel.#remove.push(
-          connection.on(type, (message: Inbound) => channel.#run?.receive(message)),
+        this.#remove.push(
+          this.connection.on(type, (message: Inbound) => this.#run?.receive(message)),
         )
     } catch (error) {
-      channel.#close()
+      this.#unlisten()
       throw error
     }
-    CeremonyChannel.#channels.set(connection, channel)
-    void connection.closed.then(() => channel.#close())
-    return channel
   }
 
   attach(run: Run): void {
@@ -107,24 +118,17 @@ class CeremonyChannel {
     if (this.#run === run) this.#run = null
   }
 
-  #close(): void {
+  #unlisten(): void {
     for (const remove of this.#remove.splice(0)) remove()
-    if (CeremonyChannel.#channels.get(this.connection) === this)
-      CeremonyChannel.#channels.delete(this.connection)
   }
 }
 
 export class ClientCeremony<P extends PlatformId> implements Ceremony<P> {
   readonly launchUrl: string
-  private state: 'new' | 'prefetch' | 'oauth' | 'proving' | 'done' = 'new'
-  /** The operation whose platform refusal the CCDP reported as an expired authorization. */
-  private expiredIn: string | undefined
+  private readonly sequence: CeremonySequence
   private readonly feed = new EventFeed()
-  private readonly observations = new Set<string>()
-  private proofWorkStarted = false
   private readonly platform: P
   private readonly version: SupportedCeremonyVersion<P>
-  private readonly platformEvents: readonly CoreEvent[]
   private readonly authorizationNonce = crypto.getRandomValues(
     new Uint8Array(AUTHORIZATION_NONCE_BYTES),
   )
@@ -132,11 +136,11 @@ export class ClientCeremony<P extends PlatformId> implements Ceremony<P> {
   private readonly request: ProveIdentity
   private authorizationUrl: string
   private readonly prefetchUrl: string
-  private readonly ccdpOrigin: string
-  private readonly bridgeOrigin: string
   private readonly fragment: URLSearchParams
   private result: PromiseWithResolvers<IdentityResult<P>> | undefined
-  private channel: CeremonyChannel | undefined
+  /** Aborted as the run finishes, letting go of the caller's signal. */
+  private readonly settled = new AbortController()
+  private readonly channel: CeremonyChannel
   private startFailure: CeremonyError | undefined
 
   constructor(
@@ -158,7 +162,11 @@ export class ClientCeremony<P extends PlatformId> implements Ceremony<P> {
     })
     this.authorizationDigest = digest
     const platformCeremony = ceremonyFor(this.platform, this.version)
-    this.platformEvents = platformCeremony.events
+    this.sequence = new CeremonySequence(
+      config.ccdpOrigin,
+      new URL(config.redirectUri).origin,
+      platformCeremony.events,
+    )
     const codeVerifier = platformCeremony.pkce
       ? deriveCodeVerifier(digest, this.authorizationNonce)
       : null
@@ -181,32 +189,31 @@ export class ClientCeremony<P extends PlatformId> implements Ceremony<P> {
         ? {}
         : { clientCredential: platformConfig.clientCredential }),
     }
-    this.ccdpOrigin = config.ccdpOrigin
-    this.bridgeOrigin = new URL(config.redirectUri).origin
     this.prefetchUrl = config.ccdpOrigin + route('prefetch')
     this.fragment = prefetchFragment(id, this.platform, this.version)
     this.launchUrl = `${this.prefetchUrl}#${this.fragment}`
     Object.defineProperty(this, 'launchUrl', { writable: false })
-    // Subscribed at creation: an ending before start still frees the ID and informs observers.
-    void this.connection.closed.then((end) => {
-      // A finished run ignores its connection ending; don't build an error nobody receives.
-      if (this.state === 'done') return
-      this.fail(
-        end.outcome === 'failed'
-          ? new PopupError(end.code)
-          : new CeremonyError(this.interruptedEvent(), messages.connectionEnded, {
-              status: 'closed',
-            }),
-      )
-    })
+    // An ending before start still frees the ID and informs observers.
+    this.channel = CeremonyChannel.of(connection)
+    this.channel.attach(this)
+  }
+
+  ended(end: ConnectionEnd): void {
+    this.fail(
+      end.outcome === 'failed'
+        ? new PopupError(end.code)
+        : new CeremonyError(this.sequence.interruptedEvent(), messages.connectionEnded, {
+            status: 'closed',
+          }),
+    )
   }
 
   onEvent(listener: (event: CeremonyEvent) => void): () => void {
-    return this.state === 'done' ? () => {} : this.feed.onEvent(listener)
+    return this.sequence.is('done') ? () => {} : this.feed.onEvent(listener)
   }
 
   onStage(listener: (event: StageEvent) => void): () => void {
-    return this.state === 'done' ? () => {} : this.feed.onStage(listener)
+    return this.sequence.is('done') ? () => {} : this.feed.onStage(listener)
   }
 
   private emit(event: OperationEvent): void {
@@ -214,104 +221,50 @@ export class ClientCeremony<P extends PlatformId> implements Ceremony<P> {
   }
 
   private receiveEvent({ type: _type, ...event }: EventMessage): void {
-    const attributes = event.instrumentation?.attributes
-    if (
-      this.state === 'proving' &&
-      this.connection.peerOrigin === this.ccdpOrigin &&
-      event.event === 'platform-refusal' &&
-      attributes?.reason === 'authorization-expired'
-    )
-      this.expiredIn = typeof attributes.operation === 'string' ? attributes.operation : undefined
-    if (event.event === 'prefetch-dispatch') this.prefetched(event)
-    else if (event.event === 'prover') this.proverReady(event)
-    else {
-      if (isCoreEvent(event.event)) this.observe(event.event, event.phase)
-      this.emit(event)
+    const action = this.sequence.accept(event, this.connection.peerOrigin)
+    if (action === 'authorize') {
+      this.authorize(event)
+      return
     }
+    // Only CCDP-origin Prover readiness releases the verifier, before notifying observers.
+    if (action === 'prove') this.connection.send({ ...this.request })
+    this.emit(event)
   }
 
-  /** Prefetch readiness releases the one-shot authorization navigation. */
-  private prefetched(event: OperationEvent): void {
-    this.expect('prefetch')
-    this.expectCcdp()
-    if (event.phase !== 'finished') throw sequenceError('Invalid prefetch readiness')
-    this.state = 'oauth'
+  private authorize(event: OperationEvent): void {
     const url = this.authorizationUrl
     this.authorizationUrl = ''
     this.emit(event)
-    if (this.state !== 'oauth') return
+    if (!this.sequence.is('oauth')) return
     this.emit({ event: 'authorization', phase: 'started', timestamp: now() })
-    if (this.state === 'oauth')
+    if (this.sequence.is('oauth'))
       void this.connection
         .navigateAway(url)
-        .catch((error) => this.fail(ccdpError(error, 'authorization')))
-  }
-
-  private proverReady(event: OperationEvent): void {
-    this.expect('oauth')
-    // The request carries the code verifier, which the Bridge's Callback must never hold.
-    this.expectCcdp()
-    if (event.phase !== 'started') throw sequenceError('Invalid prover readiness')
-    this.state = 'proving'
-    // Readiness processing precedes observers; no subscription is needed to start proving.
-    this.connection.send({ ...this.request })
-    this.emit(event)
-  }
-
-  /** Readiness and results count only from a CCDP document; the Bridge is also an admitted popup origin. */
-  private expectCcdp(): void {
-    if (this.connection.peerOrigin !== this.ccdpOrigin)
-      throw sequenceError('Message from outside the CCDP')
-  }
-
-  /** Core observations must fit the run's state and platform, once each, started before finished. */
-  private observe(event: CoreEvent, phase: OperationEvent['phase']): void {
-    if (event === 'authorization') {
-      if (this.connection.peerOrigin !== this.bridgeOrigin)
-        throw sequenceError('Authorization observation from outside the Bridge')
-    } else this.expectCcdp()
-    if (event === 'authorization' || event === 'prover-fallback') {
-      this.expect('oauth')
-      if (event === 'authorization' && phase !== 'finished')
-        throw sequenceError('Invalid authorization observation')
-    } else {
-      this.expect('proving')
-      if (!this.platformEvents.includes(event))
-        throw sequenceError('Event does not apply to platform')
-      this.proofWorkStarted = true
-    }
-    const key = `${event}/${phase ?? ''}`
-    if (this.observations.has(key)) throw sequenceError('Duplicate core occurrence')
-    if (
-      phase === 'finished' &&
-      event !== 'authorization' &&
-      !this.observations.has(`${event}/started`)
-    )
-      throw sequenceError('Core finish precedes start')
-    this.observations.add(key)
+        .catch((error) => this.fail(this.failure(error, 'authorization')))
   }
 
   /** One CCDP message for this run; a failure in handling it fails the run. */
   receive(message: Inbound): void {
-    if (this.state === 'done') return
+    if (this.sequence.is('new') || this.sequence.is('done')) return
     try {
       if (message.type === 'event') this.receiveEvent(message)
-      else if (message.type === 'identity-proof') this.receiveProof(message)
-      else if (message.type === 'user-denied') this.receiveDenial()
-      else
+      else if (message.type === 'ceremony-failed') {
         this.fail(
           new CeremonyError(message.event, message.message, {
-            ...(this.expiredIn === message.event && { reason: 'authorization-expired' }),
+            ...(this.sequence.expiredDuring(message.event) && { reason: 'authorization-expired' }),
           }),
         )
+      } else {
+        this.sequence.checkResult(message.type, this.connection.peerOrigin)
+        if (message.type === 'identity-proof') this.receiveProof(message)
+        else this.finish({ status: 'denied', timestamp: now() }, { status: 'denied' })
+      }
     } catch (error) {
       this.fail(error)
     }
   }
 
   private receiveProof(message: IdentityProof): void {
-    this.expect('proving')
-    this.expectCcdp()
     const result = assembleResult(
       this.platform,
       this.version,
@@ -326,56 +279,76 @@ export class ClientCeremony<P extends PlatformId> implements Ceremony<P> {
     )
   }
 
-  private receiveDenial(): void {
-    this.expect('proving')
-    this.expectCcdp()
-    if (this.proofWorkStarted) throw sequenceError('Denial after proof work began')
-    this.finish({ status: 'denied', timestamp: now() }, { status: 'denied' })
-  }
-
-  private expect(state: typeof this.state): void {
-    if (this.state !== state) throw sequenceError('Unexpected ceremony message')
-  }
-
-  proveUserIdentity(): Promise<IdentityResult<P>> {
+  proveUserIdentity(signal?: AbortSignal): Promise<IdentityResult<P>> {
+    if (signal !== undefined && !(signal instanceof AbortSignal))
+      return Promise.reject(new TypeError('Invalid signal'))
     if (this.startFailure) {
       const failure = this.startFailure
       this.startFailure = undefined
       return Promise.reject(failure)
     }
-    if (this.state !== 'new') return Promise.reject(new Error('Ceremony is one-shot'))
-    this.state = 'prefetch'
+    if (!this.sequence.start()) return Promise.reject(new Error('Ceremony is one-shot'))
     const result = Promise.withResolvers<IdentityResult<P>>()
     this.result = result
+    const cancel = () => {
+      this.fail(
+        new CeremonyError(this.sequence.interruptedEvent(), messages.cancelled, {
+          status: 'closed',
+          cause: signal?.reason,
+        }),
+      )
+      // Stopping a run is closing its connection: none outlives a cancelled run.
+      void this.connection.close().catch(() => {})
+    }
+    if (signal?.aborted) {
+      cancel()
+      return result.promise
+    }
+    // A retained port can navigate to Prefetch even after the browser cut off the
+    // Application's direct path to the provider. Leave that port available to its owner.
+    if (this.connection.peerOrigin !== null && this.connection.canNavigateAway === false) {
+      this.fail(
+        new CeremonyError('prefetch-dispatch', messages.newWindowRequired, {
+          cause: new PopupError('popup-unavailable'),
+        }),
+      )
+      return result.promise
+    }
+    signal?.addEventListener('abort', cancel, { signal: this.settled.signal })
     try {
-      this.channel = CeremonyChannel.of(this.connection)
+      this.channel.listen()
     } catch {
       this.fail(new Error(messages.connectionInitializationFailed))
       return result.promise
     }
-    this.channel.attach(this)
     this.emit({ event: 'prefetch-dispatch', phase: 'started', timestamp: now() })
-    if (this.state === 'prefetch')
+    if (this.sequence.is('prefetch'))
       void this.connection
         .navigate(this.prefetchUrl, this.fragment)
         .catch((error) => this.fail(ccdpError(error, 'prefetch-dispatch')))
     return result.promise
   }
 
-  /** The operation a failure interrupts. */
-  private interruptedEvent(): string {
-    if (this.state === 'new' || this.state === 'prefetch') return 'prefetch-dispatch'
-    // Once the return reached Callback, the Prover is what is still pending.
-    const returned =
-      this.observations.has('authorization/finished') || this.observations.has('prover-fallback/')
-    return this.state === 'oauth' && !returned ? 'authorization' : 'prover'
+  private fail(error: unknown): void {
+    if (this.sequence.is('done')) return
+    const failure = this.failure(error, this.sequence.interruptedEvent())
+    if (this.sequence.is('new')) this.startFailure = failure
+    this.finish(failureEvent(failure), failure)
   }
 
-  private fail(error: unknown): void {
-    if (this.state === 'done') return
-    const failure = ccdpError(error, this.interruptedEvent())
-    if (this.state === 'new') this.startFailure = failure
-    this.finish(failureEvent(failure), failure)
+  /**
+   * A failure of `event` in CCDP text. The platform's window lost during authorization names the
+   * platform, and how to recover where its login page isolates the window.
+   */
+  private failure(error: unknown, event: string): CeremonyError {
+    const lost = error instanceof PopupError && error.code === 'popup-unavailable'
+    if (!lost || event !== 'authorization') return ccdpError(error, event)
+    const { platform } = this
+    const text = messages.windowLost(
+      messages.platformNames[platform],
+      platforms[platform].loginIsolatesWindow,
+    )
+    return new CeremonyError(event, text, { cause: error })
   }
 
   /** Release the run before its one terminal update, then settle with the captured resolvers. */
@@ -384,15 +357,15 @@ export class ClientCeremony<P extends PlatformId> implements Ceremony<P> {
     outcome: IdentityResult<P> | CeremonyError,
   ): void {
     const result = this.result
-    this.channel?.detach(this)
-    this.state = 'done'
+    this.channel.detach(this)
+    this.sequence.finish()
     this.releaseId()
-    this.observations.clear()
     this.request.codeVerifier = null
     this.authorizationUrl = ''
     this.authorizationNonce.fill(0)
     this.authorizationDigest.fill(0)
     this.result = undefined
+    this.settled.abort()
     this.feed.emit(event)
     if (outcome instanceof CeremonyError) result?.reject(outcome)
     else result?.resolve(outcome)

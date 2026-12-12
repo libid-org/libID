@@ -3,8 +3,15 @@ import { installPortKeeper } from '@libid/popup/worker'
 import { now } from '../events.js'
 import { hasExactKeys, isRecord } from '../primitives.js'
 import { AssetCache } from './cache.js'
+import { type CrsObservation, takeCrs } from './crs.js'
+import type { AssetRequest } from './index.js'
 import { Journal } from './journal.js'
 import { requestKey } from './keys.js'
+
+/** How often a first-wave report repeats; Prefetch ends its wait after far longer silence. */
+const PROGRESS_INTERVAL_MS = 250
+/** Only codes with a lifetime under a minute can need a pause. A vanished client cannot renew it. */
+const MAX_PAUSE_MS = 60_000
 
 /** Page loads bypass this Worker, which serves only allowlisted assets (Static Routing API). */
 function routeNavigations(event: ExtendableEvent): Promise<void> {
@@ -24,8 +31,8 @@ function routeNavigations(event: ExtendableEvent): Promise<void> {
 /** Install the emitted fetch allowlist, cache delivery and popup-owned port continuity. */
 export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
   installPortKeeper()
-  const cache = new AssetCache(scope.location.origin)
   const journal = new Journal(scope.location.origin)
+  const cache = new AssetCache(scope.location.origin, allowedRequests, journal.stall)
   /**
    * Keep one lifecycle occurrence for the next document to forward. `written` settles once it,
    * and every mark before it on the journal's queue, is stored.
@@ -51,6 +58,10 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
       requests.map(absolute),
     ]),
   )
+  /** Last dispatch per profile. Keep only scalars once the downloads settle. */
+  const downloads = new Map<string, { took?: Promise<number>; crs?: CrsObservation }>()
+  /** Each Prover owns its pause by browser client ID, independent of other runs of the profile. */
+  const held = new Map<string, Map<string, ReturnType<typeof setTimeout>>>()
   const sameOriginClient = (source: ExtendableMessageEvent['source']) =>
     !!source && 'url' in source && new URL(source.url).origin === scope.location.origin
 
@@ -90,28 +101,124 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
       reply.close()
       return true
     }
-    const jobs = requests.map((r) => cache.prefetch(r))
+    const started = performance.now()
+    // Requests marked later start once the rest settle; this reply does not wait for that.
+    // Later downloads an earlier run of the profile left running, as a failed run releases them,
+    // or paused wait for that too, so a retry's first wave has the link; unless they would soon
+    // finish, as on a fast link. A pause this run's Prover takes meanwhile ends at its release.
+    const later = requests.filter((r) => r.later)
+    const waiting = cache.pause(later)
+    if (!waiting && !held.has(profile)) cache.resume(later)
+    const immediate = requests.filter((r) => !r.later)
+    const first = immediate.map((r) => cache.prefetch(r))
+    const arrived = Promise.all(first.map((j) => j.received)).then((outcomes) =>
+      outcomes.every((outcome) => outcome === 'received'),
+    )
+    if (waiting)
+      void arrived.then(() => {
+        if (!held.has(profile)) cache.resume(later)
+      })
+    const jobs = [...first, ...later.map((r) => cache.prefetch(r, arrived))]
     const dispatch = Promise.all(jobs.map((j) => j.dispatched)).then((sources) => {
       const cached = sources.filter((source) => source === 'cache').length
-      reply.postMessage({ dispatched: true, cached, fetched: sources.length - cached })
+      const crs = jobs.find((job) => job.crs)?.crs
+      const took =
+        cached < sources.length
+          ? Promise.all(jobs.map((j) => j.received)).then(() => performance.now() - started)
+          : undefined
+      downloads.set(profile, { took, crs })
+      const ack = { dispatched: true, cached, fetched: sources.length - cached }
+      // Only an outstanding first wave needs more replies. Its own jobs already tell us
+      // when to release later downloads, even if another popup dispatches the same profile.
+      if (later.length && sources.slice(0, first.length).includes('network')) {
+        reply.postMessage({ ...ack, firstWave: true })
+        return reportFirstWave(reply, immediate, first, arrived)
+      }
+      reply.postMessage(ack)
       reply.close()
     })
     event.waitUntil(Promise.all([dispatch, ...jobs.map((j) => j.complete)]).then(() => {}))
     return true
   }
 
-  /** Report the profile's still-running and missing retrievals, once the running ones settle. */
+  /**
+   * Report the profile's still-running and missing retrievals, once the running ones settle, and
+   * how long its downloads took when this Worker ran them.
+   */
   function onDownloads(event: ExtendableMessageEvent, value: Record<string, unknown>): boolean {
     const profile = profileOf(event, value)
     const requests = profile === undefined ? undefined : profiles.get(profile)
     if (!requests) return false
     const [reply] = event.ports
+    const dispatch = downloads.get(profile!)
     event.waitUntil(
-      cache.remaining(requests).then((report) => {
-        reply.postMessage(report)
+      Promise.all([cache.remaining(requests), dispatch?.took]).then(([report, took]) => {
+        const crs = takeCrs(dispatch?.crs)
+        reply.postMessage({ ...report, ...(took !== undefined && { took }), ...(crs && { crs }) })
         reply.close()
       }),
     )
+    return true
+  }
+
+  /** Reuse the dispatch port and the same arrival promise that gates later downloads. */
+  async function reportFirstWave(
+    reply: MessagePort,
+    first: AssetRequest[],
+    jobs: ReturnType<AssetCache['prefetch']>[],
+    arrived: Promise<boolean>,
+  ): Promise<void> {
+    const total = first.reduce((sum, r) => sum + (r.bytes ?? 0), 0)
+    // Keep tracking these flights even if the document leaves or another run retries a URL.
+    for (const job of jobs) job.watch()
+    const progress = () => jobs.reduce((sum, job) => sum + job.progress(), 0)
+    const report = () => reply.postMessage({ received: progress(), total })
+    report()
+    const timer = setInterval(report, PROGRESS_INTERVAL_MS)
+    try {
+      const success = await arrived
+      reply.postMessage({ received: success ? total : progress(), total, arrived: success })
+    } finally {
+      clearInterval(timer)
+      reply.close()
+    }
+  }
+
+  /** Release only this client's pause. A duplicate or late release cannot lift another's. */
+  function release(profile: string, owner: string, later: AssetRequest[]) {
+    const owners = held.get(profile)
+    if (!owners?.has(owner)) return
+    clearTimeout(owners.get(owner))
+    owners.delete(owner)
+    if (owners.size === 0) {
+      held.delete(profile)
+      cache.resume(later)
+    }
+  }
+
+  /** Keep competing proof downloads off the link while a short-lived token request is sent. */
+  function onPriority(event: ExtendableMessageEvent, value: Record<string, unknown>): boolean {
+    const profile = profileOf(event, value)
+    const requests = profile === undefined ? undefined : profiles.get(profile)
+    const source = event.source
+    if (profile === undefined || !requests || !source || !('id' in source)) return false
+    const owner = source.id
+    const later = requests.filter((r) => r.later)
+    const pause = value.type === 'ceremony-pause'
+    if (!pause) release(profile, owner, later)
+    else if (cache.pause(later) && later.length) {
+      const owners = held.get(profile) ?? new Map<string, ReturnType<typeof setTimeout>>()
+      if (!owners.has(owner)) {
+        owners.set(
+          owner,
+          setTimeout(() => release(profile, owner, later), MAX_PAUSE_MS),
+        )
+        held.set(profile, owners)
+      }
+    }
+    const [reply] = event.ports
+    reply.postMessage(pause ? { paused: true } : { released: true })
+    reply.close()
     return true
   }
 
@@ -133,14 +240,21 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
     'ceremony-prefetch': onPrefetch,
     'ceremony-downloads': onDownloads,
     'ceremony-journal': onJournal,
+    'ceremony-pause': onPriority,
+    'ceremony-release': onPriority,
   }
 
   scope.addEventListener('install', (event) => {
     // Prefetch waits for installation, so it never waits on Cache Storage: activation holds
     // these marks, which its own write follows on the journal's queue.
     const { id } = mark('root-worker-install', 'started')
+    // WebKit's update check can install the build already active again, about a second after a
+    // navigation: taking over then drops a port a Prover handed the active Worker to keep. That
+    // copy waits instead, and a new build, at its own URL, still takes over at once.
+    const active = scope.registration.active
+    const reinstall = active !== null && active.scriptURL === scope.location.href
     event.waitUntil(
-      Promise.all([scope.skipWaiting(), routeNavigations(event)]).then(() => {
+      Promise.all([reinstall || scope.skipWaiting(), routeNavigations(event)]).then(() => {
         mark('root-worker-install', 'finished', id)
       }),
     )
@@ -166,7 +280,25 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
       }),
     )
     if (!spec) return
-    const { response, complete } = cache.load(spec)
+    const { response, complete, startNow } = cache.load(spec)
+    // The Prover's own dedicated proof worker has a different client ID too. Only a
+    // different window proves independent demand without another profile's prefetch.
+    if (event.clientId && held.size) {
+      for (const [profile, owners] of held) {
+        if (owners.has(event.clientId)) continue
+        if (!profiles.get(profile)!.some((r) => r.later && requestKey(r) === requestKey(spec)))
+          continue
+        event.waitUntil(
+          scope.clients
+            .get(event.clientId)
+            .then((client) => {
+              if (client?.type === 'window' && held.get(profile) === owners) startNow()
+            })
+            .catch(() => {}),
+        )
+        break
+      }
+    }
     event.respondWith(response)
     event.waitUntil(complete)
   })

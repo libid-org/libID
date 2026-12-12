@@ -1,4 +1,5 @@
 import type { Asset, LocalAsset } from '../assets/index.js'
+import { profileKey } from '../assets/keys.js'
 import { proofAssets } from '../barretenberg/barretenberg.assets.js'
 import {
   circuit,
@@ -7,20 +8,37 @@ import {
 } from '../barretenberg/circuits/bearer-link/bearerLink.assets.js'
 import { notaryAssets } from '../notary/notary.assets.js'
 import { googleAssets } from './google/1/google.assets.js'
-import type { PlatformId, SupportedCeremonyVersion } from './index.js'
+import { type PlatformCeremony, type PlatformId, platforms } from './index.js'
 import { telegramAssets } from './telegram/1/telegram.assets.js'
 
-/** Every X/GitHub v1 resource: the proof engine, the notary client and the bearer-link circuit with its SRS. */
-const notarizedAssets = [...proofAssets, ...crs, ...notaryAssets, circuit, verificationKey] as const
+/** Only the notary client needs to arrive before a short-lived code is issued. */
+const first = (asset: LocalAsset): LocalAsset => ({ ...asset, first: true })
 
-export const assetsByPlatform = {
-  google: { 1: googleAssets },
-  x: { 1: notarizedAssets },
-  github: { 1: notarizedAssets },
-  telegram: { 1: telegramAssets },
-} as const satisfies { [P in PlatformId]: { [V in SupportedCeremonyVersion<P>]: readonly Asset[] } }
+type Version = { [P in PlatformId]: PlatformCeremony<P> }[PlatformId]
+
+const assetSets = {
+  google: () => googleAssets,
+  telegram: () => telegramAssets,
+  notarized(tokenFirst: boolean) {
+    const backend = [...proofAssets, ...crs]
+    const runtime = tokenFirst
+      ? [...notaryAssets.map(first), ...backend]
+      : [...backend, ...notaryAssets]
+    return [...runtime, circuit, verificationKey]
+  },
+} satisfies Record<Version['assetSet'], (tokenFirst: boolean) => readonly Asset[]>
+
+/** Each catalog version selects a resource set. Only the build and tests import this table. */
+export const profiles: Record<string, readonly Asset[]> = Object.fromEntries(
+  Object.entries(platforms).flatMap(([platform, { versions }]) =>
+    Object.entries<Version>(versions).map(([version, { assetSet, tokenFirst }]) => [
+      profileKey(platform, version),
+      assetSets[assetSet](tokenFirst),
+    ]),
+  ),
+)
 
 /** Every released circuit (a JSON archive member) the build checks against the shared SRS capacity. */
-export const circuits = [
-  ...new Set(Object.values(assetsByPlatform).flatMap((versions) => Object.values(versions).flat())),
-].filter((asset): asset is LocalAsset => !asset.isExternal && !!asset.member?.endsWith('.json'))
+export const circuits = [...new Set(Object.values(profiles).flat())].filter(
+  (asset): asset is LocalAsset => !asset.isExternal && !!asset.member?.endsWith('.json'),
+)

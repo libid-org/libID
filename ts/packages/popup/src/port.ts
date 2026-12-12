@@ -84,6 +84,7 @@ export function listenForPopupPorts(options: ListenOptions, handlers: ListenHand
   let source = options.source
   let pending: MessagePort | null = null
   let lapse: ReturnType<typeof setTimeout> | undefined
+  let stopped = false
 
   const dropPending = (): void => {
     clearTimeout(lapse)
@@ -107,6 +108,8 @@ export function listenForPopupPorts(options: ListenOptions, handlers: ListenHand
     if (source === null) {
       source = event.source as WindowProxy
       options.onBind(source)
+      // Binding reports a diagnostic, whose listener may close the connection, stopping this.
+      if (stopped) return
     }
     dropPending()
     const channel = new MessageChannel()
@@ -141,6 +144,7 @@ export function listenForPopupPorts(options: ListenOptions, handlers: ListenHand
 
   view.addEventListener('message', listener)
   return () => {
+    stopped = true
     view.removeEventListener('message', listener)
     dropPending()
   }

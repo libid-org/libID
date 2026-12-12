@@ -27,19 +27,96 @@ body {
 }
 
 .libid-logo {
-  margin-bottom: 2rem;
+  display: block;
+  width: fit-content;
+  margin: 0 auto 2rem;
   color: var(--logo);
   font-size: clamp(3rem, 15vw, 5rem);
   line-height: 1.15;
+  text-decoration: none;
+}
+
+.libid-logo:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 6px;
 }
 
 #libid-root p {
   margin: 1rem 0;
 }
 
-.libid-hint {
+.libid-close {
+  display: block;
+  margin: 1.5rem auto 0;
+  padding: 0.625rem 1.25rem;
+  border: 1px solid var(--border);
+  border-radius: 2rem;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.libid-close:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 4px;
+}
+
+.libid-hint,
+.libid-quip {
   color: var(--muted);
-  font-size: 1rem;
+  font-size: 0.875rem;
+}
+
+/* A loading-screen foot, apart from the status: phrases fade above a rule, the keep-open note sits
+   below it. The phrases' 4 s cycle rotates them. */
+#libid-root .libid-foot {
+  position: fixed;
+  right: 0;
+  bottom: 2.5rem;
+  left: 0;
+  width: min(26rem, calc(100% - 3rem));
+  margin: 0 auto;
+}
+
+#libid-root .libid-foot p {
+  margin: 0;
+}
+
+#libid-root .libid-quip {
+  padding-bottom: 0.75rem;
+  font-size: 0.9375rem;
+  font-style: italic;
+  animation: libid-quip 4s ease-in-out infinite;
+}
+
+#libid-root .libid-stay {
+  padding-top: 0.75rem;
+  font-size: 0.75rem;
+  color: var(--muted);
+  opacity: 0.7;
+  border-top: 1px solid var(--border);
+}
+
+@keyframes libid-quip {
+  from,
+  to {
+    color: transparent;
+  }
+
+  8%,
+  92% {
+    color: var(--muted);
+  }
+}
+
+/* Short windows keep it in the flow, below the bar, so it never covers the status. */
+@media (max-height: 32.5rem) {
+  #libid-root .libid-foot {
+    position: static;
+    width: auto;
+    margin-top: 2.25rem;
+  }
 }
 
 progress {
@@ -103,7 +180,19 @@ progress[value="1"]::-moz-progress-bar {
   transition: none;
 }
 
+/* Same cycle, so phrases still rotate, without the fade. */
+@keyframes libid-quip-still {
+  from,
+  to {
+    color: var(--muted);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
+  #libid-root .libid-quip {
+    animation-name: libid-quip-still;
+  }
+
   progress:not([value]) {
     animation: none;
     background-position: 50% 0;

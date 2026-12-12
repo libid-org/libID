@@ -9,6 +9,7 @@ export type ResponseProfile =
   | 'leafWorker'
   | 'asset'
   | 'versions'
+  | 'openerCause'
 
 import { createHash } from 'node:crypto'
 import * as shared from '../src/assets/headers.ts'
@@ -37,7 +38,13 @@ export function parseCsp(policy: string): Map<string, string[]> {
 
 const base = shared.csp.base
 
-const documents: readonly ResponseProfile[] = ['callback', 'prefetch', 'prover', 'proverFallback']
+const documents: readonly ResponseProfile[] = [
+  'callback',
+  'prefetch',
+  'prover',
+  'proverFallback',
+  'openerCause',
+]
 
 /** Revalidated scripts; documents already declare both in `shared.documentHeaders`. */
 const revalidated = { 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-cache' }
@@ -68,16 +75,24 @@ export function responseHeaders(
       ...headers,
       'Content-Security-Policy': `${base}; script-src ${inline.map(cspHash).join(' ')}; style-src 'unsafe-inline'`,
     }
-  // The Application reads the version list cross-origin; the wildcard needs no Vary.
+  // The Application reads the version list cross-origin; the wildcard needs no Vary. It may also
+  // time the read: DNS, connection and TLS to this host, which a slow setup can then tell apart.
   if (profile === 'versions')
     return {
       ...headers,
       'Content-Type': 'application/json; charset=utf-8',
       'Access-Control-Allow-Origin': '*',
       'Cross-Origin-Resource-Policy': 'cross-origin',
+      'Timing-Allow-Origin': '*',
     }
   headers['Cross-Origin-Resource-Policy'] = 'same-origin'
   if (profile === 'asset') return headers
+  // A failure page: its own inline code and stylesheet, nothing to fetch, spawn or frame.
+  if (profile === 'openerCause') {
+    headers['Content-Security-Policy'] =
+      `${base}; script-src ${inline.map(cspHash).join(' ')}; ${documentStyleSources}`
+    return headers
+  }
   headers['Content-Security-Policy'] = executableCsp(profile, inline, externalOrigins)
   if (profile === 'worker') headers['Service-Worker-Allowed'] = '/'
   if (isolatedWorkers.includes(profile)) headers['Cross-Origin-Embedder-Policy'] = 'require-corp'

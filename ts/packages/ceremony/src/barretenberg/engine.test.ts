@@ -166,13 +166,14 @@ it('delivers one proof, rejects a second request and ignores messages after sett
   }
   e.send({ type: 'result', result: proof })
   await expect(result).resolves.toBe(proof)
-  expect(e.terminate).toHaveBeenCalledOnce()
+  // After success the worker closes itself once its cache write settles or times out.
+  expect(e.terminate).not.toHaveBeenCalled()
   const count = e.events.length
   e.send({ type: 'event', event: { event: 'proof', phase: 'finished', timestamp: 5 } })
   e.send({ type: 'error', event: 'zk-proof-generation', message: 'Late failure' })
   e.instance.destroy()
   expect(e.events).toHaveLength(count)
-  expect(e.terminate).toHaveBeenCalledOnce()
+  expect(e.terminate).not.toHaveBeenCalled()
   expect(e.postMessage).toHaveBeenCalledTimes(2)
 })
 

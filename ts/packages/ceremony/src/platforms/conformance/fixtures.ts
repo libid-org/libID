@@ -5,25 +5,23 @@
 import { readFileSync } from 'node:fs'
 import {
   MAX_FUTURE_ATTESTATION_SKEW_SECONDS_TELEGRAM,
+  PROOF_LIFETIME_SECONDS_GITHUB,
   PROOF_LIFETIME_SECONDS_TELEGRAM,
+  PROOF_LIFETIME_SECONDS_X,
 } from '@libid/contracts/ceremony'
 import type { OAuthReturn } from '../../ccdp/navigation.js'
 import { LIBID_RS_ATTESTED_DATA } from '../../notary/fixtures/libid-rs.js'
 import type { IdentityRequest } from '../../notary/oauth/identity.js'
 import type { TokenRequest, TokenRequestInput } from '../../notary/oauth/token.js'
 import { b64urlDecode, b64urlEncode } from '../../primitives.js'
-import { identity as githubIdentity } from '../github/1/identity.js'
-import { token as githubToken } from '../github/1/token.js'
-import * as githubValidation from '../github/1/validation.js'
+import { provider as github } from '../github/1/provider.js'
 import * as googleValidation from '../google/1/validation.js'
 import type { PlatformId, ProofByPlatformVersion, platforms } from '../index.js'
 import type { ReturnRules } from '../oauthReturn.js'
 import type { ProverModule } from '../provers.js'
 import * as telegramValidation from '../telegram/1/validation.js'
 import type { Identity } from '../validation.js'
-import { identity as xIdentity } from '../x/1/identity.js'
-import { token as xToken } from '../x/1/token.js'
-import * as xValidation from '../x/1/validation.js'
+import { provider as x } from '../x/1/provider.js'
 
 type Proof<P extends PlatformId> = ProofByPlatformVersion[P] extends { 1: infer T } ? T : never
 
@@ -61,7 +59,7 @@ interface Entry<P extends PlatformId> {
     url: string
     fields(input: AuthorizationRequestInput): [string, string][]
   }
-  /** The return rules the platform must enforce, declared here rather than read from its `url.ts`. */
+  /** Expected return rules, independent of the platform definition. */
   returnRules: ReturnRules
   /** The identity the evidence names; `oauthClientId` is the configured client. */
   identity: Identity<P>
@@ -98,7 +96,12 @@ interface Entry<P extends PlatformId> {
 /** Code-flow platforms proven by two notarized HTTP transcripts and, last, the bearer-link circuit. */
 export interface NotarizedFixture<P extends PlatformId> extends Entry<P> {
   proverKind: 'notarized'
-  requests: { token: TokenRequest; identity: IdentityRequest }
+  proofLifetime: number
+  /** A short-lived code needs the uplink for the token session first. */
+  tokenSetupFirst: boolean
+  prover(): Promise<
+    ProverModule<P> & { requests: { token: TokenRequest; identity: IdentityRequest } }
+  >
   /** The token endpoint and the form fields, in order, the platform must send for `input`. */
   tokenRequest: { url: string; form(input: TokenRequestInput): [string, string][] }
   /** The identity endpoint and the headers it pins beside Host, Authorization and Connection. */
@@ -109,6 +112,8 @@ export interface NotarizedFixture<P extends PlatformId> extends Entry<P> {
   tags: { userId: string; handle: string }
   evidence: {
     bearer: string
+    /** Measured answer to a token request with an expired code. */
+    expiredCodeAnswer: { statusLine: string; body: string }
     /** Token endpoint body carrying `bearer`. */
     tokenBody: string
     /** Identity endpoint body naming `identity`. */
@@ -691,6 +696,8 @@ export const fixtures = {
   },
   x: {
     proverKind: 'notarized',
+    proofLifetime: PROOF_LIFETIME_SECONDS_X,
+    tokenSetupFirst: true,
     config: { clientId: 'client' },
     returnRules: {
       transport: 'query',
@@ -717,14 +724,13 @@ export const fixtures = {
     proof: notarizedProof(),
     digest: bearerDigest,
     expiresAt: bearerExpiresAt,
-    validation: xValidation,
+    validation: x.validation,
     rejectedProof: notarizedRejectedProof,
     operations: notarizedOperations,
     specTests: { ...notarizedSpecTests, issuer: '[TEST-PLAT-18]' },
     authorizationRequest: codeRequest('https://x.com/i/oauth2/authorize', 'tweet.read users.read'),
     returns: codeReturns(),
     prover: () => import('../x/1/prover.js'),
-    requests: { token: xToken, identity: xIdentity },
     tags: { userId: 'libid.x.user-id', handle: 'libid.x.handle' },
     tokenRequest: {
       url: 'https://api.x.com/2/oauth2/token',
@@ -746,6 +752,11 @@ export const fixtures = {
       identity: '[LIBID-PROVER-003]',
     },
     evidence: {
+      // Measured 2026-11-20.
+      expiredCodeAnswer: {
+        statusLine: '400 Bad Request',
+        body: '{"error":"invalid_request","error_description":"Value passed for the authorization code was invalid."}',
+      },
       bearer,
       tokenBody: `{ "access_token" : "${bearer}", "token_type": "bearer" }`,
       identityBody: `{ "data": { "username": "alice", "id": "${userId}" } }`,
@@ -757,6 +768,8 @@ export const fixtures = {
   },
   github: {
     proverKind: 'notarized',
+    proofLifetime: PROOF_LIFETIME_SECONDS_GITHUB,
+    tokenSetupFirst: false,
     config: { clientId: 'client', clientCredential: 'public-fixture' },
     returnRules: {
       transport: 'query',
@@ -784,7 +797,7 @@ export const fixtures = {
     proof: notarizedProof(),
     digest: bearerDigest,
     expiresAt: bearerExpiresAt,
-    validation: githubValidation,
+    validation: github.validation,
     rejectedProof: notarizedRejectedProof,
     operations: notarizedOperations,
     specTests: { ...notarizedSpecTests, issuer: '[LIBID-OAUTH-031] [TEST-PLAT-12A]' },
@@ -805,7 +818,6 @@ export const fixtures = {
       'application_suspended',
     ),
     prover: () => import('../github/1/prover.js'),
-    requests: { token: githubToken, identity: githubIdentity },
     tags: { userId: 'libid.github.user-id', handle: 'libid.github.handle' },
     tokenRequest: {
       url: 'https://github.com/login/oauth/access_token',
@@ -830,6 +842,11 @@ export const fixtures = {
       identity: '[LIBID-PROVER-004] [REQ-PLAT-60] [TEST-PLAT-22]',
     },
     evidence: {
+      // Measured 2026-11-20.
+      expiredCodeAnswer: {
+        statusLine: '200 OK',
+        body: '{"error":"bad_verification_code","error_description":"The code passed is incorrect or expired.","error_uri":"https://docs.github.com/apps/managing-oauth-apps/troubleshooting-oauth-app-access-token-request-errors/#bad-verification-code"}',
+      },
       bearer,
       tokenBody: `{ "access_token" : "${bearer}", "token_type": "bearer" }`,
       identityBody: `{ "login" : "alice", "id" : ${userId} , "unused": true }`,

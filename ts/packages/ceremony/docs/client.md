@@ -10,7 +10,8 @@ application whose Content-Security-Policy has `connect-src` lists the Bridge and
 CCDP origins there. `client.connect(popup, options)` configures
 `@libid/popup` with both exact origins, without duplicating CCDP configuration
 in the application. It returns the ordinary popup connection for application
-composition; window creation and closure remain application-owned.
+composition. The application creates the window. CCDP documents also
+[request closure](#closure-and-retries) when their work ends.
 
 ## Launch a ceremony
 
@@ -55,7 +56,7 @@ async function bindGoogleAction(
         },
         (error: unknown) => {
           status.textContent = error instanceof Error ? error.message : 'Ceremony failed.'
-          // Keep this application's failed popup available for inspection.
+          // A failed document may already have asked the browser to close.
         },
       ).finally(off)
     } catch (error) {
@@ -73,11 +74,17 @@ needs its own popup and connection. `client.connect` gives each connection a fre
 `connectionId`, and `client.new` runs the ceremony under it. Reserve no CCDP message
 handlers yourself on that connection.
 
-`connect` accepts popup's `ConnectOptions` except `allowedPopupOrigins` and
-`connectionId`; the client supplies the allowlist from its frozen Bridge configuration
-and generates the ID. Fallback and
+`connect` accepts popup's `ConnectOptions` except `allowedPopupOrigins`,
+`connectionId` and `keepsOpener`; the client supplies the allowlist from its frozen Bridge
+configuration, generates the ID, and declares that the first destination keeps the opener,
+as Prefetch does, so a window lost before it loads, or one nobody sees, tells the popup
+package that this browser cannot keep one, unless it reached the person first. The
+application page must keep it too: serve it without `Cross-Origin-Opener-Policy` or with
+`same-origin-allow-popups`. Under `same-origin` the popup loses its opener as it leaves
+`about:blank` for Prefetch, so every run fails, unless a fallback carrier recovers it. Fallback and
 diagnostic options pass through to the popup package. It adds no message handlers
-or navigation. The returned connection supports other application protocols;
+or navigation. The returned connection supports other application protocols whose first page also
+keeps the opener;
 `client.new()` also accepts independently constructed connections, such as one that
 admits an application's own pages before and after the ceremony. Their creator generates
 a fresh `connectionId`, and `client.new` runs only a canonical UUIDv4.
@@ -85,7 +92,9 @@ The Bridge and the CCDP are both admitted popup origins. Prefetch/Prover gates,
 proof delivery, denial, fallback observations, and proving operations require the
 CCDP origin; `authorization.finished` requires the Bridge origin. When both share
 an origin, normal protocol state still determines which occurrences are valid.
-The code verifier is sent only after CCDP-origin Prover readiness.
+The [ceremony sequence](../src/ccdp/client/sequence.ts) checks message order
+and origin before the client navigates or sends a request. Only CCDP-origin
+Prover readiness releases the code verifier.
 
 `new(connection, platformId, ledger, operationDomain, transactionData, version?)`
 is synchronous and snapshots its inputs before OAuth. It reads
@@ -97,7 +106,7 @@ Invalid selection, ledger values or inputs fail before OAuth. A live connection 
 second run for it throws, so a connection never runs two ceremonies simultaneously. Full signatures and lifecycle JSDoc live in
 [client.ts](../src/ccdp/client/client.ts) and [ceremony.ts](../src/ccdp/client/ceremony.ts).
 
-`proveUserIdentity()` starts the run once and owns its protocol navigation. Called
+`proveUserIdentity(signal?)` starts the run once and owns its protocol navigation. Called
 during the anchor's activation, its first navigation also points a blocked
 `fromAnchor` popup's anchor at Prefetch; `launchUrl` is that same Prefetch URL.
 Raw OAuth returns stay inside Callback and Prover; the application receives
@@ -173,7 +182,12 @@ caused it.
 [CCDP UI messages](../src/ccdp/uiMessages.ts) groups stage labels, document UI text,
 error-page text, and translations of popup error codes. Popup returns programmatic
 errors; ceremony translates them before display or forwarding. Unexpected
-exceptions retain their bounded opaque text for debugging.
+exceptions retain their bounded opaque text for debugging. A window lost while
+the person authorizes (`popup-unavailable`, `event` `authorization`) names the
+platform instead. Where the platform's login page isolates the window
+(`loginIsolatesWindow` in the [catalog](../src/platforms/index.ts)), as X's does
+for a browser signed out of x.com, the text says to log in there in this browser
+first, then try again. The error keeps its `PopupError` cause.
 
 `proveUserIdentity()` resolves either `{ status: 'denied' }` or an accepted result
 containing separate `identity` and `oauthProof` values:
@@ -262,15 +276,44 @@ Observers can throw or unsubscribe without disrupting protocol processing.
 
 ## Closure and retries
 
-Ceremony never closes the supplied connection, including after success or denial.
-The example chooses automatic closure; an application may instead continue its
-own flow in the popup. Late CCDP traffic becomes inert after settlement.
+For a retry, use the person's next click to call `client.connect` on a new
+popup, then call `client.new`. This gives the run a fresh connection ID and
+OAuth state. The example above does this on each activation.
 
-To stop a live run, call `connection.close()`. This produces a `closed` lifecycle
-update and rejects with `CeremonyError.status = closed`. An application wanting
-a separate cancellation label records its own intent.
+The application can close its endpoint. The foreground documents also ask
+the browser to return the person to the application, which may be suspended
+until it becomes visible. A denial or failure page sends any report first,
+draws its message and requests a local window close. A refused close may
+leave the connection usable for another application page. After sending a
+proof, Prover closes through the transport and retires its endpoint even if
+the browser leaves the window visible. Neither a close request nor a
+departure confirms receipt of an outcome.
 
-A Ceremony is one-shot. Loss, reload or retry requires fresh OAuth and a new
-ceremony ID; there is no resume API. Discard subscriptions when the consuming
+To stop a live run, call `connection.close()` or abort the signal passed to
+`proveUserIdentity`, which closes the connection too. Either produces a `closed`
+lifecycle update and rejects with `CeremonyError.status = closed`; an aborted
+signal starts nothing. An application wanting a separate cancellation label
+records its own intent.
+
+A Ceremony is one-shot. There is no resume API. Sequential binding to a
+surviving connection remains possible after a clean terminal outcome, but
+reuses the ID and OAuth state. Only a fresh connection separates the next
+run from delayed records after an uncertain end. A retained port can carry
+`navigate` after isolation even when the browser has severed direct control.
+If `connection.canNavigateAway` is false on a connected peer, a new run
+rejects at `prefetch-dispatch` before navigation and leaves the port alone.
+An absent snapshot allows the normal attempt. Control can still be lost
+before provider navigation. Discard subscriptions when the consuming
 view is removed. Optional opener-independent fallback requires matching popup
 adapters in the application and [distribution build](distribution.md#bridge-and-popup-integration).
+
+## Embedded browsers
+
+Wallet in-app browsers cannot run the popup. The popup package tells an Android
+WebView, a React Native WebView or an iOS app's WebKit before any window
+(`PopupWindow.embedded`), and opens none there: `PopupWindow.supported` is
+false (see the popup package's
+[connection docs](../../popup/docs/connection.md)). Send people there to the
+system browser before they start a ceremony. Elsewhere a run whose popup fails
+`popup-unsupported`, as where a blocker refuses the window, fails alone, and the
+next run tries a popup again.
