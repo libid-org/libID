@@ -1,5 +1,20 @@
 import { readBody } from '../response.js'
 import type { AssetRequest } from './index.js'
+import { ASSETS_PREFIX } from './keys.js'
+
+export type PartialBody = {
+  bytes: Uint8Array<ArrayBuffer>
+  from: number
+  /** Part of the buffer came from a different cached range and needs a pin check. */
+  cached?: boolean
+}
+
+/** Reconstructed bytes must match the requested mirror's build-time pin. */
+export async function matchesMirror(spec: AssetRequest, bytes: Uint8Array<ArrayBuffer>) {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
+  const hex = Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('')
+  return spec.mirror?.startsWith(`${ASSETS_PREFIX}mirror/${hex}/`)
+}
 
 /** A retrieval the network drops is tried this many more times, the nth after n seconds. */
 export const NETWORK_RETRIES = 2
@@ -65,8 +80,13 @@ async function fetchedBody(
   received: Response,
   spec: AssetRequest,
   onRead: (length: number) => void,
-  into?: { bytes: Uint8Array<ArrayBuffer>; from: number },
+  into?: PartialBody,
 ): Promise<{ bytes: Uint8Array<ArrayBuffer>; headers: Headers }> {
+  // Some mirrors ignore Range. Accept a valid whole reply without downloading it twice.
+  if (into?.cached && received.status === 200) {
+    into.from = 0
+    onRead(0)
+  }
   const resumed = !!into?.from
   if (resumed && !remainder(received, spec, into!.from)) {
     await received.body?.cancel().catch(() => {})
@@ -83,6 +103,8 @@ async function fetchedBody(
   )
   if (spec.bytes !== undefined && bytes.length !== spec.bytes)
     throw new Error('Incomplete asset body')
+  if (into?.cached && !(await matchesMirror(spec, bytes).catch(() => false)))
+    throw new ResumeRefused()
   const headers = new Headers(received.headers)
   headers.delete('content-encoding')
   // The stored copy describes the whole bytes, as an unpaused retrieval's does.
@@ -96,10 +118,7 @@ async function fetchedBody(
  * this origin, served unencoded with ranges. Other assets start over: Cloudflare answers their
  * precompressed copies whole.
  */
-function resumable(
-  spec: AssetRequest,
-  origin: string,
-): { bytes: Uint8Array<ArrayBuffer>; from: number } | undefined {
+function resumable(spec: AssetRequest, origin: string): PartialBody | undefined {
   if (spec.bytes === undefined || !spec.mirror) return
   if (new URL(spec.mirror, origin).origin !== origin) return
   return { bytes: new Uint8Array(spec.bytes), from: 0 }
@@ -129,13 +148,13 @@ export class Download {
     this.paused = undefined
   }
 
-  async run(spec: AssetRequest, origin: string) {
+  async run(spec: AssetRequest, origin: string, into?: PartialBody) {
     const source = spec.mirror ?? spec.url
-    let into: ReturnType<typeof resumable>
+    this.read = into?.from ?? 0
     let retries = 0
     for (;;) {
       while (this.paused) await this.paused.promise
-      if (this.started === undefined) into = resumable(spec, origin)
+      if (this.started === undefined && !into) into = resumable(spec, origin)
       if (into) into.from = this.read
       else this.read = 0
       const range = rangeFrom(spec, this.read)
@@ -153,12 +172,15 @@ export class Download {
         })
         return await fetchedBody(received, spec, (length) => (this.read = length), into)
       } catch (error) {
-        if (error instanceof ResumeRefused) this.read = 0
         // A pause does not spend a retry. Only a network failure is retried.
-        else if (controller.signal.aborted) continue
-        else if (error instanceof TypeError && retries < NETWORK_RETRIES)
+        if (controller.signal.aborted && !(error instanceof ResumeRefused)) continue
+        if (error instanceof TypeError && retries < NETWORK_RETRIES)
           await new Promise((resolve) => setTimeout(resolve, ++retries * RETRY_DELAY_MS))
-        else throw error
+        else if (into?.cached || error instanceof ResumeRefused) {
+          // A stale prefix, malformed remainder or refused range gets a normal full fetch.
+          if (into) into.cached = false
+          this.read = 0
+        } else throw error
       } finally {
         this.running = undefined
       }

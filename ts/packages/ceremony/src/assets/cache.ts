@@ -65,8 +65,11 @@ export class AssetCache {
   private readonly holding = new Set<string>()
   private readonly storage: AssetStorage
 
-  constructor(private readonly origin: string) {
-    this.storage = new AssetStorage(origin)
+  constructor(
+    private readonly origin: string,
+    allowed: readonly AssetRequest[] = [],
+  ) {
+    this.storage = new AssetStorage(origin, allowed)
   }
 
   reconcile(required: Iterable<AssetRequest>): Promise<void> {
@@ -111,7 +114,7 @@ export class AssetCache {
   }
 
   /**
-   * Ensure one URL/range entry is stored or fetching, without cloning or reading a cached body.
+   * Ensure one URL/range entry is stored or fetching, without reading an exact hit.
    * Joins any running flight for the same URL/range; a miss starts the same single-flight fetch
    * that `load` can join.
    */
@@ -200,17 +203,28 @@ export class AssetCache {
     const held = after && Promise.withResolvers<void>()
     let writing: Promise<void> | undefined
     const response = (async () => {
-      const { hit, save } = await this.storage.lookup(spec)
+      const { hit, prefix, save } = await this.storage.lookup(spec)
       if (hit) {
         dispatched.resolve('cache')
         return hit
       }
-      stage = 'retrieving'
-      dispatched.resolve('network')
-      if (held) await Promise.race([after, held.promise])
-      const { bytes, headers } = await download.run(spec, this.origin)
-      this.fetched.set(key, { started: download.started!, settled: performance.now() })
-      const stored = new Response(bytes, { headers })
+      let stored: Response
+      if (prefix && prefix.from === spec.bytes) {
+        dispatched.resolve('cache')
+        stored = new Response(prefix.bytes, {
+          headers: {
+            'Content-Length': String(prefix.from),
+            'Content-Type': spec.mime ?? 'application/octet-stream',
+          },
+        })
+      } else {
+        stage = 'retrieving'
+        dispatched.resolve('network')
+        if (held) await Promise.race([after, held.promise])
+        const { bytes, headers } = await download.run(spec, this.origin, prefix)
+        this.fetched.set(key, { started: download.started!, settled: performance.now() })
+        stored = new Response(bytes, { headers })
+      }
       // Save clones synchronously before a ranged reply takes the remaining stream.
       writing = save?.(stored)
       return forRequest(stored, spec)

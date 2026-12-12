@@ -73,7 +73,7 @@ size after a pause or network failure. Other transfers restart from the beginnin
 
 `load` gives each caller an independently readable response, while
 `prefetch` joins or starts the same single-flight entry without cloning or
-reading a cached body. Its promises separate dispatch, validated response
+reading the body of an exact hit. Its promises separate dispatch, validated response
 delivery and best-effort persistence; Worker `waitUntil` and the pending entry
 remain alive through persistence. On a cache hit or when storage is unavailable,
 the last reader takes the original response, so a single reader needs no clone.
@@ -88,6 +88,16 @@ the stored body stream as a `206` because Cache Storage cannot store `206`
 responses directly; invalid cached metadata is evicted and refetched. Range and
 byte-count checks prevent a full-file response or another prefix from
 masquerading as the requested resource.
+
+On an exact miss, the Worker can reuse a stored G1 prefix from another profile
+at the same URL. X and GitHub use the first 4 MiB. Google uses 8 MiB. After
+X or GitHub, the Worker requests only bytes `4194304-8388607` from Google's
+mirror. In the other direction it reads just the first 4 MiB from the stored
+Google response. Both paths check the resulting bytes against the requested
+mirror's SHA-256 pin before delivery and save a separate exact entry. A cold
+Google load still fetches one whole mirror. Missing or unusable cached bytes
+and refused ranges fall back to a whole fetch. Simultaneous cold requests for
+different ranges remain independent.
 
 Fetches use `force-cache`, so Cache Storage misses or denial can still reuse the
 browser HTTP cache. The Worker fetches without credentials and only intercepts
