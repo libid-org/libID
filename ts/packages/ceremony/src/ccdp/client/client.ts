@@ -1,5 +1,5 @@
 import type { LedgerId } from '@libid/ledger'
-import { type ConnectOptions, type Message, PopupConnection, PopupWindow } from '@libid/popup'
+import { type ConnectOptions, type Message, PopupConnection, type PopupWindow } from '@libid/popup'
 import {
   MAX_TRANSACTION_DATA_BYTES,
   OPERATION_DOMAIN_BYTES,
@@ -11,16 +11,6 @@ import {
   supportedPlatforms,
 } from '../../platforms/index.js'
 import { hasExactKeys, isFixedBytes, isOrigin } from '../../primitives.js'
-import {
-  dropExpiredPending,
-  type HandoffClient,
-  type HandoffOptions,
-  handingOff,
-  handoffOptions,
-  requestingCeremony,
-  type Selection,
-  takeLinks,
-} from '../handoff/handoff.js'
 import { isCeremonyId } from '../navigation.js'
 import { type Ceremony, ClientCeremony } from './ceremony.js'
 import { type CeremonyConfig, fetchCeremonyConfig } from './config.js'
@@ -31,7 +21,7 @@ export interface CCDPClient {
   /**
    * Connect an application-owned popup under a fresh connection ID, admitting only this Bridge
    * and its configured CCDP. Other popup options pass through; the caller retains the connection
-   * and owns closure, save where `new` hands off one whose creation made no window, which it closes.
+   * and owns closure.
    */
   connect<Out extends Message = Message, In extends Message = Out>(
     popup: PopupWindow,
@@ -52,10 +42,6 @@ export interface CCDPClient {
    * synchronously.
    * The connection's `connectionId` is the ceremony ID; use one connection per live run.
    * Omitted version selects the highest compatible version, not a disclosure preference.
-   * In an embedded browser, with `handoff` configured, the run hands off to the system browser
-   * (ceremony-handoff.md); libID shows the link and delivers the result here. There `ledgerId`
-   * must have the handoff ledger's notary, which the system browser uses, and a Request too large
-   * for the store rejects the run.
    */
   new: <P extends PlatformId>(
     conn: PopupConnection<Message>,
@@ -70,45 +56,35 @@ export interface CCDPClient {
 /** Ceremony IDs with a live run, across every client: a run is refused where it is created. */
 const liveIds = new Set<string>()
 
+/** The validated, version-selected inputs `CCDPClient.new` runs. */
+interface Selection<P extends PlatformId> {
+  platformId: P
+  version: SupportedCeremonyVersion<P>
+  operationDomain: Uint8Array
+  transactionData: Uint8Array
+}
+
 /**
  * Fetch and validate the Bridge configuration, then the configured Distribution's version
  * list, once each. Rejects when either is unavailable or malformed, since every ceremony
- * needs both. An optional `signal` cancels either in-flight fetch. With `handoff`, embedded
- * browsers hand ceremonies to the system browser, and a page opened from a handoff link runs it:
- * create the client as that page loads.
+ * needs both. An optional `signal` cancels either in-flight fetch.
  */
 export async function createCCDPClient(options: {
   oauthBridge: string
   signal?: AbortSignal
-  handoff?: HandoffOptions
 }): Promise<CCDPClient> {
   if (
-    !hasExactKeys(options, ['oauthBridge'], ['signal', 'handoff']) ||
+    !hasExactKeys(options, ['oauthBridge'], ['signal']) ||
     (options.signal !== undefined && !(options.signal instanceof AbortSignal))
   )
     throw new TypeError('Invalid client options')
-  const handoff = options.handoff === undefined ? undefined : handoffOptions(options.handoff)
-  // Before the first await, so the link's secret leaves the address bar first.
-  const created = handoff ? takeLinks(handoff.store) : undefined
-  if (handoff) dropExpiredPending()
-  let lend: HandoffClient | undefined
-  try {
-    const config = await fetchCeremonyConfig(options.oauthBridge, options.signal)
-    const versions = await fetchPlatformVersions(config.ccdpOrigin, options.signal)
-    const built = ccdpClientFromConfig(config, versions, handoff)
-    lend = built.lend
-    return built.client
-  } finally {
-    created?.(lend)
-  }
+  const config = await fetchCeremonyConfig(options.oauthBridge, options.signal)
+  const versions = await fetchPlatformVersions(config.ccdpOrigin, options.signal)
+  return ccdpClientFromConfig(config, versions)
 }
 
 /** Construction from an already validated, frozen Bridge configuration and Distribution list. */
-function ccdpClientFromConfig(
-  config: CeremonyConfig,
-  versions: PlatformVersions,
-  handoff: HandoffOptions | undefined,
-) {
+function ccdpClientFromConfig(config: CeremonyConfig, versions: PlatformVersions): CCDPClient {
   const popupOrigins = [...new Set([new URL(config.redirectUri).origin, config.ccdpOrigin])]
   // A platform the Bridge does not configure has no client, whatever the Distribution bundles.
   const enabledVersions = <P extends PlatformId>(platform: P) =>
@@ -119,25 +95,19 @@ function ccdpClientFromConfig(
   const enabledPlatforms = Object.freeze(
     supportedPlatforms.filter((p) => enabledVersions(p).length > 0),
   )
-  // REQ-HANDOFF-04: whether each connection's creation, as it connected, made no window where the
-  // engine says the browser is embedded; read then, as a trial the person asked for covers that
-  // creation only.
-  const windowless = new WeakMap<object, boolean>()
   // Contextually typed by CCDPClient, whose declarations carry the documented signatures.
   const client: CCDPClient = {
     enabledPlatforms,
     enabledVersions,
     connect(popup, options = {}) {
       // The client generates the ID, as the carried protocol (REQ-POPUP-ID-02); each is fresh.
-      const connection = PopupConnection.connect(popup, {
+      return PopupConnection.connect(popup, {
         ...options,
         // Prefetch, the first destination, keeps its opener (`COOP: unsafe-none`).
         keepsOpener: true,
         connectionId: crypto.randomUUID(),
         allowedPopupOrigins: popupOrigins,
       })
-      windowless.set(connection, !popup.opened && !PopupWindow.supported)
-      return connection
     },
     new(conn, platformId, ledgerId, operationDomain, transactionData, ceremonyVersion) {
       // A connection constructed elsewhere may carry any value; only a canonical UUID runs.
@@ -145,30 +115,10 @@ function ccdpClientFromConfig(
       if (typeof id !== 'string' || !isCeremonyId(id))
         throw new TypeError('Invalid ceremony selection')
       const selection = select(platformId, operationDomain, transactionData, ceremonyVersion)
-      const notaryAddress = snapshotNotaryAddress(ledgerId)
-      const made = windowless.get(conn)
-      if (lend && (made ?? !PopupWindow.supported)) {
-        // The system browser runs on the handoff's ledger, so another one here would go unused.
-        if (notaryAddress !== snapshotNotaryAddress(lend.options.ledger))
-          throw new TypeError('Ledger differs from the handoff ledger')
-        // A blocked anchor's navigation would replace this page: closing cancels it. One `connect`
-        // did not make may hold a window, and stays its creator's to close.
-        if (made) void conn.close().catch(() => {})
-        return requestingCeremony(lend, selection)
-      }
-      // REQ-HANDOFF-04: a popup that fails here goes on as a handoff, without another tap.
-      const handoff =
-        lend && notaryAddress === snapshotNotaryAddress(lend.options.ledger)
-          ? handingOff(conn, lend, selection)
-          : undefined
-      const run = popupCeremony(conn, selection, notaryAddress)
-      return handoff ? handoff(run) : run
+      return popupCeremony(conn, selection, snapshotNotaryAddress(ledgerId))
     },
   }
-  /**
-   * A popup run over `conn`: `new`'s where no handoff applies, and the Handoff Document's own,
-   * which runs even where the engine says the browser is embedded (REQ-HANDOFF-09).
-   */
+  /** A popup run over `conn`. */
   function popupCeremony<P extends PlatformId>(
     conn: PopupConnection<Message>,
     selection: Selection<P>,
@@ -202,15 +152,7 @@ function ccdpClientFromConfig(
       throw new TypeError('Invalid transaction bytes')
     return { platformId, version, operationDomain, transactionData }
   }
-  /** The handoff's view of this client; the Handoff Document runs on the configured ledger. */
-  const lend: HandoffClient | undefined = handoff && {
-    options: handoff,
-    select,
-    clientId: (platform) => config.platforms[platform].clientId,
-    connect: (popup, options) => client.connect(popup, options),
-    run: (conn, s) => popupCeremony(conn, s, snapshotNotaryAddress(handoff.ledger)),
-  }
-  return { client: Object.freeze(client), lend }
+  return Object.freeze(client)
 }
 
 /** An omitted version selects the highest compatible one. */

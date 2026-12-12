@@ -39,10 +39,7 @@ import type { CeremonyConfig } from './config.js'
 
 /** One ceremony over a caller-supplied connection; the application owns the window. */
 export interface Ceremony<P extends PlatformId = PlatformId> {
-  /**
-   * Initial CCDP Prefetch URL, including the private ceremony navigation fragment; for a handoff
-   * from the start, the Handoff Link's page (a run that goes on as one keeps its Prefetch URL).
-   */
+  /** Initial CCDP Prefetch URL, including the private ceremony navigation fragment. */
   readonly launchUrl: string
   /** Subscribe to advisory events. Returns an unsubscribe function; listener exceptions do not fail the run. */
   onEvent(listener: (event: CeremonyEvent) => void): () => void
@@ -50,8 +47,8 @@ export interface Ceremony<P extends PlatformId = PlatformId> {
   onStage(listener: (event: StageEvent) => void): () => void
   /**
    * Start once; resolve accepted/denied output, or reject connection loss and technical failures.
-   * Aborting `signal` rejects with status `closed`: a popup run stops as `connection.close()`
-   * stops it, closing the connection; a handoff ends as the person's Cancel ends it.
+   * Aborting `signal` rejects with status `closed`: the run stops as `connection.close()` stops it,
+   * closing the connection.
    */
   proveUserIdentity(signal?: AbortSignal): Promise<IdentityResult<P>>
 }

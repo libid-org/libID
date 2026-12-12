@@ -4,7 +4,6 @@ import {
   type CeremonyEvent,
   CeremonyStage,
   createCCDPClient,
-  type HandoffStore,
   type IdentityResult,
   type PlatformId,
 } from '@libid/ceremony'
@@ -22,19 +21,6 @@ const oauthBridge = 'http://localhost:4682'
 const ledger: LedgerId = {
   notaryAddress: () => 'http://localhost:4687',
 }
-/**
- * Handoffs from embedded browsers (ceremony-handoff.md) through this origin's storage: enough
- * for tabs of one browser. ponytail: an application's store is a server both browsers reach.
- */
-const store: HandoffStore = {
-  // The lock makes the check and the write one step across this origin's tabs.
-  put: (key, value) =>
-    navigator.locks.request('handoff-store', () => {
-      if (localStorage.getItem(`handoff:${key}`) !== null) throw new Error('Already written')
-      localStorage.setItem(`handoff:${key}`, value)
-    }),
-  get: async (key) => localStorage.getItem(`handoff:${key}`),
-}
 const platforms = document.querySelector<HTMLElement>('#platforms')!
 const status = document.querySelector<HTMLElement>('#status')!
 window.results = new Map()
@@ -49,11 +35,7 @@ const element = <K extends keyof HTMLElementTagNameMap>(
 let client: CCDPClient | undefined
 async function initialize() {
   try {
-    client = await createCCDPClient({
-      oauthBridge,
-      signal: AbortSignal.timeout(20_000),
-      handoff: { store, ledger, describe: (_, data) => new TextDecoder().decode(data) },
-    })
+    client = await createCCDPClient({ oauthBridge, signal: AbortSignal.timeout(20_000) })
     platforms.replaceChildren(
       ...client.enabledPlatforms.map((platform) => {
         const launch = document.createElement('a')
@@ -265,9 +247,7 @@ function start(event: MouseEvent, platform: PlatformId) {
       sha256(new TextEncoder().encode('libid/ceremony/dev')),
       new TextEncoder().encode('Ceremony development walkthrough'),
     )
-    // A handoff's launch URL is this page's own link.
-    if (PopupWindow.supported)
-      document.querySelector('#ccdp')!.textContent = new URL(ceremony.launchUrl).origin
+    document.querySelector('#ccdp')!.textContent = new URL(ceremony.launchUrl).origin
     const off = ceremony.onEvent(run.onEvent)
     const offStage = ceremony.onStage((event) => {
       if (event.status === 'active')

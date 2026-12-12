@@ -40,9 +40,6 @@ specifications.
 
 - [Ceremony Cross-Document Protocol](ccdp.md) defines its documents, routes,
   private navigation inputs, messages, events, and phases over popup transport.
-- [Ceremony handoff](ceremony-handoff.md) defines how a ceremony requested in an
-  embedded browser runs in the system browser and returns its result through
-  application-provided storage.
 - [OAuth Bridge](oauth-bridge.md) defines public platform configuration and
   callback ingress.
 - [CCDP Distribution](ccdp-distribution.md) defines static resource responses,

@@ -46,7 +46,7 @@ export const messages = {
   returnToApplication: (message: string) => `${message} Return to your application.`,
   /** The failure page's button, for a browser that refused to close it at once. */
   closeTab: 'Close this tab and go back',
-  /** A delivered proof still needs its opener, the previous tab when the popup is a tab, as in a handoff. */
+  /** A delivered proof still needs its opener, the previous tab when the popup is a tab. */
   backToPreviousTab: (message: string) => `${message} Go back to the previous tab.`,
   unsupportedVersion:
     'This ceremony version is no longer supported. Update the application and try again.',
@@ -64,63 +64,6 @@ export const messages = {
   cancelled: 'Ceremony cancelled',
   connectionInitializationFailed: 'Unable to initialize ceremony connection',
   invalidProvingRequest: 'Invalid proving request',
-  /** The handoff dialogs (ceremony-handoff.md). */
-  handoff: {
-    preparing: 'Preparing a link…',
-    title: 'Continue in your browser',
-    explain: (platform: string) =>
-      `This browser can't open the ${platform} sign-in window. Open this link in Safari or Chrome, finish there, then come back here.`,
-    open: 'Open in browser',
-    copy: 'Copy link',
-    copied: 'Link copied.',
-    selected: 'The link is selected: copy it, then open it in your browser.',
-    linkLabel: 'Link to open in your browser',
-    waiting: 'Waiting for your browser…',
-    cancel: 'Cancel',
-    cancelled: 'Sign-in was cancelled.',
-    checkTitle: 'Check your account',
-    signedIn: (platform: string, user: string) => `Signed in with ${platform} as ${user}.`,
-    continue: 'Continue',
-    notYou: 'Not you? Start again',
-    notYouError: 'Start again to sign in with your own account.',
-    expired: 'This request has expired. Start again.',
-    mismatch: 'The result that came back does not match this request. Start again.',
-    loading: 'Loading…',
-    confirmTitle: (platform: string) => `Continue with ${platform}?`,
-    confirm: (platform: string) =>
-      `Continue only if you started this yourself. Your ${platform} account confirms:`,
-    start: (platform: string) => `Continue with ${platform}`,
-    embeddedTitle: 'Open in your browser',
-    embedded: "This browser can't open the sign-in window. Copy this link into Safari or Chrome.",
-    framed: "This page can't sign you in inside another site. Open this link in its own tab.",
-    mayEmbed:
-      "This app's browser may not open the sign-in window. Copy this link into Safari or Chrome.",
-    tryHere: 'Try here anyway',
-    framedRequest: "This page can't sign you in inside another site. Open it in its own tab.",
-    undescribedRequest: "The app can't show what this sign-in is for, so it can't continue.",
-    unusableTitle: "This link can't be used",
-    invalid: 'This link is incomplete. Copy it again from the app you came from.',
-    linkExpired: 'This link has expired. Start again from the app you came from.',
-    used: 'This link was already used. Go back to the app you came from.',
-    undescribed: "The app can't show what this link asks for, so it can't continue.",
-    requester:
-      "The link opened inside this app, where you can't sign in. Start again here, then copy the link into Safari or Chrome.",
-    restart: 'Start again',
-    stayed:
-      'The link opened inside this app. Copy it into Safari or Chrome, finish there, then come back here.',
-    unsupported: "This page can't run the sign-in this link asks for.",
-    blocked:
-      'Your browser blocked the sign-in window. Allow pop-ups for this site, then try again.',
-    doneTitle: 'Done',
-    done: 'Go back to the app you came from to finish.',
-    declined: 'Sign-in was declined. Go back to the app you came from.',
-    unreachableTitle: "Couldn't reach the app",
-    unreachable: 'Check your connection, then try again.',
-    sending: 'Sending the result back…',
-    unsent: "The result couldn't be sent back. Check your connection, then try again.",
-    tryAgain: 'Try again',
-    close: 'Close',
-  },
   platformNames: { google: 'Google', x: 'X', github: 'GitHub' },
 } as const
 

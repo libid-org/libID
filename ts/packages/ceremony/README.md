@@ -54,7 +54,7 @@ core-js.
 See [npm releases](../../RELEASING.md) for packaging and publication.
 
 - [Client guide](docs/client.md): launch, platform/version discovery, results,
-  events, errors, closure, and the handoff from embedded browsers.
+  events, errors, closure, and embedded browsers.
 - [Shared development app](../../apps/dev/README.md): `pnpm -C ts dev` starts the
   frontend, Bridge, notary and CCDP for manual OAuth testing.
 - [Build and deployment](docs/distribution.md): artifact commands, resource
