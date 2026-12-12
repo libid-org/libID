@@ -1,4 +1,5 @@
 import { messages } from '../ccdp/uiMessages.js'
+import { isRecord } from '../primitives.js'
 import { isMark, type Mark } from './journal.js'
 
 const SERVICE_WORKER_TIMEOUT_MS = 15000
@@ -143,6 +144,32 @@ function postPort(
   }
 }
 
+/** One reply ends the exchange. Progress and controller changes use postPort directly. */
+async function request(
+  worker: ServiceWorker | null,
+  message: { type: string; profile?: string },
+  timeout: string | null,
+  { signal, ms, postFailure }: { signal?: AbortSignal; ms?: number; postFailure?: string } = {},
+): Promise<Record<string, unknown>> {
+  let reply: Record<string, unknown> = {}
+  await within(
+    timeout,
+    (done, settled) => {
+      if (!worker) throw new Error('Missing controlling Service Worker')
+      try {
+        postPort(worker, message, settled, ({ data }) => {
+          if (isRecord(data)) reply = data
+          done()
+        })
+      } catch (error) {
+        done(postFailure ? new Error(postFailure) : error)
+      }
+    },
+    { abort: signal, ms },
+  )
+  return reply
+}
+
 /**
  * Dispatch directly to the selected Worker, including while it waits behind an older active one.
  * Resolves with how many requests were stored and fetched, when the Worker reports both.
@@ -152,25 +179,15 @@ export async function dispatchPrefetch(
   profile: string,
   signal?: AbortSignal,
 ): Promise<{ cached: number; fetched: number } | undefined> {
-  let counts: { cached: number; fetched: number } | undefined
-  await within(
+  const { dispatched, cached, fetched } = await request(
+    worker,
+    { type: 'ceremony-prefetch', profile },
     'Asset dispatch timed out',
-    (done, settled) => {
-      try {
-        postPort(worker, { type: 'ceremony-prefetch', profile }, settled, ({ data }) => {
-          const { dispatched, cached, fetched } = data ?? {}
-          if (isCount(cached) && isCount(fetched)) counts = { cached, fetched }
-          if (dispatched === true) done()
-          else if (dispatched === false) done(new Error('Asset profile not served'))
-          else done(new Error('Invalid dispatch acknowledgement'))
-        })
-      } catch {
-        done(new Error('Asset dispatch failed'))
-      }
-    },
-    { abort: signal },
+    { signal, postFailure: 'Asset dispatch failed' },
   )
-  return counts
+  if (dispatched === false) throw new Error('Asset profile not served')
+  if (dispatched !== true) throw new Error('Invalid dispatch acknowledgement')
+  if (isCount(cached) && isCount(fetched)) return { cached, fetched }
 }
 
 /**
@@ -218,18 +235,11 @@ export async function firstWave(
  * answer within a second, as when its Cache Storage stalls.
  */
 export async function drainJournal(worker: ServiceWorker, signal?: AbortSignal): Promise<Mark[]> {
-  let marks: Mark[] = []
-  await within(
-    'Journal timed out',
-    (done, settled) => {
-      postPort(worker, { type: 'ceremony-journal' }, settled, ({ data }) => {
-        if (Array.isArray(data?.marks)) marks = data.marks.filter(isMark)
-        done()
-      })
-    },
-    { ms: JOURNAL_TIMEOUT_MS, abort: signal },
-  ).catch(() => {})
-  return marks
+  const reply = await request(worker, { type: 'ceremony-journal' }, 'Journal timed out', {
+    ms: JOURNAL_TIMEOUT_MS,
+    signal,
+  }).catch(() => undefined)
+  return Array.isArray(reply?.marks) ? reply.marks.filter(isMark) : []
 }
 
 /**
@@ -241,25 +251,19 @@ export async function remainingDownloads(
   profile: string,
   signal?: AbortSignal,
 ): Promise<{ pending: number; missing: number; took?: number }> {
-  let report: { pending: number; missing: number; took?: number } | undefined
-  await within(
+  signal?.throwIfAborted()
+  const { pending, missing, took } = await request(
+    navigator.serviceWorker.controller,
+    { type: 'ceremony-downloads', profile },
     null,
-    (done, settled) => {
-      const worker = navigator.serviceWorker.controller
-      if (!worker) throw new Error('Missing controlling Service Worker')
-      postPort(worker, { type: 'ceremony-downloads', profile }, settled, ({ data }) => {
-        if (isCount(data?.pending) && isCount(data?.missing))
-          report = {
-            pending: data.pending,
-            missing: data.missing,
-            ...(Number.isFinite(data.took) && data.took >= 0 && { took: data.took }),
-          }
-        done(report ? undefined : new Error('Invalid download report'))
-      })
-    },
-    { abort: signal },
+    { signal },
   )
-  return report!
+  if (!isCount(pending) || !isCount(missing)) throw new Error('Invalid download report')
+  return {
+    pending,
+    missing,
+    ...(typeof took === 'number' && Number.isFinite(took) && took >= 0 && { took }),
+  }
 }
 
 /**
@@ -282,12 +286,8 @@ export function releaseDownloads(profile: string): void {
 function tell(message: { type: string; profile: string }): void {
   const worker = navigator.serviceWorker.controller
   if (!worker) return
-  const settled = new AbortController()
-  try {
-    postPort(worker, message, settled.signal, () => settled.abort())
-  } catch {
-    settled.abort()
-  }
+  // A silent worker must not keep the reply port open indefinitely.
+  void request(worker, message, 'Download control timed out').catch(() => {})
 }
 
 /** Newly isolated documents can initially be uncontrolled; claim before execution fetches. */

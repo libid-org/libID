@@ -150,8 +150,10 @@ under the request itself.
 
 Each platform/version composes shared handles and its circuit/key in an asset
 leaf; X and GitHub share the bearer-link leaf.
-[platforms.assets.ts](../src/platforms/platforms.assets.ts) collects those sets and
-derives the circuit list whose capacity the build checks. The compiler adds the selected execution chunks and nested-worker
+[platforms.assets.ts](../src/platforms/platforms.assets.ts) resolves each catalog
+version's `assetSet` into a profile. The build processes shared resources once and
+checks each profile's SRS capacity against its circuit's measured size.
+The compiler adds the selected execution chunks and nested-worker
 edges, so their filenames are not declared again. A profile's chunks stop at other
 platforms' provers, which the prover table reaches only lazily, and the notary runtime
 has its own chunk, so Google fetches no notary runtime. Prefetch consumes the request

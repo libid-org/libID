@@ -30,6 +30,8 @@ const resultAdapter = <I, P>(validation: {
 
 /** One platform ceremony version: its authorization request, return rules, events and result adapter. */
 export interface PlatformCeremonyVersion {
+  /** The build resolves this name. The Client imports no resource declarations. */
+  assetSet: string
   /** Whether the authorization request carries a PKCE challenge and the exchange its verifier. */
   pkce: boolean
   returnRules: ReturnRules
@@ -67,19 +69,23 @@ export const platforms = {
     requiresClientCredential: false,
     loginIsolatesWindow: false,
     isClientId: google.isClientId,
-    versions: { 1: { ...googleUrl, ...googleEvents, ...resultAdapter(google) } },
+    versions: {
+      1: { assetSet: 'google', ...googleUrl, ...googleEvents, ...resultAdapter(google) },
+    },
   },
   x: {
     requiresClientCredential: false,
     loginIsolatesWindow: true,
     isClientId: x.isClientId,
-    versions: { 1: { ...xUrl, ...notarizedEvents, ...resultAdapter(x) } },
+    versions: { 1: { assetSet: 'notaryFirst', ...xUrl, ...notarizedEvents, ...resultAdapter(x) } },
   },
   github: {
     requiresClientCredential: true,
     loginIsolatesWindow: false,
     isClientId: github.isClientId,
-    versions: { 1: { ...githubUrl, ...notarizedEvents, ...resultAdapter(github) } },
+    versions: {
+      1: { assetSet: 'notarized', ...githubUrl, ...notarizedEvents, ...resultAdapter(github) },
+    },
   },
 } as const satisfies Record<string, PlatformEntry>
 

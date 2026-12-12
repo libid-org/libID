@@ -216,6 +216,7 @@ it.each(['updatefound', 'a sampled slot'])(
 it.each([
   [{ dispatched: false }, 'Asset profile not served'],
   [{ dispatched: 'yes' }, 'Invalid dispatch acknowledgement'],
+  [null, 'Invalid dispatch acknowledgement'],
 ])('rejects an unsuccessful dispatch: %s [LIBID-ASSET-014]', async (reply, error) => {
   await expect(dispatchPrefetch(serviceWorker('activated', reply), 'google/1')).rejects.toThrow(
     error,
@@ -459,6 +460,24 @@ it.each([
     ])
     await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(2))
     close.mockRestore()
+  },
+)
+
+it.each([pauseDownloads, releaseDownloads])(
+  'closes the download control port even when the worker never answers',
+  async (ask) => {
+    vi.useFakeTimers()
+    install(undefined).controller = serviceWorker('activated')
+    const close = vi.spyOn(MessagePort.prototype, 'close')
+    try {
+      ask('x/1')
+      expect(close).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(15000)
+      expect(close).toHaveBeenCalledOnce()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      close.mockRestore()
+    }
   },
 )
 

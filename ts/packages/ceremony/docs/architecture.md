@@ -100,8 +100,9 @@ Platform ceremony, CCDP, popup transport and Bridge API versions have separate
 owners. Internal UI or asset changes need no platform ceremony version when the
 proof semantics remain compatible. Only version 1 is implemented today;
 [adding another version](provers.md#adding-a-platform) registers it in the
-catalog, the [platform provers](../src/platforms/provers.ts) and the asset catalog, which the compiler
-and the build hold to one set.
+catalog and the [platform provers](../src/platforms/provers.ts). Each catalog
+version names its resource set. The build checks that the catalog, generated
+asset profiles and emitted provers cover the same versions.
 
 ## Code and documentation conventions
 
