@@ -1,6 +1,5 @@
 import { dirname, join, posix, relative } from 'node:path'
-import type { NewExpression } from 'estree'
-import type { Plugin, Rollup } from 'vite'
+import type { ESTree, Plugin, Rollup } from 'vite'
 import { build } from 'vite'
 import { ASSETS_PREFIX } from '../src/assets/keys.ts'
 import { type AssetManifest, assetPlugin } from './assetPlugin.ts'
@@ -72,7 +71,7 @@ function absoluteImports(): Plugin {
 }
 
 /** The literal of `new Worker(new URL('<literal>', import.meta.url))`, if `node` is one. */
-function workerUrlLiteral({ callee, arguments: [url] }: NewExpression): string | undefined {
+function workerUrlLiteral({ callee, arguments: [url] }: ESTree.NewExpression): string | undefined {
   if (
     callee.type === 'Identifier' &&
     callee.name === 'Worker' &&

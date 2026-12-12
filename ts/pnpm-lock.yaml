@@ -100,9 +100,6 @@ importers:
       '@playwright/test':
         specifier: 'catalog:'
         version: 1.65.1
-      '@types/estree':
-        specifier: ^1.0.11
-        version: 1.0.11
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11
