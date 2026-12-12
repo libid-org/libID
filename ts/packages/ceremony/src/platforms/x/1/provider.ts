@@ -1,7 +1,11 @@
 import { PROOF_LIFETIME_SECONDS_X } from '@libid/contracts/ceremony'
 import { PLATFORM_X_KEY } from '@libid/contracts/platforms'
-import { notarizedVersion } from '../../notarized/profile.js'
+import { isAuthorizationCode } from '../../../notary/oauth/validation.js'
+import { pkceAuthorizationUrlBuilder } from '../../authorization.js'
+import * as notarizedEvents from '../../notarized/events.js'
+import { notarizedProfile } from '../../notarized/profile.js'
 import { notarizedValidation } from '../../notarized/validation.js'
+import type { ReturnRules } from '../../oauthReturn.js'
 
 /**
  * X's authorization code lifetime, measured 2026-11-20 by redeeming real codes at fixed ages from
@@ -21,11 +25,24 @@ export const expiredCode = {
   lifetimeSeconds: CODE_LIFETIME_SECONDS,
 } as const
 
-export const version = notarizedVersion({
-  endpoint: 'https://x.com/i/oauth2/authorize',
-  scope: 'tweet.read users.read',
-  leading: [['response_type', 'code']],
-  expiredCode,
-})
+/** X rejects an issuer on code returns. */
+const returnRules: ReturnRules = {
+  transport: 'query',
+  credentialField: 'code',
+  isCredential: isAuthorizationCode,
+  rejected: ['id_token', 'access_token', 'refresh_token', 'iss'],
+}
+
+export const version = {
+  ...notarizedProfile(expiredCode.lifetimeSeconds),
+  ...notarizedEvents,
+  pkce: true,
+  returnRules,
+  buildAuthorizationUrl: pkceAuthorizationUrlBuilder(
+    'https://x.com/i/oauth2/authorize',
+    'tweet.read users.read',
+    [['response_type', 'code']],
+  ),
+} as const
 
 export const validation = notarizedValidation(PLATFORM_X_KEY, PROOF_LIFETIME_SECONDS_X)

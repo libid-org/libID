@@ -90,12 +90,16 @@ The catalog reads only the [X](../src/platforms/x/1/provider.ts) and
 versions. They declare the authorization endpoint, scope, issuer policy, code
 lifetime and [validators](../src/platforms/notarized/validation.ts).
 
-Each lazy prover loads its own `requests.ts`. The shared
-[request builder](../src/platforms/notarized/requests.ts) takes the session
-URLs, ordered form fields, identity keys and ID type from the released contract
-profile. It checks redirect URI, PKCE verifier and bearer width. Each provider
-supplies its identity headers and selects the record to cross-check against
-the transcript. X uses `data` and GitHub uses the root object.
+Each lazy prover loads its own `requests.ts` for token values, headers and
+identity checks. [X](../src/platforms/x/1/requests.ts) sends
+`grant_type=authorization_code` and checks a string ID under `data`.
+[GitHub](../src/platforms/github/1/requests.ts) validates the public application
+credential before sending it as `client_secret` and checks a numeric ID at the
+root of the response.
+
+The shared [request builder](../src/platforms/notarized/requests.ts) reads the
+session URLs, form field order, identity keys and ID type directly from the
+released contract profile. It checks the redirect URI, PKCE verifier and bearer width.
 The [token](../src/notary/oauth/token.ts) and [identity](../src/notary/oauth/identity.ts)
 selectors preserve the original bytes, including integer IDs beyond JavaScript's
 safe range. The identity response reveals the anchors around the ID and handle.
@@ -114,8 +118,8 @@ For another version-one platform:
 2. Register its lightweight definition in [the catalog](../src/platforms/index.ts).
    Select an existing `assetSet` for each version or define a new resource set in
    [the asset catalog](../src/platforms/platforms.assets.ts). For a bearer-link
-   platform, pass the provider's `expiredCode` to
-   [`notarizedVersion`](../src/platforms/notarized/profile.ts). It selects the
+   platform, pass the provider's `expiredCode.lifetimeSeconds` to
+   [`notarizedProfile`](../src/platforms/notarized/profile.ts). It selects the
    shared asset set and the schedule for Prefetch, download pauses and TLS setup.
    The build derives each version's asset profile and the list of circuits to check
    from these selections.

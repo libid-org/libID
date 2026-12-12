@@ -1,7 +1,11 @@
 import { PROOF_LIFETIME_SECONDS_GITHUB } from '@libid/contracts/ceremony'
 import { PLATFORM_GITHUB_KEY } from '@libid/contracts/platforms'
-import { notarizedVersion } from '../../notarized/profile.js'
+import { isAuthorizationCode } from '../../../notary/oauth/validation.js'
+import { pkceAuthorizationUrlBuilder } from '../../authorization.js'
+import * as notarizedEvents from '../../notarized/events.js'
+import { notarizedProfile } from '../../notarized/profile.js'
 import { notarizedValidation } from '../../notarized/validation.js'
+import type { ReturnRules } from '../../oauthReturn.js'
 
 /**
  * GitHub's authorization code lifetime, the 10 minutes GitHub documents, measured 2026-11-20 by
@@ -21,11 +25,24 @@ export const expiredCode = {
   lifetimeSeconds: CODE_LIFETIME_SECONDS,
 } as const
 
-export const version = notarizedVersion({
-  endpoint: 'https://github.com/login/oauth/authorize',
-  issuer: 'https://github.com/login/oauth',
-  scope: 'read:user',
-  expiredCode,
-})
+/** GitHub requires its exact issuer on success and error returns. */
+const returnRules: ReturnRules = {
+  transport: 'query',
+  credentialField: 'code',
+  isCredential: isAuthorizationCode,
+  rejected: ['id_token', 'access_token', 'refresh_token'],
+  authorizationIssuer: 'https://github.com/login/oauth',
+}
+
+export const version = {
+  ...notarizedProfile(expiredCode.lifetimeSeconds),
+  ...notarizedEvents,
+  pkce: true,
+  returnRules,
+  buildAuthorizationUrl: pkceAuthorizationUrlBuilder(
+    'https://github.com/login/oauth/authorize',
+    'read:user',
+  ),
+} as const
 
 export const validation = notarizedValidation(PLATFORM_GITHUB_KEY, PROOF_LIFETIME_SECONDS_GITHUB)
