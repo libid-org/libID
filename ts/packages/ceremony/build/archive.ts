@@ -14,9 +14,12 @@ export function safePath(path: string, selector = false): string {
   return path
 }
 
-/** Read regular files into memory; archive entries never get filesystem write authority. */
 export async function readArchive(source: string, sha256?: string): Promise<Map<string, Buffer>> {
-  const bytes = await readSource(source, sha256)
+  return parseArchive(await readSource(source, sha256))
+}
+
+/** Read regular files into memory. Archive entries never get filesystem write authority. */
+export async function parseArchive(bytes: Buffer): Promise<Map<string, Buffer>> {
   const files = new Map<string, Buffer>()
   const paths = new Set<string>()
   for await (const entry of entries(bytes, { strict: true })) {

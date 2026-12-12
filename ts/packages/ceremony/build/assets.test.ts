@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { readFileSync, rmSync } from 'node:fs'
 import { findPackageJSON } from 'node:module'
+import { join } from 'node:path'
 import { test } from 'node:test'
+import { setImmediate } from 'node:timers/promises'
 import { executionWorker } from '../src/assets/headers.ts'
 import {
   assetHeaders,
@@ -9,9 +12,10 @@ import {
   externalRequest,
   loadAssetCatalog,
   resolveAssets,
+  resolveDeclarations,
   uniqueDeclarations,
 } from './assets.ts'
-import { hash } from './sources.ts'
+import { cache, hash } from './sources.ts'
 
 test('shared resources resolve once across priorities without hiding conflicting declarations', () => {
   const file = { source: 'proof.wasm', mount: 'proof.wasm', headers: {} }
@@ -30,6 +34,56 @@ test('shared resources resolve once across priorities without hiding conflicting
       pinned,
     ]),
     [file, differentPolicy, points, larger, pinned],
+  )
+})
+
+test('independent reads overlap, identical reads share work and publication follows declaration order', async (t) => {
+  const source = `https://release.test/${randomUUID()}.dat`
+  const range = 'bytes=0-2'
+  const file = { source, mount: 'first.dat', headers: {}, sha256: `sha256:${hash('abcdef')}` }
+  const mirror = { source, range, isExternal: true as const, sha256: `sha256:${hash('abc')}` }
+  t.after(() => {
+    for (const key of [source, `${source} ${range}`])
+      rmSync(join(cache, 'downloads', encodeURIComponent(key)), { force: true })
+  })
+  const release = Promise.withResolvers<void>()
+  const completed: string[] = []
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    const partial = new Headers(init.headers).has('Range')
+    if (!partial) await release.promise
+    completed.push(partial ? 'range' : 'full')
+    return partial ? new Response('abc', { status: 206 }) : new Response('abcdef')
+  })
+  const pending = resolveDeclarations([file, mirror, { ...file, mount: 'last.dat' }])
+  await setImmediate()
+  release.resolve()
+  const { local, mirrors, urls } = await pending
+  assert.deepEqual(completed, ['range', 'full'])
+  assert.deepEqual(
+    [...local.keys()],
+    [urls['first.dat/'], mirrors[`${source}\n${range}`], urls['last.dat/']],
+  )
+})
+
+test('a later declaration failure cannot mask an earlier failed pin or collision', async (t) => {
+  const file = {
+    source: 'https://release.test/mismatch',
+    mount: 'a.dat',
+    headers: {},
+    sha256: `sha256:${hash('expected')}`,
+  }
+  t.mock.method(globalThis, 'fetch', async () => new Response('changed'))
+  const invalid = { ...file, mount: '../invalid' }
+  await assert.rejects(resolveDeclarations([file, invalid]), /does not match its pin/)
+
+  const local = { source: 'package.json', mount: 'a.json', headers: {} }
+  await assert.rejects(
+    resolveDeclarations([local, { ...local, source: 'tsconfig.json' }, invalid]),
+    /Conflicting asset body/,
+  )
+  await assert.rejects(
+    resolveDeclarations([local, { ...local, headers: { 'X-Test': '1' } }, invalid]),
+    /Conflicting asset policy/,
   )
 })
 
