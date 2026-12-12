@@ -1,7 +1,9 @@
 import { type Message, PopupConnection, PopupWindow } from '@libid/popup'
+import { journalEvent } from '../../assets/journal.js'
 import { profileKey, route } from '../../assets/keys.js'
 import {
   claimRootWorker,
+  drainJournal,
   pauseDownloads,
   releaseDownloads,
   remainingDownloads,
@@ -175,6 +177,12 @@ class ProverDocument {
           },
         },
       })
+      // A stall can outlive Prefetch. Forward its journal entry here if proving is still
+      // active. On early exit the next Prefetch can collect outstanding entries.
+      const worker = missing && navigator.serviceWorker?.controller
+      if (worker && !this.ended) {
+        for (const mark of await drainJournal(worker, this.signal)) this.emit(journalEvent(mark))
+      }
     } catch {
       /* Observation loss cannot alter proving. */
     }

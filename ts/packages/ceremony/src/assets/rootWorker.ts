@@ -30,8 +30,8 @@ function routeNavigations(event: ExtendableEvent): Promise<void> {
 /** Install the emitted fetch allowlist, cache delivery and popup-owned port continuity. */
 export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
   installPortKeeper()
-  const cache = new AssetCache(scope.location.origin, allowedRequests)
   const journal = new Journal(scope.location.origin)
+  const cache = new AssetCache(scope.location.origin, allowedRequests, journal.stall)
   /**
    * Keep one lifecycle occurrence for the next document to forward. `written` settles once it,
    * and every mark before it on the journal's queue, is stored.

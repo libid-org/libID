@@ -66,21 +66,41 @@ After 300 ms Prefetch shows the progress bar. Only validated responses count
 as arrivals. A failed retrieval drops its partial byte count and counts as
 missing, even when a new flight has already started at the same URL.
 
-The Worker retires a first-wave network attempt after ten seconds without
-new bytes, including the wait for headers. Progress extends the wait.
-Paused time does not count. A stall counts as settled for the first-wave gate.
-Execution readers already waiting share one bounded retry. A later reader
-can fetch cold. Leaving Prefetch never cancels a shared download. Prefetch
-also stops waiting after ten seconds without progress if the Worker stops
-answering. A profile without later requests has no first wave.
+Two independent clocks handle silence. Prefetch moves on to OAuth after
+**10 seconds** without progress, leaving downloads and their ordering intact.
+The Worker gives each first-wave network attempt **30 seconds** without new
+bytes, including the wait for headers. Each chunk resets that clock. A download
+can take minutes while bytes keep arriving. Paused time does not count.
+A profile without later requests has no first wave.
+
+At the Worker deadline the stalled attempt releases its place in the first
+wave. Waiting readers share one retry. The Worker also retries during consent
+if it can keep a partial file. Otherwise a later reader can fetch it from
+scratch. A second stall ends the retry. The Worker records each abandonment
+in its [journal](metrics.md#root-worker-journal).
 
 ## Delivery and lifetime
 
 [AssetCache](../src/assets/cache.ts) schedules one pending fetch per exact URL and
 Range. [AssetStorage](../src/assets/storage.ts) looks up and validates stored
 responses, evicts invalid entries and handles writes. On a miss,
-[Download](../src/assets/download.ts) can resume a same-origin mirror of known
-size after a pause or network failure. Other transfers restart from the beginning.
+[Download](../src/assets/download.ts) can resume an unencoded, same-origin
+mirror of known size after a pause, network failure or stall. Its URL identifies
+the immutable bytes.
+
+For first-wave files the build supplies the decoded SHA-256 digest and a
+Brotli size estimate. When the server advertises byte ranges, the Worker
+can keep a decoded prefix even if the first response was compressed.
+[HTTP ranges](https://www.rfc-editor.org/rfc/rfc9110.html#section-14.1.2)
+refer to the selected representation, so the Worker accepts only an unencoded
+`206` with the exact remaining range and verifies the assembled file against
+the build digest. It uses a full `200` directly if the server ignores the range.
+A mismatched suffix is discarded and the Worker fetches a fresh copy.
+
+For a compressed response, the Worker asks for a suffix only if it is smaller
+than a compressed restart. For example, with 12 MB decoded and 2 MB compressed,
+a stall after 11 MB decoded needs only the final 1 MB. After 5 MB decoded,
+restarting costs about 2 MB instead of the 7 MB suffix.
 
 `load` gives each caller an independently readable response, while
 `prefetch` joins or starts the same single-flight entry without cloning or

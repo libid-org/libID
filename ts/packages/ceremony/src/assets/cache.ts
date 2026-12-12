@@ -10,10 +10,13 @@ export const PAUSE_WORTH_MS = 1000
 export type AssetSource = 'cache' | 'network'
 
 type Outcome = 'received' | 'failed' | 'stalled'
+type Recovery = Promise<{ outcome: Outcome; resumed: boolean }>
+export type StallObserver = (spec: AssetRequest, error: Stalled, retry?: Recovery) => Promise<void>
 
 interface PendingLoad {
   dispatched: Promise<AssetSource>
   received: Promise<Outcome>
+  retry?: Recovery
   read: () => Promise<Response>
   complete: Promise<void>
   /** A cache lookup, a network retrieval, then a settled response while persistence finishes. */
@@ -70,6 +73,7 @@ export class AssetCache {
   constructor(
     private readonly origin: string,
     allowed: readonly AssetRequest[] = [],
+    private readonly onStall?: StallObserver,
   ) {
     this.storage = new AssetStorage(origin, allowed)
   }
@@ -99,6 +103,8 @@ export class AssetCache {
     for (let i = 0; i < lookups.length; i++)
       if (sources[i] === 'network') retrieving.push(lookups[i])
     const outcomes = await Promise.all(retrieving.map((load) => load.received))
+    // Observe any bounded recovery too, without holding the first-wave gate or waiting for storage.
+    if (outcomes.includes('stalled')) await Promise.all(retrieving.map((load) => load.retry))
     return {
       pending: retrieving.length,
       missing: missing + outcomes.filter((outcome) => outcome !== 'received').length,
@@ -189,13 +195,13 @@ export class AssetCache {
    * miss waits for `after`, or a prefetch without one, before fetching, already dispatched and
    * retrieving.
    */
-  private flight(spec: AssetRequest, after?: Promise<unknown>, retry = false): PendingLoad {
+  private flight(spec: AssetRequest, after?: Promise<unknown>, retry?: Download): PendingLoad {
     const key = requestKey(spec)
     const existing = this.pending.get(key)
     if (existing) return existing
     const dispatched = Promise.withResolvers<AssetSource>()
     let stage: ReturnType<PendingLoad['stage']> = 'lookup'
-    const download = new Download()
+    const download = retry ?? new Download()
     if (this.holding.has(key)) download.pause()
     const held = after && Promise.withResolvers<void>()
     let writing: Promise<void> | undefined
@@ -233,26 +239,39 @@ export class AssetCache {
     // keeps this entry open for late joiners, who also need an independent clone.
     let replacement: PendingLoad | undefined
     let readers = 0
-    const settle = (outcome: Outcome) => {
+    let reported: Promise<void> | undefined
+    const settle = (outcome: Outcome, stall?: Stalled) => {
       stage = 'settled'
-      download.read = outcome === 'received' ? (spec.bytes ?? download.read) : 0
       dispatched.resolve('network')
       if (!writing) remove()
-      // Release the speculative gate now. Existing readers share one bounded cold retry.
-      if (outcome === 'stalled' && readers && !retry) {
-        replacement = this.flight(spec, undefined, true)
-        replacement.download.watch()
+      if (stall) {
+        // Share one bounded recovery, including during consent if a prefix is worth keeping.
+        const prefix = download.takePrefix()
+        if (!retry && (readers || prefix)) {
+          const recovery = this.flight(spec, undefined, new Download(prefix))
+          replacement = recovery
+          recovery.download.watch()
+          load.retry = recovery.received.then((outcome) => ({
+            outcome,
+            resumed: recovery.download.resumed,
+          }))
+        }
+        reported = this.onStall?.(spec, stall, load.retry).catch(() => {})
       }
+      download.read = outcome === 'received' ? (spec.bytes ?? download.read) : 0
       return outcome
     }
     const received = response.then(
       () => settle('received'),
-      (error) => settle(error instanceof Stalled ? 'stalled' : 'failed'),
+      (error) => (error instanceof Stalled ? settle('stalled', error) : settle('failed')),
     )
     const load: PendingLoad = {
       dispatched: dispatched.promise,
       received,
-      complete: received.then(() => replacement?.complete ?? writing?.finally(remove)),
+      complete: received.then(async () => {
+        await (replacement?.complete ?? writing?.finally(remove))
+        await reported
+      }),
       read: () => {
         readers++
         return response.then(

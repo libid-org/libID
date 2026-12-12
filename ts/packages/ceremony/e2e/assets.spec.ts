@@ -152,7 +152,8 @@ test("holds X's authorization until its notary client arrives, showing the downl
   expect(authorizations).toHaveLength(1)
 })
 
-test('a silent first wave releases later assets and permits a cold execution read [LIBID-BROWSER-029]', async ({
+test('Prefetch leaves before the Worker abandons a silent download and reports its retry [LIBID-BROWSER-029]', async ({
+  ccdp,
   context,
   page,
   request,
@@ -167,7 +168,10 @@ test('a silent first wave releases later assets and permits a cold execution rea
   const before = await assetCount(first.url)
   const queued = await assetCount(later.url)
   const control = assetControl(first.url)
-  await request.get(`${control}&hold=1`)
+  // Keep the Worker alive through consent. Otherwise WebKit can discard its in-flight fetches.
+  const keepalive = await context.newPage()
+  await keepalive.goto(`${ccdp}/ccdp/v1/seed`)
+  await request.get(`${control}&hold=prefix`)
   await refuseClose(context)
   const authorizations = await authorize('x', { error: 'access_denied' })
   const popup = await launch('?platform=x')
@@ -176,16 +180,44 @@ test('a silent first wave releases later assets and permits a cold execution rea
   await expect
     .poll(() => page.evaluate(() => window.result), { timeout: 30_000 })
     .toEqual({ status: 'denied' })
-  await expect.poll(() => assetCount(later.url)).toBeGreaterThan(queued)
-  // Keep the original request blocked until the Worker receives a second network request.
+  // Prefetch left after ten quiet seconds. Neither the retrieval nor its gate ended then.
+  expect(await assetCount(later.url)).toBe(queued)
+  expect(await assetCount(first.url)).toBe(before + 1)
+  // An execution reader joins before the thirty-second network deadline.
   const read = popup.evaluate(
     async (url) => (await (await fetch(url)).arrayBuffer()).byteLength,
     first.url,
   )
   void read.catch(() => {})
-  await expect.poll(() => assetCount(first.url)).toBeGreaterThanOrEqual(before + 2)
+  await expect.poll(() => assetCount(first.url), { timeout: 35_000 }).toBe(before + 2)
+  await expect.poll(() => assetCount(later.url)).toBeGreaterThan(queued)
   await request.get(`${control}&release=1`)
   expect(await read).toBe(first.bytes)
+
+  // This Prover denied before the stall. The next Prefetch forwards the observation.
+  await launch('?platform=x')
+  const stalls = () =>
+    page.evaluate(() =>
+      window.events.flatMap((event) =>
+        event.status === 'active' && event.event === 'asset-download-stall'
+          ? [event.instrumentation?.attributes]
+          : [],
+      ),
+    )
+  await expect.poll(stalls).toHaveLength(1)
+  const [stall] = await stalls()
+  expect(stall).toMatchObject({ file: 'tlsn_wasm_bg.wasm', retry: 'succeeded' })
+  expect(stall?.['silent-ms']).toBeGreaterThanOrEqual(30_000)
+  // Engines buffer different amounts of the same Brotli stream before exposing bytes.
+  const held = Number(stall?.['bytes-held'])
+  expect(held).toBeGreaterThan(0)
+  expect(held).toBeLessThan(first.bytes!)
+  const resume = first.bytes! - held < first.wire!
+  expect(stall?.resumed).toBe(resume)
+  expect(await (await request.get(control)).json()).toEqual({
+    count: before + 2,
+    range: resume ? `bytes=${held}-${first.bytes! - 1}` : null,
+  })
 })
 
 test('immutable assets reuse the HTTP cache after Cache Storage eviction [LIBID-ASSET-017] [LIBID-PROVER-016]', async ({

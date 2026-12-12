@@ -1,8 +1,9 @@
 import { messages } from '../ccdp/uiMessages.js'
 import { isRecord } from '../primitives.js'
 import { isMark, type Mark } from './journal.js'
-import { FIRST_WAVE_SILENCE_MS } from './keys.js'
 
+// Only the document stops waiting. The Worker has a separate network inactivity budget.
+const PREFETCH_SILENCE_MS = 10_000
 const SERVICE_WORKER_TIMEOUT_MS = 15000
 const ACTIVATION_POLL_INTERVAL_MS = 50
 /** Forwarding the journal is diagnostic; it never holds the ceremony longer than this. */
@@ -197,7 +198,7 @@ export async function dispatchPrefetch(
             if (firstWave !== true) return done()
             waveStarted = performance.now()
             clearTimeout(timer)
-            timer = setTimeout(done, FIRST_WAVE_SILENCE_MS)
+            timer = setTimeout(done, PREFETCH_SILENCE_MS)
             return
           }
           const { received, total, arrived } = data ?? {}
@@ -206,7 +207,7 @@ export async function dispatchPrefetch(
             if (received > last) {
               last = received
               clearTimeout(timer)
-              timer = setTimeout(done, FIRST_WAVE_SILENCE_MS)
+              timer = setTimeout(done, PREFETCH_SILENCE_MS)
             }
           }
           // An acknowledged dispatch can continue cold on a failed or stalled retrieval.

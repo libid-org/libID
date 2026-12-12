@@ -10,6 +10,7 @@ export async function readBody(
   exact = false,
   onRead?: (length: number) => void,
   into?: { bytes: Uint8Array<ArrayBuffer>; from: number },
+  signal?: AbortSignal,
 ): Promise<Uint8Array<ArrayBuffer>> {
   const reader = response.body?.getReader()
   if (!reader) throw new Error('Missing response body')
@@ -19,6 +20,8 @@ export async function readBody(
   try {
     for (;;) {
       const { value, done } = await reader.read()
+      // A timed-out reader may finish late, after its buffer passed to the next request.
+      signal?.throwIfAborted()
       if (done) break
       const next = length + value.length
       if (next > maximum) throw new Error('Response exceeds limit')
