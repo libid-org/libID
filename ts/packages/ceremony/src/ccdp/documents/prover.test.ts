@@ -568,7 +568,18 @@ it("pauses the profile's downloads only before the run releases them [LIBID-BROW
   )
 })
 
+const crs = {
+  'crs-source': 'suffix',
+  'crs-size': 4,
+  'crs-reused-bytes': 2,
+  'crs-fetch-bytes': 2,
+  'crs-attempts': 1,
+}
 it.each([
+  [
+    { pending: 1, missing: 0, crs },
+    { pending: 1, missing: 0, 'remaining-ms': 3000, ...crs },
+  ],
   [
     { pending: 2, missing: 0 },
     { pending: 2, missing: 0, 'remaining-ms': 3000 },

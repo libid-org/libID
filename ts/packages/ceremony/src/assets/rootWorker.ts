@@ -3,6 +3,7 @@ import { installPortKeeper } from '@libid/popup/worker'
 import { now } from '../events.js'
 import { hasExactKeys, isRecord } from '../primitives.js'
 import { AssetCache } from './cache.js'
+import { type CrsObservation, takeCrs } from './crs.js'
 import type { AssetRequest } from './index.js'
 import { Journal } from './journal.js'
 import { requestKey } from './keys.js'
@@ -57,8 +58,8 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
       requests.map(absolute),
     ]),
   )
-  /** Per profile, how long its last dispatch took until every request settled, if it fetched any. */
-  const downloads = new Map<string, Promise<number>>()
+  /** Last dispatch per profile. Keep only scalars once the downloads settle. */
+  const downloads = new Map<string, { took?: Promise<number>; crs?: CrsObservation }>()
   /** Each Prover owns its pause by browser client ID, independent of other runs of the profile. */
   const held = new Map<string, Map<string, ReturnType<typeof setTimeout>>>()
   const sameOriginClient = (source: ExtendableMessageEvent['source']) =>
@@ -120,13 +121,12 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
     const jobs = [...first, ...later.map((r) => cache.prefetch(r, arrived))]
     const dispatch = Promise.all(jobs.map((j) => j.dispatched)).then((sources) => {
       const cached = sources.filter((source) => source === 'cache').length
-      if (cached < sources.length) {
-        const settled = Promise.all(jobs.map((j) => j.received))
-        downloads.set(
-          profile,
-          settled.then(() => performance.now() - started),
-        )
-      } else downloads.delete(profile)
+      const crs = jobs.find((job) => job.crs)?.crs
+      const took =
+        cached < sources.length
+          ? Promise.all(jobs.map((j) => j.received)).then(() => performance.now() - started)
+          : undefined
+      downloads.set(profile, { took, crs })
       const ack = { dispatched: true, cached, fetched: sources.length - cached }
       // Only an outstanding first wave needs more replies. Its own jobs already tell us
       // when to release later downloads, even if another popup dispatches the same profile.
@@ -150,9 +150,11 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
     const requests = profile === undefined ? undefined : profiles.get(profile)
     if (!requests) return false
     const [reply] = event.ports
+    const dispatch = downloads.get(profile!)
     event.waitUntil(
-      Promise.all([cache.remaining(requests), downloads.get(profile!)]).then(([report, took]) => {
-        reply.postMessage({ ...report, ...(took !== undefined && { took }) })
+      Promise.all([cache.remaining(requests), dispatch?.took]).then(([report, took]) => {
+        const crs = takeCrs(dispatch?.crs)
+        reply.postMessage({ ...report, ...(took !== undefined && { took }), ...(crs && { crs }) })
         reply.close()
       }),
     )

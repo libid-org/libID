@@ -338,7 +338,12 @@ for (const platform of platformIds) {
         )
         // The worker that ran the downloads says how long they took.
         if (browserName === 'chromium' && Number(prefetched?.['assets-fetched']) > 0)
-          expect(downloads[0]).toMatchObject({ 'download-ms': expect.any(Number) })
+          expect(downloads[0]).toMatchObject({
+            'download-ms': expect.any(Number),
+            'crs-source': expect.any(String),
+            'crs-size': expect.any(Number),
+            'crs-fetch-bytes': expect.any(Number),
+          })
         return verify(page)
       }
       expect(events.at(-1)).toMatchObject({ message: expect.stringContaining(failure.message) })

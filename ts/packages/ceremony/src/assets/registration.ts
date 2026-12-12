@@ -1,5 +1,6 @@
 import { messages } from '../ccdp/uiMessages.js'
 import { isRecord } from '../primitives.js'
+import { type CrsReport, isCrsReport } from './crs.js'
 import { isMark, type Mark } from './journal.js'
 
 // Only the document stops waiting. The Worker has a separate network inactivity budget.
@@ -242,9 +243,9 @@ export async function drainJournal(worker: ServiceWorker, signal?: AbortSignal):
 export async function remainingDownloads(
   profile: string,
   signal?: AbortSignal,
-): Promise<{ pending: number; missing: number; took?: number }> {
+): Promise<{ pending: number; missing: number; took?: number; crs?: CrsReport }> {
   signal?.throwIfAborted()
-  const { pending, missing, took } = await request(
+  const { pending, missing, took, crs } = await request(
     navigator.serviceWorker.controller,
     { type: 'ceremony-downloads', profile },
     null,
@@ -254,6 +255,7 @@ export async function remainingDownloads(
   return {
     pending,
     missing,
+    ...(isCrsReport(crs) && { crs }),
     ...(typeof took === 'number' && Number.isFinite(took) && took >= 0 && { took }),
   }
 }

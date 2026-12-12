@@ -432,6 +432,37 @@ for (const [first, second] of [
     }, rootWorkerPath())
     await page.waitForFunction(() => !!navigator.serviceWorker.controller)
     for (const spec of [a, b]) {
+      const crs = await page.evaluate(
+        async (profile) => {
+          const ask = (type: string) =>
+            new Promise<Record<string, unknown>>((resolve) => {
+              const { port1, port2 } = new MessageChannel()
+              port1.onmessage = ({ data }) => {
+                port1.close()
+                resolve(data)
+              }
+              navigator.serviceWorker.controller!.postMessage({ type, profile }, [port2])
+            })
+          await ask('ceremony-prefetch')
+          return (await ask('ceremony-downloads')).crs as Record<string, unknown>
+        },
+        spec === a ? first : second,
+      )
+      const reused = spec === a ? 0 : 4194304
+      expect(crs).toMatchObject({
+        'crs-source': spec === a ? 'full' : second === 'google/1' ? 'suffix' : 'prefix',
+        'crs-size': spec.bytes,
+        'crs-reused-bytes': reused,
+        'crs-fetch-bytes': spec.bytes! - reused,
+        'crs-attempts': spec.bytes === reused ? 0 : 1,
+        ...(spec.bytes === reused && { 'crs-transfer-bytes': 0 }),
+      })
+      // The clean browser profile fetches from the local mirror. Resource Timing includes
+      // overhead, but a suffix must still transfer less than the complete larger mirror.
+      if (spec.bytes !== reused) {
+        expect(crs['crs-transfer-bytes']).toBeGreaterThanOrEqual(spec.bytes! - reused)
+        if (reused) expect(crs['crs-transfer-bytes']).toBeLessThan(spec.bytes!)
+      }
       const result = await page.evaluate(async ({ url, range }) => {
         const response = await fetch(url, { headers: { Range: range! } })
         const body = await response.arrayBuffer()

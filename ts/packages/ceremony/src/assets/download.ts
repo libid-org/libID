@@ -169,6 +169,10 @@ function rangeFrom(spec: AssetRequest, from: number): string | undefined {
 /** One network retrieval, including the attempts that follow a pause or a dropped response. */
 export class Download {
   read = 0
+  // Unlike progress, body bytes include discarded attempts and exclude any cached seed.
+  fetched = 0
+  attempts = 0
+  reused = 0
   started?: number
   /** True only when the completed response actually continued the original bytes. */
   resumed = false
@@ -234,6 +238,7 @@ export class Download {
     // A stalled retrieval can already hold more bytes than the persistent cache.
     this.prefix ??= cached
     this.read = this.prefix?.from ?? 0
+    if (this.prefix?.cached) this.reused = this.read
     // Retire the flight even if the browser delivers the abort to the body reader late.
     return Promise.race([this.retrieve(spec, origin), this.expired.promise])
   }
@@ -244,6 +249,8 @@ export class Download {
     if (this.prefix) this.prefix.from = this.read
     else this.read = 0
     const range = rangeFrom(spec, this.read)
+    if (!this.read) this.reused = 0
+    this.attempts++
     const received = await fetch(spec.mirror ?? spec.url, {
       credentials: 'omit',
       mode: 'cors',
@@ -256,6 +263,7 @@ export class Download {
     // A server can ignore Range. Consume a full response directly.
     if (received.status === 200 && (!spec.mirror || this.prefix?.cached)) {
       this.read = 0
+      this.reused = 0
       if (this.prefix) this.prefix.from = 0
     }
     if (!this.read && !this.prefix?.cached) this.prefix = resumable(spec, origin, received)
@@ -265,6 +273,7 @@ export class Download {
       spec,
       (length) => {
         if (this.watched && length > this.read) this.lastProgress = performance.now()
+        this.fetched += length - this.read
         this.read = length
       },
       signal,

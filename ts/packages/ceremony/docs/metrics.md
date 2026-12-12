@@ -164,8 +164,34 @@ profile's retrievals and emits it when the running ones settle:
   fetch lost assets itself. When any are missing, `remaining-ms` is absent.
 
 The observation is absent, meaning unavailable, when the document ends first or no
-worker answers. Joiner counts, transferred bytes and per-resource latency are not
-reported; [traceability](traceability.md) retains those gaps.
+worker answers.
+
+### G1 CRS reuse
+
+When the worker can still observe the profile's most recent Prefetch, the same
+`asset-download` event includes a G1 observation. A shared retrieval is counted
+once, on the first report that consumes it. A worker restart or an overlapping
+dispatch can lose observations. These measure Prefetch work, excluding later
+independent Prover requests.
+
+- `crs-source` is `exact` for the requested Cache Storage entry, `prefix` for
+  the verified start of a larger entry, or `suffix` for a shorter cached entry
+  extended with a range request. A cold fetch is `full`. A rejected candidate
+  or unusable suffix followed by a whole fetch is `fallback`. An unsuccessful
+  retrieval is `failed`.
+- `crs-size` is the requested G1 length. `crs-reused-bytes` counts bytes of the
+  accepted result supplied by Cache Storage. Only `prefix` and `suffix`
+  represent cross-size reuse.
+- `crs-attempts` counts fetch calls. `crs-fetch-bytes` sums decoded body bytes
+  read across attempts, including discarded data. HTTP cache hits can supply
+  these bytes too.
+- `crs-transfer-bytes` sums browser Resource Timing transfer sizes, including
+  the browser's overhead allowance. Cache Storage alone transfers zero. With
+  fetches, this field is absent unless timing entries match the attempts and
+  body bytes. Keep missing readings separate from measured zeroes.
+
+Joiner counts, transfer sizes for other assets and per-resource latency remain
+unreported. See [traceability](traceability.md).
 
 ## Export boundary
 
