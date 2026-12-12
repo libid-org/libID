@@ -392,6 +392,11 @@ when:
 Something loaded in the window once a destination is seen committing, the
 window's document asks for a handshake, or a carrier is selected.
 
+The [application endpoint](../src/connection.ts) owns browser listeners,
+timers, carrier selection and diagnostics. It feeds observations and timestamps
+to one [PopupAvailability](../src/availability.ts) per connection. Polling and
+direct navigation share the same record of handle loss and recovery.
+
 Such a failure fails only its own connection: nothing is kept, and the next
 creation tries a window again. `PopupWindow.supported` reports the engine's
 word, so the next activation can offer another path. While it is false, `open`
