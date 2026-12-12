@@ -1578,13 +1578,16 @@ describe('navigateAway [POPUP-CONTROL-005]', () => {
     const app = connectApp(pair)
     await acceptPopup(pair).connection
     await tick()
+    expect(app.connection.canNavigateAway).toBe(true)
     pair.popupProxy.closed = true
+    expect(app.connection.canNavigateAway).toBe(false)
     await expect(app.connection.navigateAway('https://provider.example/')).rejects.toMatchObject({
       code: 'popup-unavailable',
     })
     expect(pair.popupProxy.replaced).toEqual([])
 
     const blocked = connectApp(fakePair(), { blocked: true })
+    expect(blocked.connection.canNavigateAway).toBeUndefined()
     await expect(
       blocked.connection.navigateAway('https://provider.example/'),
     ).resolves.toBeUndefined()

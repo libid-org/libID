@@ -26,13 +26,15 @@ export function startCallback(): void {
     // This closed dispatch retains only implementations supported by this artifact.
     if (returnState.ccdpVersion !== '1') {
       failView(messages.unsupportedVersion)
+      window.close()
       return
     }
     callbackV1(oauthReturn, returnState.ceremonyId, deploymentInputs())
   } catch (error) {
     const failure = ccdpError(error, 'authorization')
-    failView(messages.returnToApplication(failure.message))
     reportFailure(undefined, failure)
+    failView(messages.returnToApplication(failure.message))
+    window.close()
   }
 }
 
@@ -139,9 +141,10 @@ class CallbackDocument {
     // on a page that closes the window in place of this one.
     const moving =
       !this.#connected && error instanceof PopupError && error.code === 'fallback-unavailable'
-    this.#shell.fail(messages.returnToApplication(failure.message), !moving)
     reportFailure(this.connection, failure)
+    this.#shell.fail(messages.returnToApplication(failure.message))
     if (moving) this.showOpenerCause(this.#openerTimedOut ? 'opener-timeout' : 'no-opener')
+    else window.close()
   }
 
   /**

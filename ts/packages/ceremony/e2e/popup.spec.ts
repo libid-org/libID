@@ -94,6 +94,30 @@ for (const wildcard of [false, true])
       expect(callbackScripts).toEqual([])
     })
 
+test('a refused denial close allows another OAuth run only with direct control [TEST-CCDP-08]', async ({
+  context,
+  page,
+  googleProvider,
+  launch,
+}) => {
+  await refuseClose(context)
+  await googleProvider()
+  const popup = await launch()
+  await expect.poll(() => page.evaluate(() => window.result)).toEqual({ status: 'denied' })
+  const detached = await popup.evaluate(() => window.opener === null)
+  const navigations: string[] = []
+  popup.on('framenavigated', (frame) => navigations.push(new URL(frame.url()).pathname))
+  const retry = await page.evaluate(() => window.retry())
+  if (detached) {
+    expect(retry).toEqual({ status: 'failed', event: 'prefetch-dispatch', events: ['failed'] })
+    expect(navigations).toEqual([])
+  } else {
+    expect(retry.status).toBe('denied')
+    expect(navigations).toContain('/ccdp/v1/prefetch')
+  }
+  await expectApplicationContinues(page)
+})
+
 /** A `#rrggbb` palette color as computed styles report it. */
 const rgb = (hex: string) =>
   `rgb(${hex

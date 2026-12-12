@@ -90,11 +90,13 @@ export async function startPrefetch(fragment: string): Promise<void> {
       },
     }
     connection.send(ready)
+    return
   } catch (error) {
     const failure = ccdpError(error, 'prefetch-dispatch')
-    shell.fail(messages.returnToApplication(failure.message))
     reportFailure(connection, failure)
+    shell.fail(messages.returnToApplication(failure.message))
   } finally {
     controller.abort()
   }
+  window.close()
 }

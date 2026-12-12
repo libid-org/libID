@@ -27,6 +27,7 @@ let ui: FakeDocumentUi
 const fragment = (platformId = 'google') =>
   new URLSearchParams({ ceremonyId: CEREMONY_ID, platformId, ceremonyVersion: '1' }).toString()
 beforeEach(() => {
+  vi.stubGlobal('window', { close: vi.fn() })
   registerRootWorker.mockResolvedValue(undefined)
   drainJournal.mockResolvedValue([])
   dispatchPrefetch.mockResolvedValue({ firstWaveMs: 0 })
@@ -147,12 +148,15 @@ it('a failed mandatory readiness send reports failure instead of silently contin
   ])
 })
 it('tells the Application when the Worker serves no requests for the profile', async () => {
+  const send = vi.spyOn(connection, 'send')
   dispatchPrefetch.mockRejectedValue(new Error('Asset profile not served'))
   await startPrefetch(fragment('x'))
   expect(connection.sent).toEqual([
     { type: 'ceremony-failed', event: 'prefetch-dispatch', message: 'Asset profile not served' },
   ])
   expect(ui.failures).toEqual([messages.returnToApplication('Asset profile not served')])
+  expect(send).toHaveBeenCalledBefore(vi.mocked(window.close))
+  expect(window.close).toHaveBeenCalledOnce()
 })
 
 it('forwards the Worker journal before readiness and locates the startup wait [LIBID-BROWSER-029]', async () => {

@@ -20,8 +20,8 @@ import { fetchPlatformVersions, type PlatformVersions } from './versions.js'
 export interface CCDPClient {
   /**
    * Connect an application-owned popup under a fresh connection ID, admitting only this Bridge
-   * and its configured CCDP. Other popup options pass through; the caller retains the connection
-   * and owns closure.
+   * and its configured CCDP. The caller may close its connection. CCDP documents also
+   * request closure after a terminal outcome. Use a fresh connection for retries.
    */
   connect<Out extends Message = Message, In extends Message = Out>(
     popup: PopupWindow,

@@ -10,7 +10,8 @@ application whose Content-Security-Policy has `connect-src` lists the Bridge and
 CCDP origins there. `client.connect(popup, options)` configures
 `@libid/popup` with both exact origins, without duplicating CCDP configuration
 in the application. It returns the ordinary popup connection for application
-composition; window creation and closure remain application-owned.
+composition. The application creates the window. CCDP documents also
+[request closure](#closure-and-retries) when their work ends.
 
 ## Launch a ceremony
 
@@ -55,7 +56,7 @@ async function bindGoogleAction(
         },
         (error: unknown) => {
           status.textContent = error instanceof Error ? error.message : 'Ceremony failed.'
-          // Keep this application's failed popup available for inspection.
+          // A failed document may already have asked the browser to close.
         },
       ).finally(off)
     } catch (error) {
@@ -275,10 +276,18 @@ Observers can throw or unsubscribe without disrupting protocol processing.
 
 ## Closure and retries
 
-Ceremony closes the supplied connection only when the run's signal aborts,
-never after success or denial. The example chooses automatic closure; an application
-may instead continue its own flow in the popup. Late CCDP traffic becomes inert
-after settlement.
+For a retry, use the person's next click to call `client.connect` on a new
+popup, then call `client.new`. This gives the run a fresh connection ID and
+OAuth state. The example above does this on each activation.
+
+The application can close its endpoint. The foreground documents also ask
+the browser to return the person to the application, which may be suspended
+until it becomes visible. A denial or failure page sends any report first,
+draws its message and requests a local window close. A refused close may
+leave the connection usable for another application page. After sending a
+proof, Prover closes through the transport and retires its endpoint even if
+the browser leaves the window visible. Neither a close request nor a
+departure confirms receipt of an outcome.
 
 To stop a live run, call `connection.close()` or abort the signal passed to
 `proveUserIdentity`, which closes the connection too. Either produces a `closed`
@@ -286,8 +295,15 @@ lifecycle update and rejects with `CeremonyError.status = closed`; an aborted
 signal starts nothing. An application wanting a separate cancellation label
 records its own intent.
 
-A Ceremony is one-shot. Loss, reload or retry requires fresh OAuth and a new
-ceremony ID; there is no resume API. Discard subscriptions when the consuming
+A Ceremony is one-shot. There is no resume API. Sequential binding to a
+surviving connection remains possible after a clean terminal outcome, but
+reuses the ID and OAuth state. Only a fresh connection separates the next
+run from delayed records after an uncertain end. A retained port can carry
+`navigate` after isolation even when the browser has severed direct control.
+If `connection.canNavigateAway` is false on a connected peer, a new run
+rejects at `prefetch-dispatch` before navigation and leaves the port alone.
+An absent snapshot allows the normal attempt. Control can still be lost
+before provider navigation. Discard subscriptions when the consuming
 view is removed. Optional opener-independent fallback requires matching popup
 adapters in the application and [distribution build](distribution.md#bridge-and-popup-integration).
 

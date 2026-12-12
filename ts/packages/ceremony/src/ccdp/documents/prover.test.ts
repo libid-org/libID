@@ -90,6 +90,7 @@ const proverInput = (
 const sentTypes = () => connection.sent.map((message) => message.type)
 
 beforeEach(() => {
+  vi.stubGlobal('window', { close: vi.fn() })
   connection = spiedConnection()
   ui = fakeDocumentUi() as typeof ui
   for (const method of ['stop', 'message', 'trackProof', 'finishProof', 'delivered'] as const)
@@ -313,6 +314,7 @@ it.each(['delivered', 'ui-failed', 'denied', 'failed', 'send-failed', 'closed-du
     await Promise.resolve()
     if (outcome === 'delivered' || outcome === 'ui-failed') {
       expect(close).toHaveBeenCalledOnce()
+      expect(window.close).not.toHaveBeenCalled()
       const index = sentTypes().indexOf('identity-proof')
       expect(connection.send.mock.invocationCallOrder[index]).toBeLessThan(
         close.mock.invocationCallOrder[0],
@@ -320,6 +322,14 @@ it.each(['delivered', 'ui-failed', 'denied', 'failed', 'send-failed', 'closed-du
       expect(sentTypes().at(-1)).toBe('identity-proof')
     } else {
       expect(close).not.toHaveBeenCalled()
+      expect(window.close).toHaveBeenCalledOnce()
+      expect(ui.stop).toHaveBeenCalledBefore(vi.mocked(window.close))
+      if (outcome !== 'closed-during-paint') {
+        expect(sentTypes().at(-1)).toBe(outcome === 'denied' ? 'user-denied' : 'ceremony-failed')
+        expect(connection.send.mock.invocationCallOrder.at(-1)).toBeLessThan(
+          ui.stop.mock.invocationCallOrder[0],
+        )
+      }
       expect(sentTypes()).not.toContain('identity-proof')
     }
     if (outcome === 'send-failed') expect(sentTypes().at(-1)).toBe('ceremony-failed')

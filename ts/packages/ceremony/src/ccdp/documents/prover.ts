@@ -6,7 +6,14 @@ import {
   releaseDownloads,
   remainingDownloads,
 } from '../../assets/registration.js'
-import { EventFeed, failureEvent, isCoreEvent, now, type OperationEvent } from '../../events.js'
+import {
+  type CeremonyEvent,
+  EventFeed,
+  failureEvent,
+  isCoreEvent,
+  now,
+  type OperationEvent,
+} from '../../events.js'
 import { ceremonyFor } from '../../platforms/index.js'
 import { acceptReturn } from '../../platforms/oauthReturn.js'
 import { type ProverResult, proverFor } from '../../platforms/provers.js'
@@ -37,8 +44,9 @@ export async function startProver(fragment: string): Promise<void> {
     await new ProverDocument(connection, input, hop).start()
   } catch (error) {
     const failure = ccdpError(error, 'prover')
-    failView(messages.returnToApplication(failure.message))
     reportFailure(undefined, failure)
+    failView(messages.returnToApplication(failure.message))
+    window.close()
   }
 }
 
@@ -174,8 +182,7 @@ class ProverDocument {
 
   private deny(): void {
     this.connection.send({ type: 'user-denied' })
-    this.feed.emit({ status: 'denied', timestamp: now() })
-    this.cleanup()
+    this.endPage({ status: 'denied', timestamp: now() })
   }
 
   private async deliver(result: ProverResult): Promise<void> {
@@ -189,9 +196,8 @@ class ProverDocument {
     if (this.ended) return
     this.connection.send(message)
     this.cleanup()
-    // `send` posted the proof synchronously, so closing cannot drop it. A hidden tab would
-    // otherwise cover the Application, whose suspended page reads the proof only once shown.
-    // A browser that refuses the close keeps the delivered text.
+    // Queue the proof before retiring this endpoint. The Application may only read it
+    // once visible again. Neither posting nor closing acknowledges delivery.
     void this.connection.close().catch(() => {})
     this.ui.delivered()
   }
@@ -214,9 +220,15 @@ class ProverDocument {
   private fail(error: unknown): void {
     if (this.ended) return
     const failure = ccdpError(error, 'prover')
-    this.feed.emit(failureEvent(failure))
-    this.cleanup()
     reportFailure(this.connection, failure)
+    this.endPage(failureEvent(failure))
+  }
+
+  /** A refused close leaves the endpoint available to the Application's next page. */
+  private endPage(event: Extract<CeremonyEvent, { status: 'denied' | 'failed' | 'closed' }>): void {
+    this.feed.emit(event)
+    this.cleanup()
+    window.close()
   }
 
   /** Ending also aborts the prover and stops its UI; later observations are dropped. */

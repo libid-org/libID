@@ -63,6 +63,11 @@ export interface PopupConnection<Out extends Message, In extends Message = Out> 
   readonly closed: Promise<ConnectionEnd>
   /** Authenticated peer of the selected carrier; null before selection or after retirement. */
   readonly peerOrigin: string | null
+  /**
+   * Snapshot of Application control for navigateAway. A live carrier can outlast the handle.
+   * Unknown before native anchor binding, on the popup side or on older implementations.
+   */
+  readonly canNavigateAway?: boolean | undefined
   send(message: Out): void
   on<N extends In>(message: MessageType<N>, handler: (message: N) => void): () => void
   /**
@@ -605,6 +610,11 @@ class ApplicationEndpoint<Out extends Message, In extends Message> extends Endpo
       return
     }
     throw this.lostAtNavigation()
+  }
+
+  get canNavigateAway(): boolean | undefined {
+    if (this.ended) return false
+    return this.popup.opened ? this.popup.direct : undefined
   }
 
   async navigateAway(url: string, fragment?: URLSearchParams): Promise<void> {

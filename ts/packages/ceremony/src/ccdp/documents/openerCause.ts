@@ -7,4 +7,5 @@ import { failView } from './ui.js'
  */
 export function startOpenerCause(): void {
   failView(messages.returnToApplication(popupErrorMessages['fallback-unavailable']))
+  window.close()
 }

@@ -25,17 +25,6 @@ export function view(title: string) {
   return { root, label }
 }
 
-/**
- * End a failure page by closing its window. Every CCDP document runs in the window the
- * Application's script opened, which may close itself even after an isolation switch hid its
- * opener. A browser that refuses keeps the failure text and a button that tries again on a tap.
- * The window closes in a later task, so a report sent in this one still leaves.
- */
-function closeFailed(root: HTMLElement): void {
-  closeButton(root)
-  window.close()
-}
-
 /** The button that closes a failure page's window on a tap. */
 function closeButton(root: HTMLElement): void {
   const button = document.createElement('button')
@@ -48,7 +37,7 @@ function closeButton(root: HTMLElement): void {
 
 /** A failure page drawn from scratch, before any shell is adopted. */
 export function failView(text: string) {
-  closeFailed(view(text).root)
+  closeButton(view(text).root)
 }
 
 /**
@@ -79,15 +68,11 @@ export function adoptShell(fallbackTitle: string) {
       bar.max = max
       bar.value = value
     },
-    /**
-     * Show the failure and close the window, or with `close` false only draw the button: the page
-     * then moves on to one that closes the window itself.
-     */
-    fail(text: string, close = true) {
+    /** Leave a manual close button if the browser refuses the document's close request. */
+    fail(text: string) {
       bar.remove()
       label.textContent = text
-      if (close) closeFailed(root)
-      else closeButton(root)
+      closeButton(root)
     },
   }
 }
@@ -151,7 +136,7 @@ export function eventView(feed: EventFeed) {
       foot.remove()
       bar.remove()
       // A completed run is no failure: delivery decides what its window shows.
-      if (event.status !== 'completed') closeFailed(root)
+      if (event.status !== 'completed') closeButton(root)
     }
   })
   return {
