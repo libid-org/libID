@@ -37,32 +37,62 @@ test('shared resources resolve once across priorities without hiding conflicting
   )
 })
 
-test('independent reads overlap, identical reads share work and publication follows declaration order', async (t) => {
+test('downloads overlap across origins, share identical reads and publish in declaration order', async (t) => {
   const source = `https://release.test/${randomUUID()}.dat`
   const range = 'bytes=0-2'
   const file = { source, mount: 'first.dat', headers: {}, sha256: `sha256:${hash('abcdef')}` }
   const mirror = { source, range, isExternal: true as const, sha256: `sha256:${hash('abc')}` }
+  const other = { ...file, source: `https://cdn.test/${randomUUID()}.dat`, mount: 'other.dat' }
   t.after(() => {
-    for (const key of [source, `${source} ${range}`])
+    for (const key of [source, `${source} ${range}`, other.source])
       rmSync(join(cache, 'downloads', encodeURIComponent(key)), { force: true })
   })
-  const release = Promise.withResolvers<void>()
-  const completed: string[] = []
-  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
-    const partial = new Headers(init.headers).has('Range')
-    if (!partial) await release.promise
-    completed.push(partial ? 'range' : 'full')
-    return partial ? new Response('abc', { status: 206 }) : new Response('abcdef')
+  const body = Promise.withResolvers<Uint8Array>()
+  const started: string[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    started.push(url)
+    if (url === other.source) return new Response('abcdef')
+    if (new Headers(init.headers).has('Range')) return new Response('abc', { status: 206 })
+    return new Response(
+      new ReadableStream({
+        async start(controller) {
+          controller.enqueue(await body.promise)
+          controller.close()
+        },
+      }),
+    )
   })
-  const pending = resolveDeclarations([file, mirror, { ...file, mount: 'last.dat' }])
+  const pending = resolveDeclarations([file, mirror, other, { ...file, mount: 'last.dat' }])
   await setImmediate()
-  release.resolve()
+  // The full response has headers but its body still occupies this origin.
+  assert.deepEqual(started, [source, other.source])
+  body.resolve(Buffer.from('abcdef'))
   const { local, mirrors, urls } = await pending
-  assert.deepEqual(completed, ['range', 'full'])
+  assert.deepEqual(started, [source, other.source, source])
   assert.deepEqual(
     [...local.keys()],
-    [urls['first.dat/'], mirrors[`${source}\n${range}`], urls['last.dat/']],
+    [urls['first.dat/'], mirrors[`${source}\n${range}`], urls['other.dat/'], urls['last.dat/']],
   )
+})
+
+test('a rate-limited origin finishes its retry before starting another file', async (t) => {
+  const files = ['a.dat', 'b.dat'].map((mount) => ({
+    source: `https://release.test/${randomUUID()}/${mount}`,
+    mount,
+    headers: {},
+    sha256: `sha256:${hash('ok')}`,
+  }))
+  t.after(() => {
+    for (const { source } of files)
+      rmSync(join(cache, 'downloads', encodeURIComponent(source)), { force: true })
+  })
+  const started: string[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    started.push(url)
+    return started.length === 1 ? new Response(null, { status: 429 }) : new Response('ok')
+  })
+  await resolveDeclarations(files)
+  assert.deepEqual(started, [files[0].source, files[0].source, files[1].source])
 })
 
 test('a later declaration failure cannot mask an earlier failed pin or collision', async (t) => {

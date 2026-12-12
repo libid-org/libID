@@ -172,11 +172,20 @@ export async function resolveDeclarations(
   // A single read can supply multiple mounts, including an archive and its selected members.
   const sources = new Map<string, Promise<Buffer>>()
   const archives = new Map<Promise<Buffer>, Promise<Map<string, Buffer>>>()
+  const lastByOrigin = new Map<string, Promise<Buffer>>()
   const read = (asset: Asset) => {
     const range = asset.isExternal ? asset.range : undefined
     const key = JSON.stringify([asset.source, asset.sha256, range])
-    if (!sources.has(key)) sources.set(key, readSource(asset.source, asset.sha256, range))
-    return sources.get(key)!
+    const existing = sources.get(key)
+    if (existing) return existing
+    // Overlap origins, keeping each origin to one transfer through body reads and retries.
+    const origin = asset.source.startsWith('https:') ? new URL(asset.source).origin : undefined
+    const previous = origin && lastByOrigin.get(origin)
+    const load = () => readSource(asset.source, asset.sha256, range)
+    const bytes = previous ? previous.then(load) : load()
+    if (origin) lastByOrigin.set(origin, bytes)
+    sources.set(key, bytes)
+    return bytes
   }
   const resolve = async (asset: Asset) => {
     if (asset.isExternal) {

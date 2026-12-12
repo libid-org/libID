@@ -151,7 +151,8 @@ under the request itself.
 Each platform/version composes shared handles and its circuit/key in an asset
 leaf; X and GitHub share the bearer-link leaf.
 [platforms.assets.ts](../src/platforms/platforms.assets.ts) resolves each catalog
-version's `assetSet` into a profile. The build reads independent sources concurrently.
+version's `assetSet` into a profile. The build downloads from different origins
+concurrently, with one transfer per origin through body reads and retries.
 Declarations with the same source, SHA-256 pin and byte range share a read.
 The build processes results and reports errors in declaration order, so download
 timing cannot change the manifest. It checks each profile's SRS capacity against
