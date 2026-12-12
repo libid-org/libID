@@ -1200,7 +1200,9 @@ it.each([
 
 it('binds one active ceremony per connection and rebinds it once that run finishes', async () => {
   const client = await ccdpClient(wireConfig)
-  const { connection, ceremony: first } = await setup({ client })
+  const connection = spiedConnection()
+  const subscribe = vi.spyOn(connection.closed, 'then')
+  const { ceremony: first } = await setup({ client, connection })
   // The ID is live for every client: one sharing the connection is refused where it creates the run.
   const other = await ccdpClient(wireConfig)
   expect(() =>
@@ -1211,11 +1213,18 @@ it('binds one active ceremony per connection and rebinds it once that run finish
   reachProving(connection)
   connection.receive({ type: 'user-denied' })
   await expect(pending).resolves.toEqual({ status: 'denied' })
-  // The finished run's handlers give way instead of failing the next run's setup.
-  const next = (await setup({ client, connection })).ceremony.proveUserIdentity()
+  // Late messages from the first run must not reach the next run before start.
+  const { ceremony: second } = await setup({ client, connection })
+  connection.receive({ type: 'user-denied' })
+  const next = second.proveUserIdentity()
   reachProving(connection)
   connection.receive({ type: 'identity-proof', identity, proof: proofFor(connection) })
   await expect(next).resolves.toMatchObject({ status: 'accepted' })
+
+  const { ceremony: third } = await setup({ client, connection })
+  expect(subscribe).toHaveBeenCalledTimes(1)
+  await connection.close()
+  await expect(third.proveUserIdentity()).rejects.toMatchObject({ status: 'closed' })
 })
 
 it.each([

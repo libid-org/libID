@@ -1,4 +1,4 @@
-import { type Message, type PopupConnection, PopupError } from '@libid/popup'
+import { type ConnectionEnd, type Message, type PopupConnection, PopupError } from '@libid/popup'
 import { route } from '../../assets/keys.js'
 import { CeremonyError } from '../../errors.js'
 import {
@@ -73,6 +73,7 @@ type Inbound = EventMessage | IdentityProof | UserDenied | CeremonyFailed
 
 /** A channel's current run, as the channel sees it. */
 interface Run {
+  ended(end: ConnectionEnd): void
   receive(message: Inbound): void
 }
 
@@ -88,23 +89,32 @@ class CeremonyChannel {
 
   private constructor(private readonly connection: PopupConnection<Message>) {}
 
-  /** The connection's channel; a registration failure leaves no handler and no channel. */
+  /** Subscribe once per connection. A pending closed promise must not retain every past run. */
   static of(connection: PopupConnection<Message>): CeremonyChannel {
     const existing = CeremonyChannel.#channels.get(connection)
     if (existing) return existing
     const channel = new CeremonyChannel(connection)
+    CeremonyChannel.#channels.set(connection, channel)
+    void connection.closed.then((end) => {
+      CeremonyChannel.#channels.delete(connection)
+      channel.#unlisten()
+      channel.#run?.ended(end)
+    })
+    return channel
+  }
+
+  /** Install routes only on start. A partial registration can be retried by the next run. */
+  listen(): void {
+    if (this.#remove.length) return
     try {
       for (const type of [EventMessage, IdentityProof, UserDenied, CeremonyFailed])
-        channel.#remove.push(
-          connection.on(type, (message: Inbound) => channel.#run?.receive(message)),
+        this.#remove.push(
+          this.connection.on(type, (message: Inbound) => this.#run?.receive(message)),
         )
     } catch (error) {
-      channel.#close()
+      this.#unlisten()
       throw error
     }
-    CeremonyChannel.#channels.set(connection, channel)
-    void connection.closed.then(() => channel.#close())
-    return channel
   }
 
   attach(run: Run): void {
@@ -115,10 +125,8 @@ class CeremonyChannel {
     if (this.#run === run) this.#run = null
   }
 
-  #close(): void {
+  #unlisten(): void {
     for (const remove of this.#remove.splice(0)) remove()
-    if (CeremonyChannel.#channels.get(this.connection) === this)
-      CeremonyChannel.#channels.delete(this.connection)
   }
 }
 
@@ -146,7 +154,7 @@ export class ClientCeremony<P extends PlatformId> implements Ceremony<P> {
   private result: PromiseWithResolvers<IdentityResult<P>> | undefined
   /** Aborted as the run finishes, letting go of the caller's signal. */
   private readonly settled = new AbortController()
-  private channel: CeremonyChannel | undefined
+  private readonly channel: CeremonyChannel
   private startFailure: CeremonyError | undefined
 
   constructor(
@@ -197,18 +205,19 @@ export class ClientCeremony<P extends PlatformId> implements Ceremony<P> {
     this.fragment = prefetchFragment(id, this.platform, this.version)
     this.launchUrl = `${this.prefetchUrl}#${this.fragment}`
     Object.defineProperty(this, 'launchUrl', { writable: false })
-    // Subscribed at creation: an ending before start still frees the ID and informs observers.
-    void this.connection.closed.then((end) => {
-      // A finished run ignores its connection ending; don't build an error nobody receives.
-      if (this.state === 'done') return
-      this.fail(
-        end.outcome === 'failed'
-          ? new PopupError(end.code)
-          : new CeremonyError(this.interruptedEvent(), messages.connectionEnded, {
-              status: 'closed',
-            }),
-      )
-    })
+    // An ending before start still frees the ID and informs observers.
+    this.channel = CeremonyChannel.of(connection)
+    this.channel.attach(this)
+  }
+
+  ended(end: ConnectionEnd): void {
+    this.fail(
+      end.outcome === 'failed'
+        ? new PopupError(end.code)
+        : new CeremonyError(this.interruptedEvent(), messages.connectionEnded, {
+            status: 'closed',
+          }),
+    )
   }
 
   onEvent(listener: (event: CeremonyEvent) => void): () => void {
@@ -303,7 +312,7 @@ export class ClientCeremony<P extends PlatformId> implements Ceremony<P> {
 
   /** One CCDP message for this run; a failure in handling it fails the run. */
   receive(message: Inbound): void {
-    if (this.state === 'done') return
+    if (this.state === 'new' || this.state === 'done') return
     try {
       if (message.type === 'event') this.receiveEvent(message)
       else if (message.type === 'identity-proof') this.receiveProof(message)
@@ -375,12 +384,11 @@ export class ClientCeremony<P extends PlatformId> implements Ceremony<P> {
     }
     signal?.addEventListener('abort', cancel, { signal: this.settled.signal })
     try {
-      this.channel = CeremonyChannel.of(this.connection)
+      this.channel.listen()
     } catch {
       this.fail(new Error(messages.connectionInitializationFailed))
       return result.promise
     }
-    this.channel.attach(this)
     this.emit({ event: 'prefetch-dispatch', phase: 'started', timestamp: now() })
     if (this.state === 'prefetch')
       void this.connection
@@ -426,7 +434,7 @@ export class ClientCeremony<P extends PlatformId> implements Ceremony<P> {
     outcome: IdentityResult<P> | CeremonyError,
   ): void {
     const result = this.result
-    this.channel?.detach(this)
+    this.channel.detach(this)
     this.state = 'done'
     this.releaseId()
     this.observations.clear()
