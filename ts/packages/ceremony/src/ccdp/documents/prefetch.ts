@@ -1,5 +1,6 @@
 import { rootWorkerUrl } from 'virtual:ceremony-worker'
 import { type Message, PopupConnection, PopupWindow } from '@libid/popup'
+import { journalEvent } from '../../assets/journal.js'
 import { profileKey } from '../../assets/keys.js'
 import { dispatchPrefetch, drainJournal, registerRootWorker } from '../../assets/registration.js'
 import { ccdpError, endError, reportFailure } from '../failure.js'
@@ -42,16 +43,7 @@ export async function startPrefetch(fragment: string): Promise<void> {
     controller.signal.throwIfAborted()
     const arrived = performance.now()
     // Before readiness: the Application may navigate away as soon as Prefetch finishes.
-    for (const { event, phase, timestamp, operationId } of marks) {
-      const kept: EventMessage = {
-        type: 'event',
-        event,
-        ...(phase && { phase }),
-        timestamp,
-        instrumentation: { operationId },
-      }
-      connection.send(kept)
-    }
+    for (const mark of marks) connection.send({ type: 'event', ...journalEvent(mark) })
     const [navigation] = performance.getEntriesByType('navigation') as PerformanceNavigationTiming[]
     // Chromium's estimate of the link: downlink capped at 10 Mbit/s, both rounded.
     const { downlink, rtt } =
@@ -90,11 +82,13 @@ export async function startPrefetch(fragment: string): Promise<void> {
       },
     }
     connection.send(ready)
+    return
   } catch (error) {
     const failure = ccdpError(error, 'prefetch-dispatch')
-    shell.fail(messages.returnToApplication(failure.message))
     reportFailure(connection, failure)
+    shell.fail(messages.returnToApplication(failure.message))
   } finally {
     controller.abort()
   }
+  window.close()
 }

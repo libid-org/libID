@@ -404,9 +404,12 @@ Only the matching Worker's dispatch acknowledgement permits
 `Event(prefetch-dispatch, finished)`; downloads need not finish. The exception is
 a profile's first wave: the requests its other requests are fetched after, X's
 notary client, which a code that lasts 25 seconds waits for. Prefetch waits until
-the Worker reports that wave arrived, showing its progress from the Worker's
-reports; ten seconds without new bytes ends the wait. Failure follows
-[Prefetch to Authorization](ccdp.md#1-prefetch-to-authorization), before OAuth.
+the Worker reports that wave settled, showing progress from its reports.
+Ten seconds without new bytes also ends the wait. Only validated responses
+count as arrivals. A failed or stalled retrieval releases its place in the
+wave so later assets can start and execution can fetch missing bytes.
+Before dispatch acknowledgement, failure follows
+[Prefetch to Authorization](ccdp.md#1-prefetch-to-authorization).
 This adds no CCDP message or runtime content-hash verification. Immutable paths
 identify release bytes; they do not guarantee retention of earlier releases.
 

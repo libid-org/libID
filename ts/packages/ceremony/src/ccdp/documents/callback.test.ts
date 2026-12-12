@@ -33,6 +33,7 @@ let locationInput: {
 const cleared = () => expect(locationInput.search + locationInput.hash).toBe('')
 
 beforeEach(() => {
+  vi.stubGlobal('window', { close: vi.fn() })
   vi.clearAllMocks()
   vi.spyOn(console, 'error').mockImplementation(() => {})
   connection = fakeConnection({ peerOrigin: 'https://app.test' })
@@ -292,7 +293,7 @@ it.each(['no-opener', 'opener-timeout'])(
     )
     // The failure is drawn first, and stays if the move is refused; the cause page closes the window.
     expect(ui.failures).toEqual([messages.returnToApplication(popupErrorMessages[error.code])])
-    expect(ui.closes).toEqual([false])
+    expect(window.close).not.toHaveBeenCalled()
     expect(fetch).not.toHaveBeenCalled()
   },
 )
@@ -313,7 +314,7 @@ it.each(['connected', 'rejected'] as const)(
     }
     await vi.waitFor(() => expect(ui.failures).toHaveLength(1))
     expect(locationInput.replace).not.toHaveBeenCalled()
-    expect(ui.closes).toEqual([true])
+    expect(window.close).toHaveBeenCalledOnce()
   },
 )
 
@@ -381,3 +382,14 @@ it.each(['success', 'rejected', 'failed'] as const)(
     if (outcome === 'success') expect(console.error).not.toHaveBeenCalled()
   },
 )
+
+it('reports Callback failure before requesting local closure [TEST-CCDP-08A]', async () => {
+  vi.spyOn(connection, 'navigate').mockRejectedValueOnce(new Error('Cannot navigate'))
+  const send = vi.spyOn(connection, 'send')
+  startCallback()
+  await vi.waitFor(() => expect(window.close).toHaveBeenCalledOnce())
+  expect(connection.sent.at(-1)).toMatchObject({ type: 'ceremony-failed' })
+  expect(send.mock.invocationCallOrder.at(-1)).toBeLessThan(
+    vi.mocked(window.close).mock.invocationCallOrder[0],
+  )
+})

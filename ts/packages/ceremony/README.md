@@ -25,8 +25,9 @@ and authorization; timings vary by device and platform.
 3. The application receives the result and submits it to the destination
    ledger, whose verifier checks the proof and any attestations.
 
-The package handles the OAuth flow, proving, and popup UI; the application
-owns the popup's lifetime, wallet interactions, and transaction submission.
+The package handles the OAuth flow, proving, popup UI and terminal close
+requests. The application launches the popup, can close its connection,
+and owns wallet interactions and transaction submission.
 An `accepted` result has passed structural checks; final cryptographic
 verification belongs to the ledger.
 

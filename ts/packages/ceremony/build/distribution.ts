@@ -126,13 +126,6 @@ async function assetManifest(
     const mirror = data.mirrors[requestKey(request)]
     return mirror ? { ...request, mirror } : request
   }
-  // The pause rule weighs a later request by the bytes its own copy puts on the wire.
-  const withWire = async (request: AssetRequest): Promise<AssetRequest> => {
-    const record = records.get(request.mirror ?? request.url)
-    return record
-      ? { ...request, wire: await wireBytes(request.mirror ?? request.url, record.bytes) }
-      : request
-  }
   const requestsByProfile: Record<string, AssetRequest[]> = {}
   for (const [profile, assets] of Object.entries(data.profiles)) {
     const entry = entries.get(profile)
@@ -147,15 +140,22 @@ async function assetManifest(
       declared.filter((_, i) => first.includes(true) && !first[i]).map(requestKey),
     )
     requestsByProfile[profile] = await Promise.all(
-      unique([...declared, ...[...files].map((file) => local(`/${file}`))]).map((r) =>
-        later.has(requestKey(r)) ? withWire({ ...r, later: true as const }) : r,
-      ),
+      unique([...declared, ...[...files].map((file) => local(`/${file}`))]).map(async (r) => {
+        if (!later.size) return r
+        // Compare a decoded suffix to a compressed restart. Only a resumed first-wave
+        // file needs a digest. Later requests use the same wire estimate for pausing.
+        const path = r.mirror ?? r.url
+        const record = records.get(path)
+        const wire = record && (await wireBytes(path, record.bytes))
+        if (later.has(requestKey(r))) return { ...r, later: true as const, wire }
+        return record ? { ...r, wire, sha256: hash(record.bytes) } : r
+      }),
     )
   }
   const allowedRequests = unique([
     ...Object.values(requestsByProfile)
       .flat()
-      .map(({ later: _, wire: __, ...request }) => request),
+      .map(({ later: _, wire: __, sha256: ___, ...request }) => request),
     ...external.flatMap((a) => (a.fallback ?? []).map((url) => ({ ...remote(a), url }))),
   ])
   return { requestsByProfile, allowedRequests }

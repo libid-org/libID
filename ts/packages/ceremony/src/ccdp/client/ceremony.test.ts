@@ -1198,6 +1198,31 @@ it.each([
   },
 )
 
+it('refuses another OAuth run before Prefetch when only the live port remains', async () => {
+  const client = await ccdpClient(wireConfig)
+  const connection = spiedConnection()
+  const { ceremony: first } = await setup({ client, connection })
+  const pending = first.proveUserIdentity()
+  reachProving(connection)
+  connection.receive({ type: 'user-denied' })
+  await expect(pending).resolves.toEqual({ status: 'denied' })
+  Object.defineProperty(connection, 'canNavigateAway', { value: false })
+  const { ceremony: retry } = await setup({ client, connection })
+  const events: CeremonyEvent[] = []
+  retry.onEvent((event) => events.push(event))
+  const count = connection.navigations.length
+  await expect(retry.proveUserIdentity()).rejects.toMatchObject({
+    event: 'prefetch-dispatch',
+    message: expect.stringContaining('new popup'),
+    cause: { code: 'popup-unavailable' },
+  })
+  expect(events).toEqual([expect.objectContaining({ status: 'failed' })])
+  expect(connection.navigations).toHaveLength(count)
+  await connection.navigate(`${wireConfig.ccdpOrigin}/after`)
+  expect(connection.navigations).toHaveLength(count + 1)
+  await connection.close()
+})
+
 it('binds one active ceremony per connection and rebinds it once that run finishes', async () => {
   const client = await ccdpClient(wireConfig)
   const connection = spiedConnection()

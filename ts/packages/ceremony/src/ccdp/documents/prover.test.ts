@@ -22,20 +22,28 @@ const proofOf = (platformId: PlatformId = 'google'): Omit<IdentityProof, 'type'>
   proof: {},
 })
 
-const { accept, claimRootWorker, pauseDownloads, releaseDownloads, remainingDownloads, prove } =
-  vi.hoisted(() => ({
-    accept: vi.fn(),
-    claimRootWorker: vi.fn(),
-    pauseDownloads: vi.fn(),
-    releaseDownloads: vi.fn(),
-    remainingDownloads: vi.fn(),
-    prove: vi.fn(
-      async (_context: ProverContext): Promise<Omit<IdentityProof, 'type'>> => ({
-        identity: { platformId: 'google', oauthClientId: 'client', userId: '1', userName: 'a@b.c' },
-        proof: {},
-      }),
-    ),
-  }))
+const {
+  accept,
+  claimRootWorker,
+  drainJournal,
+  pauseDownloads,
+  releaseDownloads,
+  remainingDownloads,
+  prove,
+} = vi.hoisted(() => ({
+  accept: vi.fn(),
+  claimRootWorker: vi.fn(),
+  drainJournal: vi.fn(),
+  pauseDownloads: vi.fn(),
+  releaseDownloads: vi.fn(),
+  remainingDownloads: vi.fn(),
+  prove: vi.fn(
+    async (_context: ProverContext): Promise<Omit<IdentityProof, 'type'>> => ({
+      identity: { platformId: 'google', oauthClientId: 'client', userId: '1', userName: 'a@b.c' },
+      proof: {},
+    }),
+  ),
+}))
 
 vi.mock('@libid/popup', async (original) => ({
   ...(await original<typeof import('@libid/popup')>()),
@@ -45,6 +53,7 @@ vi.mock('@libid/popup', async (original) => ({
 
 vi.mock('../../assets/registration.js', () => ({
   claimRootWorker,
+  drainJournal,
   pauseDownloads,
   releaseDownloads,
   remainingDownloads,
@@ -90,6 +99,7 @@ const proverInput = (
 const sentTypes = () => connection.sent.map((message) => message.type)
 
 beforeEach(() => {
+  vi.stubGlobal('window', { close: vi.fn() })
   connection = spiedConnection()
   ui = fakeDocumentUi() as typeof ui
   for (const method of ['stop', 'message', 'trackProof', 'finishProof', 'delivered'] as const)
@@ -313,6 +323,7 @@ it.each(['delivered', 'ui-failed', 'denied', 'failed', 'send-failed', 'closed-du
     await Promise.resolve()
     if (outcome === 'delivered' || outcome === 'ui-failed') {
       expect(close).toHaveBeenCalledOnce()
+      expect(window.close).not.toHaveBeenCalled()
       const index = sentTypes().indexOf('identity-proof')
       expect(connection.send.mock.invocationCallOrder[index]).toBeLessThan(
         close.mock.invocationCallOrder[0],
@@ -320,6 +331,14 @@ it.each(['delivered', 'ui-failed', 'denied', 'failed', 'send-failed', 'closed-du
       expect(sentTypes().at(-1)).toBe('identity-proof')
     } else {
       expect(close).not.toHaveBeenCalled()
+      expect(window.close).toHaveBeenCalledOnce()
+      expect(ui.stop).toHaveBeenCalledBefore(vi.mocked(window.close))
+      if (outcome !== 'closed-during-paint') {
+        expect(sentTypes().at(-1)).toBe(outcome === 'denied' ? 'user-denied' : 'ceremony-failed')
+        expect(connection.send.mock.invocationCallOrder.at(-1)).toBeLessThan(
+          ui.stop.mock.invocationCallOrder[0],
+        )
+      }
       expect(sentTypes()).not.toContain('identity-proof')
     }
     if (outcome === 'send-failed') expect(sentTypes().at(-1)).toBe('ceremony-failed')
@@ -649,4 +668,35 @@ it('does not claim the root worker before readiness when not isolated', async ()
     },
   ])
   expect(ui.stop).toHaveBeenCalledOnce()
+})
+
+it('forwards a journaled stall while proving continues after a missing download [LIBID-BROWSER-029]', async () => {
+  const worker = {}
+  vi.stubGlobal('navigator', { serviceWorker: { controller: worker } })
+  remainingDownloads.mockResolvedValueOnce({ pending: 1, missing: 1 })
+  const attributes = {
+    file: 'client.wasm',
+    'bytes-held': 1024,
+    'silent-ms': 30000,
+    retry: 'succeeded',
+    resumed: false,
+  }
+  drainJournal.mockResolvedValueOnce([
+    { event: 'asset-download-stall', operationId: 'op', timestamp: 7, attributes },
+  ])
+  const proof = Promise.withResolvers<Omit<IdentityProof, 'type'>>()
+  prove.mockReturnValueOnce(proof.promise)
+  await startProver(proverInput('x'))
+  connection.receive(proveIdentity('x'))
+  await vi.waitFor(() =>
+    expect(connection.sent).toContainEqual({
+      type: 'event',
+      event: 'asset-download-stall',
+      timestamp: 7,
+      instrumentation: { operationId: 'op', attributes },
+    }),
+  )
+  expect(drainJournal).toHaveBeenCalledExactlyOnceWith(worker, expect.any(AbortSignal))
+  proof.resolve(proofOf('x'))
+  await vi.waitFor(() => expect(sentTypes()).toContain('identity-proof'))
 })

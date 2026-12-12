@@ -1,4 +1,4 @@
-import { matchesMirror, type PartialBody, validateResponse } from './download.js'
+import { matchesPin, type PartialBody, validateResponse } from './download.js'
 import type { AssetRequest } from './index.js'
 import { ASSETS_PREFIX, requestKey } from './keys.js'
 
@@ -135,7 +135,7 @@ export class AssetStorage {
     if (!copy) return
     const prefix = await readPrefix(copy, spec.bytes, Math.min(spec.bytes, other.bytes))
     // A shorter seed is checked once the mirror supplies the rest.
-    if (prefix && (prefix.from < spec.bytes || (await matchesMirror(spec, prefix.bytes))))
+    if (prefix && (prefix.from < spec.bytes || (await matchesPin(spec, prefix.bytes))))
       return prefix
   }
 

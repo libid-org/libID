@@ -50,26 +50,57 @@ first, so the proof engine, circuit and SRS wait until the notary client and
 JavaScript arrive. This keeps about 7 MB of proof assets off the link during
 the first wave. The Prover also uses `tokenFirst` to pause competing downloads
 and stagger [session setup](provers.md#x-and-github). GitHub's 10-minute code
-allows all downloads to start together. A load of a queued asset joins its
-flight and waits with it. Another profile's prefetch of it starts it at once.
+allows all downloads to start together. The Worker tracks each Prover's pause
+by browser client ID. The last owner releases the profile. Each pause expires
+after one minute if its release never arrives. An independent window's
+execution request or an unordered prefetch can lift the hold on the specific
+asset it needs. A dedicated worker may belong to the paused Prover, so its
+client ID alone cannot establish independent demand.
 
-Prefetch then holds authorization until that first wave arrives, so the code's 25
-seconds never include its download. The Worker uses the same reply port for dispatch
-and first-wave progress. It ends the exchange at dispatch for a cached or absent
+Prefetch normally waits for the first wave before starting the 25-second clock.
+The Worker uses the same reply port for dispatch and first-wave progress.
+It ends the exchange at dispatch for a cached or absent
 wave. Otherwise it reports received bytes four times a second until the same
 downloads that release later requests settle, without another storage lookup.
-After 300 ms of waiting, Prefetch shows them on its progress
-bar, the one the Prover's proof progress uses. A cached wave arrives at once, and
-ten seconds without new bytes end the wait, leaving what is missing to the Prover.
+After 300 ms Prefetch shows the progress bar. Only validated responses count
+as arrivals. A failed retrieval drops its partial byte count and counts as
+missing, even when a new flight has already started at the same URL.
+
+Two independent clocks handle silence. Prefetch moves on to OAuth after
+**10 seconds** without progress, leaving downloads and their ordering intact.
+The Worker gives each first-wave network attempt **30 seconds** without new
+bytes, including the wait for headers. Each chunk resets that clock. A download
+can take minutes while bytes keep arriving. Paused time does not count.
 A profile without later requests has no first wave.
+
+At the Worker deadline the stalled attempt releases its place in the first
+wave. Waiting readers share one retry. The Worker also retries during consent
+if it can keep a partial file. Otherwise a later reader can fetch it from
+scratch. A second stall ends the retry. The Worker records each abandonment
+in its [journal](metrics.md#root-worker-journal).
 
 ## Delivery and lifetime
 
 [AssetCache](../src/assets/cache.ts) schedules one pending fetch per exact URL and
 Range. [AssetStorage](../src/assets/storage.ts) looks up and validates stored
 responses, evicts invalid entries and handles writes. On a miss,
-[Download](../src/assets/download.ts) can resume a same-origin mirror of known
-size after a pause or network failure. Other transfers restart from the beginning.
+[Download](../src/assets/download.ts) can resume an unencoded, same-origin
+mirror of known size after a pause, network failure or stall. Its URL identifies
+the immutable bytes.
+
+For first-wave files the build supplies the decoded SHA-256 digest and a
+Brotli size estimate. When the server advertises byte ranges, the Worker
+can keep a decoded prefix even if the first response was compressed.
+[HTTP ranges](https://www.rfc-editor.org/rfc/rfc9110.html#section-14.1.2)
+refer to the selected representation, so the Worker accepts only an unencoded
+`206` with the exact remaining range and verifies the assembled file against
+the build digest. It uses a full `200` directly if the server ignores the range.
+A mismatched suffix is discarded and the Worker fetches a fresh copy.
+
+For a compressed response, the Worker asks for a suffix only if it is smaller
+than a compressed restart. For example, with 12 MB decoded and 2 MB compressed,
+a stall after 11 MB decoded needs only the final 1 MB. After 5 MB decoded,
+restarting costs about 2 MB instead of the 7 MB suffix.
 
 `load` gives each caller an independently readable response, while
 `prefetch` joins or starts the same single-flight entry without cloning or

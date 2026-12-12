@@ -2,12 +2,12 @@ import { messages } from '../ccdp/uiMessages.js'
 import { isRecord } from '../primitives.js'
 import { isMark, type Mark } from './journal.js'
 
+// Only the document stops waiting. The Worker has a separate network inactivity budget.
+const PREFETCH_SILENCE_MS = 10_000
 const SERVICE_WORKER_TIMEOUT_MS = 15000
 const ACTIVATION_POLL_INTERVAL_MS = 50
 /** Forwarding the journal is diagnostic; it never holds the ceremony longer than this. */
 const JOURNAL_TIMEOUT_MS = 1000
-/** Time without first-wave progress that ends its wait; the Worker reports four times a second. */
-const FIRST_WAVE_SILENCE_MS = 10000
 
 /**
  * Settle through `done` within `ms` (15 seconds by default), rejecting with `timeout` past it;
@@ -198,7 +198,7 @@ export async function dispatchPrefetch(
             if (firstWave !== true) return done()
             waveStarted = performance.now()
             clearTimeout(timer)
-            timer = setTimeout(done, FIRST_WAVE_SILENCE_MS)
+            timer = setTimeout(done, PREFETCH_SILENCE_MS)
             return
           }
           const { received, total, arrived } = data ?? {}
@@ -207,10 +207,11 @@ export async function dispatchPrefetch(
             if (received > last) {
               last = received
               clearTimeout(timer)
-              timer = setTimeout(done, FIRST_WAVE_SILENCE_MS)
+              timer = setTimeout(done, PREFETCH_SILENCE_MS)
             }
           }
-          if (arrived === true) done()
+          // An acknowledged dispatch can continue cold on a failed or stalled retrieval.
+          if (typeof arrived === 'boolean') done()
         })
       } catch {
         done(new Error('Asset dispatch failed'))
@@ -234,7 +235,7 @@ export async function drainJournal(worker: ServiceWorker, signal?: AbortSignal):
 }
 
 /**
- * The profile's retrievals still running, once they settle, those neither running nor stored,
+ * The profile's retrievals still running, once they settle, those failed or absent,
  * and how long its downloads took when this Worker ran them. No deadline: downloads take what they take. Aborting `signal` closes the reply port
  * and rejects; without an abort, a Worker that never answers leaves this pending.
  */

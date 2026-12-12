@@ -7,7 +7,8 @@ which the documents CCDP serves name (`font-src 'self'`). Callback carries only 
 layout: the policy its Bridge composes admits no fonts.
 
 Ceremony obtains identity evidence for an application-owned operation. The caller
-supplies a popup connection and keeps control of its lifetime. Client can configure
+supplies a popup connection and can close it. Foreground documents also
+[request closure](client.md#closure-and-retries) on terminal outcomes. Client can configure
 that connection through `@libid/popup`, using its discovered Bridge/CCDP origins.
 Prover extracts identity and builds evidence; Client checks the result structure
 and assembles `OAuthProof`. Neither performs final cryptographic verification in the browser.
@@ -64,7 +65,9 @@ composes popup's keeper with asset fetching; it adds no handshake or transport.
 Callback installs no Worker. Application, documents and Worker must use compatible
 popup transport versions, including the authenticated-origin handoff.
 
-Proving stays in the foreground popup. A shared abort signal tears down reachable
+The application must run for fresh handshakes, the transition from Prefetch to
+Authorization and the release of `ProveIdentity`. Once Prover has that request,
+proving stays in the foreground popup. A shared abort signal tears down reachable
 workers and private state after delivery, denial, failure or connection loss.
 There is no persistent proof checkpoint, application iframe prover, Job store,
 wallet operation or transaction submission inside this package.

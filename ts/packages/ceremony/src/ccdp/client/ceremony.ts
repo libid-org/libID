@@ -304,6 +304,16 @@ export class ClientCeremony<P extends PlatformId> implements Ceremony<P> {
       cancel()
       return result.promise
     }
+    // A retained port can navigate to Prefetch even after the browser cut off the
+    // Application's direct path to the provider. Leave that port available to its owner.
+    if (this.connection.peerOrigin !== null && this.connection.canNavigateAway === false) {
+      this.fail(
+        new CeremonyError('prefetch-dispatch', messages.newWindowRequired, {
+          cause: new PopupError('popup-unavailable'),
+        }),
+      )
+      return result.promise
+    }
     signal?.addEventListener('abort', cancel, { signal: this.settled.signal })
     try {
       this.channel.listen()

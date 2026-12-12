@@ -113,7 +113,7 @@ it('adopts a pre-rendered shell in place without tearing down DOM or restarting 
   shell.fail('Failed')
   expect(bar.removed).toBe(true)
   expect(label.textContent).toBe('Failed')
-  expect(close).toHaveBeenCalledOnce()
+  expect(close).not.toHaveBeenCalled()
 })
 
 it('builds the shell when #libid-root is empty and throws when it is missing', () => {
@@ -184,40 +184,29 @@ it.each([
   ['a denied run', endedRun('denied')],
   ['a failed run', endedRun('failed')],
   ['a closed run', endedRun('closed')],
-])('closes the tab with no tap after %s [TEST-CCDP-08A] [LIBID-BROWSER-033]', (_name, fail) => {
-  const root = element('main')
-  root.append(element('p', { role: 'status' }), element('progress'))
-  stubDocument(root)
-  const close = vi.fn()
-  vi.stubGlobal('window', { close })
-  fail()
-  const buttons = root.children.filter((c) => c.tag === 'button')
-  expect(buttons).toHaveLength(1)
-  expect(buttons[0]).toMatchObject({
-    className: 'libid-close',
-    textContent: 'Close this tab and go back',
-    attributes: { type: 'button' },
-  })
-  expect(close).toHaveBeenCalledOnce()
-  // A browser that refuses keeps the failure text, and the button tries again.
-  expect(root.children.find((c) => c.attributes.role === 'status')?.textContent).toMatch(/\S/)
-  buttons[0]!.listeners.click!()
-  expect(close).toHaveBeenCalledTimes(2)
-})
-
-it('leaves the close to the page a failing shell moves on to [LIBID-BROWSER-033] [LIBID-BROWSER-034]', () => {
-  const root = element('main')
-  root.append(element('p', { role: 'status' }), element('progress'))
-  stubDocument(root)
-  const close = vi.fn()
-  vi.stubGlobal('window', { close })
-  adoptShell('Preparing').fail('Unable to continue.', false)
-  const buttons = root.children.filter((c) => c.tag === 'button')
-  expect(buttons).toHaveLength(1)
-  expect(close).not.toHaveBeenCalled()
-  buttons[0]!.listeners.click!()
-  expect(close).toHaveBeenCalledOnce()
-})
+])(
+  'leaves automatic closure to the document and offers a manual close after %s [TEST-CCDP-08A] [LIBID-BROWSER-033]',
+  (_name, fail) => {
+    const root = element('main')
+    root.append(element('p', { role: 'status' }), element('progress'))
+    stubDocument(root)
+    const close = vi.fn()
+    vi.stubGlobal('window', { close })
+    fail()
+    const buttons = root.children.filter((c) => c.tag === 'button')
+    expect(buttons).toHaveLength(1)
+    expect(buttons[0]).toMatchObject({
+      className: 'libid-close',
+      textContent: 'Close this tab and go back',
+      attributes: { type: 'button' },
+    })
+    expect(close).not.toHaveBeenCalled()
+    // A browser that refuses keeps the failure text, and the button tries again.
+    expect(root.children.find((c) => c.attributes.role === 'status')?.textContent).toMatch(/\S/)
+    buttons[0]!.listeners.click!()
+    expect(close).toHaveBeenCalledOnce()
+  },
+)
 
 it('offers no close while a run proves or once it has delivered [TEST-CCDP-08A] [LIBID-BROWSER-033]', async () => {
   const root = element('main')

@@ -30,7 +30,6 @@ vi.mock('./cache.js', async (original) => ({
     resume = resume
     reconcile = reconcile
     remaining = remaining
-    received = received
   },
 }))
 
@@ -46,7 +45,11 @@ vi.mock('virtual:ceremony-assets', () => ({
       { url: '/notary', bytes: 5 },
     ],
   },
-  allowedRequests: [{ url: '/asset' }, { url: '/g1.dat', range: 'bytes=0-1' }],
+  allowedRequests: [
+    { url: '/proof', bytes: 7 },
+    { url: '/asset' },
+    { url: '/g1.dat', range: 'bytes=0-1' },
+  ],
 }))
 
 import { startRootWorker } from './rootWorker.js'
@@ -58,7 +61,7 @@ beforeEach(() => {
   resume.mockReset()
   reconcile.mockReset()
   remaining.mockReset()
-  received.mockReset()
+  received.mockReset().mockReturnValue(0)
   record.mockReset()
   drain.mockReset()
 })
@@ -181,26 +184,28 @@ it('counts stored and fetched profile requests in the acknowledgement [LIBID-BRO
 })
 
 /** Dispatch `profile` to `dispatch`, returning the reply port and the kept waits. */
-function message(dispatch: ReturnType<typeof start>, type: string, profile: string) {
+function message(dispatch: ReturnType<typeof start>, type: string, profile: string, id = 'client') {
   const reply = port()
   const waits: Promise<unknown>[] = []
   dispatch('message', {
     data: { type, profile },
     ports: [reply],
-    source: { url: PREFETCH },
+    source: { url: PREFETCH, id },
     waitUntil: (p: Promise<unknown>) => waits.push(p),
   })
   return { reply, waits }
 }
 
 /** Record each later request's gate, the notary's arrival standing for the first wave's. */
-function gatedPrefetch(notary: Promise<void>) {
+function gatedPrefetch(notary: Promise<void>, outcome = 'received') {
   const gates: Promise<unknown>[] = []
   prefetch.mockImplementation((_, after?: Promise<unknown>) => {
     if (after) gates.push(after)
     return {
       dispatched: Promise.resolve('network'),
-      received: after ? Promise.resolve() : notary,
+      received: after ? Promise.resolve('received') : notary.then(() => outcome),
+      watch: vi.fn(),
+      progress: received,
       complete: Promise.resolve(),
     }
   })
@@ -244,6 +249,7 @@ const proof = { url: 'https://ccdp.example/proof', later: true, bytes: 7 }
 
 it("pauses the profile's later downloads and continues them at its release [LIBID-BROWSER-029]", () => {
   const dispatch = start()
+  pause.mockReturnValue(true)
   const paused = message(dispatch, 'ceremony-pause', 'x/2')
   expect(pause).toHaveBeenCalledExactlyOnceWith([proof])
   expect(resume).not.toHaveBeenCalled()
@@ -409,7 +415,7 @@ it('reports the first wave on the dispatch port without rechecking storage [LIBI
     received.mockReturnValueOnce(0).mockReturnValueOnce(3)
     const { reply, waits } = message(start(), 'ceremony-prefetch', 'x/2')
     await vi.advanceTimersByTimeAsync(250)
-    expect(received).toHaveBeenCalledWith([{ url: 'https://ccdp.example/notary', bytes: 5 }])
+    expect(received).toHaveBeenCalledTimes(2)
     expect(reply.postMessage.mock.calls).toEqual([
       [{ dispatched: true, firstWave: true, cached: 0, fetched: 2 }],
       [{ received: 0, total: 5 }],
@@ -511,6 +517,7 @@ it('reconciles every allowed URL/range on activation while claiming clients [TES
   expect(clients.claim).toHaveBeenCalledOnce()
   expect(reconcile).toHaveBeenCalledOnce()
   expect([...reconcile.mock.calls[0][0]]).toEqual([
+    { url: 'https://ccdp.example/proof', bytes: 7 },
     { url: 'https://ccdp.example/asset' },
     { url: 'https://ccdp.example/g1.dat', range: 'bytes=0-1' },
   ])
@@ -753,4 +760,72 @@ it('answers no malformed journal request', () => {
   })
   expect(drain).not.toHaveBeenCalled()
   expect(reply.close).toHaveBeenCalledOnce()
+})
+
+it.each(['failed', 'stalled'])(
+  'opens the later gate without reporting a %s first wave as complete',
+  async (outcome) => {
+    const gates = gatedPrefetch(Promise.resolve(), outcome)
+    pause.mockReturnValue(true)
+    const { reply, waits } = message(start(), 'ceremony-prefetch', 'x/2')
+    await waits[0]
+    expect(reply.postMessage).toHaveBeenLastCalledWith({ received: 0, total: 5, arrived: false })
+    expect(reply.close).toHaveBeenCalledOnce()
+    expect(resume).toHaveBeenCalledExactlyOnceWith([proof])
+    expect(await opened(gates[0])).toBe(true)
+  },
+)
+
+it('keeps overlapping Provers paused independently and expires a lost release [LIBID-BROWSER-029]', async () => {
+  vi.useFakeTimers()
+  try {
+    const dispatch = start()
+    pause.mockReturnValue(true)
+    message(dispatch, 'ceremony-pause', 'x/2', 'first')
+    message(dispatch, 'ceremony-pause', 'x/2', 'second')
+    gatedPrefetch(Promise.resolve())
+    await message(dispatch, 'ceremony-prefetch', 'x/2', 'next').waits[0]
+    message(dispatch, 'ceremony-release', 'x/2', 'first')
+    message(dispatch, 'ceremony-release', 'x/2', 'first')
+    await vi.advanceTimersByTimeAsync(59_999)
+    expect(resume).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(resume).toHaveBeenCalledExactlyOnceWith([proof])
+    expect(vi.getTimerCount()).toBe(0)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('only an independent window can lift the hold on an individual asset', async () => {
+  const get = vi.fn(async (id: string) => ({ type: id === 'engine' ? 'worker' : 'window' }))
+  const dispatch = start({ clients: { get } })
+  pause.mockReturnValue(true)
+  message(dispatch, 'ceremony-pause', 'x/2', 'owner')
+  const startNow = vi.fn()
+  load.mockReturnValue({
+    response: Promise.resolve(new Response()),
+    complete: Promise.resolve(),
+    startNow,
+  })
+  const request = async (clientId: string, name: string) => {
+    const waits: Promise<unknown>[] = []
+    dispatch('fetch', {
+      request: new Request(`https://ccdp.example/${name}`),
+      clientId,
+      respondWith: vi.fn(),
+      waitUntil: (wait: Promise<unknown>) => waits.push(wait),
+    })
+    await Promise.all(waits)
+  }
+  await request('owner', 'proof')
+  await request('other', 'asset')
+  expect(get).not.toHaveBeenCalled()
+  await request('engine', 'proof')
+  expect(startNow).not.toHaveBeenCalled()
+  await request('other', 'proof')
+  expect(startNow).toHaveBeenCalledOnce()
+  expect(resume).not.toHaveBeenCalled()
+  message(dispatch, 'ceremony-release', 'x/2', 'owner')
+  expect(resume).toHaveBeenCalledOnce()
 })

@@ -258,6 +258,11 @@ test('[POPUP-CONTROL-002] [POPUP-CONNECTION-003] [POPUP-KEEPER-003] one port sur
 }) => {
   const { id, popup } = await open(page)
   await expectPong(page, 0)
+  const canNavigateAway = () =>
+    page.evaluate(
+      () => (window as unknown as { __conn: { canNavigateAway?: boolean } }).__conn.canNavigateAway,
+    )
+  expect(await canNavigateAway()).toBe(true)
   // Let the first document's registration activate before navigating.
   await popup.evaluate(() => navigator.serviceWorker.ready)
 
@@ -278,6 +283,7 @@ test('[POPUP-CONTROL-002] [POPUP-CONNECTION-003] [POPUP-KEEPER-003] one port sur
   await ping(page, 2)
   expect(await expectPong(page, 2)).toMatchObject({ path: '/isolated', isolated: true })
   // B2 qualification: the COOP switch makes the retained handle report closed.
+  expect(await canNavigateAway()).toBe(false)
   expect(
     await page.evaluate(() => (window as unknown as { __handle: Window }).__handle.closed),
   ).toBe(true)

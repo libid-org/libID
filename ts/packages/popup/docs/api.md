@@ -142,6 +142,7 @@ interface PopupConnection<Out extends Message, In extends Message = Out> {
   readonly ready: Promise<void>
   readonly closed: Promise<ConnectionEnd>
   readonly peerOrigin: string | null
+  readonly canNavigateAway?: boolean | undefined
   send(message: Out): void
   on<N extends In>(
     message: MessageType<N>,
@@ -179,8 +180,14 @@ keeping its port. The destination of `navigateAway` never crosses a carrier:
 it stays private to the endpoint that performs it, which is why no control
 exists for it and why an isolated popup, whose application has lost direct
 control, must initiate its own departure. `close` uses an
-available retained handle and otherwise uses popup control, then releases both
-the connection and popup.
+available retained handle and otherwise uses popup control. It releases the
+connection even if the browser refuses to close the window.
+
+On the application endpoint, `canNavigateAway` samples whether direct window
+control is available. A port can still carry `navigate` after isolation makes
+this false. The value is unknown before native anchor binding, on the popup
+endpoint and with older implementations. A positive snapshot can change.
+Handle a later rejection of `navigateAway` as usual.
 
 ## Observing closure
 

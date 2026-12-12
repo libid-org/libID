@@ -61,6 +61,7 @@ export const messages = {
   callbackClosed: 'Callback connection closed',
   proverClosed: 'Prover connection closed',
   connectionEnded: 'Popup connection ended',
+  newWindowRequired: 'This window can no longer start sign-in. Try again in a new popup.',
   cancelled: 'Ceremony cancelled',
   connectionInitializationFailed: 'Unable to initialize ceremony connection',
   invalidProvingRequest: 'Invalid proving request',

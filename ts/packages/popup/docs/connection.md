@@ -437,6 +437,7 @@ interface PopupConnection<Out extends Message, In extends Message = Out> {
   readonly ready: Promise<void>
   readonly closed: Promise<ConnectionEnd>
   readonly peerOrigin: string | null
+  readonly canNavigateAway?: boolean | undefined
   send(message: Out): void
   on<N extends In>(
     message: MessageType<N>,
@@ -640,9 +641,15 @@ the endpoint that performs it and never crosses a carrier, which is why no
 control exists for it and why an isolated popup must initiate its own
 departure. `close`
 uses a non-null, non-closed retained handle directly and otherwise sends its
-control over an active carrier. It is idempotent and closes both the logical
-connection and its popup. Internal failure cleanup releases resources without
+control over an active carrier. It releases the logical connection and requests
+window closure idempotently. The browser may leave the window open. Internal failure cleanup releases resources without
 invoking either operation or controlling popup lifetime.
+
+On the application endpoint, `canNavigateAway` samples whether direct window
+control is available. A port can still carry `navigate` after isolation makes
+this false. The value is unknown before native anchor binding, on the popup
+endpoint and with older implementations. A positive snapshot can change.
+Handle a later rejection of `navigateAway` as usual.
 
 Caller messages sent over a carrier before a `Navigate` control are delivered
 to the popup's handlers before the popup acts on the control, on every
