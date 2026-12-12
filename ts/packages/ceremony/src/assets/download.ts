@@ -1,0 +1,167 @@
+import { readBody } from '../response.js'
+import type { AssetRequest } from './index.js'
+
+/** A retrieval the network drops is tried this many more times, the nth after n seconds. */
+export const NETWORK_RETRIES = 2
+const RETRY_DELAY_MS = 1000
+
+/** Validate status and exposed metadata before accepting an asset response. */
+export function validateResponse(
+  response: Response,
+  spec: AssetRequest,
+  status = spec.range ? 206 : 200,
+): void {
+  if (
+    response.redirected ||
+    response.type === 'opaque' ||
+    response.type === 'opaqueredirect' ||
+    response.status !== status
+  )
+    throw new Error('Invalid asset response')
+  if (spec.mime && response.headers.get('content-type')?.split(';')[0].trim() !== spec.mime)
+    throw new Error('Invalid asset media type')
+  const range = response.headers.get('content-range')
+  if (range) validateContentRange(range, spec)
+  // A CORS response hides Content-Encoding, so its length may be the encoded one; the body
+  // read still bounds the decoded bytes.
+  const length = response.headers.get('content-length')
+  if (
+    length !== null &&
+    (!/^[0-9]+$/.test(length) || (spec.bytes !== undefined && Number(length) !== spec.bytes)) &&
+    !response.headers.has('content-encoding') &&
+    response.type !== 'cors'
+  )
+    throw new Error('Unexpected asset size')
+}
+
+/** A returned range matches the requested one; a known complete length covers the declared size. */
+function validateContentRange(range: string, spec: AssetRequest): void {
+  const match = /^bytes ([0-9]+-[0-9]+)\/([1-9][0-9]*|\*)$/.exec(range)
+  if (!match || (spec.range && spec.range !== `bytes=${match[1]}`))
+    throw new Error('Unexpected asset range')
+  if (spec.bytes !== undefined && match[2] !== '*' && BigInt(match[2]) < BigInt(spec.bytes))
+    throw new Error('Invalid asset total')
+}
+
+/** A resumed retrieval was answered with anything but the exact remaining bytes it asked for. */
+class ResumeRefused extends Error {}
+
+/** A resumed answer holds exactly the bytes from `from` to the end of a whole copy, unencoded. */
+function remainder(response: Response, spec: AssetRequest, from: number): boolean {
+  return (
+    !response.redirected &&
+    response.status === 206 &&
+    (!spec.mime || response.headers.get('content-type')?.split(';')[0].trim() === spec.mime) &&
+    !response.headers.has('content-encoding') &&
+    response.headers.get('content-range') === `bytes ${from}-${spec.bytes! - 1}/${spec.bytes}`
+  )
+}
+
+/**
+ * Validate and bound a fetched body; stored headers describe the decoded bytes. With `into`, a
+ * nonzero `from` continues a paused retrieval in the same buffer.
+ */
+async function fetchedBody(
+  received: Response,
+  spec: AssetRequest,
+  onRead: (length: number) => void,
+  into?: { bytes: Uint8Array<ArrayBuffer>; from: number },
+): Promise<{ bytes: Uint8Array<ArrayBuffer>; headers: Headers }> {
+  const resumed = !!into?.from
+  if (resumed && !remainder(received, spec, into!.from)) {
+    await received.body?.cancel().catch(() => {})
+    throw new ResumeRefused()
+  }
+  // A mirror holds exactly the requested range, so it answers whole.
+  if (!resumed) validateResponse(received, spec, spec.mirror ? 200 : undefined)
+  const bytes = await readBody(
+    received,
+    spec.bytes ?? Number.MAX_SAFE_INTEGER,
+    spec.bytes !== undefined,
+    onRead,
+    into,
+  )
+  if (spec.bytes !== undefined && bytes.length !== spec.bytes)
+    throw new Error('Incomplete asset body')
+  const headers = new Headers(received.headers)
+  headers.delete('content-encoding')
+  // The stored copy describes the whole bytes, as an unpaused retrieval's does.
+  if (resumed) headers.delete('content-range')
+  headers.set('content-length', String(bytes.length))
+  return { bytes, headers }
+}
+
+/**
+ * The buffer a retrieval reads into when its source can continue it: a mirror of known size on
+ * this origin, served unencoded with ranges. Other assets start over: Cloudflare answers their
+ * precompressed copies whole.
+ */
+function resumable(
+  spec: AssetRequest,
+  origin: string,
+): { bytes: Uint8Array<ArrayBuffer>; from: number } | undefined {
+  if (spec.bytes === undefined || !spec.mirror) return
+  if (new URL(spec.mirror, origin).origin !== origin) return
+  return { bytes: new Uint8Array(spec.bytes), from: 0 }
+}
+
+/** The Range a retrieval asks for: the rest of its copy after `from` bytes, else its own range. */
+function rangeFrom(spec: AssetRequest, from: number): string | undefined {
+  if (from) return `bytes=${from}-${spec.bytes! - 1}`
+  return spec.mirror ? undefined : spec.range
+}
+
+/** One network retrieval, including the attempts that follow a pause or a dropped response. */
+export class Download {
+  read = 0
+  started?: number
+  private paused?: PromiseWithResolvers<void>
+  private running?: AbortController
+
+  pause(): void {
+    if (this.paused) return
+    this.paused = Promise.withResolvers<void>()
+    this.running?.abort()
+  }
+
+  resume(): void {
+    this.paused?.resolve()
+    this.paused = undefined
+  }
+
+  async run(spec: AssetRequest, origin: string) {
+    const source = spec.mirror ?? spec.url
+    let into: ReturnType<typeof resumable>
+    let retries = 0
+    for (;;) {
+      while (this.paused) await this.paused.promise
+      if (this.started === undefined) into = resumable(spec, origin)
+      if (into) into.from = this.read
+      else this.read = 0
+      const range = rangeFrom(spec, this.read)
+      const controller = new AbortController()
+      this.running = controller
+      this.started ??= performance.now()
+      try {
+        const received = await fetch(source, {
+          credentials: 'omit',
+          mode: 'cors',
+          redirect: 'error',
+          headers: range ? { Range: range } : {},
+          cache: 'force-cache',
+          signal: controller.signal,
+        })
+        return await fetchedBody(received, spec, (length) => (this.read = length), into)
+      } catch (error) {
+        if (error instanceof ResumeRefused) this.read = 0
+        // A pause does not spend a retry. Only a network failure is retried.
+        else if (controller.signal.aborted) continue
+        else if (error instanceof TypeError && retries < NETWORK_RETRIES)
+          await new Promise((resolve) => setTimeout(resolve, ++retries * RETRY_DELAY_MS))
+        else throw error
+      } finally {
+        this.running = undefined
+      }
+    }
+  }
+}
