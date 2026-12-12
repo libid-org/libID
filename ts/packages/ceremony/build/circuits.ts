@@ -22,21 +22,29 @@ export async function validateCircuitCapacity(
     )
       throw new Error('SRS does not satisfy the pinned browser loader floor')
   const api = await Barretenberg.new({ backend: BackendType.Wasm, threads: 1, skipSrsInit: true })
-  const stats: Record<string, { gates: number; dyadic: number }> = {}
+  type Stats = { gates: number; dyadic: number }
+  const stats: Record<string, Stats> = {}
+  // Profiles sharing a published circuit receive the same Buffer from the asset table.
+  const measured = new Map<Buffer, Stats>()
   try {
     for (const [name, { bytes, srsPoints }] of circuits) {
-      const circuit = JSON.parse(bytes.toString('utf8')) as { bytecode: string }
-      const result = await api.circuitStats({
-        circuit: {
-          name,
-          bytecode: gunzipSync(Buffer.from(circuit.bytecode, 'base64')),
-          verificationKey: new Uint8Array(),
-        },
-        includeGatesPerOpcode: false,
-        settings: PROVING_SETTINGS,
-      })
-      if (result.numGatesDyadic > srsPoints) throw new Error(`Circuit exceeds its SRS: ${name}`)
-      stats[name] = { gates: result.numGates, dyadic: result.numGatesDyadic }
+      let size = measured.get(bytes)
+      if (!size) {
+        const circuit = JSON.parse(bytes.toString('utf8')) as { bytecode: string }
+        const result = await api.circuitStats({
+          circuit: {
+            name,
+            bytecode: gunzipSync(Buffer.from(circuit.bytecode, 'base64')),
+            verificationKey: new Uint8Array(),
+          },
+          includeGatesPerOpcode: false,
+          settings: PROVING_SETTINGS,
+        })
+        size = { gates: result.numGates, dyadic: result.numGatesDyadic }
+        measured.set(bytes, size)
+      }
+      if (size.dyadic > srsPoints) throw new Error(`Circuit exceeds its SRS: ${name}`)
+      stats[name] = size
     }
     return stats
   } finally {

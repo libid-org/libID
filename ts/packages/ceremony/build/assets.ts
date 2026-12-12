@@ -139,6 +139,17 @@ function contentHashedPath(path: string, bytes: Buffer): string {
   return `${path.slice(0, slash)}/${hash(bytes).slice(0, 12)}${path.slice(slash)}`
 }
 
+/** Scheduling belongs to the profile. Keep every other field, including pins and policies. */
+export function uniqueDeclarations(assets: readonly Asset[]): Asset[] {
+  const seen = new Set<string>()
+  return assets.filter((asset) => {
+    const key = JSON.stringify({ ...asset, first: undefined })
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
 export async function resolveAssets({
   keepCircuitDebugSymbols = false,
 }: {
@@ -152,7 +163,7 @@ export async function resolveAssets({
       Object.entries(vs).map(([v, as]) => [profileKey(p, v), as]),
     ),
   )
-  const declarations = Object.values(profiles).flat()
+  const declarations = uniqueDeclarations(Object.values(profiles).flat())
   const archives = new Map<string, Promise<Map<string, Buffer>>>()
   const urls: Record<string, string> = {}
   const moduleUrls: Record<string, string> = {}
@@ -196,9 +207,9 @@ export async function resolveAssets({
       )
         throw new Error('Overlapping archive mounts')
       mounts.set(asset.mount, asset.source)
-      if (!archives.has(asset.source))
-        archives.set(asset.source, readArchive(asset.source, asset.sha256))
-      const files = await archives.get(asset.source)!
+      const archive = JSON.stringify([asset.source, asset.sha256])
+      if (!archives.has(archive)) archives.set(archive, readArchive(asset.source, asset.sha256))
+      const files = await archives.get(archive)!
       const member = selectMember(files, asset.member)
       path = `${ASSETS_PREFIX}${asset.mount}/${member}`
       bytes = files.get(member)!

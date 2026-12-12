@@ -9,8 +9,29 @@ import {
   externalRequest,
   loadAssetCatalog,
   resolveAssets,
+  uniqueDeclarations,
 } from './assets.ts'
 import { hash } from './sources.ts'
+
+test('shared resources resolve once across priorities without hiding conflicting declarations', () => {
+  const file = { source: 'proof.wasm', mount: 'proof.wasm', headers: {} }
+  const differentPolicy = { ...file, headers: { 'Cache-Control': 'no-store' } }
+  const points = { source: 'https://cdn.test/g1', isExternal: true as const, range: 'bytes=0-31' }
+  const larger = { ...points, range: 'bytes=0-63' }
+  const pinned = { ...points, sha256: `sha256:${'a'.repeat(64)}` }
+  assert.deepEqual(
+    uniqueDeclarations([
+      file,
+      { ...file, first: true },
+      differentPolicy,
+      points,
+      { ...points },
+      larger,
+      pinned,
+    ]),
+    [file, differentPolicy, points, larger, pinned],
+  )
+})
 
 test('asset resolution publishes only declared files and archive members and strips circuit debug tables by default [LIBID-ASSET-024]', async () => {
   const { local, urls, mirrors } = await resolveAssets()
