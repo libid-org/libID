@@ -75,6 +75,46 @@ test('downloads overlap across origins, share identical reads and publish in dec
   )
 })
 
+test('a pinned shorter G1 range reuses a verified prefix and keeps its own mirror and cache entry', async (t) => {
+  const source = `https://crs.test/${randomUUID()}/g1_compressed.dat`
+  const points = (range: string, body: string) => ({
+    source,
+    range,
+    isExternal: true as const,
+    sha256: `sha256:${hash(body)}`,
+  })
+  const large = points('bytes=0-5', 'abcdef')
+  const small = points('bytes=0-2', 'abc')
+  const tail = points('bytes=3-5', 'def')
+  const cached = (range: string) =>
+    join(cache, 'downloads', encodeURIComponent(`${source} ${range}`))
+  t.after(() => {
+    for (const { range } of [large, small, tail]) rmSync(cached(range), { force: true })
+  })
+  const requests: string[] = []
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    const range = new Headers(init.headers).get('Range')!
+    requests.push(range)
+    const bytes = range === large.range ? 'abcdef' : range === tail.range ? 'def' : 'xyz'
+    return new Response(bytes, { status: 206 })
+  })
+  const { local, mirrors } = await resolveDeclarations([large, small, tail])
+  assert.deepEqual(requests, [large.range, tail.range])
+  for (const [asset, body] of [
+    [large, 'abcdef'],
+    [small, 'abc'],
+    [tail, 'def'],
+  ] as const) {
+    const path = mirrors[`${source}\n${asset.range}`]
+    assert.equal(local.get(path)?.bytes.toString(), body)
+    assert.equal(readFileSync(cached(asset.range), 'utf8'), body)
+  }
+  // A changed pin rules out both the cached bytes and the larger range's prefix.
+  await resolveDeclarations([large, points(small.range, 'xyz')])
+  assert.deepEqual(requests, [large.range, tail.range, small.range])
+  assert.equal(readFileSync(cached(small.range), 'utf8'), 'xyz')
+})
+
 test('a rate-limited origin finishes its retry before starting another file', async (t) => {
   const files = ['a.dat', 'b.dat'].map((mount) => ({
     source: `https://release.test/${randomUUID()}/${mount}`,

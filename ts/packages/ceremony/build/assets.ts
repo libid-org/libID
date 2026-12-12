@@ -173,7 +173,8 @@ export async function resolveDeclarations(
   const sources = new Map<string, Promise<Buffer>>()
   const archives = new Map<Promise<Buffer>, Promise<Map<string, Buffer>>>()
   const lastByOrigin = new Map<string, Promise<Buffer>>()
-  const read = (asset: Asset) => {
+  const prefixes = new Map<string, Buffer>()
+  const read = (asset: Asset, prefixSize?: number) => {
     const range = asset.isExternal ? asset.range : undefined
     const key = JSON.stringify([asset.source, asset.sha256, range])
     const existing = sources.get(key)
@@ -181,7 +182,16 @@ export async function resolveDeclarations(
     // Overlap origins, keeping each origin to one transfer through body reads and retries.
     const origin = asset.source.startsWith('https:') ? new URL(asset.source).origin : undefined
     const previous = origin && lastByOrigin.get(origin)
-    const load = () => readSource(asset.source, asset.sha256, range)
+    const load = async () => {
+      if (!prefixSize) return readSource(asset.source, asset.sha256, range)
+      // Earlier reads on this origin have settled. The larger G1 range can supply a shorter one.
+      const earlier = prefixes.get(asset.source)
+      const prefix =
+        earlier && earlier.length > prefixSize ? earlier.subarray(0, prefixSize) : undefined
+      const bytes = await readSource(asset.source, asset.sha256, range, prefix)
+      if (!earlier || bytes.length > earlier.length) prefixes.set(asset.source, bytes)
+      return bytes
+    }
     const bytes = previous ? previous.then(load) : load()
     if (origin) lastByOrigin.set(origin, bytes)
     sources.set(key, bytes)
@@ -193,7 +203,8 @@ export async function resolveDeclarations(
       if (asset.sha256 === undefined) return
       const name = asset.source.slice(asset.source.lastIndexOf('/') + 1)
       const path = `${ASSETS_PREFIX}mirror/${asset.sha256.slice('sha256:'.length)}/${safePath(name)}`
-      return { path, bytes: await read(asset), request }
+      const prefixSize = request.range?.startsWith('bytes=0-') ? request.bytes : undefined
+      return { path, bytes: await read(asset, prefixSize), request }
     }
     let path: string
     let bytes: Buffer

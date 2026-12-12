@@ -68,10 +68,15 @@ async function download(source: string, range?: string): Promise<Buffer> {
 
 /**
  * Read an HTTPS source through the download cache, or a path relative to this package. An
- * HTTPS source must carry a pin and match it; a cached copy that does not is downloaded again.
- * A `range` reads those bytes of an HTTPS source.
+ * HTTPS source requires a pin. Try the exact cache entry, then a candidate prefix, then the
+ * requested download. Each must match the requested source or range's own pin.
  */
-export async function readSource(source: string, sha256?: string, range?: string): Promise<Buffer> {
+export async function readSource(
+  source: string,
+  sha256?: string,
+  range?: string,
+  prefix?: Buffer,
+): Promise<Buffer> {
   if (sha256 !== undefined && !PIN.test(sha256)) throw new Error(`Invalid sha256 pin: ${source}`)
   const checked = (bytes: Buffer) => {
     if (sha256 !== undefined && pinOf(bytes) !== sha256)
@@ -85,7 +90,7 @@ export async function readSource(source: string, sha256?: string, range?: string
     const cached = readFileSync(path)
     if (pinOf(cached) === sha256) return cached
   }
-  const bytes = checked(await download(source, range))
+  const bytes = prefix && pinOf(prefix) === sha256 ? prefix : checked(await download(source, range))
   mkdirSync(join(cache, 'downloads'), { recursive: true })
   writeFileSync(path, bytes)
   return bytes
