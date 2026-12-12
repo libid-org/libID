@@ -694,12 +694,12 @@ describe.each(notarizedPlatforms)('%s notarized prover', async (platformId) => {
       },
     )
 
-    it(
+    it.each(['token', 'identity'] as const)(
       tagged(
-        'discards a finished proof if identity attestation fails with token attestation pending [LIBID-PROVER-014]',
+        'discards a finished proof if %s attestation fails while the other is pending [LIBID-PROVER-014]',
         tags,
       ),
-      async () => {
+      async (session) => {
         const staged = stageNotarized(platformId, 'accepted', { held: true })
         const { gates } = staged.notarized
         const pending = (await proverOf(platformId)).prove(staged.context)
@@ -708,10 +708,10 @@ describe.each(notarizedPlatforms)('%s notarized prover', async (platformId) => {
         await vi.waitFor(() => expect(generate).toHaveBeenCalledOnce())
         await generate.mock.results[0].value
         expect(destroy).not.toHaveBeenCalled()
-        gates.identityAttestation.reject(new Error('Identity attestation failed'))
+        gates[`${session}Attestation`].reject(new Error('Final attestation failed'))
         await expect(pending).rejects.toMatchObject({
-          event: 'identity-attestation',
-          message: 'Identity attestation failed',
+          event: `${session}-attestation`,
+          message: 'Final attestation failed',
         })
         expect(notarization.mock.calls[0][1].aborted).toBe(true)
         expect(destroy).toHaveBeenCalledOnce()
