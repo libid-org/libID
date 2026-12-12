@@ -141,9 +141,12 @@ fallback URLs. They contribute to the request lists, the fetch allowlist and
 generated CSP. Native bb.js chooses its fallback on failure; Prefetch does not
 speculatively download both hosts. The
 [pinned browser loader limitation](proving.md#dependency-asset-resolution)
-means current CRS resources keep their external URLs. A declaration with a
-`sha256` pin is also mirrored: the build downloads exactly its range, refuses
-other bytes, and publishes them at `/ccdp/assets/mirror/<sha256>/<name>`. Its
+means current CRS resources keep their external URLs. For a declaration with a
+`sha256` pin the build verifies the exact bytes and publishes them at
+`/ccdp/assets/mirror/<sha256>/<name>`. When the build has already read a larger
+range starting at byte zero from the same URL, it can reuse a shorter prefix
+if it matches the shorter range's own pin. Otherwise it fetches the declared
+range. Each range keeps its own download cache entry and mirror. Its
 requests, and the allowlist's fallback entries, name that path as `mirror`, and
 the root worker fetches it whole in the request's place, storing the response
 under the request itself.
