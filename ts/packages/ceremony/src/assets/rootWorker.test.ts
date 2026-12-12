@@ -225,14 +225,18 @@ it('prefetches later requests once the others arrive, acknowledging all at once 
     [{ url: 'https://ccdp.example/notary', bytes: 5 }],
     [{ url: 'https://ccdp.example/proof', later: true, bytes: 7 }, expect.any(Promise)],
   ])
-  await waits[0]
-  expect(reply.postMessage).toHaveBeenCalledExactlyOnceWith({
-    dispatched: true,
-    cached: 0,
-    fetched: 2,
-  })
+  await vi.waitFor(() =>
+    expect(reply.postMessage).toHaveBeenNthCalledWith(1, {
+      dispatched: true,
+      firstWave: true,
+      cached: 0,
+      fetched: 2,
+    }),
+  )
+  expect(reply.close).not.toHaveBeenCalled()
   expect(await opened(gates[0])).toBe(false)
   notary.resolve()
+  await waits[0]
   expect(await opened(gates[0])).toBe(true)
 })
 
@@ -397,46 +401,67 @@ it('reports how long a prefetch that fetched took until its downloads settled [L
   vi.useRealTimers()
 })
 
-it("reports the first wave's bytes until it arrives, and arrives at once without one [LIBID-BROWSER-029]", async () => {
+it('reports the first wave on the dispatch port without rechecking storage [LIBID-BROWSER-029]', async () => {
   vi.useFakeTimers()
-  const settled = Promise.withResolvers<{ pending: number; missing: number }>()
-  remaining.mockReturnValueOnce(settled.promise).mockResolvedValueOnce({ pending: 0, missing: 0 })
-  received.mockReturnValueOnce(0).mockReturnValueOnce(3)
-  const dispatch = start()
-  const ask = (profile: string) => {
-    const reply = port()
-    const waits: Promise<unknown>[] = []
-    dispatch('message', {
-      data: { type: 'ceremony-first', profile },
-      ports: [reply],
-      source: { url: PREFETCH },
-      waitUntil: (p: Promise<unknown>) => waits.push(p),
-    })
-    return { reply, waits }
+  try {
+    const notary = Promise.withResolvers<void>()
+    gatedPrefetch(notary.promise)
+    received.mockReturnValueOnce(0).mockReturnValueOnce(3)
+    const { reply, waits } = message(start(), 'ceremony-prefetch', 'x/2')
+    await vi.advanceTimersByTimeAsync(250)
+    expect(received).toHaveBeenCalledWith([{ url: 'https://ccdp.example/notary', bytes: 5 }])
+    expect(reply.postMessage.mock.calls).toEqual([
+      [{ dispatched: true, firstWave: true, cached: 0, fetched: 2 }],
+      [{ received: 0, total: 5 }],
+      [{ received: 3, total: 5 }],
+    ])
+    notary.resolve()
+    await waits[0]
+    expect(reply.postMessage).toHaveBeenLastCalledWith({ received: 5, total: 5, arrived: true })
+    expect(reply.close).toHaveBeenCalledOnce()
+    expect(remaining).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+  } finally {
+    vi.useRealTimers()
   }
-  const x = ask('x/2')
-  const first = [{ url: 'https://ccdp.example/notary', bytes: 5 }]
-  expect(remaining).toHaveBeenCalledExactlyOnceWith(first)
-  expect(received).toHaveBeenCalledWith(first)
-  await vi.advanceTimersByTimeAsync(250)
-  expect(x.reply.postMessage.mock.calls).toEqual([
-    [{ received: 0, total: 5 }],
-    [{ received: 3, total: 5 }],
-  ])
-  settled.resolve({ pending: 1, missing: 0 })
-  await x.waits[0]
-  expect(x.reply.postMessage).toHaveBeenLastCalledWith({ received: 5, total: 5, arrived: true })
-  expect(x.reply.close).toHaveBeenCalledOnce()
-  // Without later requests there is no first wave to wait for.
-  const google = ask('google/1')
-  expect(remaining).toHaveBeenLastCalledWith([])
-  await google.waits[0]
-  expect(google.reply.postMessage).toHaveBeenLastCalledWith({
-    received: 0,
-    total: 0,
-    arrived: true,
-  })
-  vi.useRealTimers()
+})
+
+it.each(['cache', 'network'])(
+  'ends at dispatch for a cached first wave with later requests from %s [LIBID-BROWSER-029]',
+  async (later) => {
+    prefetch.mockImplementation((_, after) => ({
+      dispatched: Promise.resolve(after ? later : 'cache'),
+      received: Promise.resolve(),
+      complete: Promise.resolve(),
+    }))
+    const { reply, waits } = message(start(), 'ceremony-prefetch', 'x/2')
+    await waits[0]
+    const fetched = later === 'network' ? 1 : 0
+    expect(reply.postMessage).toHaveBeenCalledExactlyOnceWith({
+      dispatched: true,
+      cached: 2 - fetched,
+      fetched,
+    })
+    expect(reply.close).toHaveBeenCalledOnce()
+    expect(remaining).not.toHaveBeenCalled()
+    expect(received).not.toHaveBeenCalled()
+  },
+)
+
+it('keeps progress on each dispatch port until its own first wave settles [LIBID-BROWSER-029]', async () => {
+  const dispatch = start()
+  const slow = Promise.withResolvers<void>()
+  gatedPrefetch(slow.promise)
+  const first = message(dispatch, 'ceremony-prefetch', 'x/2')
+  gatedPrefetch(Promise.resolve())
+  const second = message(dispatch, 'ceremony-prefetch', 'x/2')
+  await second.waits[0]
+  expect(second.reply.close).toHaveBeenCalledOnce()
+  expect(first.reply.close).not.toHaveBeenCalled()
+  slow.resolve()
+  await first.waits[0]
+  expect(first.reply.close).toHaveBeenCalledOnce()
+  expect(remaining).not.toHaveBeenCalled()
 })
 
 it('claims a same-origin client before acknowledging on its port', async () => {

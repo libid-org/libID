@@ -49,8 +49,11 @@ GitHub's code lasts 10 minutes, so its profile fetches everything at once, keepi
 parallel connections on lossy links.
 
 Prefetch then holds authorization until that first wave arrives, so the code's 25
-seconds never include its download. The Worker reports the wave's received bytes
-four times a second; after 300 ms of waiting, Prefetch shows them on its progress
+seconds never include its download. The Worker uses the same reply port for dispatch
+and first-wave progress. It ends the exchange at dispatch for a cached or absent
+wave. Otherwise it reports received bytes four times a second until the same
+downloads that release later requests settle, without another storage lookup.
+After 300 ms of waiting, Prefetch shows them on its progress
 bar, the one the Prover's proof progress uses. A cached wave arrives at once, and
 ten seconds without new bytes end the wait, leaving what is missing to the Prover.
 A profile without later requests has no first wave.

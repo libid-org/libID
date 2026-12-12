@@ -6,11 +6,10 @@ import { startPrefetch } from './prefetch.js'
 
 vi.hoisted(() => vi.stubGlobal('document', {}))
 afterAll(() => vi.unstubAllGlobals())
-const { registerRootWorker, dispatchPrefetch, drainJournal, firstWave } = vi.hoisted(() => ({
+const { registerRootWorker, dispatchPrefetch, drainJournal } = vi.hoisted(() => ({
   registerRootWorker: vi.fn(),
   dispatchPrefetch: vi.fn(),
   drainJournal: vi.fn(),
-  firstWave: vi.fn(),
 }))
 vi.mock('@libid/popup', async (original) => ({
   ...(await original<typeof import('@libid/popup')>()),
@@ -21,7 +20,6 @@ vi.mock('../../assets/registration.js', () => ({
   registerRootWorker,
   dispatchPrefetch,
   drainJournal,
-  firstWave,
 }))
 vi.mock('./ui.js', async () => (await import('../../testing/index.js')).documentUi(() => ui))
 let connection: FakeConnection
@@ -31,7 +29,7 @@ const fragment = (platformId = 'google') =>
 beforeEach(() => {
   registerRootWorker.mockResolvedValue(undefined)
   drainJournal.mockResolvedValue([])
-  firstWave.mockResolvedValue(undefined)
+  dispatchPrefetch.mockResolvedValue({ firstWaveMs: 0 })
   connection = fakeConnection({ peerOrigin: 'https://app.test' })
   ui = fakeDocumentUi()
 })
@@ -43,7 +41,7 @@ it('permits OAuth only after authenticated worker dispatch, reporting cache coun
   let elapsed = 25
   vi.spyOn(performance, 'now').mockImplementation(() => elapsed)
   let activated!: () => void
-  let dispatched!: (counts: { cached: number; fetched: number }) => void
+  let dispatched!: () => void
   connection = fakeConnection({ peerOrigin: 'https://app.test', ready: 'pending' })
   registerRootWorker.mockReturnValueOnce(
     new Promise<void>((resolve) => {
@@ -52,7 +50,7 @@ it('permits OAuth only after authenticated worker dispatch, reporting cache coun
   )
   dispatchPrefetch.mockReturnValueOnce(
     new Promise((resolve) => {
-      dispatched = resolve
+      dispatched = () => resolve({ assets: { cached: 3, fetched: 1 }, firstWaveMs: 0 })
     }),
   )
   const run = startPrefetch(fragment())
@@ -69,7 +67,7 @@ it('permits OAuth only after authenticated worker dispatch, reporting cache coun
   await vi.waitFor(() => expect(dispatchPrefetch).toHaveBeenCalledOnce())
   expect(connection.sent).toEqual([])
   elapsed = 2130
-  dispatched({ cached: 3, fetched: 1 })
+  dispatched()
   await run
   expect(connection.sent).toEqual([
     {
@@ -95,26 +93,25 @@ it('permits OAuth only after authenticated worker dispatch, reporting cache coun
 it("holds readiness until the profile's first wave arrives, showing its progress once the wait shows [LIBID-BROWSER-029]", async () => {
   let elapsed = 0
   vi.spyOn(performance, 'now').mockImplementation(() => elapsed)
-  dispatchPrefetch.mockResolvedValueOnce({ cached: 0, fetched: 22 })
-  let report!: (received: number, total: number) => void
+  let report!: (received: number, total: number, elapsedMs: number) => void
   let arrive!: () => void
-  firstWave.mockImplementationOnce((_worker, profile, progress) => {
+  dispatchPrefetch.mockImplementationOnce((_worker, profile, _signal, progress) => {
     expect(profile).toBe('x/1')
     report = progress
-    return new Promise<void>((resolve) => {
-      arrive = resolve
+    return new Promise((resolve) => {
+      arrive = () => resolve({ assets: { cached: 0, fetched: 22 }, firstWaveMs: elapsed })
     })
   })
   vi.stubGlobal('navigator', { connection: { downlink: 1.45, rtt: 300 } })
   const run = startPrefetch(fragment('x'))
-  await vi.waitFor(() => expect(firstWave).toHaveBeenCalledOnce())
+  await vi.waitFor(() => expect(dispatchPrefetch).toHaveBeenCalledOnce())
   // A short wait keeps the indeterminate bar.
   elapsed = 200
-  report(100, 1000)
+  report(100, 1000, elapsed)
   expect(ui.progress).toEqual([])
   elapsed = 400
-  report(600, 1000)
-  report(1000, 1000)
+  report(600, 1000, elapsed)
+  report(1000, 1000, elapsed)
   expect(ui.progress).toEqual([[600, 1000]])
   await new Promise((resolve) => setTimeout(resolve))
   expect(connection.sent).toEqual([])
@@ -169,7 +166,6 @@ it('forwards the Worker journal before readiness and locates the startup wait [L
       domInteractive: 39,
     } as PerformanceNavigationTiming,
   ])
-  dispatchPrefetch.mockResolvedValue(undefined)
   drainJournal.mockResolvedValue([
     { event: 'root-worker-activate', phase: 'started', timestamp: 7, operationId: 'a' },
     { event: 'root-worker-start', timestamp: 9, operationId: 'b' },

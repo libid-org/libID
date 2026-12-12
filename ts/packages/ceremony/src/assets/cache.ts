@@ -99,7 +99,7 @@ export class AssetCache {
 
   /**
    * Decoded bytes of `specs` received so far; a settled, stored or never requested spec counts
-   * whole. It measures the progress of a wave whose arrival `remaining` awaits.
+   * whole. It measures the progress of the first wave while its downloads run.
    */
   received(specs: Iterable<AssetRequest>): number {
     let bytes = 0

@@ -3,7 +3,6 @@ import {
   claimRootWorker,
   dispatchPrefetch,
   drainJournal,
-  firstWave,
   pauseDownloads,
   registerRootWorker,
   releaseDownloads,
@@ -217,6 +216,7 @@ it.each([
   [{ dispatched: false }, 'Asset profile not served'],
   [{ dispatched: 'yes' }, 'Invalid dispatch acknowledgement'],
   [null, 'Invalid dispatch acknowledgement'],
+  [{ received: 4, total: 4, arrived: true }, 'Invalid dispatch acknowledgement'],
 ])('rejects an unsuccessful dispatch: %s [LIBID-ASSET-014]', async (reply, error) => {
   await expect(dispatchPrefetch(serviceWorker('activated', reply), 'google/1')).rejects.toThrow(
     error,
@@ -234,7 +234,10 @@ it.each([
 ])(
   'returns the reported cache counts of %j, or none [LIBID-BROWSER-029]',
   async (reply, counts) => {
-    expect(await dispatchPrefetch(serviceWorker('activated', reply), 'google/1')).toEqual(counts)
+    expect(await dispatchPrefetch(serviceWorker('activated', reply), 'google/1')).toEqual({
+      assets: counts,
+      firstWaveMs: 0,
+    })
   },
 )
 
@@ -333,13 +336,17 @@ it("waits for the profile's first wave, passing its progress, without a deadline
   })
   const progress = vi.fn()
   let arrived = false
-  const waiting = firstWave(worker as unknown as ServiceWorker, 'x/1', progress).then(() => {
+  const waiting = dispatchPrefetch(worker, 'x/1', undefined, progress).then((result) => {
+    expect(result.assets).toEqual({ cached: 1, fetched: 2 })
+    expect(result.firstWaveMs).toBeGreaterThan(15000)
     arrived = true
   })
   expect(worker.postMessage).toHaveBeenCalledExactlyOnceWith(
-    { type: 'ceremony-first', profile: 'x/1' },
+    { type: 'ceremony-prefetch', profile: 'x/1' },
     expect.any(Array),
   )
+  reply.postMessage({ dispatched: true, firstWave: true, cached: 1, fetched: 2 })
+  await vi.advanceTimersByTimeAsync(0)
   // Reports keep the wait going well past the silence that would end it.
   for (let received = 0; received < 4; received++) {
     reply.postMessage({ received, total: 4 })
@@ -350,11 +357,11 @@ it("waits for the profile's first wave, passing its progress, without a deadline
   await vi.advanceTimersByTimeAsync(0)
   await waiting
   expect(progress.mock.calls).toEqual([
-    [0, 4],
-    [1, 4],
-    [2, 4],
-    [3, 4],
-    [4, 4],
+    [0, 4, 0],
+    [1, 4, 9_000],
+    [2, 4, 18_000],
+    [3, 4, 27_000],
+    [4, 4, 36_000],
   ])
 })
 
@@ -362,7 +369,10 @@ it('ends the first-wave wait after ten seconds without progress, or at once on a
   vi.useFakeTimers()
   const silent = serviceWorker('activated')
   let arrived = false
-  const waiting = firstWave(silent as unknown as ServiceWorker, 'x/1', () => {}).then(() => {
+  silent.postMessage.mockImplementation((_message, [port]) =>
+    port.postMessage({ dispatched: true, firstWave: true }),
+  )
+  const waiting = dispatchPrefetch(silent, 'x/1').then(() => {
     arrived = true
   })
   await vi.advanceTimersByTimeAsync(9_999)
@@ -377,9 +387,11 @@ it('ends the first-wave wait after ten seconds without progress, or at once on a
     reply = port
   })
   arrived = false
-  const stalling = firstWave(stalled as unknown as ServiceWorker, 'x/1', () => {}).then(() => {
+  const stalling = dispatchPrefetch(stalled, 'x/1').then(() => {
     arrived = true
   })
+  reply.postMessage({ dispatched: true, firstWave: true })
+  await vi.advanceTimersByTimeAsync(0)
   for (let tick = 0; tick < 39; tick++) {
     reply.postMessage({ received: 4, total: 4 })
     await vi.advanceTimersByTimeAsync(250)
@@ -388,10 +400,12 @@ it('ends the first-wave wait after ten seconds without progress, or at once on a
   await vi.advanceTimersByTimeAsync(250)
   await stalling
   const controller = new AbortController()
-  const aborted = firstWave(silent as unknown as ServiceWorker, 'x/1', () => {}, controller.signal)
+  const aborted = dispatchPrefetch(silent, 'x/1', controller.signal)
+  await vi.advanceTimersByTimeAsync(1)
   const reason = new Error('closed')
   controller.abort(reason)
   await expect(aborted).rejects.toBe(reason)
+  expect(vi.getTimerCount()).toBe(0)
 })
 
 it('asks the controlling worker how many downloads were still running, without a deadline [LIBID-BROWSER-029]', async () => {
