@@ -8,9 +8,14 @@ The engine has no popup, ledger or transaction-submission dependency.
 ## Worker lifecycle
 
 [ProofEngine](../src/barretenberg/engine.ts) boots once, accepts one input map,
-returns one proof and destroys its worker. Platform owners call `destroy()` in
-`finally` to cover abandoned or failed work. AbortSignals retire pending work;
-late initialization cannot resurrect a settled engine.
+and returns one proof. Platform owners call `destroy()` in `finally` to cover
+abandoned or failed work. Aborting a pending proof terminates its worker immediately.
+
+On success the worker releases the backend and posts the proof without waiting
+for bb.js to finish caching decompressed BN254 points in IndexedDB. The worker
+closes itself when the write settles or one second after posting the result,
+whichever comes first. A cache failure or early page close can leave the next
+ceremony to decompress the points again.
 
 [BearerLinkCircuit](../src/barretenberg/circuits/bearer-link/circuit.ts) owns the
 bearer circuit/key selection, circuit input preparation and public-input check. Its

@@ -39,6 +39,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.resetAllMocks()
   vi.resetModules()
@@ -101,6 +102,7 @@ async function worker(
   const { postMessage } = scope
   return {
     send: scope.deliver,
+    close: scope.close,
     prove: (inputs: Record<string, unknown>) => scope.deliver({ type: 'prove', inputs }),
     request,
     postMessage,
@@ -142,6 +144,10 @@ it('uses the released VK with exact ZK Keccak settings and preserves proof encod
     publicInputs: [`0x${'00'.repeat(32)}`, `0x${'ff'.repeat(32)}`],
   })
   expect(mocks.destroy).toHaveBeenCalledOnce()
+  expect(w.close).toHaveBeenCalledOnce()
+  expect(w.postMessage.mock.invocationCallOrder.at(-1)).toBeLessThan(
+    w.close.mock.invocationCallOrder[0],
+  )
 })
 
 it('loads the same circuit on browsers without Uint8Array.fromBase64', async () => {
@@ -421,12 +427,36 @@ it('starts CRS loading alongside Barretenberg initialization and keeps uncompres
   await expect.poll(() => w.has('witness-ready')).toBe(true)
   // Proving runs while uncompressed CRS caching is still in flight.
   w.prove({ fixture: 1 })
-  await expect.poll(() => mocks.prove.mock.calls.length).toBe(1)
-  await expect.poll(() => w.finished('zk-proof-generation')).toBe(true)
-  // Worker waits for the background cache write before posting result (and being terminated).
-  expect(w.has('result')).toBe(false)
-  cached.reject(new Error('QuotaExceededError'))
   await expect.poll(() => w.has('result')).toBe(true)
+  expect(mocks.prove).toHaveBeenCalledOnce()
+  expect(w.finished('zk-proof-generation')).toBe(true)
+  expect(w.finished('proof-backend-destroy')).toBe(true)
+  expect(w.close).not.toHaveBeenCalled()
+  cached.reject(new Error('QuotaExceededError'))
+  await expect.poll(() => w.close.mock.calls.length).toBe(1)
+  expect(w.errors()).toEqual([])
+  expect(mocks.destroy).toHaveBeenCalledOnce()
+})
+
+it.each(['finishes', 'stalls'])('closes after delivery when the CRS write %s', async (write) => {
+  const cached = Promise.withResolvers<void>()
+  mocks.srsInit.mockResolvedValueOnce({ pointsBuf: Uint8Array.of(9, 9) })
+  mocks.cacheUncompressed.mockReturnValueOnce(cached.promise)
+  const w = await worker()
+  await expect.poll(() => w.has('backend-ready')).toBe(true)
+  const delivered = Promise.withResolvers<void>()
+  w.postMessage.mockImplementation(({ type }) => {
+    if (type === 'result') delivered.resolve()
+  })
+  vi.useFakeTimers()
+  w.prove({})
+  await delivered.promise
+  await vi.advanceTimersByTimeAsync(999)
+  expect(w.close).not.toHaveBeenCalled()
+  if (write === 'finishes') cached.resolve()
+  await vi.advanceTimersByTimeAsync(write === 'finishes' ? 0 : 1)
+  expect(w.close).toHaveBeenCalledOnce()
+  expect(vi.getTimerCount()).toBe(0)
   expect(w.errors()).toEqual([])
   expect(mocks.destroy).toHaveBeenCalledOnce()
 })

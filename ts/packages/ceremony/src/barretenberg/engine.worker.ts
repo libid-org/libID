@@ -25,6 +25,9 @@ const span = <T>(event: string, work: () => Promise<T>) => operation(emit, event
 /** bb.js's iOS maximum: 2^14 WebAssembly pages, 1 GiB. */
 const IOS_MAX_MEMORY_PAGES = 2 ** 14
 
+/** The write has already had the duration of proving. Give it one last second after delivery. */
+const CACHE_GRACE_MS = 1000
+
 /**
  * A backend holding only the BN254 SRS. bb.js's own setup also fetches 4 MiB of Grumpkin points,
  * which ZK-Honk/Keccak proofs never read; this mirrors the rest of that setup, overlapping WASM
@@ -113,15 +116,7 @@ class EngineWorker {
   #destroyBackend(): Promise<void> {
     const pending = this.#backend
     this.#backend = null
-    return pending
-      ? pending.then(async ({ api, caching }) => {
-          try {
-            await api.destroy()
-          } finally {
-            await caching
-          }
-        })
-      : Promise.resolve()
+    return pending ? pending.then(({ api }) => api.destroy()) : Promise.resolve()
   }
 
   #fail(error: unknown): void {
@@ -199,7 +194,7 @@ class EngineWorker {
     this.#state = 'proving'
     emit({ event: 'zk-proof-generation', phase: 'started', timestamp: now() })
     const { noir, circuit } = ready
-    const [{ api }, { witness }] = await Promise.all([
+    const [{ api, caching }, { witness }] = await Promise.all([
       backend,
       span('witness', () =>
         noir.execute(message.inputs as Parameters<typeof noir.execute>[0]).catch((error) => {
@@ -233,6 +228,12 @@ class EngineWorker {
     this.#ready = null
     this.#state = 'done'
     send({ type: 'result', result })
+    // Only the best-effort IndexedDB write can still need this worker.
+    const timer = setTimeout(() => self.close(), CACHE_GRACE_MS)
+    void caching.then(() => {
+      clearTimeout(timer)
+      self.close()
+    })
   }
 }
 
