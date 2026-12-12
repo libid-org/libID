@@ -149,21 +149,17 @@ async function request(
   worker: ServiceWorker | null,
   message: { type: string; profile?: string },
   timeout: string | null,
-  { signal, ms, postFailure }: { signal?: AbortSignal; ms?: number; postFailure?: string } = {},
+  { signal, ms }: { signal?: AbortSignal; ms?: number } = {},
 ): Promise<Record<string, unknown>> {
   let reply: Record<string, unknown> = {}
   await within(
     timeout,
     (done, settled) => {
       if (!worker) throw new Error('Missing controlling Service Worker')
-      try {
-        postPort(worker, message, settled, ({ data }) => {
-          if (isRecord(data)) reply = data
-          done()
-        })
-      } catch (error) {
-        done(postFailure ? new Error(postFailure) : error)
-      }
+      postPort(worker, message, settled, ({ data }) => {
+        if (isRecord(data)) reply = data
+        done()
+      })
     },
     { abort: signal, ms },
   )
@@ -172,62 +168,57 @@ async function request(
 
 /**
  * Dispatch directly to the selected Worker, including while it waits behind an older active one.
- * Resolves with how many requests were stored and fetched, when the Worker reports both.
+ * The first reply must acknowledge dispatch. Only then may ten seconds without new bytes
+ * end a first-wave wait, leaving the Prover to fetch what is missing.
  */
 export async function dispatchPrefetch(
   worker: ServiceWorker,
   profile: string,
   signal?: AbortSignal,
-): Promise<{ cached: number; fetched: number } | undefined> {
-  const { dispatched, cached, fetched } = await request(
-    worker,
-    { type: 'ceremony-prefetch', profile },
-    'Asset dispatch timed out',
-    { signal, postFailure: 'Asset dispatch failed' },
-  )
-  if (dispatched === false) throw new Error('Asset profile not served')
-  if (dispatched !== true) throw new Error('Invalid dispatch acknowledgement')
-  if (isCount(cached) && isCount(fetched)) return { cached, fetched }
-}
-
-/**
- * Wait until the profile's first wave has arrived, passing its received and total bytes to
- * `progress`. No deadline: downloads take what they take. Ten seconds without progress ends the
- * wait, as does a Worker that cannot be asked; the Prover fetches what is still missing.
- */
-export async function firstWave(
-  worker: ServiceWorker,
-  profile: string,
-  progress: (received: number, total: number) => void,
-  signal?: AbortSignal,
-): Promise<void> {
+  progress?: (received: number, total: number, elapsedMs: number) => void,
+) {
+  let assets: { cached: number; fetched: number } | undefined
+  let waveStarted: number | undefined
   await within(
     null,
     (done, settled) => {
-      let silence = setTimeout(done, FIRST_WAVE_SILENCE_MS)
+      let timer = setTimeout(
+        () => done(new Error('Asset dispatch timed out')),
+        SERVICE_WORKER_TIMEOUT_MS,
+      )
+      settled.addEventListener('abort', () => clearTimeout(timer))
       let last = -1
-      settled.addEventListener('abort', () => clearTimeout(silence))
       try {
-        postPort(worker, { type: 'ceremony-first', profile }, settled, ({ data }) => {
+        postPort(worker, { type: 'ceremony-prefetch', profile }, settled, ({ data }) => {
+          if (waveStarted === undefined) {
+            const { dispatched, cached, fetched, firstWave } = data ?? {}
+            if (dispatched === false) return done(new Error('Asset profile not served'))
+            if (dispatched !== true) return done(new Error('Invalid dispatch acknowledgement'))
+            if (isCount(cached) && isCount(fetched)) assets = { cached, fetched }
+            if (firstWave !== true) return done()
+            waveStarted = performance.now()
+            clearTimeout(timer)
+            timer = setTimeout(done, FIRST_WAVE_SILENCE_MS)
+            return
+          }
           const { received, total, arrived } = data ?? {}
           if (isCount(received) && isCount(total)) {
-            progress(received, total)
-            // Only new bytes keep the wait: a Worker reporting without receiving, as when its
-            // Cache Storage stalls, ends it like a silent one.
+            progress?.(received, total, performance.now() - waveStarted)
             if (received > last) {
               last = received
-              clearTimeout(silence)
-              silence = setTimeout(done, FIRST_WAVE_SILENCE_MS)
+              clearTimeout(timer)
+              timer = setTimeout(done, FIRST_WAVE_SILENCE_MS)
             }
           }
           if (arrived === true) done()
         })
       } catch {
-        done()
+        done(new Error('Asset dispatch failed'))
       }
     },
     { abort: signal },
   )
+  return { assets, firstWaveMs: waveStarted === undefined ? 0 : performance.now() - waveStarted }
 }
 
 /**

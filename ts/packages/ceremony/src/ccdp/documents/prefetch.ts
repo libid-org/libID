@@ -1,12 +1,7 @@
 import { rootWorkerUrl } from 'virtual:ceremony-worker'
 import { type Message, PopupConnection, PopupWindow } from '@libid/popup'
 import { profileKey } from '../../assets/keys.js'
-import {
-  dispatchPrefetch,
-  drainJournal,
-  firstWave,
-  registerRootWorker,
-} from '../../assets/registration.js'
+import { dispatchPrefetch, drainJournal, registerRootWorker } from '../../assets/registration.js'
 import { ccdpError, endError, reportFailure } from '../failure.js'
 import type { EventMessage } from '../index.js'
 import { readPrefetch } from '../navigation.js'
@@ -38,12 +33,14 @@ export async function startPrefetch(fragment: string): Promise<void> {
     // that Worker's claim arrives first, the Worker stays redundant here though active.
     const worker = await registerRootWorker(rootWorkerUrl, controller.signal)
     const workerReady = performance.now()
-    const [assets, marks] = await Promise.all([
-      dispatchPrefetch(worker, profile, controller.signal),
+    const [{ assets, firstWaveMs }, marks] = await Promise.all([
+      dispatchPrefetch(worker, profile, controller.signal, (received, total, elapsedMs) => {
+        if (received < total && elapsedMs >= SHOW_PROGRESS_MS) shell.progress(received, total)
+      }),
       drainJournal(worker, controller.signal),
     ])
     controller.signal.throwIfAborted()
-    const dispatched = performance.now()
+    const arrived = performance.now()
     // Before readiness: the Application may navigate away as soon as Prefetch finishes.
     for (const { event, phase, timestamp, operationId } of marks) {
       const kept: EventMessage = {
@@ -55,19 +52,6 @@ export async function startPrefetch(fragment: string): Promise<void> {
       }
       connection.send(kept)
     }
-    // X's code lasts 25 s and waits only for the notary client, the profile's first wave, so
-    // authorization waits for it instead; other profiles have none.
-    await firstWave(
-      worker,
-      profile,
-      (received, total) => {
-        if (received < total && performance.now() - dispatched >= SHOW_PROGRESS_MS)
-          shell.progress(received, total)
-      },
-      controller.signal,
-    )
-    controller.signal.throwIfAborted()
-    const arrived = performance.now()
     const [navigation] = performance.getEntriesByType('navigation') as PerformanceNavigationTiming[]
     // Chromium's estimate of the link: downlink capped at 10 Mbit/s, both rounded.
     const { downlink, rtt } =
@@ -96,8 +80,8 @@ export async function startPrefetch(fragment: string): Promise<void> {
           }),
           'connection-ms': connected - started,
           'worker-ready-ms': workerReady - connected,
-          'dispatch-ms': dispatched - workerReady,
-          'first-wave-ms': arrived - dispatched,
+          'dispatch-ms': arrived - workerReady - firstWaveMs,
+          'first-wave-ms': firstWaveMs,
           // Requests served from Cache Storage, and those fetched or joined to a fetch.
           ...(assets && { 'assets-cached': assets.cached, 'assets-fetched': assets.fetched }),
           ...(Number.isFinite(downlink) && { 'downlink-mbps': downlink }),

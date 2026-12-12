@@ -107,7 +107,8 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
     held.delete(profile)
     const waiting = cache.pause(later)
     if (!waiting) cache.resume(later)
-    const first = requests.filter((r) => !r.later).map((r) => cache.prefetch(r))
+    const immediate = requests.filter((r) => !r.later)
+    const first = immediate.map((r) => cache.prefetch(r))
     const arrived = Promise.all(first.map((j) => j.received))
     if (waiting)
       void arrived.then(() => {
@@ -123,7 +124,14 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
           settled.then(() => performance.now() - started),
         )
       } else downloads.delete(profile)
-      reply.postMessage({ dispatched: true, cached, fetched: sources.length - cached })
+      const ack = { dispatched: true, cached, fetched: sources.length - cached }
+      // Only an outstanding first wave needs more replies. Its own jobs already tell us
+      // when to release later downloads, even if another popup dispatches the same profile.
+      if (later.length && sources.slice(0, first.length).includes('network')) {
+        reply.postMessage({ ...ack, firstWave: true })
+        return reportFirstWave(reply, immediate, arrived)
+      }
+      reply.postMessage(ack)
       reply.close()
     })
     event.waitUntil(Promise.all([dispatch, ...jobs.map((j) => j.complete)]).then(() => {}))
@@ -148,29 +156,23 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
     return true
   }
 
-  /**
-   * Report the bytes of the profile's first wave, the requests its later ones wait for, until
-   * they have arrived. Prefetch holds authorization on it; a profile without later requests has
-   * no first wave and arrives at once.
-   */
-  function onFirst(event: ExtendableMessageEvent, value: Record<string, unknown>): boolean {
-    const profile = profileOf(event, value)
-    const requests = profile === undefined ? undefined : profiles.get(profile)
-    if (!requests) return false
-    const [reply] = event.ports
-    const first = requests.some((r) => r.later) ? requests.filter((r) => !r.later) : []
+  /** Reuse the dispatch port and the same arrival promise that gates later downloads. */
+  async function reportFirstWave(
+    reply: MessagePort,
+    first: AssetRequest[],
+    arrived: Promise<unknown>,
+  ): Promise<void> {
     const total = first.reduce((sum, r) => sum + (r.bytes ?? 0), 0)
     const report = () => reply.postMessage({ received: cache.received(first), total })
     report()
     const timer = setInterval(report, PROGRESS_INTERVAL_MS)
-    event.waitUntil(
-      cache.remaining(first).then(() => {
-        clearInterval(timer)
-        reply.postMessage({ received: total, total, arrived: true })
-        reply.close()
-      }),
-    )
-    return true
+    try {
+      await arrived
+      reply.postMessage({ received: total, total, arrived: true })
+    } finally {
+      clearInterval(timer)
+      reply.close()
+    }
   }
 
   /**
@@ -238,7 +240,6 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
     'ceremony-claim': onClaim,
     'ceremony-prefetch': onPrefetch,
     'ceremony-downloads': onDownloads,
-    'ceremony-first': onFirst,
     'ceremony-journal': onJournal,
     'ceremony-pause': onPause,
     'ceremony-release': onRelease,
