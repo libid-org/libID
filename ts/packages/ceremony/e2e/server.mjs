@@ -18,6 +18,7 @@ const sws = `http://127.0.0.1:${swsPort}`
 const artifact = join(packageDir, artifactDir)
 
 const counts = new Map()
+const lastRange = new Map()
 const holds = new Map()
 const failures = new Set()
 const fixtures = new Map()
@@ -150,7 +151,7 @@ for (const secure of [true, false]) {
       for (const resume of holds.get(target) ?? []) resume()
       holds.delete(target)
     }
-    return send(JSON.stringify({ count: counts.get(target) ?? 0 }), {
+    return send(JSON.stringify({ count: counts.get(target) ?? 0, range: lastRange.get(target) }), {
       'Content-Type': 'application/json',
     })
   }
@@ -173,6 +174,7 @@ for (const secure of [true, false]) {
     if (failures.has(path)) return send('Unavailable', {}, 503)
     if (Object.hasOwn(metadata.headers, path)) {
       counts.set(path, (counts.get(path) ?? 0) + 1)
+      lastRange.set(path, req.headers.range ?? null)
       if (holds.has(path)) await new Promise((resolve) => holds.get(path).push(resolve))
     }
     if (fixtures.has(path)) return send(fixtures.get(path), metadata.headers[path])

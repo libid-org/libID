@@ -339,3 +339,57 @@ test("Prefetch loads every CRS request its profile declares from the CCDP origin
   const { counts } = await crs()
   expect(keys.map((key) => counts[key] ?? 0)).toEqual(keys.map((key) => before.counts[key] ?? 0))
 })
+
+for (const [first, second] of [
+  ['x/1', 'google/1'],
+  ['google/1', 'github/1'],
+]) {
+  test(`reuses the cached G1 prefix from ${first} for ${second} [LIBID-ASSET-021]`, async ({
+    ccdp,
+    page,
+    request,
+    assetControl,
+    assetCount,
+  }) => {
+    const g1 = (profile: string) =>
+      artifactRequests(profile).find((r) => r.url.endsWith('/g1_compressed.dat'))!
+    const a = g1(first)
+    const b = g1(second)
+    const before = await assetCount(b.mirror!)
+    const pins = JSON.parse(readFileSync(new URL('./crs.pins.json', import.meta.url), 'utf8'))
+    await page.goto(`${ccdp}/ccdp/v1/seed`)
+    await page.evaluate(async (script) => {
+      await navigator.serviceWorker.register(script, { scope: '/', type: 'module' })
+      await navigator.serviceWorker.ready
+    }, rootWorkerPath())
+    await page.waitForFunction(() => !!navigator.serviceWorker.controller)
+    for (const spec of [a, b]) {
+      const result = await page.evaluate(async ({ url, range }) => {
+        const response = await fetch(url, { headers: { Range: range! } })
+        const body = await response.arrayBuffer()
+        const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', body))
+        return {
+          status: response.status,
+          bytes: body.byteLength,
+          hash: Array.from(hash, (v) => v.toString(16).padStart(2, '0')).join(''),
+        }
+      }, spec)
+      expect(result).toEqual({
+        status: 206,
+        bytes: spec.bytes,
+        hash: pins[`${spec.url} ${spec.range}`],
+      })
+      // Delivery can precede persistence. Wait until this range is reusable by another profile.
+      await page.waitForFunction(async ({ url, range }) => {
+        const cache = await caches.open('libid-ceremony-assets-v1')
+        return cache
+          .match(`/__libid_ceremony_cache__/${encodeURIComponent(`${url}\n${range}`)}`)
+          .then(Boolean)
+      }, spec)
+    }
+    const stats = await (await request.get(assetControl(b.mirror!))).json()
+    if (second === 'google/1')
+      expect(stats).toEqual({ count: before + 1, range: 'bytes=4194304-8388607' })
+    else expect(stats.count).toBe(before)
+  })
+}

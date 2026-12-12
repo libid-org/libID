@@ -1,6 +1,6 @@
-import { validateResponse } from './download.js'
+import { matchesMirror, type PartialBody, validateResponse } from './download.js'
 import type { AssetRequest } from './index.js'
-import { requestKey } from './keys.js'
+import { ASSETS_PREFIX, requestKey } from './keys.js'
 
 const CACHE = 'libid-ceremony-assets-v1'
 const PREFIX = '/__libid_ceremony_cache__/'
@@ -43,11 +43,48 @@ async function cachedResponse(
   }
 }
 
+/** Only declared prefixes of a pinned same-origin mirror can seed another request. */
+type PrefixRequest = AssetRequest & { bytes: number }
+
+function mirroredPrefix(spec: AssetRequest): spec is PrefixRequest {
+  return (
+    !!spec.bytes &&
+    spec.range === `bytes=0-${spec.bytes - 1}` &&
+    !!spec.mirror?.startsWith(`${ASSETS_PREFIX}mirror/`)
+  )
+}
+
+/** Stop reading the larger cached G1 as soon as the shorter circuit's points are in hand. */
+async function readPrefix(response: Response, size: number, length: number) {
+  const reader = response.body?.getReader()
+  if (!reader) return
+  const bytes = new Uint8Array(size)
+  let offset = 0
+  try {
+    while (offset < length) {
+      const { value, done } = await reader.read()
+      if (done) return
+      const part = value.subarray(0, length - offset)
+      bytes.set(part, offset)
+      offset += part.length
+    }
+    return { bytes, from: offset, cached: true }
+  } finally {
+    void reader.cancel().catch(() => {})
+  }
+}
+
 /** Cache Storage is optional. A miss can write back through the same handle used for lookup. */
 export class AssetStorage {
   private opening?: Promise<Cache>
+  private readonly prefixes: PrefixRequest[]
 
-  constructor(private readonly origin: string) {}
+  constructor(
+    private readonly origin: string,
+    allowed: readonly AssetRequest[],
+  ) {
+    this.prefixes = allowed.filter(mirroredPrefix)
+  }
 
   /** Coalesce concurrent `caches.open` calls without retaining a handle across cache deletion. */
   private openCache(): Promise<Cache> {
@@ -90,22 +127,38 @@ export class AssetStorage {
     }
   }
 
+  private async cachedPrefix(cache: Cache, spec: AssetRequest) {
+    if (!mirroredPrefix(spec)) return
+    const other = this.prefixes.find((r) => r.url === spec.url && r.bytes !== spec.bytes)
+    if (!other) return
+    const copy = await cachedResponse(cache, this.storageKey(other), other)
+    if (!copy) return
+    const prefix = await readPrefix(copy, spec.bytes, Math.min(spec.bytes, other.bytes))
+    // A shorter seed is checked once the mirror supplies the rest.
+    if (prefix && (prefix.from < spec.bytes || (await matchesMirror(spec, prefix.bytes))))
+      return prefix
+  }
+
   async lookup(spec: AssetRequest): Promise<{
     hit?: Response
+    prefix?: PartialBody
     save?: (response: Response) => Promise<void>
   }> {
     const key = this.storageKey(spec)
     let cache: Cache | undefined
+    let prefix: PartialBody | undefined
     try {
       cache = await this.openCache()
       const hit = await cachedResponse(cache, key, spec)
       if (hit) return { hit }
+      prefix = await this.cachedPrefix(cache, spec)
     } catch {
       /* Storage denial does not disable fetching. */
     }
     if (!cache) return {}
     const store = cache
     return {
+      prefix,
       save: async (response) => {
         try {
           await store.put(key, response.clone())

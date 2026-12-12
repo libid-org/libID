@@ -1158,3 +1158,113 @@ it('does not retry a response the build refuses', async () => {
   )
   expect(fetching).toHaveBeenCalledOnce()
 })
+
+// SHA-256 pins of [1, 2] and [1, 2, 3, 4], standing in for the two G1 mirrors.
+const small = {
+  ...spec,
+  mirror:
+    '/ccdp/assets/mirror/a12871fee210fb8619291eaea194581cbd2531e4b23759d225f6806923f63222/g1.dat',
+}
+const large = {
+  ...crs,
+  url: small.url,
+  mirror:
+    '/ccdp/assets/mirror/9f64a747e1b97f131fabb6b447296c9b6f0201e79fb3c5356e6c77e89b6a806a/g1.dat',
+}
+const prefixCache = () => new AssetCache('https://ccdp.example', [small, large])
+
+it('extends a persisted G1 prefix once for prefetch and joined readers [LIBID-ASSET-021]', async () => {
+  const stored = memoryCaches()
+  const fetching = streaming(
+    { chunks: [[1], [2]] },
+    { status: 206, headers: { 'Content-Range': 'bytes 2-3/4' }, chunks: [[3, 4]] },
+  )
+  await prefixCache().prefetch(small).complete
+  const cache = prefixCache()
+  const prefetch = cache.prefetch(large)
+  const load = cache.load(large)
+  expect(await prefetch.dispatched).toBe('network')
+  await load.complete
+  expect(fetching).toHaveBeenCalledTimes(2)
+  expect(initOf(fetching, 0).headers).toEqual({})
+  expect(initOf(fetching, 1).headers).toEqual({ Range: 'bytes=2-3' })
+  expect(stored.size).toBe(2)
+  for (const response of [await load.response, await prefixCache().load(large).response]) {
+    expect(response.status).toBe(206)
+    expect(response.headers.get('content-length')).toBe('4')
+    expect(response.headers.has('content-range')).toBe(false)
+    expect([...(await response.bytes())]).toEqual([1, 2, 3, 4])
+  }
+  expect(fetching).toHaveBeenCalledTimes(2)
+})
+
+it('serves the smaller prefix from a larger G1 even while paused [LIBID-ASSET-021]', async () => {
+  const stored = memoryCaches()
+  const fetching = streaming({ chunks: [[1, 2, 3, 4]] })
+  await prefixCache().prefetch(large).complete
+  const cache = prefixCache()
+  cache.pause([small])
+  const prefetch = cache.prefetch(small, new Promise(() => {}))
+  expect(await prefetch.dispatched).toBe('cache')
+  await prefetch.complete
+  const hit = await prefixCache().load(small).response
+  expect(hit.status).toBe(206)
+  expect(hit.headers.get('content-length')).toBe('2')
+  expect([...(await hit.bytes())]).toEqual([1, 2])
+  expect(stored.size).toBe(2)
+  expect(fetching).toHaveBeenCalledOnce()
+  expect(initOf(fetching, 0).headers).toEqual({})
+})
+
+it.each([
+  { status: 416, chunks: [] },
+  { status: 206, headers: { 'Content-Range': 'bytes 1-2/4' }, chunks: [[3, 4]] },
+  { status: 206, headers: { 'Content-Range': 'bytes 2-3/4' }, chunks: [[3]] },
+  { status: 206, headers: { 'Content-Range': 'bytes 2-3/4' }, chunks: [[8, 9]] },
+])('falls back to the full mirror for an unusable G1 remainder %j', async (answer) => {
+  memoryCaches()
+  const fetching = streaming({ chunks: [[1, 2]] }, answer, { chunks: [[1, 2, 3, 4]] })
+  await prefixCache().prefetch(small).complete
+  const result = await prefixCache().load(large).response
+  expect([...(await result.bytes())]).toEqual([1, 2, 3, 4])
+  expect(initOf(fetching, 1).headers).toEqual({ Range: 'bytes=2-3' })
+  expect(initOf(fetching, 2).headers).toEqual({})
+})
+
+it('accepts a complete G1 mirror when the server ignores the suffix range', async () => {
+  memoryCaches()
+  const fetching = streaming({ chunks: [[1, 2]] }, { chunks: [[1, 2, 3, 4]] })
+  await prefixCache().prefetch(small).complete
+  const result = await prefixCache().load(large).response
+  expect([...(await result.bytes())]).toEqual([1, 2, 3, 4])
+  expect(fetching).toHaveBeenCalledTimes(2)
+})
+
+it('rejects a stale larger G1 prefix and keeps unrelated ranges separate', async () => {
+  memoryCaches()
+  const fetching = streaming({ chunks: [[9, 9, 3, 4]] }, { chunks: [[1, 2]] }, { chunks: [[3, 4]] })
+  await prefixCache().prefetch(large).complete
+  const cache = prefixCache()
+  const load = cache.load(small)
+  expect(await load.dispatched).toBe('network')
+  expect([...(await (await load.response).bytes())]).toEqual([1, 2])
+  await cache.prefetch({ ...small, range: 'bytes=2-3' }).complete
+  expect(fetching).toHaveBeenCalledTimes(3)
+})
+
+it('resumes a paused G1 suffix after both cached and downloaded bytes', async () => {
+  memoryCaches()
+  const fetching = streaming(
+    { chunks: [[1, 2]] },
+    { status: 206, headers: { 'Content-Range': 'bytes 2-3/4' }, chunks: [[3]], open: true },
+    { status: 206, headers: { 'Content-Range': 'bytes 3-3/4' }, chunks: [[4]] },
+  )
+  await prefixCache().prefetch(small).complete
+  const cache = prefixCache()
+  const load = cache.load(large)
+  await vi.waitFor(() => expect(cache.received([large])).toBe(3))
+  expect(cache.pause([large])).toBe(true)
+  cache.resume([large])
+  expect([...(await (await load.response).bytes())]).toEqual([1, 2, 3, 4])
+  expect(initOf(fetching, 2).headers).toEqual({ Range: 'bytes=3-3' })
+})
