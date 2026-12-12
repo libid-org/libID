@@ -57,8 +57,13 @@ A profile without later requests has no first wave.
 
 ## Delivery and lifetime
 
-[AssetCache](../src/assets/cache.ts) keeps one pending fetch per exact URL and
-Range. `load` gives each caller an independently readable response, while
+[AssetCache](../src/assets/cache.ts) schedules one pending fetch per exact URL and
+Range. [AssetStorage](../src/assets/storage.ts) looks up and validates stored
+responses, evicts invalid entries and handles writes. On a miss,
+[Download](../src/assets/download.ts) can resume a same-origin mirror of known
+size after a pause or network failure. Other transfers restart from the beginning.
+
+`load` gives each caller an independently readable response, while
 `prefetch` joins or starts the same single-flight entry without cloning or
 reading a cached body. Its promises separate dispatch, validated response
 delivery and best-effort persistence; Worker `waitUntil` and the pending entry

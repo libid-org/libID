@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { AssetCache, NETWORK_RETRIES, PAUSE_WORTH_MS } from './cache.js'
+import { AssetCache, PAUSE_WORTH_MS } from './cache.js'
+import { NETWORK_RETRIES } from './download.js'
 import type { AssetRequest } from './index.js'
 
 const spec = { url: 'https://assets.example/g1', range: 'bytes=0-1', bytes: 2 }
@@ -297,6 +298,18 @@ it('absorbs failed writes, releases the pending entry and retries later [LIBID-A
   expect(fetcher).toHaveBeenCalledTimes(2)
   reject(new Error('quota'))
   await second.complete
+})
+
+it('delivers validated bytes even if Cache Storage throws synchronously on write', async () => {
+  const put = vi.fn(() => {
+    throw new Error('storage disabled')
+  })
+  vi.stubGlobal('caches', { open: async () => ({ match: async () => undefined, put }) })
+  vi.stubGlobal('fetch', async () => new Response('data'))
+  const load = new AssetCache('https://ccdp.example').load(local)
+  expect(await (await load.response).text()).toBe('data')
+  await load.complete
+  expect(put).toHaveBeenCalledOnce()
 })
 
 it('reconciles exact URLs and ranges across the whole release without rewriting retained entries [TEST-DIST-07]', async () => {
@@ -1051,6 +1064,28 @@ it('retries a dropped mirror retrieval from the bytes it holds', async () => {
   expect(initOf(fetching, 1).headers).toEqual({ Range: 'bytes=2-3' })
   const [copy] = stored.values()
   expect(new Uint8Array(await copy.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3, 4]))
+})
+
+it('holds a retry through a pause and lets a joined reader consume the resumed mirror', async () => {
+  vi.useFakeTimers()
+  memoryCaches()
+  const fetching = streaming(
+    { headers: ranges, chunks: [[1, 2]], drop: true },
+    { status: 206, headers: { 'Content-Range': 'bytes 2-3/4' }, chunks: [[3, 4]] },
+  )
+  const cache = new AssetCache('https://ccdp.example')
+  const job = cache.prefetch(crs)
+  await vi.advanceTimersByTimeAsync(500)
+  expect(cache.received([crs])).toBe(2)
+  expect(cache.pause([crs])).toBe(true)
+  const joined = cache.load(crs)
+  await vi.advanceTimersByTimeAsync(2000)
+  expect(fetching).toHaveBeenCalledOnce()
+  cache.resume([crs])
+  const response = await joined.response
+  expect(new Uint8Array(await response.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3, 4]))
+  expect(initOf(fetching, 1).headers).toEqual({ Range: 'bytes=2-3' })
+  await job.complete
 })
 
 it('starts a dropped local retrieval over, and fails it after two retries', async () => {
