@@ -151,8 +151,12 @@ under the request itself.
 Each platform/version composes shared handles and its circuit/key in an asset
 leaf; X and GitHub share the bearer-link leaf.
 [platforms.assets.ts](../src/platforms/platforms.assets.ts) resolves each catalog
-version's `assetSet` into a profile. The build processes shared resources once and
-checks each profile's SRS capacity against its circuit's measured size.
+version's `assetSet` into a profile. The build downloads from different origins
+concurrently, with one transfer per origin through body reads and retries.
+Declarations with the same source, SHA-256 pin and byte range share a read.
+The build processes results and reports errors in declaration order, so download
+timing cannot change the manifest. It checks each profile's SRS capacity against
+its circuit's measured size.
 The compiler adds the selected execution chunks and nested-worker
 edges, so their filenames are not declared again. A profile's chunks stop at other
 platforms' provers, which the prover table reaches only lazily, and the notary runtime
