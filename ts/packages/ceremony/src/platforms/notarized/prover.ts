@@ -47,7 +47,7 @@ export async function proveNotarized<P extends PlatformId>(
   // A backend failure retires the sessions at once, not after both reveals.
   observe(circuit.outcome)
   try {
-    const { bearer, token, identity } = await notarizeOAuth({
+    const { bearer, token, identity, attestations } = await notarizeOAuth({
       notaryAddress,
       ...requests,
       input,
@@ -57,12 +57,8 @@ export async function proveNotarized<P extends PlatformId>(
       observe,
       sent: releaseDownloads,
     })
-    const final = observe(Promise.all([token.attestation, identity.attestation]))
     const proof = observe(circuit.prove(platformTable(platformId), bearer, token, identity, signal))
-    const [bearerLinkProof, [tokenAttestation, identityAttestation]] = await Promise.all([
-      proof,
-      final,
-    ])
+    const [bearerLinkProof, evidence] = await Promise.all([proof, attestations])
     return {
       identity: {
         platformId,
@@ -70,7 +66,7 @@ export async function proveNotarized<P extends PlatformId>(
         userId: identity.id.value,
         userName: identity.handle.value,
       },
-      proof: { bearerLinkProof, tokenAttestation, identityAttestation },
+      proof: { bearerLinkProof, ...evidence },
     }
   } finally {
     controller.abort()

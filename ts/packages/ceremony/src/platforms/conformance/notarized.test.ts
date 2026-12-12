@@ -673,6 +673,7 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
         // The token answer continues the downloads.
         expect(releaseDownloads).toHaveBeenCalledOnce()
         expect(generate).not.toHaveBeenCalled()
+        gates.identityAttestation.resolve()
         gates.tokenOpenings.resolve()
         await vi.waitFor(() => expect(generate).toHaveBeenCalledOnce())
         expect(settled).toBe(false)
@@ -680,6 +681,30 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
         else gates.tokenAttestation.reject(new Error('Final attestation failed'))
         await checked
         // Settling retires both notary sessions and the proof engine.
+        expect(notarization.mock.calls[0][1].aborted).toBe(true)
+        expect(destroy).toHaveBeenCalledOnce()
+      },
+    )
+
+    it(
+      tagged(
+        'discards a finished proof if identity attestation fails with token attestation pending [LIBID-PROVER-014]',
+        tags,
+      ),
+      async () => {
+        const staged = stageNotarized(platformId, 'accepted', { held: true })
+        const { gates } = staged.notarized
+        const pending = (await proverOf(platformId)).prove(staged.context)
+        gates.tokenResponse.resolve()
+        gates.tokenOpenings.resolve()
+        await vi.waitFor(() => expect(generate).toHaveBeenCalledOnce())
+        await generate.mock.results[0].value
+        expect(destroy).not.toHaveBeenCalled()
+        gates.identityAttestation.reject(new Error('Identity attestation failed'))
+        await expect(pending).rejects.toMatchObject({
+          event: 'identity-attestation',
+          message: 'Identity attestation failed',
+        })
         expect(notarization.mock.calls[0][1].aborted).toBe(true)
         expect(destroy).toHaveBeenCalledOnce()
       },
@@ -703,9 +728,10 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
         const pending = (await proverOf(platformId)).prove(staged.context)
         gates.tokenResponse.resolve()
         gates.tokenOpenings.resolve()
+        gates.tokenAttestation.resolve()
         await vi.waitFor(() => expect(generate).toHaveBeenCalledOnce())
         expect(notarization.mock.calls[0][1].aborted).toBe(false)
-        gates.tokenAttestation.resolve()
+        gates.identityAttestation.resolve()
         await vi.waitFor(() => expect(notarization.mock.calls[0][1].aborted).toBe(true))
         // The proof engine is still running while the TLSN worker is already freed.
         expect(destroy).not.toHaveBeenCalled()

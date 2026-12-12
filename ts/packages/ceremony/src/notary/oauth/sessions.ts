@@ -88,8 +88,8 @@ export const shortLived = (token: TokenRequest) =>
  * Notarize the token request, then the identity request that spends its bearer. Both
  * sessions are prepared before the bearer exists: at once, or, for a short-lived code, the
  * identity session once the token session is set up. Each reveal starts as soon as
- * its selection is known. This resolves with both sessions' openings while their final
- * attestations are still pending. `observe` hands every provisional branch to the caller,
+ * its selection is known. This returns both sessions' openings and one promise for their
+ * final attestations. `observe` hands every provisional branch to the caller,
  * which retires sibling work when one fails.
  */
 export async function notarizeOAuth(options: {
@@ -116,8 +116,6 @@ export async function notarizeOAuth(options: {
     const result = await failsAs(session.reveal(ranges), event)
     return { ...result, attestation: branch(result.attestation, event) }
   }
-  // Terminate the shared TLSN worker as soon as both final attestations land, freeing its
-  // WASM heap and thread pool before peak ZK proving memory usage.
   const notaryAbort = new AbortController()
   const notarySignal = AbortSignal.any([options.signal, notaryAbort.signal])
   const notary = new NotaryRuntime(options.notaryAddress, notarySignal, emit)
@@ -170,24 +168,28 @@ export async function notarizeOAuth(options: {
     reveal(identity.session, identity.selected.ranges, 'identity-attestation'),
   )
   const [tokenRevealed, identityRevealed] = await Promise.all([tokenOpened, identityOpened])
-  void Promise.all([tokenRevealed.attestation, identityRevealed.attestation]).then(
-    () => notaryAbort.abort(),
-    () => {},
+  const attestations = observe(
+    Promise.all([tokenRevealed.attestation, identityRevealed.attestation]).then(
+      ([tokenAttestation, identityAttestation]) => {
+        // Release the TLSN heap and thread pool even if the proof is still running.
+        notaryAbort.abort()
+        return { tokenAttestation, identityAttestation }
+      },
+    ),
   )
   const { userId, userName, bearerRange, idRange, handleRange } = identity.selected
   return {
     bearer,
+    attestations,
     token: {
       openings: tokenRevealed.openings,
       range: token.selected.bearerRange,
-      attestation: tokenRevealed.attestation,
     },
     identity: {
       openings: identityRevealed.openings,
       range: bearerRange,
       id: { value: userId, range: idRange },
       handle: { value: userName, range: handleRange },
-      attestation: identityRevealed.attestation,
     },
   }
 }
