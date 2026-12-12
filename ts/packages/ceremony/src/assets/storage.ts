@@ -5,6 +5,11 @@ import { requestKey } from './keys.js'
 const CACHE = 'libid-ceremony-assets-v1'
 const PREFIX = '/__libid_ceremony_cache__/'
 
+/** Cache Storage needs a 200. Reuse its body stream for the loader's 206 response. */
+export function forRequest(stored: Response, spec: AssetRequest): Response {
+  return spec.range ? new Response(stored.body, { status: 206, headers: stored.headers }) : stored
+}
+
 /** A validated stored copy, or undefined after evicting an invalid entry. */
 async function cachedResponse(
   cache: Cache,
@@ -25,9 +30,7 @@ async function cachedResponse(
       (spec.bytes !== undefined && hit.headers.get('content-length') !== String(spec.bytes))
     )
       throw new Error('Invalid cached asset')
-    const response = spec.range
-      ? new Response(hit.body, { status: 206, headers: hit.headers })
-      : hit
+    const response = forRequest(hit, spec)
     validateResponse(response, spec)
     return response
   } catch {
