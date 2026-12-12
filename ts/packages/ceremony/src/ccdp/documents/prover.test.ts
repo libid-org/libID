@@ -132,6 +132,7 @@ it.each(supportedPlatforms)(
       platforms[platformId].versions[1].progressWeights,
     )
     expect(context.request.notaryAddress).toBe('https://local-notary.test')
+    expect(context.tokenFirst).toBe(platforms[platformId].versions[1].tokenFirst)
     expect(context).not.toHaveProperty('ledgerId')
     // The prover gets the admitted credential, never the raw return or the ceremony state.
     expect(context.credential).toBe(returnSamples(platformId).accepted.credential)

@@ -1,14 +1,17 @@
 import type { IdentityProof } from '../ccdp/index.js'
 import type { CoreEvent } from '../events.js'
 import { type IdentityNodes, identityNodes } from '../identity.js'
+import { provider as githubProvider } from './github/1/provider.js'
 import * as githubUrl from './github/1/url.js'
 import * as github from './github/1/validation.js'
 import * as googleEvents from './google/1/events.js'
 import * as googleUrl from './google/1/url.js'
 import * as google from './google/1/validation.js'
 import * as notarizedEvents from './notarized/events.js'
+import { notarizedProfile } from './notarized/profile.js'
 import type { ReturnRules } from './oauthReturn.js'
 import type { Identity } from './validation.js'
+import { provider as xProvider } from './x/1/provider.js'
 import * as xUrl from './x/1/url.js'
 import * as x from './x/1/validation.js'
 
@@ -32,6 +35,8 @@ const resultAdapter = <I, P>(validation: {
 export interface PlatformCeremonyVersion {
   /** The build resolves this name. The Client imports no resource declarations. */
   assetSet: string
+  /** Prioritize notary assets and token setup before competing work. */
+  tokenFirst: boolean
   /** Whether the authorization request carries a PKCE challenge and the exchange its verifier. */
   pkce: boolean
   returnRules: ReturnRules
@@ -70,21 +75,39 @@ export const platforms = {
     loginIsolatesWindow: false,
     isClientId: google.isClientId,
     versions: {
-      1: { assetSet: 'google', ...googleUrl, ...googleEvents, ...resultAdapter(google) },
+      1: {
+        assetSet: 'google',
+        tokenFirst: false,
+        ...googleUrl,
+        ...googleEvents,
+        ...resultAdapter(google),
+      },
     },
   },
   x: {
     requiresClientCredential: false,
     loginIsolatesWindow: true,
     isClientId: x.isClientId,
-    versions: { 1: { assetSet: 'notaryFirst', ...xUrl, ...notarizedEvents, ...resultAdapter(x) } },
+    versions: {
+      1: {
+        ...notarizedProfile(xProvider.expiredCode.lifetimeSeconds),
+        ...xUrl,
+        ...notarizedEvents,
+        ...resultAdapter(x),
+      },
+    },
   },
   github: {
     requiresClientCredential: true,
     loginIsolatesWindow: false,
     isClientId: github.isClientId,
     versions: {
-      1: { assetSet: 'notarized', ...githubUrl, ...notarizedEvents, ...resultAdapter(github) },
+      1: {
+        ...notarizedProfile(githubProvider.expiredCode.lifetimeSeconds),
+        ...githubUrl,
+        ...notarizedEvents,
+        ...resultAdapter(github),
+      },
     },
   },
 } as const satisfies Record<string, PlatformEntry>

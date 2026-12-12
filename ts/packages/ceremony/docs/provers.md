@@ -116,8 +116,12 @@ For another version-one platform:
    platform-specific selectors and fixtures beside their tests.
 2. Register its lightweight definition in [the catalog](../src/platforms/index.ts).
    Select an existing `assetSet` for each version or define a new resource set in
-   [the asset catalog](../src/platforms/platforms.assets.ts). The build derives
-   each version's asset profile and the list of circuits to check from these selections.
+   [the asset catalog](../src/platforms/platforms.assets.ts). For a bearer-link
+   platform, pass the provider's code lifetime in seconds to
+   [`notarizedProfile`](../src/platforms/notarized/profile.ts). It selects the
+   shared asset set and the schedule for Prefetch, download pauses and TLS setup.
+   The build derives each version's asset profile and the list of circuits to check
+   from these selections.
 3. Add the lazy import to [the platform provers](../src/platforms/provers.ts).
    Type checking verifies that each catalog version has a prover and that every
    resource set name in the catalog has a matching definition.

@@ -95,6 +95,7 @@ export function proverContext(
     releaseDownloads: () => {},
     credential: returnSamples(platformId).accepted.credential,
     codeVerifier: request.codeVerifier,
+    tokenFirst: platforms[platformId].versions[1].tokenFirst,
     request,
     ...rest,
   }

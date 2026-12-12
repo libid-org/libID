@@ -21,6 +21,7 @@ import {
   platforms,
   supportedPlatforms,
 } from '../index.js'
+import { notarizedProfile } from '../notarized/profile.js'
 import { circuits, profiles } from '../platforms.assets.js'
 import { provers } from '../provers.js'
 import { overLength, recordViolations, sharedTextRejections, state } from './stages.js'
@@ -35,6 +36,14 @@ it('covers exactly the catalog platforms', () => {
   expect(Object.keys(fixtures)).toEqual([...supportedPlatforms])
   expect(Object.keys(profiles)).toEqual(supportedPlatforms.map((id) => profileKey(id, 1)))
   expect([...notarizedPlatforms, ...oidcPlatforms].sort()).toEqual([...supportedPlatforms].sort())
+})
+
+it.each([
+  [59, true],
+  [60, false],
+  [undefined, false],
+] as const)('selects token priority for a code lifetime of %s seconds', (seconds, tokenFirst) => {
+  expect(notarizedProfile(seconds)).toEqual({ assetSet: 'notarized', tokenFirst })
 })
 
 describe.each(supportedPlatforms)('%s catalog contract', (platformId) => {
@@ -63,6 +72,7 @@ describe.each(supportedPlatforms)('%s catalog contract', (platformId) => {
       'pkce',
       'progressWeights',
       'returnRules',
+      'tokenFirst',
     ])
     // Code exchange binds the digest through PKCE; an implicit ID token carries it as the nonce.
     expect(ceremony.pkce).toBe(fixture.proverKind === 'notarized')
@@ -189,6 +199,10 @@ describe.each(supportedPlatforms)('%s catalog contract', (platformId) => {
     for (const event of events) expect(isCoreEvent(event)).toBe(true)
     const assets = profiles[profileKey(platformId, 1)]
     const proverAssets = fixture.proverKind === 'notarized' ? notaryAssets : []
+    const first = assets.filter((asset) => !asset.isExternal && asset.first)
+    expect(first).toEqual(
+      ceremony.tokenFirst ? notaryAssets.map((asset) => ({ ...asset, first: true })) : [],
+    )
     // Ordering marks aside, it ships the shared declarations.
     expect(assets.map((a) => ({ ...a, first: undefined }))).toEqual(
       expect.arrayContaining([...proofAssets, ...proverAssets]),
