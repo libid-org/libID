@@ -174,8 +174,10 @@ If you store events in your own database, follow these rules:
 - Apply events in order: by block number, then log index.
 - On `IdentityBound`, set the holder of `handleNode` and of `idNode` to
   `holder`.
-- On `HandleRevealed`, from the registry or the escrow, save `handle` as
-  the text of `handleNode`. This is the only event with handle text.
+- On `HandleRevealed`, save `handle` as the text of `handleNode`. Accept
+  it only from the `IdentityRegistry` and `HandleEscrow` addresses, as the
+  examples above do: any contract can emit an event with the same
+  signature. This is the only event with handle text.
 - On `HandlePublished`, set `holder`'s primary handle to `handleNode` on
   `platformId`, replacing any earlier one. Take the text from
   `HandleRevealed`.

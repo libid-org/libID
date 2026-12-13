@@ -133,7 +133,7 @@ that last proved the handle, and the handle has a holder. So:
 | Nothing | the same address | `true` |
 | The identity moved to a new address | the new address | `true` |
 | Another identity, at another address, took the handle | the new address | `false` |
-| The identity switched to a new handle, and nobody holds this one | zero | `false` |
+| The identity switched to a new handle, and nobody holds this one | `null` | `false` |
 | Another identity at the same address took the handle | the same address | `false` |
 
 In the last row the payment still goes to the same address, but through a

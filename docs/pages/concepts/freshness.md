@@ -33,7 +33,7 @@ fixes these limits; see [Protocol parameters](/specs/#protocol-parameters).
 
 A proof is accepted only if its `observedAt` is later than the one already
 stored for the same identity and for the same handle. An old proof cannot undo
-a newer one, and the same proof cannot be used twice.
+a newer one, and the same proof cannot be used twice on one chain.
 
 ## What it tells you
 

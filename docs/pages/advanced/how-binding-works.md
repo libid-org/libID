@@ -41,7 +41,12 @@ notary signature there lets a fake key bind any Google account. See
 
 1. The app asks for a binding. It names the holder's address, which is
    hashed with a random nonce into an authorization digest. The proof will
-   be tied to that digest. The digest names no chain.
+   be tied to that digest. The digest names no chain, so the proof can bind
+   once on every chain that runs libID, sent from the same address. For a
+   plain key that is the same person everywhere. A contract wallet's address
+   can belong to someone else, or to nobody yet, on another chain. Once the
+   proof is public, and until its time limit, whoever controls that address
+   there can bind the identity to it.
 2. The user signs in to the platform in a popup, with the normal OAuth
    sign-in. The digest goes into the sign-in request, so the platform's answer
    is tied to this one binding.
