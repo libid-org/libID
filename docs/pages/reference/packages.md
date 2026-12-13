@@ -8,11 +8,13 @@ sidebar:
 ## TypeScript: `@libid/contracts`
 
 ```sh
-npm install @libid/contracts viem
+npm install @libid/contracts@0.25.0 viem
 ```
 
-These docs describe version 0.21.0, which matches libID-contracts v0.21.0.
-The package works with [viem](https://viem.sh). It has:
+These docs describe version 0.25.0, which matches libID-contracts v0.25.0,
+the version the testnets run. It also reads the mainnets, which run
+v0.24.1 with the same functions. The package works with
+[viem](https://viem.sh). It has:
 
 - ABIs: `identityRegistryAbi`, `handleEscrowAbi`, and the other contracts.
   `bindErrorsAbi` has every error a `bind` can revert with.
@@ -20,9 +22,10 @@ The package works with [viem](https://viem.sh). It has:
   `primaryHandleOf`, `identityCount`, `identitiesOf`.
 - Keys: `platformId`, `handleNode`, `idNode`, `foldedHandleNode`.
 - Handle and id rules: `normalize`, `checkId`, `RULES_GITHUB`, `RULES_X`,
-  `RULES_GOOGLE`.
+  `RULES_GOOGLE`, `RULES_TELEGRAM`.
 - Call builders: `calls`, one per state-changing function.
-- Bind payloads: `encodeTlsNotaryProof`, `encodeGoogleProof`.
+- Bind payloads: `encodeTlsNotaryProof` for GitHub and X, `encodeOidcProof`
+  for Google and Telegram.
 
 `handleNode`, `idNode`, `foldedHandleNode` and the rules are also in
 `@libid/contracts/platforms`, which loads without viem.
@@ -37,12 +40,12 @@ Source and README:
 ## TypeScript: `@libid/ceremony`
 
 ```sh
-npm install @libid/ceremony @libid/popup
+npm install @libid/ceremony@0.8.2 @libid/popup@0.2.5
 ```
 
 The libID ceremony: it signs the user in to GitHub, X or Google in a popup,
 builds the proof in their browser, and hands your app the result to submit
-with `bind`. These docs describe version 0.4.1. `@libid/popup` is a peer
+with `bind`. These docs describe version 0.8.2. `@libid/popup` is a peer
 dependency.
 
 See its
@@ -54,7 +57,7 @@ contains.
 ## Rust: `libid-contracts`
 
 ```sh
-cargo add libid-contracts
+cargo add libid-contracts@0.25.0
 ```
 
 Bindings for the contracts, built on [alloy](https://alloy.rs) 2. See
@@ -67,7 +70,7 @@ platform verifier that accepts any binding without a proof. Enable it in
 ## Rust: `libid-identity`
 
 ```sh
-cargo add libid-identity --features node
+cargo add libid-identity@0.25.0 --features node
 ```
 
 Handle and id rules, and with the `node` feature the nodes a binding is

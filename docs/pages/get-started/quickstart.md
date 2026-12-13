@@ -28,7 +28,7 @@ package:
 ```sh
 mkdir libid-quickstart && cd libid-quickstart
 npm init -y
-npm install viem @libid/contracts
+npm install viem @libid/contracts@0.25.0
 ```
 
 ## Connect to IdentityRegistry
