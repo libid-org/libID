@@ -5,14 +5,15 @@ sidebar:
   order: 1
 ---
 
-libID works with three platforms: GitHub, X and Google. Each has a key, and
-the contracts identify it by the hash of that key:
+These docs cover GitHub, X and Google. The contracts also know Telegram,
+which only the testnets accept. Each platform has a key, and the contracts
+identify it by the hash of that key:
 
 ```js
 platformId('github') // keccak256("github")
 ```
 
-The keys are `github`, `x` and `google`.
+The keys are `github`, `x`, `google` and `telegram`.
 
 ## Ids and handles
 

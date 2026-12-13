@@ -21,7 +21,7 @@ proof, and your app sends `bind` from their wallet. See
 ## What does it cost?
 
 Reading is free. A binding costs gas plus `quoteBind`, which is zero for
-Google and two notary fees for GitHub and X. An app may add its own fee. The
+Google and Telegram and two notary fees for GitHub and X. An app may add its own fee. The
 escrow costs gas only.
 
 ## What happens if someone's account is hacked?

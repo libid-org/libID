@@ -10,8 +10,9 @@ sidebar:
 | Chain id | `1` |
 
 Ethereum mainnet is one of libID's mainnets. It runs libID-contracts
-v0.21.0, at the mainnet [addresses](/docs/reference/addresses/), which
-also lists the other mainnets.
+v0.24.1, at the mainnet [addresses](/docs/reference/addresses/), which
+also lists the other mainnets. The functions these docs show work the same
+there. GitHub, X and Google accept bindings; Telegram does not.
 
 To run a guide against mainnet, set:
 

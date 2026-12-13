@@ -9,11 +9,12 @@ sidebar:
 | --- | --- |
 | Chain id | `3735928814` |
 
-Eden is a testnet. It runs libID-contracts v0.21.0, at the testnet
-[addresses](/docs/reference/addresses/), the same as Sepolia's. GitHub, X and
-Google accept bindings there.
+The Eden testnet runs libID-contracts v0.25.0, at the testnet
+[addresses](/docs/reference/addresses/), the same as Sepolia's. GitHub, X,
+Google and Telegram accept bindings there. Eden mainnet, chain id `714`, is
+one of the [mainnets](/docs/reference/addresses/).
 
-To run a guide against Eden, set `RPC_URL` to an Eden RPC endpoint, and:
+To run a guide against the Eden testnet, set `RPC_URL` to an Eden RPC endpoint, and:
 
 ```sh
 export IDENTITY_REGISTRY=0x58Ac0CD5eC19C850A75D6183b3C3B2DE692FB20D

@@ -14,8 +14,8 @@ Terms used below:
 - An identity is a platform account proved to a holder. Its id never
   changes; its handle can.
 - The holder is the address an identity is bound to.
-- `platformId` is `keccak256` of the platform key: `"github"`, `"x"` or
-  `"google"`.
+- `platformId` is `keccak256` of the platform key: `"github"`, `"x"`,
+  `"google"` or `"telegram"`.
 - `idNode` and `handleNode` are the keys an id and a handle are stored under.
   See [Platforms and nodes](/docs/concepts/platforms-and-nodes/).
 - `observedAt` is a Unix time in seconds. See
@@ -35,7 +35,8 @@ function resolveHandle(bytes32 platformId, string handle) view returns (address)
 The holder that last proved the handle, or the zero address. Only A to Z
 are folded to lowercase; nothing else changes, so `@octocat` is not
 `octocat`. Text that can never be a handle returns the zero address.
-Reverts `UnknownPlatform` if the platform is not GitHub, X or Google.
+Reverts `UnknownPlatform` if the platform is not GitHub, X, Google or
+Telegram.
 
 ### resolveId
 
@@ -149,7 +150,8 @@ function acceptsBindings(bytes32 platformId) view returns (bool)
 ```
 
 Whether `bind` can bind an identity on the platform right now. Reverts
-`UnknownPlatform` if the platform is not GitHub, X or Google.
+`UnknownPlatform` if the platform is not GitHub, X, Google or Telegram. On
+the mainnets Telegram returns `false`.
 
 ### nodeKeyed
 
@@ -190,8 +192,8 @@ handle. An empty `handle` discloses nothing; `primary` with an empty handle
 reverts `PrimaryWithoutHandle`.
 
 `feeAmount` is a service fee that goes to `feeReceiver`. A bind with no fee
-passes `(0, address(0))`. Send `quoteBind(platformId, verifierVersion)` plus
-`feeAmount` as `msg.value`, exactly.
+passes `(0, address(0))`. Send `quoteBindFor(platformId, verifierVersion,
+payload)` plus `feeAmount` as `msg.value`, exactly.
 
 ### bindPrivately
 
@@ -203,6 +205,27 @@ function bindPrivately(
 
 `bind` with an empty handle. The registry stores only the nodes.
 
+### bindWithFeeCall
+
+```solidity
+function bindWithFeeCall(
+    bytes32 platformId,
+    uint16 verifierVersion,
+    bytes payload,
+    string handle,
+    bool primary,
+    uint256 feeAmount,
+    address feeReceiver,
+    bytes feeData
+) payable
+```
+
+`bind`, but the fee goes to a contract that is told what was bound. After the
+binding is written, the registry calls `feeReceiver.onBindFee` with the fee,
+the caller, the platform, the handle node, the authorization digest and
+`feeData`. `ReferralSplitter` is such a receiver. `feeAmount` must not be
+zero.
+
 ### quoteBind
 
 ```solidity
@@ -210,7 +233,19 @@ function quoteBind(bytes32 platformId, uint16 verifierVersion) view returns (uin
 ```
 
 What verifying a proof costs, in wei. It does not include the service fee
-passed to `bind`.
+passed to `bind`. Use it to show the price before the proof exists.
+
+### quoteBindFor
+
+```solidity
+function quoteBindFor(bytes32 platformId, uint16 verifierVersion, bytes payload) view returns (uint256)
+```
+
+What `bind` takes for this payload, before the service fee. It is
+`quoteBind`, or zero when this payload, under this platform's verifier, is
+the last proof the transaction verified. That happens when one proof feeds
+several contracts in one transaction, and one of them has already paid.
+Send this amount, not `quoteBind`.
 
 ### publish
 
@@ -295,24 +330,26 @@ A holder's primary handle was removed: by `unpublish`, or because the holder
 no longer holds that handle.
 
 Other events are for operators: `CeremonyBound` and `BindFeePaid` (emitted
-by `bind`), `ProofVerifierConfigured`, and the standard
+by `bind` and `bindWithFeeCall`), `ProofVerifierConfigured`, and the standard
 ownership and upgrade events.
 
 ## Errors you may see
 
 | Error | When |
 | --- | --- |
-| `UnknownPlatform(bytes32 platformId)` | The platform is not GitHub, X or Google. |
+| `UnknownPlatform(bytes32 platformId)` | The platform is not GitHub, X, Google or Telegram. |
 | `HandleNotProved(bytes32 disclosed, bytes32 proved)` | The handle passed to `bind` is not the one the proof bound. |
 | `PrimaryWithoutHandle()` | `bind` was given `primary` with an empty handle. |
 | `NotYourHandle(bytes32 handleNode)` | `publish` or `reveal` was given a handle the caller does not hold. |
 | `StaleProof(uint64 observedAt, uint64 known)` | A newer proof already exists for this identity or handle. |
 | `NotProofTarget(address proved, address caller)` | The proof was made for a different holder. |
 | `DigestAlreadySpent(bytes32 digest)` | The proof was already used. |
-| `WrongBindValue(uint256 required, uint256 provided)` | `msg.value` is less than `quoteBind`. |
-| `WrongFeeValue(uint256 required, uint256 provided)` | The value above `quoteBind` is not `feeAmount`. |
+| `WrongBindValue(uint256 required, uint256 provided)` | `msg.value` is less than `quoteBindFor`. |
+| `WrongFeeValue(uint256 required, uint256 provided)` | The value above `quoteBindFor` is not `feeAmount`. |
 | `NoncanonicalFee(uint256 amount, address receiver)` | Only one of `feeAmount` and `feeReceiver` is zero. |
 | `FeeTransferFailed(address receiver, uint256 amount)` | `feeReceiver` refused the fee. |
+| `NoFee()` | `bindWithFeeCall` was given a zero `feeAmount`. |
+| `FeeCallRefused(address receiver)` | `feeReceiver` has no code, reverted without a reason, or did not return the `onBindFee` selector. |
 
 ## Admin functions
 

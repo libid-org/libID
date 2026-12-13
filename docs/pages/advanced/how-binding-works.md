@@ -57,7 +57,7 @@ notary signature there lets a fake key bind any Google account. See
    exactly what the platform sent, and outputs their nodes. The proof sent to
    the chain contains the nodes, not the id or the handle.
 4. The user's wallet sends `bind` to `IdentityRegistry` with the proof, paying
-   `quoteBind` plus any service fee. If the user chose to disclose the
+   `quoteBindFor` the proof plus any service fee. If the user chose to disclose the
    handle, the app passes it to `bind`, and sets `primary` if the user chose
    it as the wallet's name. Otherwise it calls `bindPrivately`, or `bind`
    with an empty handle.
@@ -76,7 +76,10 @@ notary signature there lets a fake key bind any Google account. See
 ## What it costs
 
 - `quoteBind(platformId, version)` returns the verification fee. It is zero
-  for Google. For GitHub and X it is two notary fees, one per recorded session.
+  for Google and Telegram. For GitHub and X it is two notary fees, one per
+  recorded session. `quoteBindFor(platformId, version, payload)` is what to
+  send: the same amount, or zero when the proof is the last one the
+  transaction verified, for another contract.
 - The app may add a service fee: `feeAmount` and `feeReceiver` in the `bind`
   call. The proof does not cover it. The user agrees to it by sending the
   transaction.

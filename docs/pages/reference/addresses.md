@@ -21,6 +21,9 @@ address.
 | X platform verifier | `0x655Be95A91A26B4ADe476A8992Ee25C98BB774a6` | `0xE9b6D548A070FcAA5B43344C0b495d982AAA9Fc4` |
 | Google platform verifier | `0x355143c93A645ae914b1315eB1B580072207e0f2` | `0x731F3943879cCf40a21A7B84E9B7Ec01776CB9cc` |
 | `GoogleJwtRoots` | `0x4D9C43D4CF161452b7F66415FA492f4fc42eA583` | `0xA2C959B2940bdB8f97Af52401c1603000A3aa46b` |
+| Telegram platform verifier | `0x52f9E6927254f6247c81CeBCDe09Bd499490210a` | none |
+| `TelegramJwtRoots` | `0x698c698779B69C686a6Ad39Cf6CC8E96cB4866ad` | none |
+| `ReferralSplitter` | `0x7A1b71E0337dd42dFb15752374C87f39E8cbfCC9` | `0xc22bc309d7F2C7d921835D0cbFeF02EBc84F7C98` |
 | `LibidFactory` | `0x5294f6c0f1F086f70c9b510Ba7990085D5976281` | `0x4aB4177683b8C3f40C487f9e765f77F0c5f5A023` |
 
 The testnets are [Sepolia](/docs/networks/sepolia/),
@@ -30,18 +33,20 @@ chain-configurations lists in its
 [mainnet table](https://github.com/libid-org/chain-configurations#factory-first-deterministic-addresses):
 [Ethereum](/docs/networks/ethereum/), Arbitrum One, Base, BNB Smart Chain,
 Eden, Avalanche C-Chain, OP Mainnet, Monad, Arc and Polygon PoS.
-These docs describe libID-contracts v0.21.0, which the testnets and
-Ethereum run.
+
+These docs describe libID-contracts v0.25.0, which the testnets run. The
+mainnets run v0.24.1. Its functions, events and errors are the ones these
+pages show, and `@libid/contracts` 0.25.0 works with both. The mainnets have
+no Telegram verifier, so they do not accept Telegram bindings.
 
 Most apps only need `IdentityRegistry`, and `HandleEscrow` to send funds to
-a handle. Your code talks to the others only if it builds proofs itself.
+a handle. `ReferralSplitter` takes the service fee of a bind sent with
+`bindWithFeeCall`, and pays part of it to a referrer's handle. Your code
+talks to the others only if it builds proofs itself.
 
 The same address on two networks does not by itself mean the same version:
 an upgrade on one network does not change the other. The addresses are not
 final. They follow each deployment.
-
-Before Ethereum ran v0.21.0, it ran v0.17.0 at other addresses. These docs do
-not describe that version.
 
 These addresses come from
 [chain-configurations](https://github.com/libid-org/chain-configurations/tree/main/networks),
@@ -64,6 +69,9 @@ account as the deployer. On a fresh anvil:
 | X platform verifier | `0x37bE0160c6E2E2e089010D178c7be3EE27602628` |
 | Google platform verifier | `0xFCB24d6491120569c91370dd8Fa5441ADB1D94ee` |
 | `GoogleJwtRoots` | `0x6D5BC82C9a8a6A05a9319c9e9D5FC43fF80552ac` |
+| Telegram platform verifier | `0x0E1bDBb8Cf019601a3661a537eC53bC646B1033F` |
+| `TelegramJwtRoots` | `0x3c2382C9e38f6808baf6630DCDC5D504bf614827` |
+| `ReferralSplitter` | `0xdB87a06A28a5dCe92eb19D6AaAd886CD58E85AF0` |
 | `LibidFactory` | `0x13089b18e7fDcdeDDe55F6B85451561a8B725825` |
 
 To run the guides against Sepolia's contracts and bindings on your machine,

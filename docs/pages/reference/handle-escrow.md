@@ -191,7 +191,7 @@ text, and the only escrow event with the platform or the handle. For a node paid
 | `BadToken(address token)` | `token` is not `NATIVE` and has no code. |
 | `PayingYourself(address holder)` | You hold the handle you are paying. |
 | `PlatformAcceptsNoBindings(bytes32 platformId)` | Nobody holds the handle and the platform accepts no new proofs, so the funds could never be claimed. |
-| `UnknownPlatform(bytes32 platformId)` | Raised by `IdentityRegistry`: the platform is not GitHub, X or Google. `deposit` raises it only when nobody holds the node; `depositToHandle` always does. |
+| `UnknownPlatform(bytes32 platformId)` | Raised by `IdentityRegistry`: the platform is not GitHub, X, Google or Telegram. `deposit` raises it only when nobody holds the node; `depositToHandle` always does. |
 | `NotTheHolder(address holder, address caller)` | `claim` was called by someone other than the holder. |
 | `NothingHeld(bytes32 handleNode)` | `claim` found nothing in any listed token. |
 | `ContributionTooLarge(bytes32 handleNode, address token, address sender)` | The sender's contribution would reach 2^192. |

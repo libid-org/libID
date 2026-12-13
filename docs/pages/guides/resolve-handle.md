@@ -43,7 +43,7 @@ changes: `@testyakly` and `testyakly` are different handles. Nobody can prove
 
 `resolveHandle` hashes the handle locally and sends only the hash to the RPC.
 
-If the platform id is not GitHub, X or Google, the call reverts with
+If the platform id is not GitHub, X, Google or Telegram, the call reverts with
 `UnknownPlatform`. A typo in the platform key shows up as an error, not as an
 empty result.
 

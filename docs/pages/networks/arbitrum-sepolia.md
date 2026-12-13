@@ -9,9 +9,9 @@ sidebar:
 | --- | --- |
 | Chain id | `421614` |
 
-Arbitrum Sepolia is a testnet. It runs libID-contracts v0.21.0, at the
+Arbitrum Sepolia is a testnet. It runs libID-contracts v0.25.0, at the
 testnet [addresses](/docs/reference/addresses/), the same as Sepolia's.
-GitHub, X and Google accept bindings there.
+GitHub, X, Google and Telegram accept bindings there.
 
 To run a guide against Arbitrum Sepolia, set:
 

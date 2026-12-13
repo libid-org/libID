@@ -27,7 +27,8 @@ sidebar:
   See [Freshness](/docs/concepts/freshness/).
 - **Owner**: the admin of a contract, who can upgrade it or change its
   settings. Never the holder of an identity.
-- **Platform**: GitHub, X or Google. Its key is `github`, `x` or `google`.
+- **Platform**: GitHub, X, Google or Telegram. Its key is `github`, `x`,
+  `google` or `telegram`. Only the testnets accept Telegram.
 - **`platformId`**: `keccak256` of the platform key.
 - **Primary handle**: the one handle a holder chose to show as its name, on
   any platform. See [Primary handle](/docs/concepts/primary-handle/).
