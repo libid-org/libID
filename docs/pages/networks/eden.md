@@ -25,6 +25,7 @@ export FROM_BLOCK=291663483
 `FROM_BLOCK` is the block `IdentityRegistry` was deployed in. The
 [events guide](/docs/guides/events/) reads from there.
 
-Eden's chain id is larger than `2^31`, so ENS libraries such as viem cannot
-compute its coin type. Pass it by hand to resolve a `handles.link` name for
-Eden; see [ENS names](/docs/ens/names/#testnets).
+The Eden testnet's chain id is larger than `2^31`, so ENS libraries such as
+viem cannot compute its coin type. Pass it by hand to resolve a
+`testnet.handles.link` name for the Eden testnet; see
+[ENS names](/docs/ens/names/#testnets).

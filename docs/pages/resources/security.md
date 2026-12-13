@@ -17,11 +17,12 @@ change which proofs are accepted. On every network, one key owns all of them:
 | Network | Owner of every libID contract |
 | --- | --- |
 | Every [mainnet](/docs/reference/addresses/) | `0x7e00d33b5c571ca2b2879309C4846Ddd80f4128e` |
-| Sepolia, Eden testnet | `0xDAEb247f5A90C53F2D7A80A81f6cb6acB0D8b907` |
+| Sepolia, Arbitrum Sepolia, Eden testnet | `0xDAEb247f5A90C53F2D7A80A81f6cb6acB0D8b907` |
 
 On every mainnet that key owns `IdentityRegistry`, `HandleEscrow`,
 `CeremonyProofVerifier`, `NotaryService`, the three platform verifiers,
-`GoogleJwtRoots` and `LibidFactory`. On Ethereum it also owns the
+`GoogleJwtRoots`, `ReferralSplitter` and `LibidFactory`. On the testnets
+it also owns the Telegram verifier and `TelegramJwtRoots`. On Ethereum it also owns the
 `handles.link` name in ENS, and so chooses its resolver. Check it yourself:
 
 ```sh

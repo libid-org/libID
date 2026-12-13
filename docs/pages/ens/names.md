@@ -69,11 +69,13 @@ through ENS on Sepolia:
 ```
 
 For example, `testyakly.github.testnet.handles.link` gives the holder of
-`testyakly` on Sepolia. The chain labels are `sepolia` and `eden`.
+`testyakly` on Sepolia. The chain labels are `sepolia`,
+`arbitrum-sepolia` and `eden`. Under `testnet.handles.link`, `eden` is the
+Eden testnet. Under `handles.link`, `eden` is Eden mainnet.
 
-Eden's chain id, `3735928814`, is larger than `2^31`, so viem's `toCoinType`
-refuses it. Pass the coin type by hand. For Eden it is the chain id itself,
-because `0x80000000 | 3735928814` is `3735928814`. See
+The Eden testnet's chain id, `3735928814`, is larger than `2^31`, so viem's
+`toCoinType` refuses it. Pass the coin type by hand. For the Eden testnet it
+is the chain id itself, because `0x80000000 | 3735928814` is `3735928814`. See
 [Resolve with ENS](/docs/ens/resolve/#testnets).
 
 ## Which chains are served

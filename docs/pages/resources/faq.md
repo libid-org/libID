@@ -7,7 +7,8 @@ sidebar:
 
 ## Where can I test today?
 
-On [Sepolia](/docs/networks/sepolia/) or the
+On [Sepolia](/docs/networks/sepolia/),
+[Arbitrum Sepolia](/docs/networks/arbitrum-sepolia/) or the
 [Eden testnet](/docs/networks/eden/), which run the current contracts. The
 guides use Sepolia. To send transactions without spending anything, fork
 Sepolia with anvil; see [Test on a local chain](/docs/guides/local-chain/).

@@ -59,7 +59,7 @@ const onEden = await client.getEnsAddress({
 
 Both give `0xb2c7c8ea84932a0dadf8f6f0550cfc89a345540c`, which holds
 `testyakly` on both chains. `toCoinType(3735928814)` throws, so the Eden
-coin type is written out; see [Testnets](/docs/ens/names/#testnets).
+testnet's coin type is written out; see [Testnets](/docs/ens/names/#testnets).
 
 ## In a wallet
 
