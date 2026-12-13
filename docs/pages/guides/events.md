@@ -84,8 +84,11 @@ console.log(forWallet.length, 'bindings');
 On Sepolia, when these docs were written, you will see:
 
 ```
-3 bindings
+6 bindings
 ```
+
+Each new proof emits the event again, so this counts proofs, not
+identities. The address holds three identities.
 
 ## Other IdentityRegistry events
 

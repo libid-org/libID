@@ -34,6 +34,14 @@ export PRIVATE_KEY=0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b7
 `PRIVATE_KEY` is one of anvil's public test keys, funded on the fork. Never
 use it on a real network.
 
+Because the key is public, someone has set EIP-7702 code for its address on
+Sepolia, and that code can refuse ETH. Clear it on your fork, so the address
+is a plain account again:
+
+```sh
+cast rpc anvil_setCode 0x70997970C51812dc3A010C7d01b50e0d17dc79C8 0x --rpc-url $RPC_URL
+```
+
 On a fork you can also move the clock, for example past the escrow's 30-day
 refund wait:
 

@@ -22,7 +22,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const pages = join(here, '..', 'pages');
 
 const FORK_URL = process.env.FORK_URL ?? 'https://sepolia.gateway.tenderly.co';
-const FORK_BLOCK = '12011279';
+const FORK_BLOCK = '12290000';
 const PORT = process.env.FORK_PORT ?? '8645';
 const ENV = {
   ...process.env,
@@ -33,6 +33,8 @@ const ENV = {
   // anvil's second test account, funded on the fork.
   PRIVATE_KEY: '0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d',
 };
+// The address of PRIVATE_KEY.
+const SENDER = '0x70997970C51812dc3A010C7d01b50e0d17dc79C8';
 
 const PAGES = [
   'get-started/quickstart',
@@ -69,6 +71,8 @@ async function startFork() {
   for (let i = 0; i < 60; i++) {
     try {
       execFileSync('cast', ['block-number', '--rpc-url', ENV.RPC_URL], { stdio: 'ignore' });
+      // The local-chain guide's step: drop the EIP-7702 code Sepolia holds for the test key.
+      execFileSync('cast', ['rpc', 'anvil_setCode', SENDER, '0x', '--rpc-url', ENV.RPC_URL], { stdio: 'ignore' });
       return anvil;
     } catch {
       await new Promise((r) => setTimeout(r, 500));

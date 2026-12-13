@@ -1,0 +1,5 @@
+# Supply-chain policy shared with site/ and ts/.
+minimumReleaseAge: 10080
+minimumReleaseAgeIgnoreMissingTime: false
+trustLockfile: false
+strictDepBuilds: true

@@ -1,13 +1,18 @@
 # Docs snippets check
 
 Runs the code in the guides, unchanged, against a fork of Sepolia. It pins
-`@libid/contracts` 0.21.0, the version the pages describe. CI runs it on
-every change to `docs/pages` or `docs/snippets`.
+`@libid/contracts` 0.25.0, the version the pages describe. CI runs it on
+every change to `docs/pages` or `docs/snippets`. `pnpm-workspace.yaml`
+holds the same install policy as `site/` and `ts/`: a release must be a week
+old before it installs.
 
 Each page gets a fresh `anvil` fork at a fixed block, `FORK_BLOCK` in
 `check.mjs`. The guides' data, such as the GitHub handle `testyakly`, is
 bound on Sepolia at that block, so the output the pages show stays the same.
-Transactions use anvil's funded test keys and stay on the fork.
+Transactions use anvil's funded test keys and stay on the fork. Sepolia
+holds EIP-7702 code for those public keys, so the check clears it on the
+fork, as [Test on a local chain](../pages/guides/local-chain.md) tells the
+reader to.
 
 You need Node.js 22.12 or later and [Foundry](https://getfoundry.sh)
 (`anvil`, `forge`, `cast`). From the root of this repository:
