@@ -17,7 +17,7 @@ Declare the functions you need from `IdentityRegistry`:
 interface IIdentityRegistry {
     function handleNodeOf(bytes32 platformId, string calldata handle) external view returns (bytes32);
     function handleBinding(bytes32 handleNode) external view returns (address holder, uint64 observedAt);
-    function resolveId(bytes32 idNode) external view returns (address);
+    function idBinding(bytes32 idNode) external view returns (address holder, uint64 observedAt);
 }
 ```
 
@@ -79,10 +79,12 @@ address. The id never changes, so use it instead of the handle:
 contract Airdrop {
     IIdentityRegistry public immutable registry;
     uint256 constant AMOUNT = 0.01 ether;
+    uint256 constant MAX_AGE = 90 days;
 
     mapping(bytes32 => bool) public claimed;
 
     error NotYourIdentity();
+    error ProofTooOld();
     error AlreadyClaimed();
     error PayoutFailed();
 
@@ -91,7 +93,9 @@ contract Airdrop {
     }
 
     function claim(bytes32 idNode) external {
-        if (registry.resolveId(idNode) != msg.sender) revert NotYourIdentity();
+        (address holder, uint64 observedAt) = registry.idBinding(idNode);
+        if (holder != msg.sender) revert NotYourIdentity();
+        if (observedAt + MAX_AGE < block.timestamp) revert ProofTooOld();
         if (claimed[idNode]) revert AlreadyClaimed();
         claimed[idNode] = true;
 
@@ -103,13 +107,18 @@ contract Airdrop {
 }
 ```
 
+This contract pays every bound identity that calls it, until it runs out.
+Anyone can bind many accounts, so do not use it for real funds. A real
+airdrop also checks that the identity is on its list.
+
 `claim` marks the identity as paid before it sends the ETH, so a holder
 that calls back into `claim` finds it already claimed. It sends with `call`,
 not `transfer`, so a smart wallet such as a Safe can receive the payment.
 
 The registry keeps an id as its node, `SHA256(tag || id)`, where the tag
-names the platform, so `claim` takes the node. `resolveId` returns its
-holder, or the zero address. Your app gets the node from
+names the platform, so `claim` takes the node. `idBinding` returns its
+holder, or the zero address, and the time of its latest proof. As in the
+guestbook, `MAX_AGE` refuses an identity nobody has proved for 90 days. Your app gets the node from
 `idNode('github', id)` in `@libid/contracts`, or from the holder's
 `identitiesOf` or `IdentityBound` events. Any platform's identity can claim;
 to pay GitHub identities only, check the platform off chain or keep a list of
