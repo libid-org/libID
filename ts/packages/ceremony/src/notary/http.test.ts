@@ -49,7 +49,7 @@ it.each([
     'Transfer-Encoding: chunked\r\ntransfer-encoding: chunked\r\n',
   ],
   ['a coding other than chunked', 'Transfer-Encoding: identity\r\n'],
-])('refuses a Transfer-Encoding with %s', (_name, head) => {
+])('refuses a Transfer-Encoding with %s [TEST-COMMON-10B]', (_name, head) => {
   expect(() => responseJson(response(head, chunked('{"id":1}')))).toThrow()
 })
 

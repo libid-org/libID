@@ -452,7 +452,7 @@ describe.each(notarizedPlatforms)('%s notarized prover', async (platformId) => {
       )
     })
 
-    describe('response framing', () => {
+    describe('response framing [TEST-COMMON-10B]', () => {
       const responses = {
         token: {
           body: evidence.tokenBody,

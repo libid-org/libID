@@ -1398,7 +1398,8 @@ requires.
   delimiters and their closing quotes in the `/2/users/me` response, and
   MUST commit each value, exactly the bytes between its delimiter and its
   closing quote, as its own range. The Implementation MUST redact every
-  other response byte behind a range commitment. Necessity: the anchors are
+  other response byte, except the framing of common REQ-COMMON-19G, behind a
+  range commitment. Necessity: the anchors are
   what tell the Platform Verifier which commitments hold the identity, and a
   revealed value would put the id and handle on the Consumer Chain.
 - REQ-PLAT-31 (upholds SP-BIND-01):
@@ -1744,7 +1745,7 @@ body; common REQ-COMMON-18A holds the request range to the signed layout.
   immediately following it. The Platform Verifier MUST reject a
   token-exchange attestation whose committed range is not framed by exactly
   those revealed bytes. Necessity: the exchange response reveals no other
-  byte, so without this anchor nothing distinguishes the committed range from
+  byte of its body, so without this anchor nothing distinguishes the committed range from
   a `refresh_token` value, and the revealed bound common REQ-COMMON-18A wants
   on every hidden range is absent.
 - REQ-PLAT-43E (upholds SP-CLIENT-01):
@@ -1851,7 +1852,8 @@ requires.
   its own range. The Implementation MUST keep the JSON whitespace GitHub puts
   inside either member in a revealed range, per common REQ-COMMON-19F, and
   out of the committed value. The Implementation MUST redact every other
-  response byte behind a range commitment. Necessity: the anchors are what
+  response byte, except the framing of common REQ-COMMON-19G, behind a range
+  commitment. Necessity: the anchors are what
   tell the Platform Verifier which commitments hold the identity, and a
   revealed value would put the id and handle on the Consumer Chain.
 - REQ-PLAT-51 (upholds SP-BIND-01):
