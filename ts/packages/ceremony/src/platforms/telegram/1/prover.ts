@@ -12,16 +12,21 @@ import { acceptTelegramIdToken, fetchSigningKey } from './token.js'
 import { isTelegramPublicInputs } from './validation.js'
 
 export async function prove(context: ProverContext<'telegram'>) {
-  const { emit, request, codeVerifier, signal } = context
+  const { emit, request, codeVerifier } = context
   const { redirectUri } = request
   return proveOidc(context, {
     name: 'Telegram',
     assets: { circuit, verificationKey },
     srsPoints: SRS_POINTS,
-    token: async () =>
+    token: async (signal) =>
       acceptTelegramIdToken(
         await operation(emit, 'token-swap', () =>
-          swapCode({ code: context.credential, codeVerifier, redirectUri }, signal),
+          swapCode({ code: context.credential, codeVerifier, redirectUri }, signal).catch(
+            (error) => {
+              // Aborting a response body can surface a generic AbortError.
+              throw signal.reason ?? error
+            },
+          ),
         ),
         request.clientId,
       ),

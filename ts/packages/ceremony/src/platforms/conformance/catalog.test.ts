@@ -59,6 +59,15 @@ it.each([
   expect(notarizedProfile(seconds)).toEqual({ assetSet: 'notarized', tokenFirst })
 })
 
+// Each platform's PKCE, fixed here: the checks elsewhere read it from the value under test.
+const pkce = { google: false, x: true, github: true, telegram: true } as const
+
+it('fixes PKCE for each platform', () => {
+  expect(Object.keys(pkce).sort()).toEqual([...supportedPlatforms].sort())
+  for (const platformId of supportedPlatforms)
+    expect([platformId, ceremonyFor(platformId, 1).pkce]).toEqual([platformId, pkce[platformId]])
+})
+
 describe.each(supportedPlatforms)('%s catalog contract', (platformId) => {
   const fixture = fixtures[platformId]
   const platform = platforms[platformId]
