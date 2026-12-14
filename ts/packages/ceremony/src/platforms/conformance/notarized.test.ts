@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import { MAX_BEARER_BYTES } from '../../barretenberg/circuits/bearer-link/parameters.js'
 import { CeremonyError } from '../../errors.js'
@@ -453,6 +454,28 @@ describe.each(notarizedPlatforms)('%s notarized prover', async (platformId) => {
     })
 
     describe('response framing [TEST-COMMON-10B]', () => {
+      // Hand-written by the verifier's tests: libID-contracts a0ec32488d09,
+      // solidity/contracts/ceremony/test/fixtures/response-framing.json. The client reads the
+      // whole body, so it gives each case's `reader` answer.
+      const framing: {
+        cases: { name: string; platform: string; segments: string[]; reader: string }[]
+      } = JSON.parse(
+        readFileSync(new URL('../x/1/response-framing.fixture.json', import.meta.url), 'utf8'),
+      )
+      it.each(framing.cases.filter((c) => c.platform === platformId))(
+        'gives the verifier fixture "$name" its whole-body answer',
+        ({ segments, reader }) => {
+          const received = segments.map((segment) => segment.slice(2)).join('')
+          const select = () =>
+            requests.identity.select(
+              { sent: utf8(identitySent), received: utf8(received) },
+              evidence.bearer,
+            )
+          if (reader === 'refuse') expect(select).toThrow(/^Invalid transcript: /)
+          else expect(select()).toMatchObject({ userId: '2244994945', userName: 'Alice_1' })
+        },
+      )
+
       it.each([
         ['a string', '"5"'],
         ['an integer', '5'],
