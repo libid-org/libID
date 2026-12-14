@@ -63,6 +63,7 @@ import {
   swapCalls,
   withSlippage,
 } from './swap.js'
+import { under } from './url.js'
 
 export * from './agent.js'
 export * from './swap.js'
@@ -1151,7 +1152,7 @@ export function refusal(status: number, error: unknown): RelayerError {
 /// JSON over `fetch`; a non-2xx answer throws its `RelayerError`.
 function relayerHttp(base: string, signal?: AbortSignal) {
   return async (method: 'GET' | 'POST', path: string, body?: unknown): Promise<unknown> => {
-    const response = await fetch(new URL(`${base.replace(/\/+$/, '')}${path}`), {
+    const response = await fetch(under(base, path), {
       method,
       signal,
       headers: body === undefined ? {} : { 'content-type': 'application/json' },

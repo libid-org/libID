@@ -13,6 +13,7 @@ import {
   type PublicClient,
   parseAbi,
 } from 'viem'
+import { under } from './url.js'
 
 /// An approved token and the Uniswap v3 pool its swaps to ETH go through.
 export type SwapRoute = {
@@ -85,17 +86,20 @@ export function indexerHoldings(indexerUrl: string): Holdings {
   return async (handleNode, chainId) => {
     const held: Holding[] = []
     for (let before: string | undefined, first = true; first || before; first = false) {
-      const url = new URL(`${indexerUrl.replace(/\/+$/, '')}/v1/escrow/node/${handleNode}`)
-      url.search = new URLSearchParams({
-        chain: `${chainId}`,
-        limit: '100',
-        ...(before && { before }),
-      }).toString()
+      const url = under(indexerUrl, `/v1/escrow/node/${handleNode}`)
+      url.searchParams.set('chain', `${chainId}`)
+      url.searchParams.set('limit', '100')
+      if (before) url.searchParams.set('before', before)
       const response = await fetch(url)
       if (!response.ok) {
-        const { error } = await response.json().catch(() => ({}))
+        const error = ((await response.json().catch(() => null)) as { error?: unknown } | null)
+          ?.error
+        const named =
+          typeof error === 'object' && error !== null && 'code' in error
+            ? (error as { code: string; message?: string })
+            : undefined
         throw new Error(
-          `indexer ${response.status}${error ? ` ${error.code}: ${error.message}` : ` ${response.statusText}`}`,
+          `indexer ${response.status}${named ? ` ${named.code}: ${named.message}` : ` ${response.statusText}`}`,
         )
       }
       const body = await response.json()

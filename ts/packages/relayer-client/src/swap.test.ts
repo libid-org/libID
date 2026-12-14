@@ -69,6 +69,18 @@ test('keeps the path of an indexer URL, and names a status that is not JSON', as
   expect(asked).toEqual([`/api/v1/escrow/node/${NODE}`, `/api/v1/escrow/node/${NODE}`])
 })
 
+test("keeps an indexer URL's query, and names the status when the error body is null", async () => {
+  const asked: string[] = []
+  vi.stubGlobal('fetch', async (url: URL) => {
+    asked.push(`${url.pathname}?${url.searchParams.get('key')}&${url.searchParams.get('chain')}`)
+    return new Response('null', { status: 500, statusText: 'Internal Server Error' })
+  })
+  await expect(indexerHoldings('https://indexer.test/api?key=k')(NODE, 8453)).rejects.toThrow(
+    /^indexer 500 Internal Server Error$/,
+  )
+  expect(asked).toEqual([`/api/v1/escrow/node/${NODE}?k&8453`])
+})
+
 test('the shortfall and the slippage bound', () => {
   expect(shortfall(10n, 4n)).toBe(6n)
   expect(shortfall(4n, 10n)).toBe(0n)
