@@ -86,7 +86,8 @@ export async function proveOidc<
     name: string
     assets: { circuit: Asset; verificationKey: Asset }
     srsPoints: number
-    token(): T | Promise<T>
+    /** The ID token, read under the run's signal, which a failed proof backend also aborts. */
+    token(signal: AbortSignal): T | Promise<T>
     fetchSigningKey(kid: string, signal: AbortSignal): Promise<unknown>
     prepare(
       token: T,
@@ -117,7 +118,7 @@ export async function proveOidc<
   // A failed backend should not wait for the signing key, even mid-response.
   void engine.outcome.catch((error) => controller.abort(error))
   try {
-    const token = await oidc.token()
+    const token = await oidc.token(signal)
     const key = await operation(emit, 'signing-key-fetch', () =>
       oidc.fetchSigningKey(token.kid, signal).catch((error) => {
         // Aborting a response body can surface a generic AbortError.

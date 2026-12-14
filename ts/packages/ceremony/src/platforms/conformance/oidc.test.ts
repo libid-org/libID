@@ -135,6 +135,35 @@ describe.each(oidcPlatforms)('%s OIDC prover', (platformId) => {
     expect(destroy).toHaveBeenCalledOnce()
   })
 
+  it.runIf(platformId === 'telegram')(
+    'aborts a stalled code swap when the proof backend fails',
+    async () => {
+      const staged = stageOidc(platformId, 'accepted')
+      const backend = Promise.withResolvers<void>()
+      engineOutcome.mockReturnValueOnce(backend.promise)
+      const failure = new CeremonyError('zk-proof-preparation', 'Backend unavailable')
+      staged.swap.mockImplementationOnce(async (_url, init) => {
+        const signal = init!.signal!
+        return new Response(
+          new ReadableStream({
+            start(stream) {
+              signal.addEventListener('abort', () =>
+                stream.error(new DOMException('Aborted', 'AbortError')),
+              )
+              backend.reject(failure)
+            },
+          }),
+        )
+      })
+      await expect((await proverOf(platformId)).prove(staged.context)).rejects.toBe(failure)
+      expect(staged.swap.mock.calls[0][1]?.signal?.aborted).toBe(true)
+      expect(staged.context.signal.aborted).toBe(false)
+      expect(staged.keys).not.toHaveBeenCalled()
+      expect(generate).not.toHaveBeenCalled()
+      expect(destroy).toHaveBeenCalledOnce()
+    },
+  )
+
   it.each(Object.keys(failures) as (keyof typeof failures)[])(
     tagged('rejects %s before generating a proof', tags),
     async (outcome) => {
