@@ -1244,7 +1244,7 @@ REQ-PLAT-56A holds to the pinned authority, and that header is
 prover-composed text that says nothing about which server answered. The
 timestamp is the signed creation time of the attested data itself, which is why common REQ-COMMON-25 can forbid inferring it from a
 response header. The two delimiter reveals are what anchor the committed range in the
-received direction, which would otherwise reveal no byte at all and leave that
+received direction, which would otherwise reveal no byte of its body and leave that
 range indistinguishable from a `refresh_token` value.
 
 Those reveals and the Platform Verifier's `code_verifier` comparison under

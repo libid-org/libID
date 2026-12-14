@@ -1406,8 +1406,9 @@ which the following identity-header rules could apply.
   range after it, each judged over the bytes the removal leaves of its own
   range; GitHub's `,` or `}` after the `id` digits is one such terminator.
   The Platform Verifier MUST count the delimiter's positions under REQ-COMMON-19A over the concatenation of
-  every revealed range of that direction, in transcript order, after the same
-  removal, so that a delimiter a range boundary splits is still counted. The
+  the revealed bytes of that direction after its REQ-COMMON-19G head end, in
+  transcript order, after the same removal, so that a delimiter a range
+  boundary splits is still counted. The
   Platform Verifier MUST NOT read a value from that concatenation. The
   Implementation MUST reveal a member as the transcript carries it, its JSON
   whitespace inside the revealed range at its offsets. The Implementation
