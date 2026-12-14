@@ -65,7 +65,7 @@ export const messages = {
   cancelled: 'Ceremony cancelled',
   connectionInitializationFailed: 'Unable to initialize ceremony connection',
   invalidProvingRequest: 'Invalid proving request',
-  platformNames: { google: 'Google', x: 'X', github: 'GitHub' },
+  platformNames: { google: 'Google', x: 'X', github: 'GitHub', telegram: 'Telegram' },
 } as const
 
 /** Translate transport codes here; popup owns codes, CCDP owns their presentation. */
