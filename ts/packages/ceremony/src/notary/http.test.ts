@@ -35,6 +35,24 @@ it('rejects ambiguous framing, truncated chunks, compressed bodies, and malforme
     expect(() => responseJson(transcript)).toThrow()
 })
 
+it('decodes a chunked body whatever the case of its Transfer-Encoding name', () => {
+  for (const name of ['transfer-encoding', 'TRANSFER-ENCODING', 'Transfer-encoding'])
+    expect(responseJson(response(`${name}: chunked\r\n`, chunked('{"id":1}')))).toEqual({ id: 1 })
+})
+
+it.each([
+  ['a coding ahead of chunked', 'Transfer-Encoding: gzip, chunked\r\n'],
+  ['chunked listed twice', 'Transfer-Encoding: chunked, chunked\r\n'],
+  ['codings split across two fields', 'Transfer-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n'],
+  [
+    'chunked split across two fields',
+    'Transfer-Encoding: chunked\r\ntransfer-encoding: chunked\r\n',
+  ],
+  ['a coding other than chunked', 'Transfer-Encoding: identity\r\n'],
+])('refuses a Transfer-Encoding with %s', (_name, head) => {
+  expect(() => responseJson(response(head, chunked('{"id":1}')))).toThrow()
+})
+
 it('reports malformed JSON without quoting the body, which may hold the bearer', () => {
   expect(() => responseJson(response('', '{"access_token":gho_SECRET}'))).toThrow(
     /^Invalid JSON response$/,

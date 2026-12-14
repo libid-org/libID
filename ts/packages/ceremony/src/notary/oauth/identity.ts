@@ -5,13 +5,7 @@ import { FORBIDDEN_REQUEST_HEADERS } from '@libid/contracts/ceremony'
 import { isAccountId, isHandle, platformTable } from '../../identity.js'
 import { latin1, parseHead } from '../http.js'
 import type { ByteRange, ExactHttpRequest, Transcript } from '../protocol.js'
-import {
-  decodePrintable,
-  invalidTranscript,
-  numericRange,
-  quotedRange,
-  requestFieldName,
-} from '../transcript.js'
+import { decodePrintable, invalidTranscript, Response, requestFieldName } from '../transcript.js'
 
 const encoder = new TextEncoder()
 
@@ -81,12 +75,11 @@ export function identityRequest(layout: IdentityLayout) {
       build(bearer).headers,
       bearer,
     )
-    const id = layout.userId.quoted
-      ? quotedRange(transcript.received, layout.userId.field)
-      : numericRange(transcript.received, layout.userId.field)
+    const response = new Response(transcript.received)
+    const id = response.id(layout.userId.field, layout.userId.quoted)
     const userId = decodePrintable(id.value, 'identity id', table.idRules.maxLength)
     if (!isAccountId(layout.platform, userId)) throw new Error('Invalid identity id')
-    const name = quotedRange(transcript.received, layout.userName.field)
+    const name = response.string(layout.userName.field)
     const userName = decodePrintable(name.value, 'identity name', table.rules.maxLength)
     if (!isHandle(layout.platform, userName)) throw new Error('Invalid identity name')
     const idMember = anchored(id.range, id.valueStart, id.value)
@@ -102,7 +95,9 @@ export function identityRequest(layout: IdentityLayout) {
           { start: 0, end: bearerRange.start },
           { start: bearerRange.end, end: transcript.sent.length },
         ],
-        received: [...idMember.anchors, ...nameMember.anchors].sort((a, b) => a.start - b.start),
+        received: [...response.head, ...idMember.anchors, ...nameMember.anchors].sort(
+          (a, b) => a.start - b.start,
+        ),
       },
     }
   }
