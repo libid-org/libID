@@ -473,14 +473,15 @@ export function signInBatch(
   ].map(execution)
 }
 
-/// The wallet's ETH cannot repay the relayer: `held` and `required` in wei.
+/// The wallet's ETH cannot pay the batch's value and repay the relayer: `held`
+/// and `required` in wei.
 export class BalanceTooLow extends Error {
   override readonly name = 'BalanceTooLow'
   constructor(
     readonly held: bigint,
     readonly required: bigint,
   ) {
-    super(`the wallet holds ${held} wei, the refund needs ${required}`)
+    super(`the wallet holds ${held} wei, the batch needs ${required}`)
   }
 }
 
@@ -671,7 +672,8 @@ export async function relaySession(o: SessionBatch): Promise<SessionRelayed> {
   }
   const send = async (head: readonly Execution[], repay: boolean, quote: Quote, n: number) => {
     const refund = refundOf(0n, quote)
-    if (held < refund) throw new BalanceTooLow(held, refund)
+    const required = head.reduce((sum, e) => sum + e.value, refund)
+    if (held < required) throw new BalanceTooLow(held, required)
     const batch = [...head, ...refunds(leaf, refund, n)]
     const deadline = deadlineOf(config, quote)
     const data = await authorize(batch, quote.callGas, deadline, o.signer)

@@ -1256,13 +1256,13 @@ describe('relaySession', () => {
     expect(sent['/v1/quote']).toBeUndefined()
   })
 
-  test('refuses a wallet whose ETH is under the refund, before relaying', async () => {
+  test("refuses a wallet whose ETH is under the refund and the calls' value, before relaying", async () => {
     const sent = relayer({ '/v1/quote': [[200, quote(1)]], '/v1/relay': [] })
-    const poor = existingWallet(999n)
+    const poor = existingWallet(1009n)
     await expect(relaySession({ ...batch, client: poor })).rejects.toMatchObject({
       name: 'BalanceTooLow',
-      held: 999n,
-      required: 1000n,
+      held: 1009n,
+      required: 1010n,
     })
     expect(sent['/v1/relay']).toBeUndefined()
   })

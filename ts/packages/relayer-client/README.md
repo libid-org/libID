@@ -318,7 +318,8 @@ refund calls, split at the leaf's `maxValue`, which pay the quote's
 with the grant's `maxGasLimit`, `maxFeePerGas`, `l1Fee` and `feePercent` in
 place of the caller's `bounds`, so a later config cannot raise the
 surcharge. It refuses to sign a refund call over the leaf's `maxValue`, and
-throws `BalanceTooLow` when the wallet's ETH is under the refund.
+throws `BalanceTooLow` when the wallet's ETH is under the refund plus the
+value `executions` send.
 
 When the identity owes the relayer for a batch that did not repay, the
 relayer takes only a batch that repays it: a session's repay batch, or a
