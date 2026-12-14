@@ -832,10 +832,12 @@ type WaitOptions = {
 }
 
 /// `GET /v1/relay/{id}` every `intervalMs` until the request settles, through
-/// network errors, `408` and `5xx` answers. An inclusion that reverted, a
-/// failure and a cancellation throw. With `client` and an onboarding, also what
-/// the new wallet holds of its claimed tokens at the inclusion block: what it
-/// received, net of the swap and the refund.
+/// network errors, `408` and `5xx` answers, for at most `timeoutMs` in all:
+/// past it, an unanswered request is aborted and it throws. A failure and a
+/// cancellation throw; so does an inclusion that reverted, unless the chain
+/// shows it landed anyway, as below for a dropped request. With `client` and
+/// an onboarding, also what the new wallet holds of its claimed tokens at the
+/// inclusion block: what it received, net of the swap and the refund.
 /// A request the relayer dropped, past its receipt's lag, is `UnknownRequest`:
 /// with `client` and an onboarding the chain answers instead, settled once the
 /// wallet has code and the genesis key is its admin session, at the latest
@@ -848,9 +850,32 @@ type WaitOptions = {
 export async function waitFor(
   relayerUrl: string,
   id: Hex,
-  { intervalMs = 500, timeoutMs = 120_000, client, onboarded, signedIn }: WaitOptions = {},
+  options: WaitOptions = {},
 ): Promise<{ txHashes: Hex[]; blockNumber: number; received: Holding[] }> {
-  const http = relayerHttp(relayerUrl)
+  const timeoutMs = options.timeoutMs ?? 120_000
+  const stop = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const expiry = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(timedOut(id, timeoutMs)), timeoutMs)
+  })
+  const settling = settle(relayerUrl, id, { ...options, timeoutMs }, stop.signal)
+  settling.catch(() => {})
+  try {
+    return await Promise.race([settling, expiry])
+  } finally {
+    clearTimeout(timer)
+    stop.abort()
+  }
+}
+
+/// [`waitFor`]'s polling, its requests aborted by `signal`.
+async function settle(
+  relayerUrl: string,
+  id: Hex,
+  { intervalMs = 500, timeoutMs = 120_000, client, onboarded, signedIn }: WaitOptions,
+  signal: AbortSignal,
+): Promise<{ txHashes: Hex[]; blockNumber: number; received: Holding[] }> {
+  const http = relayerHttp(relayerUrl, signal)
   const landing = onboarded ?? signedIn
   const landed = async (): Promise<RelayStatus | undefined> => {
     if (!client || !landing) return undefined
@@ -893,7 +918,12 @@ export async function waitFor(
       return included(settled)
     }
     if (s.status === 'included' && !s.reverted) return included(s)
-    if (s.status === 'included') throw new RelayerError(200, 'Reverted', 'the batch reverted')
+    if (s.status === 'included') {
+      // Anyone may send a copy of the signed batch; the relayer's reverts once one landed.
+      const settled = await landed()
+      if (!settled) throw new RelayerError(200, 'Reverted', 'the batch reverted')
+      return included(settled)
+    }
     if (s.status === 'failed') throw refusal(200, s.error)
     await pause()
   }
@@ -1101,10 +1131,11 @@ export function refusal(status: number, error: unknown): RelayerError {
 }
 
 /// JSON over `fetch`; a non-2xx answer throws its `RelayerError`.
-function relayerHttp(base: string) {
+function relayerHttp(base: string, signal?: AbortSignal) {
   return async (method: 'GET' | 'POST', path: string, body?: unknown): Promise<unknown> => {
     const response = await fetch(new URL(path, base), {
       method,
+      signal,
       headers: body === undefined ? {} : { 'content-type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
     })

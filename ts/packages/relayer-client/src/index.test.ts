@@ -712,6 +712,35 @@ describe('waitFor', () => {
     await expect(wait()).rejects.toMatchObject({ name: 'RefundTooLow', args: { refund: '1' } })
   })
 
+  test('a reverted inclusion settles from the chain once the onboarding landed anyway', async () => {
+    // Another sender's copy of the signed batch landed first; the relayer's own transaction reverted.
+    const reverted = [
+      200,
+      { status: 'included', txHashes: ['0x02'], blockNumber: 7, reverted: true },
+    ]
+    relayer({ [path]: [reverted as [number, unknown]] })
+    await expect(wait(chain('0x01', true))).resolves.toMatchObject({
+      txHashes: [],
+      blockNumber: 42,
+    })
+    relayer({ [path]: [reverted as [number, unknown]] })
+    await expect(wait(chain('0x01', false))).rejects.toMatchObject({ name: 'Reverted' })
+  })
+
+  test('timeoutMs bounds a request the relayer never answers, and aborts it', async () => {
+    let aborted = false
+    vi.stubGlobal('fetch', (_: URL, init: RequestInit) => {
+      init.signal?.addEventListener('abort', () => {
+        aborted = true
+      })
+      return new Promise(() => {})
+    })
+    await expect(waitFor('http://relayer.test', ID, { timeoutMs: 20 })).rejects.toThrow(
+      'did not settle in 20 ms',
+    )
+    expect(aborted).toBe(true)
+  })
+
   test('a cancellation throws with its deadline, after it once a client reads the chain', async () => {
     const cancelled: [number, unknown] = [200, { status: 'cancelled', txHashes: [] }]
     relayer({ [path]: [cancelled] })
