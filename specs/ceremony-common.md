@@ -1440,7 +1440,8 @@ which the following identity-header rules could apply.
   Platform Verifier MUST reject a response direction that reveals no head
   end. The Platform Verifier MUST
   reject a response whose anchor ranges of REQ-COMMON-18A start before that
-  head end's last byte. The Implementation MUST refuse to prove a response
+  head end's last byte. The Platform Verifier MUST apply the count of
+  REQ-COMMON-19A to the revealed bytes after that head end only. The Implementation MUST refuse to prove a response
   whose body, the bytes after the head end with the removal of REQ-COMMON-19F
   applied, holds a member's delimiter at other than one position, and a
   response whose `Transfer-Encoding` fields, read together and
@@ -1453,6 +1454,14 @@ which the following identity-header rules could apply.
   phrase is optional (RFC 9112) and header fields such as cookies and request
   identifiers stay committed, since every revealed byte is public on the
   Consumer Chain.
+- REQ-COMMON-19H (upholds SP-EXCHANGE-01):
+  The Verifier Governance Process MUST NOT register a Platform Verifier for a
+  new Platform Profile, or for a change to a pinned request line, without a
+  recorded review that the Identity Platform's response to that request holds
+  no member under the profile's id or handle key other than the one the
+  profile reads. Necessity: a nested member's delimiter inside a committed
+  range is invisible to the count of REQ-COMMON-19A, so its absence rests on
+  ASM-PROV-06, and this review is that assumption's evidence.
 - REQ-COMMON-20 (upholds SP-EXCHANGE-01):
   The Proving Circuit MUST constrain every variable value it opens or
   extracts to the charset the profile states, including values that are never
@@ -1740,7 +1749,12 @@ the constructions that role implements.
   across a hidden gap is not a head end; a 200 with no reason phrase is
   accepted; the joined revealed bytes of an accepted response hold no byte of
   any header line or reason phrase; a `Transfer-Encoding` naming a coding
-  ahead of `chunked`, or split across two fields, is rejected.
+  ahead of `chunked`, or split across two fields, is rejected; a delimiter
+  revealed only in a header field is not counted by the Platform Verifier.
+- TEST-COMMON-10C (exercises REQ-COMMON-19H):
+  Each registered Platform Verifier's profile and pinned request line has a
+  recorded review finding no second member under its id or handle key in the
+  platform's response. Verification: inspection of the governance record.
 - TEST-COMMON-11 (exercises REQ-COMMON-21, REQ-COMMON-21A, REQ-COMMON-21B, REQ-COMMON-21C):
   The Platform Verifier rejects an authenticated foreign authority, method,
   or path. The request constructor refuses a media type or `redirect_uri`
