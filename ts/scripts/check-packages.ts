@@ -54,55 +54,72 @@ const consumer = fileURLToPath(new URL('../../.ceremony-local/npm-consumer', imp
 rmSync(consumer, { recursive: true, force: true })
 mkdirSync(consumer, { recursive: true })
 const require = createRequire(new URL('../packages/ceremony/package.json', import.meta.url))
-writeFileSync(
-  join(consumer, 'package.json'),
-  JSON.stringify({
-    private: true,
-    type: 'module',
-    dependencies,
-    devDependencies: {
-      typescript: require('typescript/package.json').version,
-      // Applications still on TypeScript 5 read the declarations TypeScript 7 emits.
-      'typescript-5': 'npm:typescript@^5',
-      vite: require('vite/package.json').version,
-    },
-  }),
-)
 // pnpm's npm_config_* settings are not npm's; npm warns on them and will reject them.
 const npmEnv = Object.fromEntries(
   Object.entries(process.env).filter(([key]) => !/^npm_config_/i.test(key)),
 )
-execFileSync(
-  'npm',
-  [
-    'install',
-    '--ignore-scripts',
-    '--no-audit',
-    '--no-fund',
-    '--package-lock=false',
-    '--cache',
-    join(output, 'npm-cache'),
-  ],
-  { cwd: consumer, stdio: 'inherit', env: npmEnv },
-)
-// viem is the relayer client's peer, and no other package installs it.
-const viem: { dependents: { from: { name?: string } }[] }[] = JSON.parse(
+const install = (packed: Record<string, string>) => {
+  writeFileSync(
+    join(consumer, 'package.json'),
+    JSON.stringify({
+      private: true,
+      type: 'module',
+      dependencies: packed,
+      devDependencies: {
+        typescript: require('typescript/package.json').version,
+        // Applications still on TypeScript 5 read the declarations TypeScript 7 emits.
+        'typescript-5': 'npm:typescript@^5',
+        vite: require('vite/package.json').version,
+      },
+    }),
+  )
+  execFileSync(
+    'npm',
+    [
+      'install',
+      '--ignore-scripts',
+      '--no-audit',
+      '--no-fund',
+      '--package-lock=false',
+      '--cache',
+      join(output, 'npm-cache'),
+    ],
+    { cwd: consumer, stdio: 'inherit', env: npmEnv },
+  )
+}
+const load = (entries: string[]) =>
+  execFileSync(
+    'node',
+    [
+      '--input-type=module',
+      '-e',
+      `for (const entry of ${JSON.stringify(entries)}) await import(entry)`,
+    ],
+    { cwd: consumer, stdio: 'inherit' },
+  )
+// viem is the relayer client's peer: without it, nothing installs viem and the rest loads.
+const { '@libid/relayer-client': _, ...withoutViem } = dependencies
+install(withoutViem)
+assert(!existsSync(join(consumer, 'node_modules/viem')), 'a package installs viem')
+load([
+  '@libid/ceremony',
+  '@libid/popup',
+  '@libid/popup/worker',
+  '@libid/popup/testing',
+  '@libid/ens',
+])
+install(dependencies)
+// @libid/contracts' optional viem peer does not install it.
+const viem: { dependents: { type: string; from: { name?: string } }[] }[] = JSON.parse(
   execFileSync('npm', ['explain', 'viem', '--json'], { cwd: consumer, env: npmEnv }).toString(),
 )
+const required = viem.flatMap((v) => v.dependents.filter((d) => d.type !== 'peerOptional'))
 assert.deepEqual(
-  [...new Set(viem.flatMap((v) => v.dependents.map((d) => d.from.name)))],
+  [...new Set(required.map((d) => d.from.name))],
   ['@libid/relayer-client'],
   'only the relayer client installs viem',
 )
-execFileSync(
-  'node',
-  [
-    '--input-type=module',
-    '-e',
-    "for (const entry of ['@libid/ceremony', '@libid/popup', '@libid/popup/worker', '@libid/popup/testing', '@libid/ens', '@libid/relayer-client']) await import(entry)",
-  ],
-  { cwd: consumer, stdio: 'inherit' },
-)
+load(['@libid/relayer-client'])
 writeFileSync(
   join(consumer, 'client.ts'),
   `export * from '@libid/ceremony'
