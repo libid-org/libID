@@ -1164,10 +1164,11 @@ profile's public-input table explicitly lists one. Separately, the proof
 exposes a minimal set of public inputs, which never includes a credential.
 
 - REQ-COMMON-17A (upholds SP-CLIENT-01):
-  The Platform Profile MUST list the exact ranges a notarized session reveals.
+  The Platform Profile MUST list the exact ranges a notarized session reveals
+  beside the response framing of REQ-COMMON-19G.
 - REQ-COMMON-17B (upholds SP-CLIENT-01):
   The Implementation MUST redact every byte outside the ranges its profile
-  lists.
+  lists and the response framing of REQ-COMMON-19G.
 - REQ-COMMON-18 (upholds SP-EXCHANGE-01):
   The Platform Profile whose Attestation Count is nonzero MUST fix the
   attestation protocol, format, and required security properties. The Verifier
