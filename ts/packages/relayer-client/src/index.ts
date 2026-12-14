@@ -388,18 +388,21 @@ export async function onboard(o: Onboarding): Promise<Onboarded> {
     if (minOut === 0n) return undefined
     if (!best) throw new ClaimTooSmall(eth, refund)
     const quotedIn = await quoteSwap(o.client, best.route, { out: minOut })
-    const amountIn = withSlippage(quotedIn, o.slippageBps ?? 100)
-    if (amountIn > best.held) throw new ClaimTooSmall(eth + best.worth, refund)
+    if (quotedIn > best.held) throw new ClaimTooSmall(eth + best.worth, refund)
+    // The slippage bound, at most all it holds; `minOut` still bounds the price.
+    let amountIn = withSlippage(quotedIn, o.slippageBps ?? 100)
+    if (amountIn > best.held) amountIn = best.held
     return { route: best.route, amountIn, minOut }
   }
   // A quote, and the swap its refund needs. Quoted without a swap first; a
   // shortfall drafts the swap and quotes again, so only a needed swap is priced.
+  // A swap drafted stays, so the batch keeps the calls its quote priced.
   const priced = async () => {
     let quote = await quoted()
     let swap = await planned(refundOf(fee, quote))
     if (swap) {
       quote = await quoted(swap)
-      swap = await planned(refundOf(fee, quote))
+      swap = (await planned(refundOf(fee, quote))) ?? swap
     }
     return { quote, swap }
   }

@@ -78,7 +78,9 @@ proof would take each payload format's layout or a second `verify` call.
    throwaway key, and quotes it. When the claimed ETH is under the refund `R`
    (the link fee plus the quote's `minRefund`, `surcharge` and `debt`), it
    drafts the swap that covers the
-   difference and quotes again, so a swap is priced only when it runs.
+   difference and quotes again, so a swap is priced only when it runs. A
+   swap drafted stays in the batch, even when the second quote's `R` no
+   longer needs it.
 4. Checks the quote before signing it, else throws `QuoteOutOfBounds {field,
    quoted, bound}`:
    - `gasLimit` at most `bounds.maxGasLimit`, 2^24 (EIP-7825) by default;
@@ -109,10 +111,10 @@ proof would take each payload format's layout or a second `verify` call.
    - one floor per call of the batch it signs.
 5. Signs the quoted floors (`callGas`, one per call) and `R`, valid until
    `validUntil` plus the queue's wait and the inclusion window. The swap sells the token amount the quoter asks for the
-   shortfall, plus `slippageBps` (100 by default), for at least the shortfall
-   in ETH. It approves exactly that amount, which the swap spends whole, so no
+   shortfall, plus `slippageBps` (100 by default) up to what the escrow holds,
+   for at least the shortfall in ETH. It approves exactly that amount, which the swap spends whole, so no
    allowance is left. The surplus ETH stays in the wallet. When the token
-   cannot cover the shortfall, it throws `ClaimTooSmall {held, required}`,
+   amount the quoter asks for is over what the escrow holds, it throws `ClaimTooSmall {held, required}`,
    both in wei.
 6. Relays it, posting the same body again, up to three times in all, after a
    network error or a `408` or `5xx` answer: a lost answer leaves no request

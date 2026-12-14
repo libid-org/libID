@@ -332,6 +332,38 @@ describe('onboard', () => {
     expect(done.tokens).toEqual([NATIVE, TOKEN])
   })
 
+  test('keeps the drafted swap when its quote no longer needs one', async () => {
+    const dear: [number, unknown] = [200, quote(50_000, `${10n ** 15n}`)]
+    const sent = relayer({
+      '/v1/quote': [dear, [200, quote(50_000)]],
+      '/v1/relay': [[202, { id: '0xab', status: 'queued' }]],
+    })
+    const held = [
+      { token: NATIVE, amount: 4n * 10n ** 14n },
+      { token: TOKEN, amount: 5_000_000n },
+    ]
+    const done = await onboard(onboarding(held))
+    const signed = decoded(sent['/v1/relay'][0].data as Hex)
+    expect(signed.callGas).toHaveLength(6)
+    expect(swapOf(signed.executions).buy.amountIn).toBe(1_818_002n)
+    expect(done.swapped).toEqual([
+      { token: TOKEN, amountIn: 1_818_002n, ethOutMin: 600_000_000_000_007n },
+    ])
+  })
+
+  test('sells all it holds when slippage would ask for more than that', async () => {
+    const priced: [number, unknown] = [200, quote(50_000, `${10n ** 15n}`)]
+    relayer({ '/v1/quote': [priced, priced], '/v1/relay': [[202, { id: '0xab' }]] })
+    const held = [
+      { token: NATIVE, amount: 4n * 10n ** 14n },
+      { token: TOKEN, amount: 1_810_000n },
+    ]
+    const done = await onboard(onboarding(held))
+    expect(done.swapped).toEqual([
+      { token: TOKEN, amountIn: 1_810_000n, ethOutMin: 600_000_000_000_007n },
+    ])
+  })
+
   test('refuses a claim that cannot repay, before relaying', async () => {
     const priced: [number, unknown] = [200, quote(50_000, `${10n ** 15n}`)]
     relayer({ '/v1/quote': [priced, priced], '/v1/relay': [] })
