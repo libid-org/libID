@@ -57,6 +57,18 @@ test('an indexer error names its code', async () => {
   )
 })
 
+test('keeps the path of an indexer URL, and names a status that is not JSON', async () => {
+  const asked: string[] = []
+  vi.stubGlobal('fetch', async (url: URL) => {
+    asked.push(url.pathname)
+    return new Response('<html>Bad Gateway</html>', { status: 502, statusText: 'Bad Gateway' })
+  })
+  for (const base of ['https://indexer.test/api', 'https://indexer.test/api/']) {
+    await expect(indexerHoldings(base)(NODE, 8453)).rejects.toThrow(/^indexer 502 Bad Gateway$/)
+  }
+  expect(asked).toEqual([`/api/v1/escrow/node/${NODE}`, `/api/v1/escrow/node/${NODE}`])
+})
+
 test('the shortfall and the slippage bound', () => {
   expect(shortfall(10n, 4n)).toBe(6n)
   expect(shortfall(4n, 10n)).toBe(0n)

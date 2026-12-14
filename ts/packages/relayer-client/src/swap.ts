@@ -85,17 +85,20 @@ export function indexerHoldings(indexerUrl: string): Holdings {
   return async (handleNode, chainId) => {
     const held: Holding[] = []
     for (let before: string | undefined, first = true; first || before; first = false) {
-      const url = new URL(`/v1/escrow/node/${handleNode}`, indexerUrl)
+      const url = new URL(`${indexerUrl.replace(/\/+$/, '')}/v1/escrow/node/${handleNode}`)
       url.search = new URLSearchParams({
         chain: `${chainId}`,
         limit: '100',
         ...(before && { before }),
       }).toString()
       const response = await fetch(url)
-      const body = await response.json()
       if (!response.ok) {
-        throw new Error(`indexer ${response.status} ${body.error?.code}: ${body.error?.message}`)
+        const { error } = await response.json().catch(() => ({}))
+        throw new Error(
+          `indexer ${response.status}${error ? ` ${error.code}: ${error.message}` : ` ${response.statusText}`}`,
+        )
       }
+      const body = await response.json()
       held.push(...parseHoldings(body, chainId))
       before = body.next ?? undefined
     }

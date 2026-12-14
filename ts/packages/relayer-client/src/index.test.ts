@@ -36,6 +36,7 @@ import {
   onboard,
   type QuoteBounds,
   RelayerError,
+  relayerConfig,
   relaySession,
   type SignIn,
   signIn,
@@ -705,6 +706,17 @@ describe('onboard', () => {
       args: { id: '0xef' },
     })
   })
+})
+
+test('keeps the path of a relayer URL', async () => {
+  const asked: string[] = []
+  vi.stubGlobal('fetch', async (url: URL) => {
+    asked.push(url.href)
+    return Response.json(config)
+  })
+  await relayerConfig('http://relayer.test/api')
+  await relayerConfig('http://relayer.test/api/')
+  expect(asked).toEqual(['http://relayer.test/api/v1/config', 'http://relayer.test/api/v1/config'])
 })
 
 describe('waitFor', () => {

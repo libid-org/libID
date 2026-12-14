@@ -596,7 +596,7 @@ export type SessionBatch = {
   signer: Signer
   session: SessionGrant
   executions: readonly Execution[]
-  /// The session's own bounds replace these.
+  /// The session's own bounds override these field by field.
   bounds?: QuoteBounds
 }
 
@@ -1151,7 +1151,7 @@ export function refusal(status: number, error: unknown): RelayerError {
 /// JSON over `fetch`; a non-2xx answer throws its `RelayerError`.
 function relayerHttp(base: string, signal?: AbortSignal) {
   return async (method: 'GET' | 'POST', path: string, body?: unknown): Promise<unknown> => {
-    const response = await fetch(new URL(path, base), {
+    const response = await fetch(new URL(`${base.replace(/\/+$/, '')}${path}`), {
       method,
       signal,
       headers: body === undefined ? {} : { 'content-type': 'application/json' },

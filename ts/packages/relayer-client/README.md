@@ -316,7 +316,7 @@ scope (a call outside it throws), and relays `executions` followed by the
 refund calls, split at the leaf's `maxValue`, which pay the quote's
 `minRefund`, `surcharge` and `debt`. It checks the quote as `onboard` does,
 with the grant's `maxGasLimit`, `maxFeePerGas`, `l1Fee` and `feePercent` in
-place of the caller's `bounds`, so a later config cannot raise the
+place of those of the caller's `bounds`, so a later config cannot raise the
 surcharge. It refuses to sign a refund call over the leaf's `maxValue`, and
 throws `BalanceTooLow` when the wallet's ETH is under the refund plus the
 value `executions` send.
