@@ -92,16 +92,13 @@ export class Response {
   }
 
   /**
-   * An id member, found by its `"name":` delimiter: a quoted string through its closing quote, or
-   * integer digits through the `,` or `}` that ends the member.
+   * An id member: a string by its `"name":"` delimiter, or integer digits after `"name":` through
+   * the `,` or `}` that ends the member.
    */
   id(name: string, quoted: boolean): Member {
+    if (quoted) return this.string(name)
     const { start, last } = this.#delimiter(`"${name}":`, name)
     const valueStart = skipJsonWhitespace(this.received, last + 1)
-    if (quoted) {
-      if (this.received[valueStart] !== JSON_QUOTE) invalidTranscript(`${name} is not a string`)
-      return this.#quoted(name, start, valueStart + 1)
-    }
     let end = valueStart
     while (this.received[end] >= 0x30 && this.received[end] <= 0x39) end++
     const value = this.received.subarray(valueStart, end)

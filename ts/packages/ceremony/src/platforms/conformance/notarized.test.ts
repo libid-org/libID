@@ -453,6 +453,19 @@ describe.each(notarizedPlatforms)('%s notarized prover', async (platformId) => {
     })
 
     describe('response framing [TEST-COMMON-10B]', () => {
+      it.each([
+        ['a string', '"5"'],
+        ['an integer', '5'],
+      ])('counts a nested id holding %s as the verifier frames the id', (_shape, value) => {
+        // The verifier frames a string id by `"id":"` and an integer id by `"id":`.
+        const quoted = evidence.identityBody.includes(JSON.stringify(identity.userId))
+        const counted = quoted ? value.startsWith('"') : true
+        const body = evidence.identityBody.replace('{', `{"extra":{"id":${value}},`)
+        const select = () => identityOf(body)
+        if (counted) expect(select).toThrow(/^Invalid transcript: id is duplicated$/)
+        else expect(select()).toMatchObject({ userId: identity.userId })
+      })
+
       const responses = {
         token: {
           body: evidence.tokenBody,
