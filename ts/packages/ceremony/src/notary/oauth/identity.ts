@@ -5,7 +5,12 @@ import { FORBIDDEN_REQUEST_HEADERS } from '@libid/contracts/ceremony'
 import { isAccountId, isHandle, platformTable } from '../../identity.js'
 import { latin1, parseHead } from '../http.js'
 import type { ByteRange, ExactHttpRequest, Transcript } from '../protocol.js'
-import { decodePrintable, invalidTranscript, Response, requestFieldName } from '../transcript.js'
+import {
+  decodePrintable,
+  invalidTranscript,
+  NotarizedResponse,
+  requestFieldName,
+} from '../transcript.js'
 
 const encoder = new TextEncoder()
 
@@ -75,7 +80,7 @@ export function identityRequest(layout: IdentityLayout) {
       build(bearer).headers,
       bearer,
     )
-    const response = new Response(transcript.received)
+    const response = new NotarizedResponse(transcript.received)
     const id = response.id(layout.userId.field, layout.userId.quoted)
     const userId = decodePrintable(id.value, 'identity id', table.idRules.maxLength)
     if (!isAccountId(layout.platform, userId)) throw new Error('Invalid identity id')

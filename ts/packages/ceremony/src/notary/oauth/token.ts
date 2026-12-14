@@ -4,7 +4,12 @@ import { FORBIDDEN_REQUEST_HEADERS } from '@libid/contracts/ceremony'
 import { latin1, parseHead, trimField } from '../http.js'
 import { bytesEqual } from '../notarize.js'
 import type { ExactHttpRequest, Transcript } from '../protocol.js'
-import { decodePrintable, invalidTranscript, Response, requestFieldName } from '../transcript.js'
+import {
+  decodePrintable,
+  invalidTranscript,
+  NotarizedResponse,
+  requestFieldName,
+} from '../transcript.js'
 import { type Bounded, isAuthorizationCode, isFormClientId } from './validation.js'
 
 const FORM_CONTENT_TYPE = 'application/x-www-form-urlencoded'
@@ -80,7 +85,7 @@ export function tokenRequest(layout: TokenLayout) {
   function select(transcript: Transcript, input: TokenRequestInput) {
     const sentBody = tokenRequestBody(transcript.sent, `POST ${url.pathname} HTTP/1.1`, url.host)
     if (!bytesEqual(sentBody, body(input))) throw new Error('Token request body changed')
-    const response = new Response(transcript.received)
+    const response = new NotarizedResponse(transcript.received)
     const token = response.string('access_token')
     const bearer = decodePrintable(token.value, 'access token', layout.bearer.maxBytes)
     if (!layout.bearer.valid(bearer)) throw new Error('Invalid access token')

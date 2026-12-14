@@ -41,7 +41,7 @@ export interface Member {
  * once in the body after JSON whitespace beside a structural byte is removed (REQ-COMMON-19F).
  * Offsets are always offsets into the received bytes.
  */
-export class Response {
+export class NotarizedResponse {
   /** The status and the head's end, revealed in every proof. */
   readonly head: ByteRange[]
   /** The body after whitespace removal, one Latin-1 code unit per byte. */
