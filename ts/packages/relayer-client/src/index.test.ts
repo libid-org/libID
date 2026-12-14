@@ -727,6 +727,32 @@ describe('waitFor', () => {
     await expect(wait(chain('0x01', false))).rejects.toMatchObject({ name: 'Reverted' })
   })
 
+  test('a reverted inclusion waits for the client to reach its block before reading the chain', async () => {
+    // The client's RPC is one block behind the relayer's receipt; the landing is in that block.
+    const heads = [6n, 7n]
+    const behind = {
+      getBlockNumber: async () => heads.shift() ?? 7n,
+      getCode: async ({ blockNumber }: { blockNumber: bigint }) =>
+        blockNumber >= 7n ? '0x01' : '0x',
+      readContract: async () => ({ admin: true }),
+      getBalance: async () => ETHER,
+    } as unknown as PublicClient
+    const reverted = [
+      200,
+      { status: 'included', txHashes: ['0x02'], blockNumber: 7, reverted: true },
+    ]
+    relayer({ [path]: [reverted as [number, unknown]] })
+    await expect(wait(behind)).resolves.toMatchObject({ txHashes: [], blockNumber: 7 })
+  })
+
+  test('a timeoutMs past the timer limit still waits for the relayer', async () => {
+    relayer({ [path]: [[502, 'bad gateway'], included] as [number, unknown][] })
+    const options = { intervalMs: 5, timeoutMs: 2 ** 31 }
+    await expect(waitFor('http://relayer.test', ID, options)).resolves.toMatchObject({
+      blockNumber: 7,
+    })
+  })
+
   test('timeoutMs bounds a request the relayer never answers, and aborts it', async () => {
     let aborted = false
     vi.stubGlobal('fetch', (_: URL, init: RequestInit) => {

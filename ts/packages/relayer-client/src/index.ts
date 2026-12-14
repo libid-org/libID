@@ -855,8 +855,10 @@ export async function waitFor(
   const timeoutMs = options.timeoutMs ?? 120_000
   const stop = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
+  // Past the timer's 2^31 - 1 ms limit, the polling loop's own deadline applies.
   const expiry = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(timedOut(id, timeoutMs)), timeoutMs)
+    if (timeoutMs <= MAX_TIMER_MS)
+      timer = setTimeout(() => reject(timedOut(id, timeoutMs)), timeoutMs)
   })
   const settling = settle(relayerUrl, id, { ...options, timeoutMs }, stop.signal)
   settling.catch(() => {})
@@ -889,6 +891,12 @@ async function settle(
     return at === undefined ? undefined : { status: 'included', txHashes: [], blockNumber: at }
   }
   const pause = () => new Promise((r) => setTimeout(r, intervalMs))
+  const reach = async (block: bigint, end: number) => {
+    while (client && landing && (await client.getBlockNumber()) < block) {
+      if (Date.now() >= end) throw timedOut(id, timeoutMs)
+      await pause()
+    }
+  }
   for (const end = Date.now() + timeoutMs; Date.now() < end; ) {
     const s = await (http('GET', `/v1/relay/${id}`) as Promise<RelayStatus>).catch(
       async (e): Promise<RelayStatus | undefined> => {
@@ -919,7 +927,9 @@ async function settle(
     }
     if (s.status === 'included' && !s.reverted) return included(s)
     if (s.status === 'included') {
-      // Anyone may send a copy of the signed batch; the relayer's reverts once one landed.
+      // Anyone may send a copy of the signed batch; the relayer's reverts once one landed,
+      // at or before its block, which the client's chain must reach first.
+      await reach(BigInt(s.blockNumber as number), end)
       const settled = await landed()
       if (!settled) throw new RelayerError(200, 'Reverted', 'the batch reverted')
       return included(settled)
@@ -936,6 +946,9 @@ async function settle(
     return { txHashes: s.txHashes, blockNumber, received }
   }
 }
+
+/// The longest delay `setTimeout` keeps; a longer one fires at once.
+const MAX_TIMER_MS = 2 ** 31 - 1
 
 function timedOut(id: Hex, timeoutMs: number): Error {
   return new Error(`request ${id} did not settle in ${timeoutMs} ms`)
