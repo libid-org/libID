@@ -1232,7 +1232,8 @@ the bearer range and constrains its charset under REQ-PLAT-30. Per common
 | attestation timestamp | not a range | the attestation's own signed creation time, which derives the authenticated validity ceiling per §2.2 |
 | `"access_token":"` and the closing quote immediately around the bearer value | yes | anchor the committed bearer range as that field's value, per common REQ-COMMON-18A |
 | bearer range | committed | a blinded commitment, opened only in circuit |
-| everything else | no | the response status line and headers, `scope`, `token_type`, other response fields |
+| `HTTP/1.1 200 ` at offset zero and the response's first `\r\n\r\n` | yes | the response framing of common REQ-COMMON-19G: the Platform Verifier refuses any other status and counts anchors only after the head end |
+| everything else | no | the rest of the status line, the headers, `scope`, `token_type`, other response fields |
 
 Neither the authority nor the attestation timestamp is a transcript range.
 The authority reaches the Platform Verifier as
@@ -1376,8 +1377,8 @@ The two ranges account for the request's signed transcript length exactly,
 with no gap and no overlap, per common REQ-COMMON-35 and REQ-COMMON-36, so
 the request leaves no byte undisclosed and uncommitted.
 
-The response direction reveals only the anchors around the two identity
-values. Each value is its own committed range, and every other response
+The response direction reveals the response framing of common REQ-COMMON-19G
+and the anchors around the two identity values, and nothing else. Each value is its own committed range, and every other response
 byte stays behind a [§4.1](#41-attested-data) range commitment:
 
 | Range | Revealed | Why |
@@ -1386,7 +1387,8 @@ byte stays behind a [§4.1](#41-attested-data) range commitment:
 | the `data.id` value | committed | its own range commitment, opened only in circuit (REQ-PLAT-32D) |
 | `"username":"` and, after the value, its closing quote | yes | anchor the committed `username` range per REQ-PLAT-31 |
 | the `data.username` value | committed | its own range commitment, opened only in circuit (REQ-PLAT-32D) |
-| everything else | no | status line, headers, display name, and every other response field |
+| `HTTP/1.1 200 ` at offset zero and the response's first `\r\n\r\n` | yes | the response framing of common REQ-COMMON-19G: the Platform Verifier refuses any other status and counts anchors only after the head end |
+| everything else | no | the rest of the status line, the headers, display name, and every other response field |
 
 Every committed range of this direction is bounded by a revealed delimiter
 on each side that faces one, and by the signed transcript boundary of common
@@ -1705,7 +1707,8 @@ as it verifies the `/user` attestation.
 | token endpoint authority | not a range | the Notary Service authenticated the TLS server identity, and the Platform Verifier compares the attested authority against its pinned constant per common REQ-COMMON-21A |
 | the request line and every request header | yes | the Platform Verifier compares the method and path with its profile constants, requires `host` and the media type that selects the parser the platform applied to the body rows beneath this one (common REQ-COMMON-21B), and refuses the headers REQ-PLAT-56A forbids |
 | `client_secret` | yes | public application credential; complete form validation under REQ-PLAT-61 leaves no hidden request field |
-| everything else | no | the response status line and headers, `scope`, `token_type`, other response fields |
+| `HTTP/1.1 200 ` at offset zero and the response's first `\r\n\r\n` | yes | the response framing of common REQ-COMMON-19G: the Platform Verifier refuses any other status and counts anchors only after the head end |
+| everything else | no | the rest of the status line, the headers, `scope`, `token_type`, other response fields |
 
 Every unrevealed range stays behind a [§4.1](#41-attested-data) range
 commitment. The delimiter row is what anchors the committed bearer range in
@@ -1827,8 +1830,8 @@ The two ranges account for the request's signed transcript length exactly,
 with no gap and no overlap, per common REQ-COMMON-35 and REQ-COMMON-36, so
 the request leaves no byte undisclosed and uncommitted.
 
-The response direction reveals only the anchors around the two identity
-values. Each value is its own committed range, and every other response
+The response direction reveals the response framing of common REQ-COMMON-19G
+and the anchors around the two identity values, and nothing else. Each value is its own committed range, and every other response
 byte stays behind a [§4.1](#41-attested-data) range commitment:
 
 | Range | Revealed | Why |
@@ -1837,7 +1840,8 @@ byte stays behind a [§4.1](#41-attested-data) range commitment:
 | the `id` integer token's digits | committed | its own range commitment, opened only in circuit (REQ-PLAT-52C) |
 | `"login":"` and, after the value, its closing quote | yes | anchor the committed `login` range per REQ-PLAT-51 |
 | the `login` value | committed | its own range commitment, opened only in circuit (REQ-PLAT-52C) |
-| everything else | no | status line, headers, and every other response field |
+| `HTTP/1.1 200 ` at offset zero and the response's first `\r\n\r\n` | yes | the response framing of common REQ-COMMON-19G: the Platform Verifier refuses any other status and counts anchors only after the head end |
+| everything else | no | the rest of the status line, the headers, and every other response field |
 
 Every committed range of this direction is bounded by a revealed delimiter
 on each side that faces one, and by the signed transcript boundary of common
