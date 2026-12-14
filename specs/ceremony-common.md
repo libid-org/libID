@@ -1434,8 +1434,8 @@ which the following identity-header rules could apply.
   13 bytes `HTTP/1.1 200 ` at offset zero as one range and the response's
   first `\r\n\r\n` as another. The Implementation MUST NOT reveal any other
   byte of the status line or header fields. The Platform Verifier MUST reject a response
-  direction whose revealed range at offset zero does not begin with
-  `HTTP/1.1 200 `. The Platform Verifier MUST take as the head end the
+  direction that reveals no range starting at offset zero, or whose range
+  there does not begin with `HTTP/1.1 200 `. The Platform Verifier MUST take as the head end the
   earliest `\r\n\r\n` inside one revealed range, or inside revealed ranges
   that adjoin with no byte between them, at its transcript offset. The
   Platform Verifier MUST reject a response direction that reveals no head
@@ -1744,7 +1744,7 @@ the constructions that role implements.
 - TEST-COMMON-10B (exercises REQ-COMMON-19G):
   A response revealing a 404 status, an HTTP/1.0 status line, an interim
   `100` ahead of the 200, or `HTTP/1.1 200` with no space after the code is
-  rejected; a response with no head end is rejected; a member whose delimiter
+  rejected, and so is one whose status line is committed rather than revealed; a response with no head end is rejected; a member whose delimiter
   sits only in a header field is rejected as absent, and a copy in a header
   field beside one in the body is not a duplicate; a `\r\n\r\n` joined
   across a hidden gap is not a head end; a 200 with no reason phrase is
