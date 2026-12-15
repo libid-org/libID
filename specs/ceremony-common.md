@@ -1173,10 +1173,11 @@ profile's public-input table explicitly lists one. Separately, the proof
 exposes a minimal set of public inputs, which never includes a credential.
 
 - REQ-COMMON-17A (upholds SP-CLIENT-01):
-  The Platform Profile MUST list the exact ranges a notarized session reveals.
+  The Platform Profile MUST list the exact ranges a notarized session reveals
+  beside the response framing of REQ-COMMON-19G.
 - REQ-COMMON-17B (upholds SP-CLIENT-01):
   The Implementation MUST redact every byte outside the ranges its profile
-  lists.
+  lists and the response framing of REQ-COMMON-19G.
 - REQ-COMMON-18 (upholds SP-EXCHANGE-01):
   The Platform Profile whose Attestation Count is nonzero MUST fix the
   attestation protocol, format, and required security properties. The Verifier
@@ -1414,8 +1415,9 @@ which the following identity-header rules could apply.
   range after it, each judged over the bytes the removal leaves of its own
   range; GitHub's `,` or `}` after the `id` digits is one such terminator.
   The Platform Verifier MUST count the delimiter's positions under REQ-COMMON-19A over the concatenation of
-  every revealed range of that direction, in transcript order, after the same
-  removal, so that a delimiter a range boundary splits is still counted. The
+  the revealed bytes of that direction after its REQ-COMMON-19G head end, in
+  transcript order, after the same removal, so that a delimiter a range
+  boundary splits is still counted. The
   Platform Verifier MUST NOT read a value from that concatenation. The
   Implementation MUST reveal a member as the transcript carries it, its JSON
   whitespace inside the revealed range at its offsets. The Implementation
@@ -1436,6 +1438,40 @@ which the following identity-header rules could apply.
   count that stopped at one range would miss a second delimiter the prover
   cut a boundary through. The concatenation can only over-count, which fails
   closed.
+- REQ-COMMON-19G (upholds SP-BIND-01, SP-EXCHANGE-01):
+  In every notarized response direction, the Implementation MUST reveal the
+  13 bytes `HTTP/1.1 200 ` at offset zero as one range and the response's
+  first `\r\n\r\n` as another. The Implementation MUST NOT reveal any other
+  byte of the status line or header fields. The Platform Verifier MUST reject a response
+  direction that reveals no range starting at offset zero, or whose range
+  there does not begin with `HTTP/1.1 200 `. The Platform Verifier MUST take as the head end the
+  earliest `\r\n\r\n` inside one revealed range, or inside revealed ranges
+  that adjoin with no byte between them, at its transcript offset. The
+  Platform Verifier MUST reject a response direction that reveals no head
+  end. The Platform Verifier MUST
+  reject a response whose anchor ranges of REQ-COMMON-18A start before that
+  head end's last byte. The Platform Verifier MUST apply the count of
+  REQ-COMMON-19A to the revealed bytes after that head end only. The Implementation MUST refuse to prove a response
+  whose body, the bytes after the head end with the removal of REQ-COMMON-19F
+  applied, holds a member's delimiter at other than one position, and a
+  response whose `Transfer-Encoding` fields, read together and
+  case-insensitively, name anything other than one `chunked`. Necessity: a
+  status other than 200, an HTTP/1.0 status line or an interim `1xx` answer
+  ahead of the 200 is not the response the profile names; a header field can
+  carry bytes the account holder chose, so an anchor counts only in the body;
+  a hidden byte before a revealed head end can only move the real head end
+  earlier, so an anchor past the revealed one is in the body. The reason
+  phrase is optional (RFC 9112) and header fields such as cookies and request
+  identifiers stay committed, since every revealed byte is public on the
+  Consumer Chain.
+- REQ-COMMON-19H (upholds SP-EXCHANGE-01):
+  The Verifier Governance Process MUST NOT register a Platform Verifier for a
+  new Platform Profile, or for a change to a pinned request line, without a
+  recorded review that the Identity Platform's response to that request holds
+  no member under the profile's id or handle key other than the one the
+  profile reads. Necessity: a nested member's delimiter inside a committed
+  range is invisible to the count of REQ-COMMON-19A, so its absence rests on
+  ASM-PROV-06, and this review is that assumption's evidence.
 - REQ-COMMON-20 (upholds SP-EXCHANGE-01):
   The Proving Circuit MUST constrain every variable value it opens or
   extracts to the charset the profile states, including values that are never
@@ -1714,6 +1750,21 @@ the constructions that role implements.
   rejected as a duplicate; and a bearer prefix whose whitespace is pushed
   into the committed range, so that the revealed prefix ends before the
   value's opening quote, is rejected.
+- TEST-COMMON-10B (exercises REQ-COMMON-19G):
+  A response revealing a 404 status, an HTTP/1.0 status line, an interim
+  `100` ahead of the 200, or `HTTP/1.1 200` with no space after the code is
+  rejected, and so is one whose status line is committed rather than revealed; a response with no head end is rejected; a member whose delimiter
+  sits only in a header field is rejected as absent, and a copy in a header
+  field beside one in the body is not a duplicate; a `\r\n\r\n` joined
+  across a hidden gap is not a head end; a 200 with no reason phrase is
+  accepted; the joined revealed bytes of an accepted response hold no byte of
+  any header line or reason phrase; a `Transfer-Encoding` naming a coding
+  ahead of `chunked`, or split across two fields, is rejected; a delimiter
+  revealed only in a header field is not counted by the Platform Verifier.
+- TEST-COMMON-10C (exercises REQ-COMMON-19H):
+  Each registered Platform Verifier's profile and pinned request line has a
+  recorded review finding no second member under its id or handle key in the
+  platform's response. Verification: inspection of the governance record.
 - TEST-COMMON-11 (exercises REQ-COMMON-21, REQ-COMMON-21A, REQ-COMMON-21B, REQ-COMMON-21C):
   The Platform Verifier rejects an authenticated foreign authority, method,
   or path. The request constructor refuses a media type or `redirect_uri`
