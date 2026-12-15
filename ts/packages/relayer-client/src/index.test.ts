@@ -789,6 +789,19 @@ describe('waitFor', () => {
     await expect(wait(behind)).resolves.toMatchObject({ txHashes: [], blockNumber: 7 })
   })
 
+  test('a landed batch waits for the client to reach its block before reading balances', async () => {
+    const heads = [6n, 7n]
+    const behind = {
+      getBlockNumber: async () => heads.shift() ?? 7n,
+      getBalance: async ({ blockNumber }: { blockNumber: bigint }) => {
+        if (blockNumber > 7n - BigInt(heads.length)) throw new Error('block not found')
+        return ETHER
+      },
+    } as unknown as PublicClient
+    relayer({ [path]: [included as [number, unknown]] })
+    await expect(wait(behind)).resolves.toMatchObject({ blockNumber: 7 })
+  })
+
   test('a timeoutMs past the timer limit still waits for the relayer', async () => {
     relayer({ [path]: [[502, 'bad gateway'], included] as [number, unknown][] })
     const options = { intervalMs: 5, timeoutMs: 2 ** 31 }

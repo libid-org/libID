@@ -929,24 +929,26 @@ async function settle(
       }
       const settled = await landed()
       if (!settled) throw cancelled()
-      return included(settled)
+      return included(settled, end)
     }
-    if (s.status === 'included' && !s.reverted) return included(s)
+    if (s.status === 'included' && !s.reverted) return included(s, end)
     if (s.status === 'included') {
       // Anyone may send a copy of the signed batch; the relayer's reverts once one landed,
       // at or before its block, which the client's chain must reach first.
       await reach(BigInt(s.blockNumber as number), end)
       const settled = await landed()
       if (!settled) throw new RelayerError(200, 'Reverted', 'the batch reverted')
-      return included(settled)
+      return included(settled, end)
     }
     if (s.status === 'failed') throw refusal(200, s.error)
     await pause()
   }
   throw timedOut(id, timeoutMs)
 
-  async function included(s: RelayStatus) {
+  // The balances are read at the batch's block, which the client's chain must reach first.
+  async function included(s: RelayStatus, end: number) {
     const blockNumber = s.blockNumber as number
+    if (client && onboarded) await reach(BigInt(blockNumber), end)
     const received =
       client && onboarded ? await balances(client, onboarded, BigInt(blockNumber)) : []
     return { txHashes: s.txHashes, blockNumber, received }
