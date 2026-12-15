@@ -186,7 +186,9 @@ jobs:
             echo "::error::$TAG targets $GITHUB_SHA, which is not on main"
             exit 1
           }
-          # Every job of a finished main run must have passed or been skipped.
+          # A finished main run passes when it concluded `success` and every job
+          # it lists passed or was skipped: GitHub may list no job for a caller
+          # cancelled before it expanded, so the jobs alone do not decide.
           # The CCDP image publish counts too: on main it is the only job that
           # runs the CCDP distribution tests and pushes the `sha-<commit sha>`
           # image a `ccdp-v` tag promotes. A newer push can cancel it while
@@ -195,15 +197,19 @@ jobs:
           # the next main push. Each run's own status is read: `--status`
           # filters on an index that can lag.
           passed=0
-          for run in $(gh run list --workflow ci.yml --branch main --event push --commit "$GITHUB_SHA" \
-              --json databaseId,status --jq '.[] | select(.status == "completed") | .databaseId'); do
-            verdict=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" | jq -r '
+          for entry in $(gh run list --workflow ci.yml --branch main --event push --commit "$GITHUB_SHA" \
+              --json databaseId,status,conclusion \
+              --jq '.[] | select(.status == "completed") | "\(.databaseId):\(.conclusion)"'); do
+            run=${entry%%:*} conclusion=${entry#*:}
+            verdict=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" \
+              | jq -r --arg conclusion "$conclusion" '
               [.[].jobs[]] as $jobs
               | [$jobs[] | select(.conclusion != "success" and .conclusion != "skipped")
                  | "\(.name) \(.conclusion) (gh run rerun \(.run_id) --job \(.id))"] as $missed
               | if $jobs == [] then "no jobs"
-                elif $missed == [] then "passed"
-                else "not passed: " + ($missed | join(", ")) end')
+                elif $missed != [] then "not passed: " + ($missed | join(", "))
+                elif $conclusion != "success" then "not passed: the run ended \($conclusion), every listed job passed"
+                else "passed" end')
             echo "main CI run $run: $verdict"
             if [ "$verdict" = passed ]; then passed=1; fi
           done
