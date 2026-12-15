@@ -186,24 +186,22 @@ jobs:
             echo "::error::$TAG targets $GITHUB_SHA, which is not on main"
             exit 1
           }
-          # Every job of a finished main run must have passed or been skipped,
-          # except a CCDP image publish cancelled before any step ran: its
-          # `ccdp-publish` concurrency group cancels it while queued when a newer
-          # push supersedes it, which ends the whole run `cancelled`. On main it
-          # is the only job that runs the CCDP build and distribution tests, so
-          # a publish that ran and failed, timed out or was cancelled refuses.
-          # Each run's own status is read: `--status` filters on an index that
-          # can lag.
+          # Every job of a finished main run must have passed or been skipped.
+          # The CCDP image publish counts too: on main it is the only job that
+          # runs the CCDP distribution tests and pushes the `sha-<commit sha>`
+          # image a `ccdp-v` tag promotes. A newer push can cancel it while
+          # queued (ci.yml `ccdp-publish`); the error names each job to re-run.
+          # Re-running an older commit's publish also moves `:main` to it until
+          # the next main push. Each run's own status is read: `--status`
+          # filters on an index that can lag.
           passed=0
           for run in $(gh run list --workflow ci.yml --branch main --event push --commit "$GITHUB_SHA" \
               --json databaseId,status --jq '.[] | select(.status == "completed") | .databaseId'); do
             verdict=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" | jq -r '
-              [.[].jobs[] | select(
-                (.name | startswith("CCDP image (publish)")) and .conclusion == "cancelled"
-                  and ((.steps // []) | length) == 0 | not)] as $gated
-              | [$gated[] | select(.conclusion != "success" and .conclusion != "skipped")
-                 | "\(.name) \(.conclusion)"] as $missed
-              | if $gated == [] then "no jobs"
+              [.[].jobs[]] as $jobs
+              | [$jobs[] | select(.conclusion != "success" and .conclusion != "skipped")
+                 | "\(.name) \(.conclusion) (gh run rerun \(.run_id) --job \(.id))"] as $missed
+              | if $jobs == [] then "no jobs"
                 elif $missed == [] then "passed"
                 else "not passed: " + ($missed | join(", ")) end')
             echo "main CI run $run: $verdict"
