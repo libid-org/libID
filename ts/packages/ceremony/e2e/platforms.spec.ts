@@ -119,17 +119,24 @@ const evidence = {
         expect(form.get('client_secret')).toBe(clientCredential ?? null)
         // Verify against commitments actually delivered in the two final attestations,
         // not fixture-known hashes. Synthetic notary signatures are not verified here.
-        expect(token.received.revealed).toHaveLength(2)
-        const [prefix, suffix] = token.received.revealed
+        // The status and head end, then the bearer's two anchors (REQ-COMMON-19G).
+        const text = (range: { bytes: Uint8Array }) => new TextDecoder().decode(range.bytes)
+        expect(token.received.revealed.map(text).slice(0, 2)).toEqual(['HTTP/1.1 200 ', '\r\n\r\n'])
+        expect(token.received.revealed).toHaveLength(4)
+        const [, , prefix, suffix] = token.received.revealed
         const bearer = token.received.commitments.filter(
           (c) => c.start === prefix.start + prefix.bytes.length && c.end === suffix.start,
         )
         expect(bearer).toHaveLength(1)
         expect(identity.sent.commitments).toHaveLength(1)
         // The id and handle commitments each start where a revealed anchor ends.
+        expect(identity.received.revealed.map(text).slice(0, 2)).toEqual([
+          'HTTP/1.1 200 ',
+          '\r\n\r\n',
+        ])
         const framed = (anchor: RegExp) => {
           const ends = identity.received.revealed
-            .filter((range) => anchor.test(new TextDecoder().decode(range.bytes)))
+            .filter((range) => anchor.test(text(range)))
             .map((range) => range.start + range.bytes.length)
           const found = identity.received.commitments.filter((c) => ends.includes(c.start))
           expect(found).toHaveLength(1)

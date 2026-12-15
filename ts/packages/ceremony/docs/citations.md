@@ -182,6 +182,7 @@ with `pnpm exec vitest run src/testing/traceability.test.ts -u`.
 | TEST-COMMON-09 | [src/platforms/conformance/catalog.test.ts](../src/platforms/conformance/catalog.test.ts) |
 | TEST-COMMON-10 | [src/platforms/conformance/notarized.test.ts](../src/platforms/conformance/notarized.test.ts) |
 | TEST-COMMON-10A | [src/platforms/conformance/notarized.test.ts](../src/platforms/conformance/notarized.test.ts) |
+| TEST-COMMON-10B | [src/notary/http.test.ts](../src/notary/http.test.ts), [src/platforms/conformance/notarized.test.ts](../src/platforms/conformance/notarized.test.ts) |
 | TEST-COMMON-11 | [src/platforms/conformance/notarized.test.ts](../src/platforms/conformance/notarized.test.ts) |
 | TEST-COMMON-12 | [src/platforms/conformance/fixtures.ts](../src/platforms/conformance/fixtures.ts) |
 | TEST-COMMON-14 | [e2e/isolation.spec.ts](../e2e/isolation.spec.ts) |
