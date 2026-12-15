@@ -186,8 +186,9 @@ jobs:
             echo "::error::$TAG targets $GITHUB_SHA, which is not on main"
             exit 1
           }
-          runs=$(gh run list --workflow ci.yml --branch main --event push \
-            --commit "$GITHUB_SHA" --status success --json databaseId --jq 'length')
+          # `--status` filters on an index that can lag a finished run; the run's own conclusion does not.
+          runs=$(gh run list --workflow ci.yml --branch main --event push --commit "$GITHUB_SHA" \
+            --json conclusion --jq 'map(select(.conclusion == "success")) | length')
           [ "$runs" -gt 0 ] || {
             echo "::error::wait for successful main CI for $GITHUB_SHA before releasing"
             exit 1
