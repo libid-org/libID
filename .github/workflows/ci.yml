@@ -76,6 +76,8 @@ jobs:
   # lint and formatting.
   # ---------------------------------------------------------------------------
   ts:
+    # release.yml's CCDP path requires this job, the ceremony e2e assets job and
+    # the ceremony browser jobs to pass on main, by name.
     name: TypeScript
     runs-on: ubuntu-latest
     timeout-minutes: 20
