@@ -187,15 +187,20 @@ jobs:
             exit 1
           }
           # Every job of a finished main run must have passed or been skipped,
-          # except the CCDP image publish: it builds no npm package, and its
+          # except a CCDP image publish cancelled before any step ran: its
           # `ccdp-publish` concurrency group cancels it while queued when a newer
-          # push supersedes it, which ends the whole run `cancelled`. Each run's
-          # own status is read: `--status` filters on an index that can lag.
+          # push supersedes it, which ends the whole run `cancelled`. On main it
+          # is the only job that runs the CCDP build and distribution tests, so
+          # a publish that ran and failed, timed out or was cancelled refuses.
+          # Each run's own status is read: `--status` filters on an index that
+          # can lag.
           passed=0
           for run in $(gh run list --workflow ci.yml --branch main --event push --commit "$GITHUB_SHA" \
               --json databaseId,status --jq '.[] | select(.status == "completed") | .databaseId'); do
             verdict=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" | jq -r '
-              [.[].jobs[] | select(.name | startswith("CCDP image (publish)") | not)] as $gated
+              [.[].jobs[] | select(
+                (.name | startswith("CCDP image (publish)")) and .conclusion == "cancelled"
+                  and ((.steps // []) | length) == 0 | not)] as $gated
               | [$gated[] | select(.conclusion != "success" and .conclusion != "skipped")
                  | "\(.name) \(.conclusion)"] as $missed
               | if $gated == [] then "no jobs"
