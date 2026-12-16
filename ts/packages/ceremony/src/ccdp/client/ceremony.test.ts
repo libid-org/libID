@@ -623,7 +623,7 @@ it('keeps the Prefetch navigation error like the authorization navigation error'
   })
 })
 
-describe('a window lost during authorization [LIBID-BROWSER-031]', () => {
+describe('a window lost before or during authorization [LIBID-BROWSER-031]', () => {
   // The agreed wording, written out. X's login page isolates the window from a browser signed out
   // of x.com.
   const lostText = {
@@ -632,6 +632,8 @@ describe('a window lost during authorization [LIBID-BROWSER-031]', () => {
     github: 'The GitHub window closed before you finished. Try again.',
     telegram: 'The Telegram window closed before you finished. Try again.',
   } satisfies Record<PlatformId, string>
+  // Before Prefetch readiness the window has not reached the platform's login.
+  const earlyText = { ...lostText, x: 'The X window closed before you finished. Try again.' }
 
   const lost = { outcome: 'failed', code: 'popup-unavailable' } as const
   const fromLoss = { name: 'PopupError', code: 'popup-unavailable' }
@@ -673,8 +675,30 @@ describe('a window lost during authorization [LIBID-BROWSER-031]', () => {
     })
   })
 
+  it.each(supportedPlatforms)(
+    'names %s, without the login advice, for a window lost before Prefetch is ready',
+    async (platformId) => {
+      const { connection, result } = await started(platformId)
+      connection.end(lost)
+      await expect(result).rejects.toMatchObject({
+        event: 'prefetch-dispatch',
+        message: earlyText[platformId],
+        cause: fromLoss,
+      })
+    },
+  )
+
+  it('names the platform when the Prefetch navigation finds the window lost', async () => {
+    const { connection, ceremony } = await setup({ client: await clientFor('x'), platformId: 'x' })
+    connection.navigate.mockRejectedValueOnce(new PopupError('popup-unavailable'))
+    await expect(ceremony.proveUserIdentity()).rejects.toMatchObject({
+      event: 'prefetch-dispatch',
+      message: earlyText.x,
+      cause: fromLoss,
+    })
+  })
+
   it.each([
-    ['before Prefetch is ready', 'prefetch-dispatch', () => {}],
     [
       'once Callback forwarded the return',
       'prover',
