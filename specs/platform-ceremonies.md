@@ -52,8 +52,8 @@ lowercase ASCII `identityPlatform`; the version is a separate integer and is
 never appended to that string.
 
 Each profile also fixes the attestation list of common REQ-COMMON-41 and the
-digest-binding method of common REQ-COMMON-02C. Google verifies no attestation
-and binds the digest as a public proof input; X and GitHub each verify two
+digest-binding method of common REQ-COMMON-02C. Google and Telegram verify no
+attestation and bind the digest as a public proof input; X and GitHub each verify two
 attestations — a token or token-exchange session and an identity session — and
 bind the digest through the revealed `code_verifier` of common
 REQ-COMMON-15A.
@@ -120,9 +120,11 @@ used in the resulting Submission.
 | Google | signed ID-Token `sub` | the `sub`, as signed | signed `email` |
 | X | `/2/users/me.data.id` JSON string | decimal digits, as sent | `username` |
 | GitHub | `/user.id` JSON integer token | decimal digits, as sent | `login` |
+| Telegram | signed ID-Token `id` JSON string | decimal digits, as signed | signed `preferred_username` |
 
 An identity's **id**, or account identifier, is the authenticated value in
-the second column: Google's `sub`, and the X and GitHub identifiers.
+the second column: Google's `sub`, Telegram's `id`, and the X and GitHub
+identifiers.
 `userId` is the id unchanged.
 
 - REQ-PLAT-05A (upholds SP-BIND-01):
@@ -148,8 +150,9 @@ the second column: Google's `sub`, and the X and GitHub identifiers.
   | Google | `libid.google.user-id` | `libid.google.handle` |
   | X | `libid.x.user-id` | `libid.x.handle` |
   | GitHub | `libid.github.user-id` | `libid.github.handle` |
+  | Telegram | `libid.telegram.user-id` | `libid.telegram.handle` |
 
-  A tag MUST NOT be a prefix of another tag, and none of the six above
+  A tag MUST NOT be a prefix of another tag, and none of the eight above
   is. Necessity: a node hashes `tag || value` with no separator, so
   distinct tags alone do not keep nodes apart: were one tag `t` and another
   `t || s`, the value `s || v` under `t` and the value `v` under `t || s`
@@ -157,9 +160,9 @@ the second column: Google's `sub`, and the X and GitHub identifiers.
   and a handle of one platform, from ever sharing a node, and separate a node from a plain
   `SHA256` of the value another system may publish.
 - REQ-PLAT-06 (upholds SP-BIND-01):
-  The Implementation MUST require an X or GitHub identifier to be 1 to 20
-  ASCII digits, exactly as the platform sent them: the contents of X's JSON
-  string and the bytes of GitHub's JSON number token. The Implementation
+  The Implementation MUST require an X, GitHub, or Telegram identifier to be
+  1 to 20 ASCII digits, exactly as the platform sent them: the contents of
+  X's and Telegram's JSON string and the bytes of GitHub's JSON number token. The Implementation
   MUST require a Google `sub` to be 1 to 31 bytes from `0x20` through
   `0x7e`, holding neither `"` nor `\`, as the bytes appear in the signed
   payload. Necessity: the digits, and a `sub` without a quote or a
@@ -179,15 +182,17 @@ Conformance vectors, each node computed independently with SHA-256:
 | Google | `sub: "110169484474386276334"` | `110169484474386276334` | `0x620866cfb4d2776a32cd94d8e8b55577526af86115ebf125d4ca1ca7bf07737e` |
 | X | `"id":"2244994945"` | `2244994945` | `0x68291869976ffad2abf3e933ec9ab2623395ff8b3b9242e655e1da3ef43d4f94` |
 | GitHub | `"id":583231` | `583231` | `0x475902b27989feb395b9b0cd3156aa573a9676c13155b8e7e3ddaf3e77181847` |
+| Telegram | `"id":"7051836294"` | `7051836294` | `0x9ff44e615ff14505c3a406e9931e2442ad4f56f3fb5b12e91c143fa6384a3a4c` |
 
 | Platform | Authenticated handle | Folded | Handle node |
 |---|---|---|---|
 | Google | `A.B+tag@Example.COM` | `a.b+tag@example.com` | `0x40169b5cc6400158aeef2a13b73a14fc36e5e1df8595572b8fe282a269f26dd4` |
 | X | `Alice_1` | `alice_1` | `0xe09c4f5bfbbc723bc35701ea9d718a1c5edb29b1ed5bb0cb0fabb3c43d8136af` |
 | GitHub | `OctoCat` | `octocat` | `0x381fb9d7d3b01214e58b94202ea10f78e169adef68bcc20d40c130deca6dfe74` |
+| Telegram | `Brynn_QX` | `brynn_qx` | `0xf6416e7788cea1d8d9d7ada243b2f998a33296b61db647298ce61722c04c925b` |
 
-Email, audience, client identifier, X username, and GitHub login never
-replace the immutable `userId`.
+Email, audience, client identifier, X username, GitHub login, and Telegram
+username never replace the immutable `userId`.
 
 ### 2.1a The token check and folding
 
@@ -227,11 +232,12 @@ The check is:
 - a handle, and a Google `sub`: 1 or more bytes from `0x20` through `0x7e`,
   holding neither `"` nor `\`, at most the circuit's buffer; nothing
   trimmed, so a space or an `@` is part of the value as sent;
-- an X or GitHub id: decimal digits under REQ-PLAT-06;
+- an X, GitHub, or Telegram id: decimal digits under REQ-PLAT-06;
 - a handle is then folded under REQ-PLAT-05B; an id never is.
 
-The buffers are X and GitHub handles 39 bytes, Google addresses 62 bytes,
-X and GitHub ids 20 digits, and a Google `sub` 31 bytes. A longer value fails
+The buffers are X and GitHub handles 39 bytes, Telegram handles 32 bytes,
+Google addresses 62 bytes, X, GitHub, and Telegram ids 20 digits, and a
+Google `sub` 31 bytes. A longer value fails
 to prove; it is never truncated.
 
 The circuits own the platform table. Each platform's tags, buffers and id
@@ -1981,7 +1987,7 @@ protects the code at the swap; no verifier compares it.
 
 `sub` is not the account id and is not used. The circuit and the Platform
 Verifier own their checks of these fields. Its tags, circuit buffers, and
-conformance vectors follow the circuit's Telegram entry under §7.
+conformance vectors are the circuit's Telegram entry, given in §2.1.
 
 ### 6a.3 Signing keys
 
@@ -2051,8 +2057,9 @@ Platform Verifier, Google Key List, Notary Service, Consumer.
   recomputed digest, independently of the browser result-consistency checks.
 - TEST-PLAT-02 (exercises REQ-PLAT-05A, REQ-PLAT-05B, REQ-PLAT-05C, REQ-PLAT-06):
   The §2.1 id and handle node vectors reproduce, and each listed malformed
-  identifier fails to prove: an X or GitHub id holding a non-digit, a space
-  before it, or more than 20 digits, while `0123` proves as sent; and a
+  identifier fails to prove: an X, GitHub, or Telegram id holding a
+  non-digit, a space before it, or more than 20 digits, while `0123` proves
+  as sent; and a
   Google `sub` of 32 bytes or holding `"`, `\`, or a tab, while one with a
   leading `0` proves unchanged.
 - TEST-PLAT-03 (exercises REQ-PLAT-11, REQ-PLAT-12):
@@ -2252,8 +2259,9 @@ Platform Verifier, Google Key List, Notary Service, Consumer.
 - TEST-PLAT-16 (exercises REQ-PLAT-53):
   A ceremony whose exchange response was lost restarts from authorization.
 - TEST-PLAT-17 (exercises REQ-PLAT-01, REQ-PLAT-01A, REQ-PLAT-01B, REQ-PLAT-02, REQ-PLAT-03):
-  The launch profile pairs are exactly `("google", 1)`, `("x", 1)`, and
-  `("github", 1)`; a suffixed platform string is not one of those profiles. A
+  The launch profile pairs are exactly `("google", 1)`, `("x", 1)`,
+  `("github", 1)`, and `("telegram", 1)`; a suffixed platform string is not
+  one of those profiles. A
   live ceremony that substitutes a newer profile is rejected, a profile missing
   from the Application, Distribution list, or Bridge configuration is
   ineligible, and the profile identifies the same proof statement
@@ -2388,11 +2396,14 @@ This document enforces SP-BIND-01, SP-CLIENT-01, SP-EXCHANGE-01,
 SP-FRESH-01, and SP-PRIV-01 for the launch platforms, under the assumptions of
 [common §3](ceremony-common.md#3-assumptions).
 
-Google is the only platform whose evidence is a bearer artifact: an ID Token
-is complete evidence to whoever holds it. Its delivery is therefore
-trust-bearing, and ASM-PROV-01 carries that weight. X and GitHub deliver an
-authorization code, which is not evidence until redeemed, so a code alone
-grants nothing.
+Google's and Telegram's evidence is a bearer artifact: an ID Token is
+complete evidence to whoever holds it. Google delivers its ID Token in the
+authorization response, so that delivery is trust-bearing, and ASM-PROV-01
+carries that weight. X, GitHub, and Telegram deliver an authorization code,
+which is not evidence until redeemed, so a code alone grants nothing.
+Telegram's ID Token comes from the OAuth Bridge's code swap, so the Bridge
+sees that evidence as well
+([OAuth Bridge](oauth-bridge.md#telegram-profile)).
 
 X and GitHub are public clients. GitHub's application credential is a
 required request field, not a confidential authenticator of the presenter.
@@ -2410,8 +2421,8 @@ provides no confidentiality. This changes neither the downstream proof checks
 nor their trust roots.
 
 SP-BIND-01 rests on the platform enforcing the PKCE challenge match
-(ASM-PROV-02) for X and GitHub, and on Google reflecting the requested nonce
-into a signed token (ASM-PROV-05). ASM-PROV-02 is a live dependency on
+(ASM-PROV-02) for X and GitHub, and on Google and Telegram reflecting the
+requested nonce into a signed token (ASM-PROV-05). ASM-PROV-02 is a live dependency on
 platform behavior rather than a proven property. The Implementation claiming
 conformance MUST run a recurring check that each platform still rejects a
 mismatched `code_verifier`.
@@ -2438,11 +2449,12 @@ and the id and handle by their own commitments and the nodes the circuit
 outputs in their place.
 
 The notary key is a trust root for X and GitHub evidence and for Google's
-signing moduli, which enter the Google Key List only through readings it
-authenticates (§3.4). Its compromise mints fresh X and GitHub evidence until
-the key is removed. It can also admit a forged Google modulus, trusted for up
-to 30 days after its forged reading unless governance selects another Google
-Key List or upgrades this one. Neither undoes authority already committed.
+and Telegram's signing moduli, which enter the Google Key List and
+`TelegramJwtRoots` only through readings it authenticates (§3.4, §6a.3). Its
+compromise mints fresh X and GitHub evidence until the key is removed. It can
+also admit a forged Google or Telegram modulus, trusted for up to 30 days
+after its forged reading unless governance selects another Google Key List
+or `TelegramJwtRoots`, or upgrades the one that admitted it. Neither undoes authority already committed.
 
 Google has no server-side token exchange. Its fragment is not visible at
 HTTP ingress, although the deployment controls Callback code. Its signed

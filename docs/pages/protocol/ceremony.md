@@ -9,36 +9,24 @@ the user's browser, in a popup the app opens. Contract links show the
 `libid-contracts` v0.27.0 release.
 
 ```mermaid
-sequenceDiagram
-  participant App
-  participant Popup as Popup (ceremony code)
-  participant Platform as Google, X, GitHub or Telegram
-  participant Notary as Notary (X and GitHub)
-  participant Chain as Registry and verifiers
-  App->>App: Fix the transaction and its Authorization Digest
-  App->>Popup: Open the popup over an authenticated connection
-  Popup->>Platform: Sign-in request carrying the digest
-  Platform-->>Popup: Authorization response
-  Popup->>Platform: Token and identity requests (X and GitHub)
-  Notary-->>Popup: Signed attestations of those sessions
-  Popup->>Popup: Make the proof
-  Popup-->>App: Proof and identity fields
-  App->>Chain: Bind call from the user's address
-  Chain->>Chain: Recompute the digest, verify, record it, write
+flowchart TB
+  A["App fixes the transaction<br/>and its Authorization Digest"]
+  B["Popup: sign-in carrying the digest<br/>(Google, X, GitHub or Telegram)"]
+  N["X and GitHub: a notary<br/>signs the sessions"]
+  C["Popup makes the proof,<br/>returns it to the app"]
+  D["Bind call from the user's address"]
+  E["Chain recomputes the digest,<br/>verifies, records it, writes"]
+  A --> B --> C --> D --> E
+  B -.-> N -.-> C
 ```
 
 ## What it does
 
 1. **Fix the transaction first.** Before the sign-in starts, the ceremony
    code hashes the operation, the ceremony version, a fresh random nonce
-   and the transaction's data into one Authorization Digest
-   ([§5](/specs/ceremony-common/#5-authorization-digest)):
-
-   ```text
-   authorizationDigest = keccak256(
-       operationDomain || U16BE(platformCeremonyVersion) || authorizationNonce
-       || U32BE(BYTE_LENGTH(transactionData)) || transactionData)
-   ```
+   and the transaction's data into one keccak256 hash, the Authorization
+   Digest; [§5](/specs/ceremony-common/#5-authorization-digest) gives its
+   exact byte layout.
 
 2. **Carry the digest into the sign-in.** Google and Telegram sign it into
    the token as the OIDC `nonce`. X and GitHub carry it as the PKCE
@@ -62,7 +50,8 @@ sequenceDiagram
    handle from that evidence and outputs only their hashes, the nodes the
    registry binds ([Google's proof statement](/specs/platform-ceremonies/#33-proof-statement),
    [X](/specs/platform-ceremonies/#5-x-ceremony),
-   [GitHub](/specs/platform-ceremonies/#6-github-ceremony)).
+   [GitHub](/specs/platform-ceremonies/#6-github-ceremony),
+   [Telegram](/specs/platform-ceremonies/#6a-telegram-ceremony)).
 6. **Verify on chain.** The registry hands the proof to the Proof Verifier,
    which selects the Platform Verifier for its platform and version. That
    verifier recomputes the digest from the bind call's own arguments and
@@ -77,7 +66,7 @@ sequenceDiagram
   transaction data its digest commits; changing the address or the
   operation yields a digest no evidence carries
   ([SP-BIND-01](/specs/ceremony-common/#4-security-properties)).
-- **One use on each chain.** The registry records each digest it accepts
+- **One use at each registry.** The registry records each digest it accepts
   and refuses it the second time
   ([SP-REPLAY-01](/specs/ceremony-common/#4-security-properties)).
 - **Old evidence expires.** Each profile's time limits are constants of
@@ -104,8 +93,12 @@ sequenceDiagram
   ([SP-POPUP-01 to SP-POPUP-06](/specs/popup-transport/#4-security-properties)).
 
 Except where noted, these hold against a malicious app, as long as the
-ceremony code runs unmodified. The popup's protections hold against pages
-outside the allowlist; the app is on it.
+ceremony code runs unmodified. The app chooses the OAuth Bridge, and the
+Bridge chooses the CCDP Distribution that serves that code, so they also
+rest on that Distribution serving the canonical code
+([ASM-CCDP-01](/specs/ccdp/#conventions-and-boundary)). The
+popup's protections hold against pages outside the allowlist; the app is on
+it.
 
 ## What it assumes
 
@@ -114,16 +107,18 @@ outside the allowlist; the app is on it.
   token request with the wrong PKCE verifier is refused (ASM-PROV-01 to
   ASM-PROV-03, [§3](/specs/ceremony-common/#3-assumptions)).
 - **Google and Telegram sign honestly.** Each signs its ID token with a key
-  it publishes and copies the requested `nonce` verbatim (ASM-PROV-05 states
-  it for Google), and the chain's key list holds that platform's own keys,
+  it publishes and copies the requested `nonce` verbatim (ASM-PROV-05), and the chain's key list holds that platform's own keys,
   learned from notarized readings
   ([platform ceremonies §3.4](/specs/platform-ceremonies/#34-signing-key-lifecycle)).
 - **The notary signs only what it saw**, with a true time (ASM-NOTARY-01).
 - **The ceremony code runs unmodified**, and the browser keeps
-  same-origin rules (ASM-BROWSER-01). The app loads that code from a
-  [CCDP Distribution](/specs/ccdp/#conventions-and-boundary).
-- **The browser stamps each message with its true origin**, and page script
-  cannot forge it
+  same-origin rules (ASM-BROWSER-01). The code comes from the
+  [CCDP Distribution](/specs/ccdp/#conventions-and-boundary) the Bridge
+  names in its configuration.
+- **The browser stamps each window message with its sender's origin and
+  window**, and page script cannot forge them; the MessagePort messages
+  that follow carry no new stamp and rely on the channel those first
+  messages set up
   ([ASM-POPUP-01](/specs/popup-transport/#3-assumptions)).
 - **The verifier enforces the full proof statement**, and the chain
   authenticates the sender and keeps time (ASM-PROOF-01, ASM-CHAIN-01).

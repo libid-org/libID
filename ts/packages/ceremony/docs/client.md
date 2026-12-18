@@ -122,7 +122,8 @@ neither them nor bearer credentials or private witnesses.
 - `supportedPlatforms`, exported from either entrypoint: package capabilities
   before fetching configuration. It does not establish Bridge availability.
 
-`PlatformId` is derived from the closed catalog (`google`, `x`, `github`). Display
+`PlatformId` is derived from the closed catalog (`google`, `x`, `github`,
+`telegram`). Display
 names and icons belong to the application. Only ceremony version 1 currently
 exists. An omitted version chooses the highest compatible one; select a version
 explicitly when promising a particular disclosure behavior. Unsupported selections
@@ -193,8 +194,9 @@ first, then try again. The error keeps its `PopupError` cause.
 containing separate `identity` and `oauthProof` values:
 
 - `identity`: exact platform ID, OAuth client ID, user ID and user name, plus
-  their `idNode` and `handleNode`. The user ID is Google's signed `sub` or the X
-  or GitHub account ID; the name is Google's signed email, X's username or
+  their `idNode` and `handleNode`. The user ID is Google's signed `sub`,
+  Telegram's signed `id`, or the X or GitHub account ID; the name is Google's
+  signed email, Telegram's signed `preferred_username`, X's username or
   GitHub's login. Both are as the platform sent them, without normalization.
 - `oauthProof`: selected `platformCeremonyVersion`, fresh `authorizationNonce`,
   client-derived `authorizationDigest` (32 bytes), platform-specific `proof` and

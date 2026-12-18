@@ -10,24 +10,14 @@ session, and the chain checks those records. Contract links show the
 `libid-contracts` v0.27.0 release.
 
 ```mermaid
-sequenceDiagram
-  participant Browser as Ceremony code (browser)
-  participant Notary
-  participant Platform as X or GitHub
-  participant Verifier as Platform Verifier
-  participant Service as Notary Service
-  Browser->>Notary: Token exchange (code, code_verifier)
-  Notary->>Platform: Forward to the pinned endpoint
-  Platform-->>Browser: Access token
-  Notary-->>Browser: Signed record: request revealed, token committed
-  Browser->>Notary: Identity request with the token
-  Notary->>Platform: Forward
-  Platform-->>Browser: Account id and handle
-  Notary-->>Browser: Signed record: token, id and handle committed
-  Browser->>Browser: Prove the two tokens match and hash id and handle
-  Browser->>Verifier: Both records and the proof, in the bind call
-  Verifier->>Service: Is each record signed by a trusted notary key? (fee)
-  Verifier->>Verifier: Check host, request, time, code_verifier, proof
+flowchart TB
+  T["Token exchange through the notary<br/>record: request revealed, token committed"]
+  I["Identity request through the notary<br/>record: token, id, handle committed"]
+  P["Browser proves the two tokens match<br/>and outputs the id and handle hashes"]
+  V["Platform Verifier: host, request, time,<br/>code_verifier, proof"]
+  S["Notary Service: signed by a trusted key?<br/>one fee per record"]
+  T --> I --> P --> V
+  V --> S
 ```
 
 ## What it does
@@ -48,8 +38,10 @@ sequenceDiagram
   ([§9.1](/specs/ceremony-common/#91-attestation-verification-and-its-fee),
   [`NotaryService.sol:113`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/NotaryService.sol#L113),
   [`:128`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/NotaryService.sol#L128)).
-  The Platform Verifier pays both fees in one call
-  ([`TlsNotaryVerifierBase.sol:122`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/TlsNotaryVerifierBase.sol#L122)).
+  The caller sends exactly both fees to the Platform Verifier
+  ([`TlsNotaryVerifierBase.sol:122`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/TlsNotaryVerifierBase.sol#L122)),
+  which pays one fee to the Notary Service with each record it checks
+  ([`PlatformVerifierBase.sol:188`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/PlatformVerifierBase.sol#L188)).
 - **The verifier reads the records itself.** It checks the platform host
   the notary saw, the exact request line and form fields, that every byte
   is either revealed or committed, and that the revealed `code_verifier`
@@ -81,11 +73,14 @@ covers those.
   ([Protocol parameters](/specs/#protocol-parameters),
   [`TlsNotaryVerifierBase.sol:159`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/TlsNotaryVerifierBase.sol#L159),
   [`PlatformVerifierBase.sol:207-211`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/PlatformVerifierBase.sol#L207-L211)).
-- **The token stays in the browser.** The access token and the openings of
-  the id and handle commitments never leave it
-  ([REQ-PLAT-55](/specs/platform-ceremonies/#63-browser-notarization)).
-  Only the hashes of the id and handle reach the chain, and the handle
-  itself only when the user discloses it
+- **The token stays off chain.** The published proof hides the
+  access token, the id and the handle behind commitments, and the token and
+  the commitment openings go into no submission, log or published artifact
+  ([REQ-PLAT-55](/specs/platform-ceremonies/#63-browser-notarization)). In
+  Proxy mode the notary sees the token
+  ([Security Considerations](/specs/platform-ceremonies/#9-security-considerations)). Only the hashes of the id and handle
+  reach the chain, and the handle itself only from a bind call that
+  discloses it
   ([the ceremony](/docs/protocol/ceremony/#what-it-protects)).
 - **A fee change cannot forge evidence.** The fee is fixed per record,
   readable before a call, the same for every caller, and a call with the
@@ -107,7 +102,38 @@ covers those.
   access token included, passes through the notary
   ([platform ceremonies §4](/specs/platform-ceremonies/#4-browser-tlsnotary-launch-transport)).
 - **The platform answers in its fixed format**, each field once where the
-  profile expects it (ASM-PROV-06).
+  profile expects it
+  ([ASM-PROV-06](/specs/ceremony-common/#3-assumptions)).
+
+## Keys and operation
+
+- **Which keys count is public.** The Notary Service's owner adds or
+  removes a trusted key with `setNotary`, and each change emits
+  `NotaryTrustChanged(key, trusted)`, so anyone can list the trusted keys
+  from the chain
+  ([`NotaryService.sol:180`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/NotaryService.sol#L180)).
+  With the Notary Service address from [Contracts](/docs/protocol/contracts/),
+  ask about one key, or list every change since the service was deployed:
+
+  ```sh
+  cast call <notary-service> "isTrustedNotary(address)(bool)" <key> --rpc-url <rpc>
+  cast logs --address <notary-service> "NotaryTrustChanged(address indexed,bool)" \
+    --from-block <deployment-block> --rpc-url <rpc>
+  ```
+
+  The log scan needs an RPC that serves logs over that whole range, such as
+  an archive or keyed endpoint; many public endpoints refuse or cap it.
+- **Who holds the key.** The notary is the one service whose key carries
+  power over bindings. Its key is an AWS KMS key that only the notary
+  service can use. Running the notary inside a TEE (a trusted execution
+  environment) is planned, and so is spreading it across independent
+  operators ([What you rely on](/docs/overview/why-safe/#what-you-rely-on)).
+- **A compromised key is removed by its owner.** Nothing on chain detects
+  it; once the owner removes the key, no record it signs counts.
+- **No promise on retention.** The protocol does not promise that the
+  notary keeps session traffic, the access token included, confidential or
+  for any bounded time
+  ([Security Considerations](/specs/platform-ceremonies/#9-security-considerations)).
 
 [How libID protects a binding](/docs/protocol/protections/#the-notary) says
 what bounds the notary if these fail.

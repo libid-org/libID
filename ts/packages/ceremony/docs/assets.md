@@ -121,12 +121,12 @@ byte-count checks prevent a full-file response or another prefix from
 masquerading as the requested resource.
 
 On an exact miss, the Worker can reuse a stored G1 prefix from another profile
-at the same URL. X and GitHub use the first 4 MiB. Google uses 8 MiB. After
-X or GitHub, the Worker requests only bytes `4194304-8388607` from Google's
-mirror. In the other direction it reads just the first 4 MiB from the stored
-Google response. Both paths check the resulting bytes against the requested
-mirror's SHA-256 pin before delivery and save a separate exact entry. A cold
-Google load still fetches one whole mirror. Missing or unusable cached bytes
+at the same URL. X and GitHub use the first 4 MiB. Google and Telegram use
+8 MiB. After X or GitHub, the Worker requests only bytes `4194304-8388607` from
+the 8 MiB mirror. In the other direction it reads just the first 4 MiB from a
+stored 8 MiB response. Both paths check the resulting bytes against the
+requested mirror's SHA-256 pin before delivery and save a separate exact entry.
+A cold Google or Telegram load still fetches one whole mirror. Missing or unusable cached bytes
 and refused ranges fall back to a whole fetch. Simultaneous cold requests for
 different ranges remain independent.
 

@@ -7,6 +7,7 @@ describe('ensName', () => {
   it.each([
     ['github', 'OctoCat', 'octocat.github.handles.link'],
     ['x', 'Some_Handle', 'some-handle.x.handles.link'],
+    ['telegram', 'Some_Handle', 'some-handle.telegram.handles.link'],
     ['google', 'Alice.Smith@Gmail.com', 'alice.smith.google.handles.link'],
     ['google', 'Alice@Company.com', 'alice._at.company.com.google.handles.link'],
   ] as const)('folds %s %j first: %s', (platform, handle, name) => {

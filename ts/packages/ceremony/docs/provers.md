@@ -25,7 +25,8 @@ rejecting malformed encoding, duplicate fields, extra credentials, mixed outcome
 and wrong transport. GitHub also requires its exact issuer on success and error
 returns; X does not inherit that requirement.
 
-Client forwards `notaryAddress` uniformly; Google ignores it, X/GitHub require it.
+Client forwards `notaryAddress` uniformly; Google and Telegram ignore it, X/GitHub
+require it.
 The URL definition declares PKCE use; Client derives `codeVerifier` or sends null.
 Before loading the prover, `ProverDocument` calls
 [acceptReturn](../src/platforms/oauthReturn.ts), which checks the request against
