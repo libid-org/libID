@@ -9,7 +9,7 @@ sidebar:
 | --- | --- |
 | Chain id | `11155111` |
 
-Sepolia is a testnet. It runs libID-contracts v0.25.0, at the testnet
+Sepolia is a testnet. Its contracts are at the testnet
 [addresses](/docs/reference/addresses/), the same as the Eden testnet's.
 GitHub, X, Google and Telegram accept bindings there. The guides run
 against Sepolia.

@@ -54,15 +54,16 @@ A handle or id that was never disclosed is still not secret:
 
 A binding is only as good as the parties that produce and check it:
 
-- The platform. GitHub, X and Google decide who can sign in to an account
+- The platform. GitHub, X, Google and Telegram decide who can sign in to an account
   and what their servers say about it.
 - The notary. For GitHub and X, the browser records the user's session with
   the platform using [TLSNotary](https://tlsnotary.org), and the notary signs
   that record. Google signs its sign-in tokens itself, but the keys it signs
   with reach the chain through the notary too: anyone can call
   `GoogleJwtRoots.rotate` with a notary-signed reading of Google's key list.
-  So a notary key that signs false records can bind any GitHub, X or Google
-  account.
+  Telegram's keys reach `TelegramJwtRoots` the same way. So a notary key
+  that signs false records can bind any account on any of the four
+  platforms.
 - The verifier contracts that check each proof, and the proving circuits
   they check against.
 - The owners of the contracts. The owners of `IdentityRegistry`, the proof
@@ -110,6 +111,7 @@ The contracts have not been audited. They are upgradeable. On each network
 one key owns all of them, and on Ethereum mainnet the same key owns
 `handles.link` in ENS. See [Security](/docs/resources/security/#admin-keys).
 
-These docs describe libID-contracts v0.25.0, which the testnets run; the
-mainnets run v0.24.1. See
-[Addresses](/docs/reference/addresses/) for the networks libID runs on.
+Each network is upgraded on its own, so networks can run different builds
+of the contracts. These docs describe the functions, events and errors of
+libID-contracts v0.25.0, and every network answers the read calls they use.
+See [All networks](/docs/networks/) for where libID runs.

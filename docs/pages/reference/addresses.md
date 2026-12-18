@@ -21,23 +21,20 @@ address.
 | X platform verifier | `0x655Be95A91A26B4ADe476A8992Ee25C98BB774a6` | `0xE9b6D548A070FcAA5B43344C0b495d982AAA9Fc4` |
 | Google platform verifier | `0x355143c93A645ae914b1315eB1B580072207e0f2` | `0x731F3943879cCf40a21A7B84E9B7Ec01776CB9cc` |
 | `GoogleJwtRoots` | `0x4D9C43D4CF161452b7F66415FA492f4fc42eA583` | `0xA2C959B2940bdB8f97Af52401c1603000A3aa46b` |
-| Telegram platform verifier | `0x52f9E6927254f6247c81CeBCDe09Bd499490210a` | none |
-| `TelegramJwtRoots` | `0x698c698779B69C686a6Ad39Cf6CC8E96cB4866ad` | none |
+| Telegram platform verifier | `0x52f9E6927254f6247c81CeBCDe09Bd499490210a` | `0xCCfe178d593d8Dd04920C36763Ac7Cc69999b9d4` |
+| `TelegramJwtRoots` | `0x698c698779B69C686a6Ad39Cf6CC8E96cB4866ad` | `0x0FB0995D80D91c7D529CCACEE0e8C9b68645e714` |
 | `ReferralSplitter` | `0x7A1b71E0337dd42dFb15752374C87f39E8cbfCC9` | `0xc22bc309d7F2C7d921835D0cbFeF02EBc84F7C98` |
 | `LibidFactory` | `0x5294f6c0f1F086f70c9b510Ba7990085D5976281` | `0x4aB4177683b8C3f40C487f9e765f77F0c5f5A023` |
 
-The testnets are [Sepolia](/docs/networks/sepolia/),
-[Arbitrum Sepolia](/docs/networks/arbitrum-sepolia/) and the
-[Eden testnet](/docs/networks/eden/). The mainnets are the ones
-chain-configurations lists in its
-[mainnet table](https://github.com/libid-org/chain-configurations#factory-first-deterministic-addresses):
-[Ethereum](/docs/networks/ethereum/), Arbitrum One, Base, BNB Smart Chain,
-Eden, Avalanche C-Chain, OP Mainnet, Monad, Arc and Polygon PoS.
+The testnets are Sepolia, Arbitrum Sepolia and the Eden testnet. The
+mainnets are Ethereum, Arbitrum One, Base, BNB Smart Chain, Eden, Avalanche
+C-Chain, OP Mainnet, Monad, Arc and Polygon PoS. [All networks](/docs/networks/)
+lists their chain ids.
 
-These docs describe libID-contracts v0.25.0, which the testnets run. The
-mainnets run v0.24.1. Its functions, events and errors are the ones these
-pages show, and `@libid/contracts` 0.25.0 works with both. The mainnets have
-no Telegram verifier, so they do not accept Telegram bindings.
+Each network is upgraded on its own, so networks can run different builds
+of the contracts. These docs describe the functions, events and errors of
+libID-contracts v0.25.0, and every network answers the read calls they use.
+GitHub, X, Google and Telegram accept bindings on every network.
 
 Most apps only need `IdentityRegistry`, and `HandleEscrow` to send funds to
 a handle. `ReferralSplitter` takes the service fee of a bind sent with
@@ -49,7 +46,8 @@ an upgrade on one network does not change the other. The addresses are not
 final. They follow each deployment.
 
 These addresses come from
-[chain-configurations](https://github.com/libid-org/chain-configurations/tree/main/networks),
+[chain-configurations](https://github.com/libid-org/chain-configurations/tree/v0.27.0/networks)
+v0.27.0,
 where `libid-deploy plan --print-addresses` generates them. If this page and
 that repository disagree, trust the repository.
 

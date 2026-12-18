@@ -11,9 +11,8 @@ sidebar:
 npm install @libid/contracts@0.25.0 viem
 ```
 
-These docs describe version 0.25.0, which matches libID-contracts v0.25.0,
-the version the testnets run. It also reads the mainnets, which run
-v0.24.1 with the same functions. The package works with
+These docs describe version 0.25.0, which matches libID-contracts v0.25.0.
+It reads every network libID runs on. The package works with
 [viem](https://viem.sh). It has:
 
 - ABIs: `identityRegistryAbi`, `handleEscrowAbi`, and the other contracts.
@@ -43,9 +42,11 @@ Source and README:
 npm install @libid/ceremony@0.8.2 @libid/popup@0.2.5
 ```
 
-The libID ceremony: it signs the user in to GitHub, X or Google in a popup,
+The libID ceremony: it signs the user in to GitHub, X, Google or Telegram
+in a popup,
 builds the proof in their browser, and hands your app the result to submit
-with `bind`. These docs describe version 0.8.2. `@libid/popup` is a peer
+with `bind`. These docs describe version 0.8.2. Telegram needs version
+0.9.0 or later. `@libid/popup` is a peer
 dependency.
 
 See its

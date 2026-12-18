@@ -8,8 +8,8 @@ sidebar:
 The contracts never use an account's name or number directly. They use a
 hash of each, called a node. This page shows how they are made.
 
-These docs cover GitHub, X and Google. The contracts also know Telegram,
-which only the testnets accept. Each platform has a key, and the contracts
+libID supports four platforms: GitHub, X, Google and Telegram. Each
+platform has a key, and the contracts
 identify it by the hash of that key:
 
 ```js
@@ -22,10 +22,13 @@ The keys are `github`, `x`, `google` and `telegram`.
 
 An identity, a platform account proved to a holder, has two things:
 
-| | GitHub | X | Google |
-| --- | --- | --- | --- |
-| Id | the numeric user id | the numeric user id | the `sub` claim of its sign-in token |
-| Handle | the login, like `octocat` | the username, like `jack` | the email address |
+| | GitHub | X | Google | Telegram |
+| --- | --- | --- | --- | --- |
+| Id | the numeric user id | the numeric user id | the `sub` claim of its sign-in token | the numeric user id, the `id` claim of its sign-in token |
+| Handle | the login, like `octocat` | the username, like `jack` | the email address | the username |
+
+A Telegram account needs a username to bind. Telegram's `sub` claim is not
+the account id and is not used.
 
 The id never changes. The handle can: users rename themselves, and platforms
 give old handles to new users.
@@ -48,6 +51,7 @@ the kind of value:
 | GitHub | `libid.github.user-id` | `libid.github.handle` |
 | X | `libid.x.user-id` | `libid.x.handle` |
 | Google | `libid.google.user-id` | `libid.google.handle` |
+| Telegram | `libid.telegram.user-id` | `libid.telegram.handle` |
 
 The platform is part of the tag, so `alice` on X and `alice` on GitHub are
 different nodes. From a shell:

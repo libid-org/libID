@@ -19,7 +19,7 @@ export RPC_URL=https://sepolia.gateway.tenderly.co
 export IDENTITY_REGISTRY=0x58Ac0CD5eC19C850A75D6183b3C3B2DE692FB20D
 ```
 
-The other networks are listed under [Networks](/docs/networks/ethereum/).
+The other networks are listed under [All networks](/docs/networks/).
 The guides use the GitHub handle `testyakly`, which is bound on Sepolia.
 
 Create a project and install [viem](https://viem.sh) and the libID contracts

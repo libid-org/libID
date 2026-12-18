@@ -8,7 +8,8 @@ import { tagline } from '../../site/src/tagline.mjs';
 
 <p>{tagline}</p>
 
-libID links a social account, such as your X, GitHub or Google account, to a
+libID links a social account, such as your X, GitHub, Google or Telegram
+account, to a
 wallet address on a blockchain.
 
 On a blockchain, people are long addresses like `0x3f5c…`. You cannot send
@@ -26,7 +27,7 @@ only verified accounts use a contract, or send to a name like
 
 ```mermaid
 flowchart TD
-  S["You sign in to X, GitHub or Google"] --> P["Your browser makes a proof"]
+  S["You sign in to X, GitHub,<br>Google or Telegram"] --> P["Your browser makes a proof"]
   P --> W["Your wallet records the link in IdentityRegistry"]
   W --> A["Apps show<br>a name"]
   W --> C["Contracts admit<br>verified accounts"]
@@ -60,4 +61,4 @@ the platforms, the notary and the contract owners. See
 
 - [What a binding proves](/docs/concepts/trust/), and whom you trust for it.
 - [Security](/docs/resources/security/): the contracts have not been audited.
-- [Networks](/docs/networks/ethereum/): what is deployed where.
+- [Networks](/docs/networks/): what is deployed where.
