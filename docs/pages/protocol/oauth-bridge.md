@@ -56,7 +56,7 @@ sequenceDiagram
   ([Public configuration](/specs/oauth-bridge/#public-configuration)).
 - **Origin admission.** The configuration and Telegram routes answer a
   browser only from an origin in the deployment's allowlist, which always
-  adds the CCDP origin, or, for a GET that sends no `Origin`, when the
+  adds the CCDP origin, or, for a request that sends no `Origin`, when the
   browser marks it same-origin. The allowlist comes from
   deployment configuration, never from a request
   ([REQ-BRIDGE-01](/specs/oauth-bridge/#deployment-configuration),
