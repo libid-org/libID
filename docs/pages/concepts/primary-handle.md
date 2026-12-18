@@ -81,10 +81,11 @@ platform.
 `bindPrivately`, or `bind` with an empty handle, discloses nothing and
 leaves the primary handle as it was.
 
-## Removing it
+## Hiding it again
 
-`unpublish()` removes the caller's primary handle, whatever its platform,
-and emits `HandleUnpublished`. The bindings stay.
+`unpublish()` hides the caller's name again: it removes the primary handle,
+whatever its platform, and emits `HandleUnpublished`. The bindings stay, and
+the handle's text stays in the chain's history; see below.
 
 The registry also removes it when the holder stops holding that handle: the
 identity renamed, someone else proved the handle, or the identity moved to

@@ -77,7 +77,14 @@ const age = Math.floor(Date.now() / 1000) - Number(observedAt);
 ```
 
 A proof bound a moment ago can already read up to 65 minutes old on GitHub,
-X and Telegram, and up to 2 hours on Google. See [Freshness](/docs/concepts/freshness/).
+X and Telegram, and up to 2 hours on Google. That is not a delay in the
+chain: `observedAt` is the time the platform or the notary vouched for the
+account, moved back by a fixed allowance, and a proof may reach the chain up
+to an hour after it. See [Freshness](/docs/concepts/freshness/).
+
+The age says how long ago the account was vouched for. It does not say
+whether the handle has changed hands since; for that, see
+[Notice a new holder](#notice-a-new-holder).
 
 Handles can be renamed and reused on the platform. The older `observedAt`
 is, the more likely the handle now belongs to someone else there. Show it to

@@ -52,8 +52,9 @@ const registry = {
 const github = platformId('github');
 ```
 
-Every platform has an id. `platformId('github')` is the keccak256 hash of the
-string `github`. The other platforms are `'x'`, `'google'` and `'telegram'`.
+Every platform has an id: `platformId('github')`. The others are
+`platformId('x')`, `platformId('google')` and `platformId('telegram')`. See
+[Platforms and nodes](/docs/concepts/platforms-and-nodes/).
 
 ## Find the holder of a handle
 
@@ -100,9 +101,32 @@ testyakly
 On another network, nobody may hold `testyakly`, and it prints `null`. Try a
 handle that someone has bound there.
 
-## Without code
+The whole `index.mjs`:
 
-You can make the same call with [Foundry](https://getfoundry.sh)'s `cast`:
+<!-- check: skip, the blocks above in one file -->
+```js
+import { createPublicClient, http } from 'viem';
+import { platformId, primaryHandleOf, resolveHandle } from '@libid/contracts';
+
+const registry = {
+  client: createPublicClient({ transport: http(process.env.RPC_URL) }),
+  address: process.env.IDENTITY_REGISTRY,
+};
+
+const github = platformId('github');
+
+const holder = await resolveHandle(registry, github, 'testyakly');
+console.log(holder);
+
+if (holder) {
+  const primary = await primaryHandleOf(registry, holder);
+  console.log(primary?.handle);
+}
+```
+
+## From the command line
+
+With [Foundry](https://getfoundry.sh) installed, `cast` makes the same call:
 
 ```sh
 cast call $IDENTITY_REGISTRY 'resolveHandle(bytes32,string)(address)' \
@@ -114,6 +138,8 @@ network.
 
 ## Next steps
 
+- [Link an account from your app](/docs/get-started/link-an-account/) binds
+  a handle of your own, so you have one to look up.
 - [Resolve a handle](/docs/guides/resolve-handle/) covers what else you can
   learn about a handle, such as when it was last proved.
 - [Look up a wallet](/docs/guides/lookup-wallet/) lists every identity an

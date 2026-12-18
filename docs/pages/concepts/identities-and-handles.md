@@ -50,7 +50,9 @@ three ways:
 - The identity renames itself. When it proves its new handle, the old one
   stops resolving, and `HandleRetired` is emitted.
 - The platform gives an old handle to a new account. When that identity proves
-  it, the handle points to the new holder.
+  it, the handle points to the new holder. So do payments to the handle,
+  and funds still waiting for it in `HandleEscrow` can then be claimed only
+  by the new holder.
 - The identity moves to another holder by proving itself from that address.
   The handle follows the identity.
 

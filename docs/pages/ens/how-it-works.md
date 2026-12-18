@@ -82,10 +82,12 @@ When you resolve through ENS, you trust:
 - whoever controls the DNS zone of `handles.link`. It is a DNS name imported
   into ENS, so control of the zone can claim the ENS name again.
 
-The libID team runs all of them. On Ethereum mainnet the key that owns the
-libID contracts also owns `handles.link` and `HandleResolver`; see
+On Ethereum mainnet the key that owns the libID contracts also owns
+`handles.link` and `HandleResolver`; see
 [Security](/docs/resources/security/#admin-keys).
 
-When you call `IdentityRegistry` yourself, you trust none of these: your code
-reads the chain directly. Use `IdentityRegistry` when the amount at stake is
-large.
+When you call `IdentityRegistry` yourself, you skip all of these: your code
+reads the chain directly. You still trust the registry's owners and the
+parties every binding rests on; see
+[What a binding proves](/docs/concepts/trust/#whom-you-trust). Use
+`IdentityRegistry` when the amount at stake is large.

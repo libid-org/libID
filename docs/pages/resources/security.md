@@ -12,7 +12,9 @@ The libID contracts, circuits and notary have not been audited.
 ## Admin keys
 
 The contracts are upgradeable proxies. Their owners can upgrade them and
-change which proofs are accepted. On every network, one key owns all of them:
+change which proofs are accepted. On every network, one key owns all of them.
+It is a single ordinary account, not a multisig or a contract, and a change
+it makes takes effect at once, with no waiting period.
 
 <!-- generated: networks owners -->
 | Network | Owner of every libID contract |
@@ -32,8 +34,9 @@ cast call $IDENTITY_REGISTRY 'owner()(address)' --rpc-url $RPC_URL
 ```
 
 Each [network's page](/docs/networks/) gives `IDENTITY_REGISTRY` and
-`RPC_URL`. See [Addresses](/docs/reference/addresses/) for the other
-contracts.
+`RPC_URL`. On Sepolia it prints the testnet owner in the table above.
+`cast codesize` on either owner prints `0`: no contract code, so a single
+key. See [Addresses](/docs/reference/addresses/) for the other contracts.
 
 See [What a binding proves](/docs/concepts/trust/#whom-you-trust) for what
 the owner of a contract can do.

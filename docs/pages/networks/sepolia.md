@@ -7,6 +7,7 @@ sidebar:
 
 Sepolia is a testnet. It runs libID-contracts v0.27.0, at the testnet
 [addresses](/docs/reference/addresses/), the same as the Eden testnet's.
+`GoogleJwtRoots` runs earlier code; see [the deployed versions](/docs/reference/addresses/#deployed-versions).
 GitHub, X, Google and Telegram accept bindings there. The guides run
 against Sepolia.
 
@@ -32,11 +33,18 @@ export FROM_BLOCK=11963763
 ```
 <!-- /generated -->
 
-The guides' examples use the GitHub handle `testyakly`, bound there to `0xB2C7C8eA84932a0dADf8F6f0550cFc89A345540c`.
-That address also holds two private identities on other platforms.
+The guides use the GitHub handle `testyakly`, bound there to
+`0xB2C7C8eA84932a0dADf8F6f0550cFc89A345540c`. That address also holds
+identities on other platforms whose handles were never disclosed;
+[Look up a wallet](/docs/guides/lookup-wallet/#list-every-identity) lists
+them.
 
 Some free RPCs drop logs as old as `FROM_BLOCK`. The RPC above keeps them,
 and answers up to 1400 blocks of logs per request.
+
+Sending a transaction on Sepolia needs Sepolia ETH, which Sepolia faucets
+give for free. To test without it, fork Sepolia with anvil, whose accounts
+start funded; see [Test on a local chain](/docs/guides/local-chain/).
 
 Names resolve as `<handle>.<platform>.testnet.handles.link` through ENS on
 Sepolia; see [ENS names](/docs/ens/names/#testnets).

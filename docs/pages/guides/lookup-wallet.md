@@ -14,7 +14,13 @@ The examples use this setup. The holder is the address behind `testyakly` on
 
 ```js
 import { createPublicClient, http } from 'viem';
-import { identityCount, identitiesOf, platformId, primaryHandleOf } from '@libid/contracts';
+import {
+  identityCount,
+  identitiesOf,
+  identityRegistryAbi,
+  platformId,
+  primaryHandleOf,
+} from '@libid/contracts';
 
 const client = createPublicClient({ transport: http(process.env.RPC_URL) });
 const registry = { client, address: process.env.IDENTITY_REGISTRY };
@@ -78,7 +84,26 @@ for (let from = 0n; from < count; from += 10n) {
 
 The order of the list is not fixed. It can change when an identity moves to
 another holder. If you need an exact list, read the count and all pages at
-the same block.
+the same block. The helpers read the latest block, so call the contract
+with viem and pass `blockNumber`:
+
+```js
+const blockNumber = await client.getBlockNumber();
+const read = (functionName, args) =>
+  client.readContract({
+    address: registry.address,
+    abi: identityRegistryAbi,
+    functionName,
+    args,
+    blockNumber,
+  });
+
+const total = await read('identityCount', [holder]);
+const exact = [];
+for (let from = 0n; from < total; from += 10n) {
+  exact.push(...(await read('identitiesOf', [holder, from, 10n])));
+}
+```
 
 ## One platform only
 

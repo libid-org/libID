@@ -56,6 +56,8 @@ Where the data comes from:
 
 ## Versions
 
-These docs describe libID-contracts v0.27.0, which every network runs.
+These docs describe libID-contracts v0.27.0.
 [What is live](/docs/reference/addresses/#what-is-live) says what a read of
-every network found.
+every network found, and
+[Deployed versions](/docs/reference/addresses/#deployed-versions) which
+release each contract's deployed code matches.

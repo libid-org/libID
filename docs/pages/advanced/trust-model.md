@@ -7,6 +7,9 @@ sidebar:
 
 [What a binding proves](/docs/concepts/trust/) is the short version. This page
 lists each party, from the [specification](/specs/#system-model-and-specification-ownership).
+[Who does what](/docs/overview/#who-does-what) says the same in plain words,
+and [Protections](/docs/protocol/protections/#the-trust-boundaries) gives the
+contract lines that enforce each limit.
 
 | Party | Trusted for | If it misbehaves |
 | --- | --- | --- |
@@ -27,10 +30,13 @@ lists each party, from the [specification](/specs/#system-model-and-specificatio
   Operation List whose entries are each read only by the contract they are
   for. The holder must send a bind itself, so a stolen proof cannot bind a
   different address.
-- Each proof can be used once on each chain, and an older proof cannot
-  replace a newer one.
+- Each proof can be used once at each registry, only by the wallet it
+  names, and an older proof cannot replace a newer one.
 - Replacing a verifier or a key stops new bindings made with it. It does not
   undo bindings already written.
+- A faulty verifier can write or move any binding. A binding it wrote with a
+  time far in the future stays until the owners upgrade the registry, since
+  no honest proof is newer.
 
 ## What is not covered
 
