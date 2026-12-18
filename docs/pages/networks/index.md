@@ -62,5 +62,6 @@ libID-contracts v0.25.0. Every network above answers the read calls these
 pages use.
 
 The list comes from the network files of
-[chain-configurations](https://github.com/libid-org/chain-configurations/tree/v0.27.0/networks)
-v0.27.0. If this page and that repository disagree, trust the repository.
+[chain-configurations](https://github.com/libid-org/chain-configurations/tree/main/networks),
+which every deployment is applied from. If this page and that repository
+disagree, trust the repository.

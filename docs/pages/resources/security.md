@@ -21,7 +21,7 @@ change which proofs are accepted. On every network, one key owns all of them:
 
 On every mainnet that key owns `IdentityRegistry`, `HandleEscrow`,
 `CeremonyProofVerifier`, `NotaryService`, the four platform verifiers,
-`GoogleJwtRoots`, `TelegramJwtRoots`, `ReferralSplitter` and `LibidFactory`,
+`GoogleJwtRoots`, `TelegramJwtRoots`, `ReferralSplitterV2` and `LibidFactory`,
 and the testnet key owns the same contracts on the testnets. On Ethereum it also owns the
 `handles.link` name in ENS, and so chooses its resolver. Check it yourself:
 

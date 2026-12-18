@@ -23,7 +23,7 @@ address.
 | `GoogleJwtRoots` | `0x4D9C43D4CF161452b7F66415FA492f4fc42eA583` | `0xA2C959B2940bdB8f97Af52401c1603000A3aa46b` |
 | Telegram platform verifier | `0x52f9E6927254f6247c81CeBCDe09Bd499490210a` | `0xCCfe178d593d8Dd04920C36763Ac7Cc69999b9d4` |
 | `TelegramJwtRoots` | `0x698c698779B69C686a6Ad39Cf6CC8E96cB4866ad` | `0x0FB0995D80D91c7D529CCACEE0e8C9b68645e714` |
-| `ReferralSplitter` | `0x7A1b71E0337dd42dFb15752374C87f39E8cbfCC9` | `0xc22bc309d7F2C7d921835D0cbFeF02EBc84F7C98` |
+| `ReferralSplitterV2` | `0x3C4956b8647c5A7484Bb0B676430B3789D29521D` | `0xe424F0eD601FD7dF44bcA8C6381dE4210cA3A8Ef` |
 | `LibidFactory` | `0x5294f6c0f1F086f70c9b510Ba7990085D5976281` | `0x4aB4177683b8C3f40C487f9e765f77F0c5f5A023` |
 
 The testnets are Sepolia, Arbitrum Sepolia and the Eden testnet. The
@@ -37,7 +37,7 @@ libID-contracts v0.25.0, and every network answers the read calls they use.
 GitHub, X, Google and Telegram accept bindings on every network.
 
 Most apps only need `IdentityRegistry`, and `HandleEscrow` to send funds to
-a handle. `ReferralSplitter` takes the service fee of a bind sent with
+a handle. `ReferralSplitterV2` takes the service fee of a bind sent with
 `bindWithFeeCall`, and pays part of it to a referrer's handle. Your code
 talks to the others only if it builds proofs itself.
 
@@ -46,8 +46,7 @@ an upgrade on one network does not change the other. The addresses are not
 final. They follow each deployment.
 
 These addresses come from
-[chain-configurations](https://github.com/libid-org/chain-configurations/tree/v0.27.0/networks)
-v0.27.0,
+[chain-configurations](https://github.com/libid-org/chain-configurations/tree/main/networks),
 where `libid-deploy plan --print-addresses` generates them. If this page and
 that repository disagree, trust the repository.
 
@@ -69,7 +68,7 @@ account as the deployer. On a fresh anvil:
 | `GoogleJwtRoots` | `0x6D5BC82C9a8a6A05a9319c9e9D5FC43fF80552ac` |
 | Telegram platform verifier | `0x0E1bDBb8Cf019601a3661a537eC53bC646B1033F` |
 | `TelegramJwtRoots` | `0x3c2382C9e38f6808baf6630DCDC5D504bf614827` |
-| `ReferralSplitter` | `0xdB87a06A28a5dCe92eb19D6AaAd886CD58E85AF0` |
+| `ReferralSplitterV2` | `0x7A8517448A5497B3B19F5AE0377BEefE1ba04f7e` |
 | `LibidFactory` | `0x13089b18e7fDcdeDDe55F6B85451561a8B725825` |
 
 To run the guides against Sepolia's contracts and bindings on your machine,
