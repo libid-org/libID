@@ -42,6 +42,12 @@ You pay when you approve the transaction. The amount can have three parts:
 
 - **The app** sees your account's id and username
   ([Who does what](/docs/overview/#who-does-what)).
+- **Google, X, GitHub or Telegram** sees that you signed in to this app
+  ([Who does what](/docs/overview/#who-does-what)).
+- **The OAuth Bridge**, the server that gives the app its sign-in
+  settings, sees your Telegram account when it passes your Telegram
+  sign-in on, and Google's answer to your Google sign-in, which arrives on
+  its page ([Who does what](/docs/overview/#who-does-what)).
 - **Anyone** who knows or guesses your username can find your wallet. The
   public record keeps a fingerprint of your username, and anyone with the
   username can compute that fingerprint
