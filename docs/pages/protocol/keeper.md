@@ -9,7 +9,9 @@ keys only from notarized readings of the issuer's published key set. The
 [keeper](https://github.com/libid-org/keeper) is a service that submits
 those readings. Submitting is open to anyone: `rotate` takes no role and no
 allowlist, only the Notary Fee and gas, but each reading must carry the
-signature of a notary key the Notary Service trusts. Keeper links show the
+signature of a notary key the Notary Service trusts. Anyone can run an OAuth
+Bridge or a keeper: their code is open and their images are public
+([What you rely on](/docs/overview/why-safe/#what-you-rely-on)). Keeper links show the
 [v0.9.0](https://github.com/libid-org/keeper/tree/v0.9.0) release, contract
 links the
 [`libid-contracts` v0.27.0](https://github.com/libid-org/libid-contracts/tree/v0.27.0)
