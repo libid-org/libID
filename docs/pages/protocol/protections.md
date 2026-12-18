@@ -10,12 +10,35 @@ misbehaved, and the mechanism that bounds it. Every protection links to the
 [specification](/specs/) section that requires it and the contract line that
 enforces it. Contract links show the
 [`libid-contracts` v0.27.0](https://github.com/libid-org/libid-contracts/tree/v0.27.0)
-release.
+release, whose rules every network enforces, with one exception:
+`GoogleJwtRoots` runs v0.22.0 (v0.24.1 on five networks), where a Google
+key that a new reading replaces stays trusted up to 30 days after the last
+reading that listed it, unless Google rotates its keys again first; v0.27.0
+cuts that to two hours. `NotaryService`, the GitHub verifier and, on eight
+networks, the Google verifier run earlier builds with the same rules, so
+their deployed code can differ from the lines linked here.
+
+## In short
+
+- **Checked on chain for every binding:** the proof names the sending
+  wallet, is spent once per chain, is newer than the binding it replaces,
+  and carries evidence from the platform or a trusted notary within its
+  time limit.
+- **Trusted, not checked:** each platform for its own accounts; the notary
+  for X and GitHub sign-ins and for Google's and Telegram's keys; and the
+  contract owners.
+- **One owner key reaches every binding.** The owners choose the verifiers,
+  and the registry writes whatever a verifier accepts, as long as its time
+  is later than the stored one, with no cap at the block time. A
+  misbehaving verifier can therefore move any binding, and a far-future
+  time leaves it impossible to replace. An upgrade can change stored
+  bindings directly. The only limit is that every such change is a public
+  transaction; the contracts add no waiting period.
 
 ## The trust boundaries
 
 ```mermaid
-flowchart LR
+flowchart TB
   subgraph Browser
     User --> App
     App --> Runtime[Ceremony runtime<br/>from the Distribution]
@@ -200,7 +223,8 @@ An ID token verifies only under a key the chain lists as the issuer's own.
   ([`OidcPlatformVerifierBase.sol:125`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/OidcPlatformVerifierBase.sol#L125))
   can install any key, with no upgrade.
 - **Trust lapses by time alone.** A key stays trusted at most 30 days after
-  the latest reading that lists it, and less once newer readings replace it;
+  the latest reading that lists it, and, at v0.27.0, less once newer
+  readings replace it (see the version note for Google as deployed);
   a proof under a key the list does not trust at that block is refused
   ([REQ-PLAT-23](/specs/platform-ceremonies/#33-proof-statement),
   [`JwtRootsBase.sol:380-385`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L380-L385),
