@@ -58,10 +58,10 @@ These parties are trusted, not checked.
   GitHub account until its key is removed. A false copy of Google's or
   Telegram's keys can bind accounts there for up to 30 days. The notary also
   sees the access token of each X and GitHub sign-in it watches. The notary
-  is the one service whose key carries power. Its key is an AWS KMS key that
-  only the notary service can use. Running the notary inside a TEE (a
-  trusted execution environment) is planned, and so is spreading it across
-  independent operators.
+  is the one service whose key carries power over bindings. Its key is an
+  AWS KMS key that only the notary service can use. Running the notary
+  inside a TEE (a trusted execution environment) is planned, and so is
+  spreading it across independent operators.
 - **The contract owners:** one owner key chooses the verifiers, the notary
   keys and the key lists, and can upgrade the contracts. Through any of
   these they can change any binding. Every such change is a public
@@ -87,4 +87,5 @@ removed (`NotaryTrustChanged`), a new key list, notary service or proof
 checker behind a verifier (`JwtRootsChanged`, `NotaryServiceChanged`,
 `TrustRootsChanged`), and an upgrade (`Upgraded`).
 [Contracts](/docs/protocol/contracts/) lists the addresses to watch, and
-the registry shows which wallet each account is bound to.
+the registry shows which wallet each account is bound to. Report a misuse
+to [security@lib.id](mailto:security@lib.id).
