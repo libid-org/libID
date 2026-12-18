@@ -1,72 +1,68 @@
 ---
-title: Why it is safe
-description: Each protection in a libID binding, in one plain sentence, with a link to how it works.
+title: What protects you and whom you trust
+description: What the chain checks in every libID binding, what you rely on others for, and what to do if a binding is wrong, in plain words.
 sidebar:
-  order: 3
+  order: 2
 ---
 
-Each line below is one protection. Its link leads to how it works and the
-rule that enforces it.
+Some of libID is checked by the chain on every binding. The rest rests on a
+few parties you have to trust, named in [Who does what](/docs/overview/#who-does-what).
+This page lists both. [How libID protects a binding](/docs/protocol/protections/)
+gives the rule and the contract line behind each one.
 
-## Your proof
+## What the chain checks
+
+**Your proof**
 
 - Your proof works only when your own wallet sends it.
-  [How](/docs/protocol/protections/#the-user)
 - A proof is used once on each chain, so nobody can replay it there.
-  [How](/docs/protocol/protections/#the-user)
 - An older proof never replaces a newer one.
-  [How](/docs/protocol/protections/#the-user)
 
-## The app
+**The app**
 
 - The app cannot swap the account or the wallet a proof names.
-  [How](/docs/protocol/protections/#the-app)
-- The app sets the transaction's service fee; check it before you send.
-  [How](/docs/protocol/protections/#the-app)
-- Your handle is written out on chain only when you choose to show it;
-  otherwise the chain keeps only its fingerprint, which anyone who knows or
-  guesses the handle can match.
-  [Why](/specs/ceremony-common/#12-security-considerations)
-  [How](/docs/protocol/protections/#the-app)
+- The app sets the transaction's service fee, and nothing else checks it:
+  read it in your wallet before you approve.
+- Unless your handle is shown, the chain keeps only its fingerprint. Anyone
+  who knows or guesses the handle can still match it
+  ([why](/specs/ceremony-common/#12-security-considerations)).
 
-## The platforms and the notary
+**The platforms and the notary**
 
-- Each platform vouches only for its own accounts: the proof is tied to
-  that platform.
-  [How](/docs/protocol/protections/#the-platform)
-- A notary's record of an X or GitHub sign-in is accepted only under a
-  trusted key, and only for an hour, so an old record cannot be replayed.
-  [How](/docs/protocol/protections/#the-notary)
-- Google's and Telegram's keys come only from notarized readings of the keys
-  they publish, and lapse at most 30 days after the last reading that lists them.
-  [How](/docs/protocol/protections/#googles-and-telegrams-signing-keys)
+- Each platform's word counts only for its own accounts.
+- A notary's record of an X or GitHub sign-in counts only if a trusted
+  notary key signed it, and only within an hour, so an old record cannot be
+  replayed.
+- The chain learns Google's and Telegram's signing keys only from copies a
+  notary read from those platforms, and stops trusting a key at most 30
+  days after the last copy that lists it.
 
-## On chain
+**On chain**
 
-- Every proof is checked by a fixed circuit with fixed time limits.
-  [How](/docs/protocol/protections/#the-verifiers)
-- The registry has no operation that writes a binding directly, and every
-  change the contract owners make, an upgrade included, is a public
-  transaction.
-  [How](/docs/protocol/protections/#the-contract-owners)
+- Every proof is checked by the same fixed program, with the same time
+  limits for every caller.
+- The registry has no button that writes a binding directly.
 - The OAuth Bridge has no say in what the chain accepts.
-  [How](/docs/protocol/protections/#the-oauth-bridge)
-- Anyone can run the keeper, and it can submit only readings a notary
-  signed.
-  [How](/docs/protocol/protections/#the-keeper)
+- Anyone can run the keeper, and it can submit only key lists a notary read.
 
 ## What you rely on
 
-These parties are trusted, not checked. [At a glance](/docs/protocol/protections/#at-a-glance)
-lists what each could do and what bounds it.
+These parties are trusted, not checked.
 
 - **The platform:** a platform that lies can bind any of its own accounts.
-  [How](/docs/protocol/protections/#the-platform)
-- **The notary:** a notary key that signs a false session can bind any X or
-  GitHub account until the key is removed, and a false reading of Google's
-  or Telegram's keys can bind accounts there for up to 30 days.
-  [How](/docs/protocol/protections/#the-notary)
-- **The contract owners:** they choose the verifiers, the notary keys and
-  the key lists. A verifier they choose or an upgrade can change stored
-  bindings.
-  [How](/docs/protocol/protections/#the-contract-owners)
+- **The notary:** a notary key that signs a false sign-in can bind any X or
+  GitHub account until its key is removed. A false copy of Google's or
+  Telegram's keys can bind accounts there for up to 30 days. The notary
+  also sees the access token of each X and GitHub sign-in it watches.
+- **The contract owners:** one owner key chooses the
+  verifiers, the notary keys and the key lists, and can upgrade the
+  contracts. Through any of these they can change any binding. Every such
+  change is a public transaction; the contracts add no waiting period
+  before it takes effect.
+
+## If a binding is wrong
+
+Sign in again and send a new proof from the right wallet: a newer proof
+replaces the binding. If you think the contracts or a notary key have been
+misused, the changes are public on chain, and the registry shows which
+wallet each account is bound to.

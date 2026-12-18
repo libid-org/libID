@@ -6,21 +6,52 @@ sidebar:
 ---
 
 libID lets a person show that a wallet belongs to the owner of a Google, X,
-GitHub or Telegram account. The chain keeps only a fingerprint of the
-account, not its id.
+GitHub or Telegram account. The chain stores a fingerprint of the account
+instead of its id. A fingerprint is not a secret: anyone who knows your
+handle can compute it and find your wallet. That is the point, since it lets
+someone pay you by handle.
 
-- **For a person:** one sign-in ties your account to your wallet. You choose
-  whether your handle is written out on chain.
-- **For an app:** read on chain which account a wallet proved, with no
-  server to trust and no account data to store.
+- **For a person:** you sign in once inside an app that uses libID, and your
+  account is tied to your wallet.
+- **For an app:** read from the registry contract which wallet an account
+  bound, with no libID server to call and no account data to store.
+
+## From your account to your wallet
+
+```mermaid
+flowchart TB
+  A["1 · Sign in on the platform<br/>(in a popup the app opens)"]
+  B["2 · Your browser makes the proof"]
+  C["3 · You send it from your wallet"]
+  D["4 · The registry checks it<br/>and stores the binding"]
+  A --> B --> C --> D
+```
+
+1. **Sign in.** The app opens a popup where you sign in to Google, X,
+   GitHub or Telegram as you always do, and approve. Google and Telegram
+   answer with a signed statement about your account. For X and GitHub, a
+   notary watches the sign-in and signs what it saw.
+2. **Make the proof.** Your browser turns that answer into a proof. The
+   proof names your wallet and the action you approved.
+3. **Send it.** The app asks your wallet to send one transaction. It
+   includes the fee the app charges, if any; check it before you approve.
+4. **Stored.** The registry checks the proof and stores the binding under
+   fingerprints of your account's id and handle. Whether your handle is
+   also written out in plain text is chosen in the app; a well-behaved app
+   asks you
+   ([why](/specs/ceremony-common/#12-security-considerations)).
+
+An app then reads the binding straight from the registry: given a handle,
+it returns the wallet that bound it.
 
 ## Words used here
 
 - **Wallet:** the address you send transactions from.
 - **Handle:** your account's public name, such as an X username.
-- **Fingerprint:** a hash: the same input always gives the same one, and it
-  cannot be turned back into the input. Anyone who has the input can
-  compute it and compare.
+- **Fingerprint:** a hash of a value. The same value always gives the same
+  fingerprint, and the fingerprint cannot be turned back into the value,
+  but anyone who has the value can compute it and compare. The rest of
+  these docs call it a node.
 - **Proof:** a short piece of data that shows a fact without revealing the
   data behind it.
 - **Binding:** the record on chain that ties an account to a wallet.
@@ -28,39 +59,20 @@ account, not its id.
 - **Notary:** a service that watches a sign-in with X or GitHub and signs
   what it saw.
 
-## From your account to your wallet
+## Who does what
 
-```mermaid
-sequenceDiagram
-  actor You
-  participant App
-  participant Platform as Google, X, GitHub or Telegram
-  participant Browser as Your browser
-  participant Registry as Registry on chain
-  You->>App: Choose an account to bind
-  App->>Platform: Open the platform's sign-in
-  You->>Platform: Sign in and approve
-  Platform->>Browser: Answer about your account
-  Note over Browser: For X and GitHub, a notary<br/>watches and signs the session
-  Browser->>Browser: Make the proof
-  You->>Registry: Send the proof from your wallet
-  Registry->>Registry: Check the proof, then store the binding
-```
+| Who | Does | Sees | Cannot |
+| --- | --- | --- | --- |
+| You | choose the account, sign in and send the proof from your wallet | everything about your own account | — |
+| The app | runs the sign-in, builds the transaction and sets its service fee | your account's id and handle | change the account or wallet a proof names |
+| The platform (Google, X, GitHub, Telegram) | confirms you own the account | that you signed in to this app | vouch for another platform's accounts |
+| The notary | watches X and GitHub sign-ins and signs what it saw | the sign-in, including the access token the platform issues, which can read your profile (and on X, your posts) | sign anything that counts once its key is removed |
+| The OAuth Bridge, the server holding the app's sign-in registrations | gives the app its sign-in settings; relays Telegram sign-ins | Telegram accounts it relays, and Google's sign-in answer on its page | decide what the chain accepts |
+| The keeper, a program anyone can run | brings Google's and Telegram's current keys on chain | public key lists | submit a key list a notary did not read |
+| The verifiers, contracts on chain | check each proof | the proof and its public inputs | widen a proof's time limits for a caller |
+| The contract owners, one owner key | choose the verifiers, notary keys and key lists, and upgrade the contracts | what is on chain | act in secret: every change is a public transaction. With no upgrade they can install keys and verifiers, and through those change any binding |
+| The chain | records who sent each transaction and when | what is on chain | — |
 
-1. **Sign in.** You sign in on the platform as you always do. Google and
-   Telegram answer with a signed statement about your account; for X and
-   GitHub, a notary watches the session and signs what it saw.
-2. **Make the proof.** Your browser turns that answer into a proof. The
-   proof names your wallet and the action you approved.
-3. **Send it.** You send the proof in a transaction from that wallet.
-4. **Stored.** The registry checks the proof and writes the binding, keyed
-   by fingerprints of your account's id and handle. Your handle is written
-   out only if you chose to show it. The fingerprints carry no secret:
-   anyone who knows or guesses your handle or id can compute them and find
-   your wallet. That is what lets an app find your wallet from your handle,
-   for example to pay you
-   ([why](/specs/ceremony-common/#12-security-considerations)).
-
-[Who does what](/docs/overview/who-does-what/) names each party, and
-[Why it is safe](/docs/overview/why-safe/) says what protects you at each
-step.
+[What protects you](/docs/overview/why-safe/) says what the chain checks
+and whom you trust, and [How libID protects a binding](/docs/protocol/protections/)
+gives each party's full detail, with the rules behind it.
