@@ -23,7 +23,7 @@ and what each party is trusted for is on
 ## The flow
 
 ```mermaid
-flowchart LR
+flowchart TB
   subgraph Browser
     App --> Runtime[Ceremony runtime]
     Runtime --> Prover[Prover<br/>circuit in a worker]
@@ -57,16 +57,16 @@ depends on three things: the proof, the time it carries, and the key list.
 
 | | Google | Telegram |
 | --- | --- | --- |
-| Token | ID token in the redirect fragment, no code exchange | authorization code, swapped for the ID token by the OAuth Bridge |
-| Account id | signed `sub` | signed `id`, decimal digits |
-| Handle | signed `email`, which must be verified | signed `preferred_username` |
-| Address and operation | the Authorization Digest as the signed `nonce` | the same |
-| Time the proof carries | signed `exp` | signed `iat` |
-| Valid until | `exp` itself | one hour after `iat` |
-| Signing keys trusted | those `GoogleJwtRoots` lists | those `TelegramJwtRoots` lists |
-| Key readings from | `www.googleapis.com/oauth2/v3/certs` | `oauth.telegram.org/.well-known/jwks.json` |
+| Token | ID token in the redirect | code, swapped by the Bridge |
+| Account id | `sub` | `id` |
+| Handle | verified `email` | `preferred_username` |
+| Address and operation | digest as `nonce` | digest as `nonce` |
+| Signed time | `exp` | `iat` |
+| Valid until | `exp` | `iat` + 1 hour |
+| Key list | `GoogleJwtRoots` | `TelegramJwtRoots` |
+| Keys read from | `www.googleapis.com` | `oauth.telegram.org` |
 | Circuit | `oidc-google` | `oidc-telegram` |
-| Notary Fee per binding | none | none |
+| Notary Fee | none | none |
 
 ## The token
 
@@ -207,7 +207,7 @@ The list keeps the current key set and the set it replaced, nothing else
 
 ```mermaid
 stateDiagram-v2
-  direction LR
+  direction TB
   [*] --> Current: first reading
   Current --> Current: newer reading, same keys<br/>restarts its 30 days
   Current --> Replaced: newer reading, other keys
@@ -224,15 +224,21 @@ stateDiagram-v2
 - **Any other key** is not trusted
   ([`JwtRootsBase.sol:380-385`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L380-L385)).
 
+`TelegramJwtRoots` runs these v0.27.0 rules. `GoogleJwtRoots` still runs the
+code of libID-contracts v0.22.0 (v0.24.1 on Avalanche C-Chain, OP Mainnet,
+Monad, Arc and Polygon PoS): a key Google drops stays trusted until 30 days
+after the last reading that listed it, where v0.27.0 trusts it for 2 hours
+after the reading that replaced it.
+
 Trust ends by time, with no transaction from anyone: a key the issuer stops
 publishing drops out within 30 days even if no one submits again. The list
 reports when its current reading has seven days of trust or less left, so a
 keeper renews well before then
 ([`JwtRootsBase.sol:406-412`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L406-L412)).
 
-A key still in use can leave the list early. A reading that omits it, as
-when the issuer's servers answer with different sets during a rotation,
-leaves it trusted for at most two hours more; the next change of keys
+A key still in use can leave the list early. Under v0.27.0, a reading that
+omits it, as when the issuer's servers answer with different sets during a
+rotation, leaves it trusted for at most two hours more; the next change of keys
 discards it at once. Proofs under it fail until a reading lists it again
 ([REQ-PLAT-72](/specs/platform-ceremonies/#34-signing-key-lifecycle),
 [`JwtRootsBase.sol:800-801`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L800-L801)).

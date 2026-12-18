@@ -20,7 +20,7 @@ release that pins it.
 ## Where the proof is made and checked
 
 ```mermaid
-flowchart LR
+flowchart TB
   Token[ID token<br/>in browser memory] --> Prover
   Keys[Issuer's key set] --> Prover
   subgraph Browser
@@ -44,18 +44,22 @@ never leave the browser.
 
 | | `oidc-google` | `oidc-telegram` |
 | --- | --- | --- |
-| Source | [`oidc-google/src/main.nr`](https://github.com/libid-org/libid-circuits/blob/v0.9.0/circuits/oidc-google/src/main.nr) | [`oidc-telegram/src/main.nr`](https://github.com/libid-org/libid-circuits/blob/v0.9.0/circuits/oidc-telegram/src/main.nr) |
-| Signature | RS256: RSA-2048, PKCS#1 v1.5, SHA-256, exponent 65537 | the same |
-| Signed bytes read | the whole payload, up to 768 bytes | a window around each claim, within up to 2688 signed bytes |
+| Source | [`main.nr`](https://github.com/libid-org/libid-circuits/blob/v0.9.0/circuits/oidc-google/src/main.nr) | [`main.nr`](https://github.com/libid-org/libid-circuits/blob/v0.9.0/circuits/oidc-telegram/src/main.nr) |
+| Signature | RS256, RSA-2048 | RS256, RSA-2048 |
+| Payload read | whole, ≤ 768 bytes | per claim, ≤ 2688 bytes |
 | Issuer | `https://accounts.google.com` | `https://oauth.telegram.org` |
-| Account id | `sub`, up to 31 bytes | `id`, up to 20 decimal digits |
-| Handle | `email`, up to 62 bytes, with `email_verified` `true` | `preferred_username`, up to 32 bytes |
-| Audience | `aud`, up to 128 bytes | `aud`, the bot id, up to 20 bytes |
+| Account id | `sub`, ≤ 31 bytes | `id`, ≤ 20 digits |
+| Handle | verified `email`, ≤ 62 bytes | username, ≤ 32 bytes |
+| Audience | `aud`, ≤ 128 bytes | bot id, ≤ 20 bytes |
 | Time | `exp` | `iat` |
 
-Both expose the same 57 public inputs, in the same order
+Both expose the same public inputs: the Authorization Digest, a hash of the
+client, the id and handle nodes, the signed time and the signing key
 ([REQ-PLAT-16B](/specs/platform-ceremonies/#33-proof-statement),
-[`OidcPlatformVerifierBase.sol:52-81`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/OidcPlatformVerifierBase.sol#L52-L81)):
+[`OidcPlatformVerifierBase.sol:52-81`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/OidcPlatformVerifierBase.sol#L52-L81)).
+
+<details>
+<summary>The 57 field elements, in order</summary>
 
 | Inputs | Value | Taken from |
 | --- | --- | --- |
@@ -65,6 +69,8 @@ Both expose the same 57 public inputs, in the same order
 | 36–37 | handle node | the signed handle, folded and hashed under the platform's handle tag |
 | 38 | time | Google's signed `exp`, Telegram's signed `iat` |
 | 39–56 | RSA modulus, 18 limbs | the key that verified the signature |
+
+</details>
 
 Each 32-byte hash is split into two 16-byte halves. No public input carries
 the account id, the email or the username
