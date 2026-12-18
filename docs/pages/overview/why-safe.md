@@ -87,5 +87,8 @@ removed (`NotaryTrustChanged`), a new key list, notary service or proof
 checker behind a verifier (`JwtRootsChanged`, `NotaryServiceChanged`,
 `TrustRootsChanged`), and an upgrade (`Upgraded`).
 [Contracts](/docs/protocol/contracts/) lists the addresses to watch, and
-the registry shows which wallet each account is bound to. Report a misuse
-to [security@lib.id](mailto:security@lib.id).
+the registry shows which wallet each account is bound to.
+
+To report a wrong binding or another problem, open an issue on
+[libID's GitHub](https://github.com/libid-org/libID/issues). Report anything
+security-related privately to [security@lib.id](mailto:security@lib.id).
