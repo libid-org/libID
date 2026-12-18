@@ -34,10 +34,10 @@ chain-configurations lists in its
 [Ethereum](/docs/networks/ethereum/), Arbitrum One, Base, BNB Smart Chain,
 Eden, Avalanche C-Chain, OP Mainnet, Monad, Arc and Polygon PoS.
 
-These docs describe libID-contracts v0.25.0, which the testnets run. The
-mainnets run v0.24.1. Its functions, events and errors are the ones these
-pages show, and `@libid/contracts` 0.25.0 works with both. The mainnets have
-no Telegram verifier, so they do not accept Telegram bindings.
+These docs describe libID-contracts v0.27.0, which every network runs. Its
+functions, events and errors are the ones these pages show, and
+`@libid/contracts` 0.27.0 matches it. GitHub, X, Google and Telegram accept
+bindings on every network.
 
 Most apps only need `IdentityRegistry`, and `HandleEscrow` to send funds to
 a handle. `ReferralSplitter` takes the service fee of a bind sent with

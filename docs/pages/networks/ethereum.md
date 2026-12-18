@@ -10,9 +10,9 @@ sidebar:
 | Chain id | `1` |
 
 Ethereum mainnet is one of libID's mainnets. It runs libID-contracts
-v0.24.1, at the mainnet [addresses](/docs/reference/addresses/), which
-also lists the other mainnets. The functions these docs show work the same
-there. GitHub, X and Google accept bindings; Telegram does not.
+v0.27.0, at the mainnet [addresses](/docs/reference/addresses/), which
+also lists the other mainnets. GitHub, X, Google and Telegram accept
+bindings there.
 
 To run a guide against mainnet, set:
 
@@ -29,5 +29,5 @@ export FROM_BLOCK=26287671
 The guides' examples, such as `testyakly`, are bound on Sepolia, not here.
 
 An X or GitHub binding pays the notary fee twice, once for each
-attestation; a Google binding pays none. Read the current amount with
+attestation; a Google or Telegram binding pays none. Read the current amount with
 `quoteBind` instead of hard-coding it.
