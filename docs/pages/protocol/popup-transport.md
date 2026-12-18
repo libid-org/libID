@@ -21,7 +21,7 @@ sequenceDiagram
   participant Prover as CCDP Prover page
   App->>Prefetch: Open the popup and navigate
   Prefetch-->>App: Authenticate both origins, then Carrier 1
-  App->>Platform: Navigate away by window handle; Carrier 1 retired
+  App->>Platform: Navigate away by window handle#59; Carrier 1 retired
   Note over App,Platform: Not a participant: no Carrier, nothing delivered
   Platform->>Callback: Redirect with the sign-in response
   Callback-->>App: Authenticate both origins, then Carrier 2
