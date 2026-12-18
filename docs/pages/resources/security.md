@@ -51,10 +51,10 @@ the owner of a contract can do.
 
 ## Notary key
 
-The notary is the one service whose key carries power. Its key is an AWS KMS
-key that only the notary service can use. Running the notary inside a TEE (a
-trusted execution environment) is planned, and so is spreading it across
-independent operators. See
+The notary is the one service whose key carries power over bindings. Its key
+is an AWS KMS key that only the notary service can use. Running the notary
+inside a TEE (a trusted execution environment) is planned, and so is spreading
+it across independent operators. See
 [What you rely on](/docs/overview/why-safe/#what-you-rely-on).
 
 ## Reporting a problem
