@@ -7,6 +7,7 @@ import { description } from './src/tagline.mjs';
 
 export default defineConfig({
   site: 'https://lib.id',
+  redirects: { '/docs/advanced/how-binding-works/': '/docs/how-binding-works/' },
   markdown: { processor: unified({ remarkPlugins: [specMarkdown] }) },
   integrations: [
     mermaid({
@@ -38,6 +39,7 @@ export default defineConfig({
           label: 'Docs',
           items: [
             { label: 'Introduction', slug: 'docs' },
+            { label: 'How binding works', slug: 'docs/how-binding-works' },
             ...[
               ['Overview', 'overview'],
               ['Get started', 'get-started'],

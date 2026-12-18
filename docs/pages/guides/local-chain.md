@@ -23,6 +23,7 @@ anvil --fork-url https://sepolia.gateway.tenderly.co
 
 Then point the guides at it. The contract addresses are Sepolia's:
 
+<!-- generated: networks exports network=sepolia rpc=http://127.0.0.1:8545 vars=RPC_URL,IDENTITY_REGISTRY,HANDLE_ESCROW,FROM_BLOCK,PRIVATE_KEY -->
 ```sh
 export RPC_URL=http://127.0.0.1:8545
 export IDENTITY_REGISTRY=0x58Ac0CD5eC19C850A75D6183b3C3B2DE692FB20D
@@ -30,6 +31,7 @@ export HANDLE_ESCROW=0xE7eb0c675B757C12B1312dF652242b863624Bfab
 export FROM_BLOCK=11963763
 export PRIVATE_KEY=0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d
 ```
+<!-- /generated -->
 
 `PRIVATE_KEY` is one of anvil's public test keys, funded on the fork. Never
 use it on a real network.
@@ -100,12 +102,14 @@ first account. The addresses are fixed; see
 [Addresses](/docs/reference/addresses/#local-stacks). Set the guides'
 variables:
 
+<!-- generated: networks exports network=local rpc=http://127.0.0.1:8545 vars=RPC_URL,IDENTITY_REGISTRY,HANDLE_ESCROW,PRIVATE_KEY -->
 ```sh
 export RPC_URL=http://127.0.0.1:8545
 export IDENTITY_REGISTRY=0x155090A3A2dded2FbdF385bAC8cfFEb3a51A18ae
 export HANDLE_ESCROW=0xEd2E993A615d8D6b28000034ac58fB6389fe038e
 export PRIVATE_KEY=0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d
 ```
+<!-- /generated -->
 
 The keys are anvil's public test keys. Never use them on a real network.
 

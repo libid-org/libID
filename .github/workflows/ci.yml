@@ -63,12 +63,13 @@ jobs:
           if changed "$ceremony|^ts/apps/dev/"; then workspaces+=(dev); fi
           image=false
           if changed "$ceremony"; then image=true; fi
-          # The site, the brand assets, the docs and specs it renders through symlinks, and CI itself.
+          # The site, the brand assets, the docs and specs it renders through symlinks,
+          # the snippets check its network data check scans, and CI itself.
           site=false
-          if grep -qE '^(site/|brand/|docs/pages/|specs/|\.github/workflows/ci\.yml)' <<<"$files"; then site=true; fi
-          # The guides' code and the check that runs it.
+          if grep -qE '^(site/|brand/|docs/pages/|docs/snippets/check\.mjs|specs/|\.github/workflows/ci\.yml)' <<<"$files"; then site=true; fi
+          # The guides' code, the network data it reads, and the check that runs it.
           docs=false
-          if grep -qE '^(docs/(pages|snippets)/|\.github/workflows/ci\.yml)' <<<"$files"; then docs=true; fi
+          if grep -qE '^(docs/(pages|snippets)/|site/src/data/networks\.json|\.github/workflows/ci\.yml)' <<<"$files"; then docs=true; fi
           json=$(jq -cn '$ARGS.positional' --args "${workspaces[@]}")
           echo "Browser workspaces: $json; CCDP image: $image; site: $site; docs: $docs"
           { echo "workspaces=$json"; echo "image=$image"; echo "site=$site"; echo "docs=$docs"; } >> "$GITHUB_OUTPUT"
@@ -237,6 +238,13 @@ jobs:
 
       - name: Test
         run: pnpm -C site test
+
+      # The networks and addresses in the docs match the chain-configurations
+      # commit site/scripts/networks.mjs pins, and no page types one by hand.
+      - name: Network data
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: pnpm -C site networks:check
 
   # ---------------------------------------------------------------------------
   # Docs snippets: run the guides' code, unchanged, on a fork of Sepolia

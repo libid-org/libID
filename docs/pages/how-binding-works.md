@@ -64,6 +64,10 @@ there lets a fake key bind any account on that platform. See
      using TLSNotary: getting the access token, and asking who the user is. A
      notary signs both records. A zero-knowledge proof shows the two sessions
      used the same token.
+   - For Telegram, the evidence is also a signed sign-in token. Getting it
+     needs a client secret, so the OAuth Bridge swaps the sign-in code for
+     the token, and sees who the user is. A zero-knowledge proof shows that
+     Telegram signed it, with a key `TelegramJwtRoots` lists.
 
    On every platform the proof also checks that the id and the handle are
    exactly what the platform sent, and outputs their nodes. The proof sent to

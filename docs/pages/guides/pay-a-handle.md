@@ -166,7 +166,7 @@ node refund.mjs
 Carol proves `carol` on GitHub with the
 [libID ceremony](/docs/reference/packages/#typescript-libidceremony), which
 binds the handle to her address. See
-[How binding works](/docs/advanced/how-binding-works/). Then she claims what
+[How binding works](/docs/how-binding-works/). Then she claims what
 is held, with her own key in `CAROL_KEY`. Create `carol.mjs`, starting with
 the same setup as `sender.mjs`, then:
 

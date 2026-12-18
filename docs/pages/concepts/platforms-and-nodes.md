@@ -26,6 +26,9 @@ An identity, a platform account proved to a holder, has two things:
 | Id | the numeric user id | the numeric user id | the `sub` claim of its sign-in token | the `id` claim of its sign-in token, the numeric user id |
 | Handle | the login, like `octocat` | the username, like `jack` | the email address | the username, like `Brynn_QX` |
 
+A Telegram account needs a username to bind. Telegram's `sub` claim is not
+the account id and is not used.
+
 The id never changes. The handle can: users rename themselves, and platforms
 give old handles to new users.
 

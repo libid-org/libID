@@ -14,24 +14,26 @@ The libID contracts, circuits and notary have not been audited.
 The contracts are upgradeable proxies. Their owners can upgrade them and
 change which proofs are accepted. On every network, one key owns all of them:
 
+<!-- generated: networks owners -->
 | Network | Owner of every libID contract |
 | --- | --- |
-| Every [mainnet](/docs/reference/addresses/) | `0x7e00d33b5c571ca2b2879309C4846Ddd80f4128e` |
+| Every [mainnet](/docs/reference/addresses/#mainnets) | `0x7e00d33b5c571ca2b2879309C4846Ddd80f4128e` |
 | Sepolia, Arbitrum Sepolia, Eden testnet | `0xDAEb247f5A90C53F2D7A80A81f6cb6acB0D8b907` |
+<!-- /generated -->
 
 On every mainnet that key owns `IdentityRegistry`, `HandleEscrow`,
 `CeremonyProofVerifier`, `NotaryService`, the four platform verifiers,
-`GoogleJwtRoots`, `TelegramJwtRoots`, `ReferralSplitterV2` and `LibidFactory`.
-On Ethereum it also owns the
+`GoogleJwtRoots`, `TelegramJwtRoots`, `ReferralSplitterV2` and `LibidFactory`,
+and the testnet key owns the same contracts on the testnets. On Ethereum it also owns the
 `handles.link` name in ENS, and so chooses its resolver. Check it yourself:
 
 ```sh
-cast call 0xF39343fEbdA25cAa8C3861954E33F8a0189D4FDA 'owner()(address)' \
-  --rpc-url https://ethereum-rpc.publicnode.com
+cast call $IDENTITY_REGISTRY 'owner()(address)' --rpc-url $RPC_URL
 ```
 
-The address above is `IdentityRegistry` on every mainnet. See
-[Addresses](/docs/reference/addresses/) for the others.
+Each [network's page](/docs/networks/) gives `IDENTITY_REGISTRY` and
+`RPC_URL`. See [Addresses](/docs/reference/addresses/) for the other
+contracts.
 
 See [What a binding proves](/docs/concepts/trust/#whom-you-trust) for what
 the owner of a contract can do.

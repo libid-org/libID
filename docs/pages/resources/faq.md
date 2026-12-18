@@ -9,15 +9,41 @@ sidebar:
 
 On [Sepolia](/docs/networks/sepolia/),
 [Arbitrum Sepolia](/docs/networks/arbitrum-sepolia/) or the
-[Eden testnet](/docs/networks/eden/), which run the current contracts. The
+[Eden testnet](/docs/networks/eden-testnet/). The
 guides use Sepolia. To send transactions without spending anything, fork
 Sepolia with anvil; see [Test on a local chain](/docs/guides/local-chain/).
 
 ## How does a user create a binding?
 
-Your app runs the [libID ceremony](/docs/reference/packages/#typescript-libidceremony). It signs them in to the platform and builds a
-proof, and your app sends `bind` from their wallet. See
-[How binding works](/docs/advanced/how-binding-works/).
+People link an account at [handles.link](https://handles.link), a separate
+app built on libID.
+
+libID does not run an OAuth Bridge that other apps can use today. To create
+bindings in your own app, you run your own
+[OAuth Bridge](https://github.com/libid-org/libID-bridge-rs), with your own
+OAuth app registered at each platform. The Bridge points the browser at a
+CCDP Distribution, the code that runs the sign-in and builds the proof: the
+one libID publishes at `https://ccdp.lib.id`, or your own. The libID repository's
+dev app starts a Bridge, a CCDP Distribution and a notary on your machine:
+
+```sh
+pnpm -C ts dev
+```
+
+See its [README](https://github.com/libid-org/libID/tree/main/ts/apps/dev).
+Your app then:
+
+1. Builds the operation with `bindOperation(holder)` from
+   `@libid/contracts`. Its domain is `BIND_DOMAIN` and its data is the
+   holder's address.
+2. Runs the [libID ceremony](/docs/reference/packages/#typescript-libidceremony)
+   against your Bridge with that domain and data.
+3. Encodes the proof with `encodeTlsNotaryProof` for GitHub and X, or
+   `encodeOidcProof` for Google and Telegram.
+4. Reads the fee with `quoteBindFor`, and sends `bind` to `IdentityRegistry`
+   from the holder's wallet.
+
+See [How binding works](/docs/how-binding-works/).
 
 ## What does it cost?
 

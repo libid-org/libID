@@ -6,8 +6,8 @@ sidebar:
 ---
 
 Runnable projects will live in
-[libid-org/examples](https://github.com/libid-org/examples). The first one, an
-app that pays GitHub and X handles through `HandleEscrow`, is in progress.
+[libid-org/examples](https://github.com/libid-org/examples), which has none
+yet.
 
 Until then, each guide has code you can run against
 [Sepolia](/docs/networks/sepolia/), or a
