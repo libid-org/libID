@@ -7,9 +7,10 @@ sidebar:
 
 libID links your Google, X, GitHub or Telegram account to your wallet, so
 that someone who knows your username can find your wallet and pay you. The
-rest of these docs call this link a binding. One owner key can change any
-binding; that key, whom else you rely on, and what the chain checks for you
-are in [What protects you](/docs/overview/why-safe/#what-you-rely-on).
+rest of these docs call this link a binding. One owner key, an AWS KMS key,
+can change any binding, and no outside firm has audited the contracts yet.
+That key, whom else you rely on, and what the chain checks for you are in
+[What protects you](/docs/overview/why-safe/#what-you-rely-on).
 
 Read more: [How libID works](/docs/overview/).
 
@@ -47,8 +48,9 @@ Read more: [What it costs](/docs/how-binding-works/#what-it-costs),
 - **Google, X, GitHub or Telegram** sees that you signed in to this app.
 - **The OAuth Bridge**, the server that gives the app its sign-in
   settings, sees your Telegram account when it passes your Telegram
-  sign-in on, and Google's answer to your Google sign-in, which arrives on
-  its page.
+  sign-in on. Google's answer to your Google sign-in arrives on a page the
+  Bridge serves but stays in your browser; a Bridge serving bad code could
+  read it.
 - **Anyone** who knows or guesses your username can find your wallet. The
   public record keeps a fingerprint of your username, and anyone with the
   username can compute that fingerprint.
@@ -61,6 +63,7 @@ Read more: [What it costs](/docs/how-binding-works/#what-it-costs),
   (and on X, your posts).
 
 Read more: [Who does what](/docs/overview/#who-does-what),
+[What the Bridge assumes](/docs/protocol/oauth-bridge/#what-it-assumes),
 [How libID works](/docs/overview/),
 [step 4](/docs/overview/#from-your-account-to-your-wallet),
 [The app](/docs/protocol/protections/#the-app),
