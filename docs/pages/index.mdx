@@ -1,13 +1,79 @@
 ---
 title: Introduction
-description: Introduction to libID and its protocol specification, which describes how libID works. Developer documentation is under construction.
+description: What libID is, how linking a social account to a wallet works, and what anyone can do with the link.
 tableOfContents: false
 ---
 
-import { description, tagline } from '../../site/src/tagline.mjs';
-
-<p>The <a href="/specs/">libID protocol specification</a> describes how libID works. <span aria-hidden="true">🚧</span>{' '}Developer documentation is under construction.</p>
+import { tagline } from '../../site/src/tagline.mjs';
 
 <p>{tagline}</p>
 
-<p>{description}</p>
+libID links a social account, such as your X, GitHub, Google or Telegram
+account, to a wallet address on a blockchain. That link is called a binding.
+
+On a blockchain, people are long addresses like `0x3f5c…`. You cannot send
+money to `@alice`, and you cannot tell who is behind an address.
+
+To create a binding, you sign in to the platform as you always do. Your
+browser turns that sign-in into a proof, and your wallet sends the proof to
+the libID contract, which checks it and records the binding. Your sign-in
+itself never goes on chain. To link your own account, use an app built on
+libID, such as [handles.link](https://handles.link).
+
+For X and GitHub, a notary takes part in the sign-in. It is a service that
+watches the encrypted connection between your browser and the platform, and
+signs that the answer really came from the platform. Google and Telegram
+sign their answers themselves, and the chain checks that signature, so it
+holds even though Telegram's answer passes through a server the app runs.
+
+Once the binding is recorded, anyone can read it from the chain. You can pay
+a handle even before its owner has joined, show a name instead of `0x…`, let
+only verified accounts use a contract, or send to a name like
+`octocat.github.handles.link` from a wallet that supports ENS.
+
+```mermaid
+flowchart TD
+  S["You sign in to X, GitHub,<br>Google or Telegram"] --> P["Your browser makes a proof"]
+  P --> W["Your wallet records the link in IdentityRegistry"]
+  W --> A["Apps show<br>a name"]
+  W --> C["Contracts admit<br>verified accounts"]
+  W --> E["ENS names<br>resolve"]
+  W --> H["Escrow pays<br>a handle"]
+  class W public
+```
+
+There is no libID server to ask: the binding lives on chain. A binding is
+recorded on one chain. The same proof can be sent to other chains too, for
+about an hour.
+
+A binding costs a verification fee plus gas. On 18 December 2026, on
+Ethereum, an X or GitHub binding paid 0.000562 ETH to the notary, and Google
+and Telegram paid nothing. An app may add its own fee. Through the libID
+referral splitter that fee was 0.005806 ETH on Ethereum. Each chain sets its
+own amounts, in its own coin, and they can change. To read today's amounts,
+call [`quoteBind`](/docs/reference/identity-registry/#quotebind) on
+`IdentityRegistry` for the verification fee, and `fee()` on
+`ReferralSplitterV2` for the splitter's fee.
+
+You rely on the platforms, the notary and the contract owners. The contracts
+have had no outside audit yet, and on each network one key owns all of them.
+See [What you rely on](/docs/overview/why-safe/#what-you-rely-on),
+[What a binding proves](/docs/concepts/trust/) and
+[How binding works](/docs/how-binding-works/).
+
+The [libID protocol specification](/specs/) describes how libID works.
+
+## Start here
+
+- [Quickstart](/docs/get-started/quickstart/): read your first binding in a
+  few minutes.
+- [Link an account from your app](/docs/get-started/link-an-account/): a page
+  that links a user's account, showing the cost before they sign.
+- [Test on a local chain](/docs/guides/local-chain/): run the guides on a
+  fork of Sepolia.
+
+## Before you build on it
+
+- [What a binding proves](/docs/concepts/trust/), and whom you trust for it.
+- [Security](/docs/resources/security/): no outside audit yet.
+- [Networks](/docs/networks/): what is deployed where.

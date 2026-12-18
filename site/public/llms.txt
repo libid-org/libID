@@ -25,7 +25,7 @@ written in Markdown, including the specs, answer `Accept: text/markdown`.
 ## Main materials
 
 - [Home](https://lib.id/): Project overview.
-- [Documentation](https://lib.id/docs/): Introduction; currently under construction.
+- [Documentation](https://lib.id/docs/): How libID works, networks, guides and contract reference.
 - [Protocol specification](https://lib.id/specs/): Required entry point and links to the normative chapters.
 - [Common ceremony rules](https://lib.id/specs/ceremony-common/): Shared identity-ceremony constructions and invariants.
 - [Identity-platform ceremonies](https://lib.id/specs/platform-ceremonies/): Google, X, GitHub, and Telegram ceremony profiles.

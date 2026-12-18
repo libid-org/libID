@@ -1,0 +1,9 @@
+# Supply-chain policy shared with site/ and ts/.
+minimumReleaseAge: 10080
+minimumReleaseAgeExclude:
+  # libID's own packages, published by the libid-org release workflows; the age gate
+  # guards third-party releases.
+  - "@libid/*"
+minimumReleaseAgeIgnoreMissingTime: false
+trustLockfile: false
+strictDepBuilds: true
