@@ -5,9 +5,9 @@ description: What libID is, who builds it, how it is licensed, and where its spe
 
 libID builds primitives and protocols for new economies built around familiar
 social identities. Applications use it to verify that a user controls an
-existing social account, today on Google, X, or GitHub, and to use that account
-as an entry point to payments, ownership, and programmable incentives across
-verifiable ledgers. Users keep the accounts and platforms they already use
+existing social account, today on Google, X, GitHub, or Telegram, and to use that
+account as an entry point to payments, ownership, and programmable incentives
+across verifiable ledgers. Users keep the accounts and platforms they already use
 instead of creating a new identity.
 
 ## What the project publishes
