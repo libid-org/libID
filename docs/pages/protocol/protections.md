@@ -3,13 +3,14 @@ title: How libID protects a binding
 description: Each party libID relies on, what it is trusted for, and the mechanism that bounds it, with the specification section and the contract line that enforce each protection.
 ---
 
-A binding ties an account on Google, Telegram, X or GitHub to one address on
-one chain. Several parties take part in making it. This page lists each one,
-what the protocol trusts it for, and the mechanism that bounds what it can
-do. Every protection links to the [specification](/specs/) section that
-requires it and the contract line that enforces it. Contract links point at
-the [`libid-contracts` v0.27.0](https://github.com/libid-org/libid-contracts/tree/v0.27.0)
-release, the one the live networks were deployed from.
+A binding ties an account on Google, Telegram, X or GitHub to one address,
+in one chain's registry. Several parties take part in making it. This page
+lists each one, what the protocol trusts it for, what it could do if it
+misbehaved, and the mechanism that bounds it. Every protection links to the
+[specification](/specs/) section that requires it and the contract line that
+enforces it. Contract links show the
+[`libid-contracts` v0.27.0](https://github.com/libid-org/libid-contracts/tree/v0.27.0)
+release.
 
 ## The trust boundaries
 
@@ -47,18 +48,18 @@ Verifier has checked the proof, its evidence and its time.
 
 ## At a glance
 
-| Party | Trusted for | Bounded by |
-| --- | --- | --- |
-| The user | choosing the account and approving the binding | the proof names their address, and only that address can send it |
-| The app | running the ceremony and building the bind call | the platform's evidence fixes the account, the digest fixes the address and the operation, the contract fixes the time limits |
-| The platform | saying who owns an account | the Platform Verifier registered for that platform alone |
-| The notary | signing only sessions it observed, with a true time | the keys the Notary Service trusts, and the one-hour proof lifetime |
-| Google's and Telegram's keys | signing true ID tokens | key lists filled only by notarized readings, each lapsing after 30 days |
-| The verifiers | checking proofs correctly | one verifier per platform and version, with fixed parameters and a pinned circuit |
-| The contract owners | selecting verifiers, notary keys and key lists | no operation that writes, moves or re-dates a binding or a key |
-| The OAuth Bridge | serving public configuration and the callback | no part in what the chain accepts |
-| The keeper | submitting fresh key readings | every reading checked against the notary's signature and the issuer's host |
-| The chain | naming the transaction's sender and the time | its own consensus |
+| Party | Trusted for | If it misbehaves | Bounded by |
+| --- | --- | --- | --- |
+| The user | choosing the account and approving the binding | nothing beyond their own account | the proof names their address, and only that address can send it |
+| The app | running the ceremony and building the bind call | can refuse to work, or disclose a handle the user wanted kept private | the platform's evidence fixes the account, the digest fixes the address and the operation, the contract fixes the time limits |
+| The platform | saying who owns an account | can bind any account on that platform | the Platform Verifier registered for that platform alone |
+| The notary | signing only sessions it observed, with a true time | can bind any X or GitHub account, and, through a false key reading, any Google or Telegram account | the keys the Notary Service trusts, and the one-hour proof lifetime |
+| Google's and Telegram's keys | signing true ID tokens | a stolen key can bind any account of that issuer | key lists filled only by notarized readings, each lapsing at most 30 days after one |
+| The verifiers | checking proofs correctly | the Proof Verifier can accept false bindings for every platform, a Platform Verifier for its own | one verifier per platform and version, with fixed parameters and a pinned circuit |
+| The contract owners | selecting verifiers, notary keys and key lists, and upgrading the contracts | can change every rule, and so every later binding | no direct write to a binding; every change is a public transaction that acts on later proofs |
+| The OAuth Bridge | serving public configuration and the callback | can stop the ceremony; for Telegram, can see the identity it relays | no part in what the chain accepts |
+| The keeper | submitting fresh key readings | can stop submitting; anyone else can submit instead | every reading checked against the notary's signature and the issuer's host |
+| The chain | naming the transaction's sender and the time | the usual risks of the chain | its own consensus |
 
 ## The user
 
@@ -70,8 +71,10 @@ can bind one address only, and only when that address sends it.
   ([REQ-COMMON-04](/specs/ceremony-common/#5-authorization-digest),
   [`IdentityRegistry.sol:302`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L302)).
   A copied proof binds nothing to another address.
-- **A proof is spent once.** The registry records the proof's Authorization
-  Digest before writing the binding, and refuses a digest it has seen
+- **A proof is spent once on each chain.** The registry records the
+  proof's Authorization Digest before writing the binding, and refuses a
+  digest it has seen. The digest names no chain, so on another chain the
+  same proof binds the same holder only
   ([REQ-COMMON-03, REQ-COMMON-03A](/specs/ceremony-common/#5-authorization-digest),
   [`IdentityRegistry.sol:291-294`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L291-L294)).
 - **An older proof never replaces a newer one.** Each binding keeps the
@@ -150,9 +153,12 @@ observed, with a true time
   block
   ([Protocol parameters](/specs/#protocol-parameters),
   [`PlatformVerifierBase.sol:208-211`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/PlatformVerifierBase.sol#L208-L211)).
-- **A retired key stops new bindings.** Removing a notary key ends every
-  later acceptance under it
-  ([`NotaryService.sol:180`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/NotaryService.sol#L180)).
+- **A retired key stops new attestations.** Removing a notary key ends
+  every later acceptance of an attestation it signed
+  ([`NotaryService.sol:180`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/NotaryService.sol#L180)). Google
+  and Telegram keys its readings already admitted lapse on their own clock,
+  at most 30 days, unless the key list is replaced
+  ([Security Considerations](/specs/#security-considerations)).
 
 ## Google's and Telegram's signing keys
 
@@ -160,8 +166,8 @@ An ID token verifies only under a key the chain lists as the issuer's own.
 
 - **Keys enter only by notarized reading.** Each issuer has a key list
   (`GoogleJwtRoots`, `TelegramJwtRoots`) that learns keys only from a
-  notarized reading of the issuer's published key set; no owner operation
-  adds, removes or re-dates a key
+  notarized reading of the issuer's published key set; short of an upgrade,
+  no owner operation adds, removes or re-dates a key
   ([REQ-PLAT-73](/specs/platform-ceremonies/#34-signing-key-lifecycle),
   [`JwtRootsBase.sol:24-32`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L24-L32)).
 - **Trust lapses by time alone.** A key stays trusted at most 30 days after
@@ -180,8 +186,9 @@ the zero-knowledge proof, the evidence and the time.
   the circuit verifier whose code hash it was built for
   ([REQ-COMMON-45](/specs/ceremony-common/#51-verification-path),
   [`PlatformVerifierBase.sol:244-245`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/PlatformVerifierBase.sol#L244-L245)).
-- **Parameters cannot be widened.** The proof lifetime and allowances are
-  the profile's constants; no caller and no owner can pass another value
+- **Parameters cannot be widened by a caller.** The proof lifetime and
+  allowances are the profile's constants, with no setter; a different value
+  takes a new ceremony version and a new verifier
   ([REQ-PARAM-01](/specs/#protocol-parameters),
   [`PlatformVerifierBase.sol:132-148`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/PlatformVerifierBase.sol#L132-L148)).
 - **The Consumer keeps replay protection.** The registry, not the verifier,
@@ -192,19 +199,32 @@ the zero-knowledge proof, the evidence and the time.
 
 ## The contract owners
 
-The owners select the Proof Verifier, the Platform Verifiers, the notary
-keys and the key lists, and can upgrade the contracts.
+The owners select the Proof Verifier and each Platform Verifier, the notary
+keys, the Notary Service each key list trusts, and can upgrade the contracts.
+They are trusted for that authority's lifecycle, and the specification names
+them a trust root: they can change every accepted root and verifier
+([System model](/specs/#system-model-and-specification-ownership)).
 
-- **No write path to a binding.** The registry's owner can neither write
-  nor move a binding; only a verified proof, sent by its holder, does
-  ([`IdentityRegistry.sol:22`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L22)).
-- **No lever over which keys are trusted.** The key lists follow the
-  issuer's own readings
-  ([REQ-PLAT-73](/specs/platform-ceremonies/#34-signing-key-lifecycle),
-  [`JwtRootsBase.sol:32`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L32)).
-- **Changes act forward only.** Replacing a verifier, a key or a list stops
-  later acceptance under the old one; bindings already written stay
-  ([Enforceable guarantees](/specs/#enforceable-guarantees-and-accepted-boundaries)).
+- **What they select.** The registry's Proof Verifier
+  ([`IdentityRegistry.sol:370`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L370)),
+  the Platform Verifier for each platform and version
+  ([`CeremonyProofVerifier.sol:148`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/CeremonyProofVerifier.sol#L148)),
+  each verifier's Notary Service and circuit verifier
+  ([`PlatformVerifierBase.sol:105`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/PlatformVerifierBase.sol#L105)),
+  the trusted notary keys
+  ([`NotaryService.sol:180`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/NotaryService.sol#L180)), and
+  the Notary Service a key list reads
+  ([`JwtRootsBase.sol:317`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L317)). Each
+  contract is upgradeable by its owner
+  ([`IdentityRegistry.sol:594`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L594)).
+- **No direct write to a binding.** The registry has no owner operation
+  that writes or moves a binding; a binding comes only from a verified
+  proof, sent by its holder
+  ([`IdentityRegistry.sol:21-23`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L21-L23)).
+- **Every change is a public transaction on later proofs.** Replacing a
+  verifier, a notary key or a key list stops later acceptance under the old
+  one and does not undo bindings already written
+  ([System model](/specs/#system-model-and-specification-ownership)).
 - **Ownership cannot be dropped.** Each contract refuses to renounce its
   owner, so a key can always be rotated
   ([`IdentityRegistry.sol:596`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L596)).
