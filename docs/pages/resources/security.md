@@ -61,7 +61,9 @@ it across independent operators. See
 
 To report a wrong binding or another problem, open an issue on
 [libID's GitHub](https://github.com/libid-org/libID/issues). Report anything
-security-related privately to [security@lib.id](mailto:security@lib.id).
+security-related privately, through a
+[GitHub security advisory](https://github.com/libid-org/libID/security/advisories/new)
+or to [security@lib.id](mailto:security@lib.id).
 Please do not open a public issue for a security problem. See
 [SECURITY.md](https://github.com/libid-org/libID/blob/main/SECURITY.md) for
 what to include.
