@@ -31,7 +31,7 @@ anything. A channel moves to the next page only when both pages are on the
 same site, as the callback and the Prover are when the OAuth Bridge and the
 CCDP share one; otherwise the next page opens a fresh one. The specification
 calls the connection the Logical Connection, a channel a Carrier, and each
-end an Endpoint.
+end an Endpoint. Here a site is an origin: a scheme, a host and a port.
 
 ## What it does
 
@@ -95,7 +95,7 @@ trusted: a compromised OAuth Bridge or CCDP site is a full participant.
   handled (SP-POPUP-03).
 - **Only the app steers the popup through the connection.** No message,
   address or stored value can order it. A ceremony page still moves or
-  closes its own window, as the callback and the Prover do above
+  closes its own window, as the callback page does above
   (SP-POPUP-04).
 - **A loss is never mistaken for a result.** A lost channel, page or popup
   never looks like success, refusal or cancellation (SP-POPUP-05).
