@@ -227,8 +227,8 @@ stateDiagram-v2
 `TelegramJwtRoots` runs these v0.27.0 rules. `GoogleJwtRoots` still runs the
 code of libID-contracts v0.22.0 (v0.24.1 on Avalanche C-Chain, OP Mainnet,
 Monad, Arc and Polygon PoS): a key Google drops stays trusted until 30 days
-after the last reading that listed it, where v0.27.0 trusts it for 2 hours
-after the reading that replaced it.
+after the last reading that listed it, where v0.27.0 trusts it until the
+earlier of its own 30 days and two hours after the block that replaced it.
 
 Trust ends by time, with no transaction from anyone: a key the issuer stops
 publishing drops out within 30 days even if no one submits again. The list
@@ -262,8 +262,9 @@ An upgrade of either contract can rewrite the list
 ([`JwtRootsBase.sol:968`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L968)).
 Each of these is a public transaction; the full list of what the owners
 select is under [the contract owners](/docs/protocol/protections/#the-contract-owners).
-A Platform Verifier accepts only a list that reads its own issuer's host
-([`OidcPlatformVerifierBase.sol:131-140`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/OidcPlatformVerifierBase.sol#L131-L140)).
+A Platform Verifier accepts only a list that names its issuer's host as its
+`AUTHORITY`
+([`OidcPlatformVerifierBase.sol:134-137`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/OidcPlatformVerifierBase.sol#L134-L137)).
 
 ## What the Platform Verifier checks
 

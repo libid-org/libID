@@ -5,7 +5,7 @@ description: What the oidc-google and oidc-telegram circuits prove about an ID t
 
 A Google or Telegram binding carries a zero-knowledge proof that the user
 holds an ID token the issuer signed, and that the token names the account
-and the address of this binding. The token itself never leaves the browser.
+and the address of this binding. The proof carries none of the token.
 The proof exposes only what the chain needs: the Authorization Digest, a
 hash of the client, two account nodes, a time and the signing key.
 
@@ -37,8 +37,12 @@ The browser proves; the chain verifies. The prover runs the
 [Noir](https://noir-lang.org/) circuit with Barretenberg in a dedicated
 worker, using the circuit's released verification key
 ([proving](https://github.com/libid-org/libID/blob/main/ts/packages/ceremony/docs/proving.md)).
-The token, the account id and the email or username are private inputs and
-never leave the browser.
+The token, the account id and the email or username are private inputs: none
+enters the proof or its public inputs. For Telegram the OAuth Bridge sees the
+token as it swaps the code, and the Application receives the id and handle in
+the ceremony result
+([REQ-BRIDGE-07](/specs/oauth-bridge/#telegram-profile),
+[ceremony security properties](/specs/ceremony-common/#4-security-properties)).
 
 ## The two circuits
 
@@ -46,7 +50,7 @@ never leave the browser.
 | --- | --- | --- |
 | Source | [`main.nr`](https://github.com/libid-org/libid-circuits/blob/v0.9.0/circuits/oidc-google/src/main.nr) | [`main.nr`](https://github.com/libid-org/libid-circuits/blob/v0.9.0/circuits/oidc-telegram/src/main.nr) |
 | Signature | RS256, RSA-2048 | RS256, RSA-2048 |
-| Payload read | whole, ≤ 768 bytes | per claim, ≤ 2688 bytes |
+| Signing input | ≤ 1280 bytes, payload ≤ 768 | ≤ 2688 bytes |
 | Issuer | `https://accounts.google.com` | `https://oauth.telegram.org` |
 | Account id | `sub`, ≤ 31 bytes | `id`, ≤ 20 digits |
 | Handle | verified `email`, ≤ 62 bytes | username, ≤ 32 bytes |
@@ -80,9 +84,9 @@ the account id, the email or the username
 
 Each statement below holds for every proof the Honk verifier accepts.
 
-- **The issuer signed these bytes.** The circuit hashes the token's signing
-  input with SHA-256 and checks the RSA signature under the modulus it
-  exposes
+- **The exposed RSA key signed these bytes.** The circuit hashes the token's
+  signing input with SHA-256 and checks the RSA signature under the modulus it
+  exposes. That the key is the issuer's is the chain's check, below
   ([REQ-PLAT-16](/specs/platform-ceremonies/#33-proof-statement);
   Google [`main.nr:109-115`](https://github.com/libid-org/libid-circuits/blob/v0.9.0/circuits/oidc-google/src/main.nr#L109-L115),
   Telegram [`main.nr:157-161`](https://github.com/libid-org/libid-circuits/blob/v0.9.0/circuits/oidc-telegram/src/main.nr#L157-L161)).
