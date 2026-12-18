@@ -1,0 +1,267 @@
+---
+title: How Google and Telegram sign-in is proved
+description: The signed ID token, the issuer's key list, the GoogleJwtRoots and TelegramJwtRoots contracts that hold it on chain, and the checks a Platform Verifier makes, with the specification section and the contract line behind each.
+---
+
+Google and Telegram sign the identity themselves. Each issues an OpenID
+Connect ID token: a JSON document naming the account, signed with an RSA key
+the issuer publishes. libID proves that token in zero knowledge in the
+browser, and the chain checks two things the proof cannot: that the signing
+key is one the issuer published, and that the token is still in time. No
+notary observes the sign-in, so a Google or Telegram binding pays no Notary
+Fee.
+
+Every statement below links to the [specification](/specs/) section that
+requires it and the code that enforces it. Contract links show the
+[`libid-contracts` v0.27.0](https://github.com/libid-org/libid-contracts/tree/v0.27.0)
+release, circuit links the
+[`libid-circuits` v0.9.0](https://github.com/libid-org/libid-circuits/tree/v0.9.0)
+release it pins. The proof itself has [its own page](/docs/protocol/proofs/).
+
+## The flow
+
+```mermaid
+flowchart LR
+  subgraph Browser
+    App --> Runtime[Ceremony runtime]
+    Runtime --> Prover[Prover<br/>circuit in a worker]
+  end
+  subgraph Issuers
+    Google[Google<br/>ID token in the redirect]
+    Telegram[Telegram<br/>code swapped by the Bridge]
+    JWKS[Published key sets]
+  end
+  Bridge[OAuth Bridge]
+  Keeper[Keeper, or anyone]
+  Notary[Notary]
+  subgraph Chain
+    Registry[IdentityRegistry] --> ProofVerifier[Proof Verifier]
+    ProofVerifier --> PV[Google or Telegram<br/>Platform Verifier]
+    PV --> Honk[Pinned circuit verifier]
+    PV --> Roots[GoogleJwtRoots or<br/>TelegramJwtRoots]
+  end
+  Runtime --> Google
+  Runtime --> Bridge --> Telegram
+  Keeper -->|reads, through| Notary
+  Notary -. observes .-> JWKS
+  Keeper -->|notarized reading| Roots
+  App -->|bind call with the proof| Registry
+```
+
+The issuers and the Bridge reach only the browser. What the chain accepts
+depends on three things: the proof, the time it carries, and the key list.
+
+## At a glance
+
+| | Google | Telegram |
+| --- | --- | --- |
+| Token | ID token in the redirect fragment, no code exchange | authorization code, swapped for the ID token by the OAuth Bridge |
+| Account id | signed `sub` | signed `id`, decimal digits |
+| Handle | signed `email`, which must be verified | signed `preferred_username` |
+| Address and operation | the Authorization Digest as the signed `nonce` | the same |
+| Time the proof carries | signed `exp` | signed `iat` |
+| Valid until | `exp` itself | one hour after `iat` |
+| Signing keys trusted | those `GoogleJwtRoots` lists | those `TelegramJwtRoots` lists |
+| Key readings from | `www.googleapis.com/oauth2/v3/certs` | `oauth.telegram.org/.well-known/jwks.json` |
+| Circuit | `oidc-google` | `oidc-telegram` |
+| Notary Fee per binding | none | none |
+
+## The token
+
+The ceremony asks the issuer for an ID token and nothing else: no access
+token, no profile call. The token's signature covers every field the proof
+uses, so the browser, the Bridge and the app supply none of them.
+
+- **Google answers in the redirect.** The ceremony requests
+  `response_type=id_token` in the fragment, and refuses a code or an access
+  token in the answer
+  ([REQ-PLAT-11, REQ-PLAT-15](/specs/platform-ceremonies/#31-authorization-request)).
+  Google has no server-side exchange, so no libID server sees the token.
+- **Telegram answers with a code the Bridge swaps.** Telegram's token
+  endpoint needs a client secret, which the
+  [OAuth Bridge](/specs/oauth-bridge/#telegram-profile) holds. The Bridge
+  forwards the code and returns Telegram's answer unchanged, storing and
+  logging none of it
+  ([REQ-PLAT-80](/specs/platform-ceremonies/#6a-telegram-ceremony)). It
+  learns the identity it relays, and can change nothing in it without
+  breaking Telegram's signature.
+- **The `nonce` is the Authorization Digest.** Before sign-in the ceremony
+  fixes the operation, the address and the transaction in one 32-byte
+  digest, and sends it as the token's `nonce`, base64url-encoded
+  ([REQ-PLAT-10](/specs/platform-ceremonies/#31-authorization-request),
+  [§5](/specs/ceremony-common/#5-authorization-digest)). The issuer signs it
+  back, the circuit proves it, and the Platform Verifier rebuilds the digest
+  from the bind call and feeds it to the proof as a public input
+  ([REQ-COMMON-02A](/specs/ceremony-common/#5-authorization-digest),
+  [`OidcPlatformVerifierBase.sol:171-173`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/OidcPlatformVerifierBase.sol#L171-L173)).
+  A proof made for one address and operation verifies for no other.
+- **The client is the signed `aud`.** The proof carries the SHA-256 of the
+  token's audience, and the verifier hashes the client identifier from the
+  bind call against it and returns it readable to the registry
+  ([REQ-PLAT-19A](/specs/platform-ceremonies/#33-proof-statement),
+  [`OidcPlatformVerifierBase.sol:175-177`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/OidcPlatformVerifierBase.sol#L175-L177),
+  [`:187`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/OidcPlatformVerifierBase.sol#L187)).
+  For Telegram the audience is the bot id.
+- **The account never reaches the chain.** The account id and the handle
+  leave the circuit only as SHA-256 nodes under a per-platform tag
+  ([REQ-PLAT-05A](/specs/platform-ceremonies/#21-canonical-platform-user-identifiers),
+  [REQ-PLAT-16C](/specs/platform-ceremonies/#33-proof-statement)). The
+  handle reaches the registry only when the user discloses it.
+
+### Time
+
+Each token carries one signed time, and the Platform Verifier turns it into
+the proof's deadline and the binding's ordering time
+([§2.2](/specs/platform-ceremonies/#22-metadata-ordering-and-validity-ceilings)).
+All of these are constants of the verifier, with no setter.
+
+- **Google: the token's `exp`.** The verifier refuses a proof once Block
+  Time reaches `exp`, and an `exp` more than two hours ahead of Block Time.
+  The binding is ordered at `exp` minus two hours, about an hour before the
+  token was issued
+  ([REQ-PLAT-22](/specs/platform-ceremonies/#33-proof-statement),
+  [`GooglePlatformVerifier.sol:57-61`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/GooglePlatformVerifier.sol#L57-L61)).
+- **Telegram: the token's `iat`.** Telegram's tokens expire in 30 seconds,
+  too soon to prove, so the proof is valid for one hour after `iat` instead,
+  and `iat` may run at most five minutes ahead of Block Time. The binding is
+  ordered at `iat` minus five minutes
+  ([REQ-PLAT-77, REQ-PLAT-78](/specs/platform-ceremonies/#6a2-token-rules),
+  [`TelegramPlatformVerifier.sol:53-55`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/TelegramPlatformVerifier.sol#L53-L55),
+  [`PlatformVerifierBase.sol:202-219`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/PlatformVerifierBase.sol#L202-L219),
+  [`CeremonyProfile.sol:160-162`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/CeremonyProfile.sol#L160-L162)).
+
+## The key list
+
+The circuit checks the token's RSA signature under whatever modulus the
+prover supplies, and exposes that modulus. It cannot know whether the issuer
+published it. That decision belongs to the chain alone: the Platform
+Verifier refuses a proof unless the issuer's key list trusts the modulus
+right now
+([REQ-PLAT-16A, REQ-PLAT-23](/specs/platform-ceremonies/#33-proof-statement),
+[REQ-PLAT-81](/specs/platform-ceremonies/#6a3-signing-keys),
+[`OidcPlatformVerifierBase.sol:153-157`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/OidcPlatformVerifierBase.sol#L153-L157)).
+The proof does not carry a key id, so trust is checked by the modulus alone.
+
+The key list is a contract per issuer: `GoogleJwtRoots` and
+`TelegramJwtRoots`, each deployed on every chain that runs libID, Ethereum
+included. Both share one implementation,
+[`JwtRootsBase.sol`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol),
+and differ only in the host they read
+([`CeremonyProfile.sol:63-66`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/CeremonyProfile.sol#L63-L66)).
+
+### A reading
+
+Keys enter the list only from a reading: one TLSNotary session in which a
+notary watched the issuer's key set cross the wire. Anyone may submit one,
+paying the exact Notary Fee; a refused reading pays nothing
+([§3.4](/specs/platform-ceremonies/#34-signing-key-lifecycle),
+[`JwtRootsBase.sol:341-347`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L341-L347)).
+The list refuses a reading unless:
+
+- **the notary signed it**, under the Notary Service the list pins
+  ([REQ-PLAT-24](/specs/platform-ceremonies/#34-signing-key-lifecycle),
+  [`JwtRootsBase.sol:352`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L352));
+- **the server was the issuer's host**, by the TLS server name the notary
+  authenticated
+  ([`JwtRootsBase.sol:356-357`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L356-L357));
+- **it is fresh**: at most five minutes ahead of Block Time and one hour
+  behind it
+  ([REQ-PLAT-71](/specs/platform-ceremonies/#34-signing-key-lifecycle),
+  [`JwtRootsBase.sol:359-361`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L359-L361));
+- **the request was the key-set request**: the exact request line, CRLF
+  line endings, and one `Host` header naming the issuer's host
+  ([REQ-PLAT-24](/specs/platform-ceremonies/#34-signing-key-lifecycle),
+  [`JwtRootsBase.sol:450-477`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L450-L477));
+- **nothing is hidden**: both directions are revealed whole, so no hidden
+  range can hold a second `Host` header or a decoy key
+  ([`JwtRootsBase.sol:423-437`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L423-L437));
+- **the answer is a plain `200`** with no content encoding and one
+  consistent framing
+  ([REQ-PLAT-70](/specs/platform-ceremonies/#34-signing-key-lifecycle),
+  [`JwtRootsBase.sol:487-533`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L487-L533));
+- **every key is one the circuit can check**: at most eight entries and at
+  least one RSA key, each an RSA-2048 modulus with exponent 65537, no escaped
+  value, no modulus listed twice
+  ([REQ-PLAT-70](/specs/platform-ceremonies/#34-signing-key-lifecycle),
+  [`JwtRootsBase.sol:643-644`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L643-L644),
+  [`:659`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L659),
+  [`:709-712`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L709-L712),
+  [`:747`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L747));
+- **it is newer** than the reading in force
+  ([`JwtRootsBase.sol:792`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L792)).
+
+A reading names no contract and no chain, so the same reading is valid on
+every chain that trusts the notary. Freshness and the newer-than rule keep an
+old reading from restoring keys the issuer dropped.
+
+### Two generations, lapsing by time
+
+The list keeps the latest reading and the one before it, nothing else
+([REQ-PLAT-72](/specs/platform-ceremonies/#34-signing-key-lifecycle),
+[`JwtRootsBase.sol:790-807`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L790-L807)).
+
+```mermaid
+stateDiagram-v2
+  direction LR
+  [*] --> Current: first reading
+  Current --> Current: newer reading, same keys<br/>restarts its 30 days
+  Current --> Previous: newer reading, other keys
+  Previous --> [*]: next change of keys,<br/>or its trust ends
+```
+
+- **A key the latest reading lists** is trusted until 30 days after that
+  reading's notary time. A newer reading of the same set restarts the 30
+  days.
+- **A key only the previous reading lists** is trusted until the earlier of
+  its own 30 days and two hours after the block that made it previous. The
+  two hours cover a token signed just before the issuer rotated, for the rest
+  of its life.
+- **Any other key** is not trusted
+  ([`JwtRootsBase.sol:380-385`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L380-L385)).
+
+Trust ends by time, with no transaction from anyone: a key the issuer stops
+publishing drops out within 30 days even if no one submits again. The list
+reports when its current reading has seven days of trust or less left, so a
+keeper renews well before then
+([`JwtRootsBase.sol:406-412`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L406-L412)).
+
+Keeping only two generations has a cost: a key still in use leaves the list
+after two readings that each change the set, and proofs under it fail until
+a reading lists it again. Rotation is open to anyone, so anyone can restore
+it with a reading. Telegram's governance commits to readings that list a
+newly published key within one hour
+([REQ-PLAT-82](/specs/platform-ceremonies/#6a3-signing-keys)).
+
+### What the owners can change
+
+No owner can add, remove or re-date a key; only readings do
+([REQ-PLAT-73](/specs/platform-ceremonies/#34-signing-key-lifecycle)).
+The owners select which Notary Service a list pins, which list each Platform
+Verifier reads, and upgrade either contract. A Platform Verifier accepts
+only a list that reads its own issuer's host
+([`OidcPlatformVerifierBase.sol:131-140`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/OidcPlatformVerifierBase.sol#L131-L140)).
+
+## What the Platform Verifier checks
+
+The registry hands the bind call's payload to the Proof Verifier, which
+selects the Platform Verifier registered for the platform and version
+([§5.1](/specs/ceremony-common/#51-verification-path)). The Google and
+Telegram Platform Verifiers share one `verify`
+([`OidcPlatformVerifierBase.sol:164-197`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/OidcPlatformVerifierBase.sol#L164-L197)).
+In order, it:
+
+1. refuses any attached value, and a payload made for another ceremony
+   version;
+2. rebuilds the Authorization Digest from the operation, the nonce and the
+   transaction data in the payload;
+3. refuses an empty client identifier;
+4. refuses a signing modulus the key list does not trust now;
+5. applies the profile's time rule above;
+6. builds the circuit's 57 public inputs from the values above and verifies
+   the proof under the pinned circuit verifier;
+7. returns the id node, the handle node, the ordering time, the client
+   identifier, the digest and the operation to the registry.
+
+Because the verifier builds the public inputs itself, every value it
+checked in steps 2 to 5 is the value the proof is verified against. What the
+circuit proves is on [the proofs page](/docs/protocol/proofs/).
