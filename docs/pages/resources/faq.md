@@ -23,9 +23,11 @@ See [Addresses](/docs/reference/addresses/).
 
 ## Where do I link my account?
 
-In an app built on libID that offers it. libID has no sign-up of its own:
-you sign in to the platform in a popup, then approve the transaction your
-wallet sends.
+In an app built on libID that offers it. One such app is
+[handles.link](https://handles.link); any app that uses libID works the same
+way. See [For users](/docs/overview/for-users/#how-you-link-it). libID has no
+sign-up of its own: you sign in to the platform in a popup, then approve the
+transaction your wallet sends.
 
 ## Where can I test today?
 
