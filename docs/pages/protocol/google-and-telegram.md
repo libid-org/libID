@@ -224,15 +224,21 @@ stateDiagram-v2
 - **Any other key** is not trusted
   ([`JwtRootsBase.sol:380-385`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L380-L385)).
 
+`TelegramJwtRoots` runs these v0.27.0 rules. `GoogleJwtRoots` still runs the
+code of libID-contracts v0.22.0 (v0.24.1 on Avalanche C-Chain, OP Mainnet,
+Monad, Arc and Polygon PoS): a key Google drops stays trusted until 30 days
+after the last reading that listed it, where v0.27.0 trusts it for 2 hours
+after the reading that replaced it.
+
 Trust ends by time, with no transaction from anyone: a key the issuer stops
 publishing drops out within 30 days even if no one submits again. The list
 reports when its current reading has seven days of trust or less left, so a
 keeper renews well before then
 ([`JwtRootsBase.sol:406-412`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L406-L412)).
 
-A key still in use can leave the list early. A reading that omits it, as
-when the issuer's servers answer with different sets during a rotation,
-leaves it trusted for at most two hours more; the next change of keys
+A key still in use can leave the list early. Under v0.27.0, a reading that
+omits it, as when the issuer's servers answer with different sets during a
+rotation, leaves it trusted for at most two hours more; the next change of keys
 discards it at once. Proofs under it fail until a reading lists it again
 ([REQ-PLAT-72](/specs/platform-ceremonies/#34-signing-key-lifecycle),
 [`JwtRootsBase.sol:800-801`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L800-L801)).
