@@ -39,34 +39,22 @@ their deployed code can differ from the lines linked here.
 
 ```mermaid
 flowchart TB
+  Bridge[OAuth Bridge<br/>settings and callback] --> App
   subgraph Browser
-    User --> App
     App --> Runtime[Ceremony runtime<br/>from the Distribution]
   end
-  Bridge[OAuth Bridge<br/>configuration and callback] --> App
-  subgraph Platforms
-    OIDC[Google, Telegram<br/>signed ID tokens]
-    TLS[X, GitHub<br/>sessions]
-  end
-  Notary[Notary]
-  Keeper[Keeper]
+  Runtime --> Platforms[Platforms, and the<br/>notary for X and GitHub]
+  Platforms -->|proof, sent from<br/>the holder's wallet| Registry
   subgraph Chain
-    Registry[IdentityRegistry] --> ProofVerifier[Proof Verifier]
-    ProofVerifier --> PlatformVerifier[Platform Verifier]
-    PlatformVerifier --> NotaryService[Notary Service]
-    PlatformVerifier --> KeyList[Google and Telegram<br/>key lists]
+    Registry[IdentityRegistry] --> Verifiers[Proof and Platform<br/>Verifiers]
+    Verifiers --> Trust[Notary Service<br/>and key lists]
   end
-  Owners[Contract owners] -. select verifiers, keys and lists .-> Chain
-  Runtime --> OIDC
-  Runtime --> TLS
-  TLS -. observed by .-> Notary
-  Keeper -->|notarized key readings| KeyList
-  Notary -. signs readings for .-> Keeper
-  App -->|proof, sent by the holder| Registry
+  Owners[Contract owners] -.->|choose verifiers,<br/>notary keys, key lists| Verifiers
+  Keeper[Keeper] -->|key readings| Trust
 ```
 
-Everything in the browser box prepares a proof but decides nothing on chain.
-The chain box decides: the registry accepts a binding only after the Platform
+Everything in the Browser box prepares a proof but decides nothing on chain.
+The Chain box decides: the registry accepts a binding only after the Platform
 Verifier has checked the proof, its evidence and its time.
 
 ## At a glance
@@ -290,8 +278,9 @@ them a trust root: they can change every accepted root and verifier
   ([System model](/specs/#system-model-and-specification-ownership)). An
   upgrade changes the contract's code and can reach stored bindings
   directly. Every replacement and upgrade is a public transaction.
-- **Ownership cannot be dropped.** Each contract refuses to renounce its
-  owner, so a key can always be rotated
+- **The owner key cannot be dropped.** Each contract refuses to renounce
+  its owner, so the owner can always be moved to another key, and some key
+  always holds every power listed here
   ([`IdentityRegistry.sol:596`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L596)).
 
 ## The OAuth Bridge
@@ -327,6 +316,11 @@ can run one: `rotate` is open to every caller.
   [`JwtRootsBase.sol:357`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L357)).
 - **A reading must be fresh.** A stale reading is refused
   ([`JwtRootsBase.sol:361`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L361)).
+- **Without readings, Google and Telegram binds stop.** If no reading lands
+  for 30 days, the key list trusts no key, and every Google and Telegram
+  bind is refused until one does
+  ([Keeper](/docs/protocol/keeper/),
+  [`JwtRootsBase.sol:380-385`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L380-L385)).
 
 ## The chain
 
