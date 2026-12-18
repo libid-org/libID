@@ -102,14 +102,32 @@ covers those.
   access token included, passes through the notary
   ([platform ceremonies §4](/specs/platform-ceremonies/#4-browser-tlsnotary-launch-transport)).
 - **The platform answers in its fixed format**, each field once where the
-  profile expects it (ASM-PROV-06).
+  profile expects it
+  ([ASM-PROV-06](/specs/ceremony-common/#3-assumptions)).
 
 ## Keys and operation
 
 - **Which keys count is public.** The Notary Service's owner adds or
   removes a trusted key with `setNotary`, and each change emits
-  `NotaryTrustChanged`, so anyone can list the trusted keys from the chain
+  `NotaryTrustChanged(key, trusted)`, so anyone can list the trusted keys
+  from the chain
   ([`NotaryService.sol:180`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/NotaryService.sol#L180)).
+  With the Notary Service address from [Contracts](/docs/protocol/contracts/),
+  ask about one key, or list every change since the service was deployed:
+
+  ```sh
+  cast call <notary-service> "isTrustedNotary(address)(bool)" <key> --rpc-url <rpc>
+  cast logs --address <notary-service> "NotaryTrustChanged(address indexed,bool)" \
+    --from-block <deployment-block> --rpc-url <rpc>
+  ```
+
+  The log scan needs an RPC that serves logs over that whole range, such as
+  an archive or keyed endpoint; many public endpoints refuse or cap it.
+- **Who holds the key.** The notary is the one service whose key carries
+  power. Its key is an AWS KMS key that only the notary service can use.
+  Running the notary inside a TEE (a trusted execution environment) is
+  planned, and so is spreading it across independent operators
+  ([What you rely on](/docs/overview/why-safe/#what-you-rely-on)).
 - **A compromised key is removed by its owner.** Nothing on chain detects
   it; once the owner removes the key, no record it signs counts.
 - **No promise on retention.** The protocol does not promise that the
