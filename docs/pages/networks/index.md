@@ -1,66 +1,57 @@
 ---
 title: All networks
-description: Every network libID is deployed on, with its chain id.
+description: Every network libID is deployed on, with its chain id, RPC and explorer.
 sidebar:
   order: 0
 ---
 
-libID runs on ten mainnets and three testnets. On every one of them,
-GitHub, X, Google and Telegram accept bindings.
+libID runs on ten mainnets and three testnets. All mainnets share one set of
+contract addresses, and all testnets share another. Both are on the
+[Addresses](/docs/reference/addresses/) page. Each network's page has the
+variables to run a guide there.
 
-All mainnets share one set of contract addresses, and all testnets share
-another. Both are on the [Addresses](/docs/reference/addresses/) page.
+<!-- generated: networks table -->
+| Network | Type | Chain id | `FROM_BLOCK` | RPC | Explorer |
+| --- | --- | --- | --- | --- | --- |
+| [Ethereum](/docs/networks/ethereum/) | Mainnet | `1` | `26287671` | `https://mainnet.gateway.tenderly.co` | [etherscan.io](https://etherscan.io) |
+| [Arbitrum One](/docs/networks/arbitrum/) | Mainnet | `42161` | `519105428` | `https://arb1.arbitrum.io/rpc` | [arbiscan.io](https://arbiscan.io) |
+| [Base](/docs/networks/base/) | Mainnet | `8453` | `53208873` | `https://base.gateway.tenderly.co` | [basescan.org](https://basescan.org) |
+| [BNB Smart Chain](/docs/networks/bsc/) | Mainnet | `56` | `130318150` | `https://56.rpc.thirdweb.com` | [bscscan.com](https://bscscan.com) |
+| [Eden](/docs/networks/eden/) | Mainnet | `714` | `235206947` | `https://rpc.eden.gateway.fm/` | [eden.blockscout.com](https://eden.blockscout.com) |
+| [Avalanche C-Chain](/docs/networks/avalanche/) | Mainnet | `43114` | `101907100` | `https://avalanche-c-chain-rpc.publicnode.com` | [snowscan.xyz](https://snowscan.xyz) |
+| [OP Mainnet](/docs/networks/optimism/) | Mainnet | `10` | `160268703` | `https://mainnet.optimism.io` | [optimistic.etherscan.io](https://optimistic.etherscan.io) |
+| [Monad](/docs/networks/monad/) | Mainnet | `143` | `127031542` | `https://rpc2.monad.xyz` | [monadvision.com](https://monadvision.com) |
+| [Arc](/docs/networks/arc/) | Mainnet | `5042` | `34109653` | `https://arc.gateway.tenderly.co` | [explorer.arc.io](https://explorer.arc.io) |
+| [Polygon PoS](/docs/networks/polygon/) | Mainnet | `137` | `98286843` | `https://polygon-bor-rpc.publicnode.com` | [polygonscan.com](https://polygonscan.com) |
+| [Sepolia](/docs/networks/sepolia/) | Testnet | `11155111` | `11963763` | `https://sepolia.gateway.tenderly.co` | [sepolia.etherscan.io](https://sepolia.etherscan.io) |
+| [Arbitrum Sepolia](/docs/networks/arbitrum-sepolia/) | Testnet | `421614` | `323452844` | `https://sepolia-rollup.arbitrum.io/rpc` | [sepolia.arbiscan.io](https://sepolia.arbiscan.io) |
+| [Eden testnet](/docs/networks/eden-testnet/) | Testnet | `3735928814` | `291663483` | `https://rpc.testnet.eden.gateway.fm/` | none listed |
 
-## Mainnets
+On every network, GitHub, X, Google and Telegram accept bindings.
+<!-- /generated -->
 
-| Network | Chain id | RPC endpoint |
-| --- | --- | --- |
-| [Ethereum](/docs/networks/ethereum/) | `1` | `https://ethereum-rpc.publicnode.com` |
-| Arbitrum One | `42161` | `https://arb1.arbitrum.io/rpc` |
-| Base | `8453` | `https://base-rpc.publicnode.com` |
-| BNB Smart Chain | `56` | `https://bsc-rpc.publicnode.com` |
-| Eden | `714` | `https://rpc.eden.gateway.fm/` |
-| Avalanche C-Chain | `43114` | `https://avalanche-c-chain-rpc.publicnode.com` |
-| OP Mainnet | `10` | `https://mainnet.optimism.io` |
-| Monad | `143` | `https://rpc2.monad.xyz` |
-| Arc | `5042` | `https://arc-rpc.publicnode.com` |
-| Polygon PoS | `137` | `https://polygon-bor-rpc.publicnode.com` |
+The guides' examples, such as `testyakly`, are bound on
+[Sepolia](/docs/networks/sepolia/).
 
-## Testnets
+`FROM_BLOCK` is the block `IdentityRegistry` was deployed in. The
+[events guide](/docs/guides/events/) reads from there. Any RPC for the same
+chain works, as long as it keeps logs that old.
 
-| Network | Chain id | RPC endpoint |
-| --- | --- | --- |
-| [Sepolia](/docs/networks/sepolia/) | `11155111` | `https://ethereum-sepolia-rpc.publicnode.com` |
-| [Arbitrum Sepolia](/docs/networks/arbitrum-sepolia/) | `421614` | `https://sepolia-rollup.arbitrum.io/rpc` |
-| [Eden testnet](/docs/networks/eden/) | `3735928814` | `https://rpc.testnet.eden.gateway.fm/` |
+Where the data comes from:
 
-The RPC endpoints are the public ones chain-configurations uses. Any
-endpoint for the same chain works.
-
-## Running a guide on another network
-
-Set `RPC_URL` to an endpoint for the network, and `IDENTITY_REGISTRY` and
-`HANDLE_ESCROW` to the mainnet or testnet addresses. For example, on Base:
-
-```sh
-export RPC_URL=https://base-rpc.publicnode.com
-export IDENTITY_REGISTRY=0xF39343fEbdA25cAa8C3861954E33F8a0189D4FDA
-export HANDLE_ESCROW=0xf2731aB2c9451A9191e0Ef64D7fd5352068eB1b5
-```
-
-The guides' examples, such as `testyakly`, are bound on Sepolia. The
-[events guide](/docs/guides/events/) also reads `FROM_BLOCK`, the block
-`IdentityRegistry` was deployed in. The network pages give it for Ethereum,
-Sepolia, Arbitrum Sepolia and the Eden testnet. For the others, find the
-deployment block in a block explorer.
+- Networks, chain ids and addresses: the network files of
+  [chain-configurations](https://github.com/libid-org/chain-configurations/tree/main/networks),
+  which every deployment is applied from. If this page and that repository
+  disagree, trust the repository.
+- RPCs: the network file's public RPC. Ethereum, Sepolia, Base, Arc and BNB
+  Smart Chain list another, because their file's RPC did not serve logs from
+  `FROM_BLOCK`.
+- Explorers: [ethereum-lists/chains](https://github.com/ethereum-lists/chains).
+  It lists none for the Eden testnet.
+- `FROM_BLOCK` and the platforms: read from each chain.
 
 ## Versions
 
 These docs describe the functions, events and errors of libID-contracts
 v0.25.0. [What is live](/docs/reference/addresses/#what-is-live) says what
 the networks run today.
-
-The list comes from the network files of
-[chain-configurations](https://github.com/libid-org/chain-configurations/tree/main/networks),
-which every deployment is applied from. If this page and that repository
-disagree, trust the repository.

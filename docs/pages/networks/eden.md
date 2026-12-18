@@ -1,32 +1,27 @@
 ---
-title: Eden testnet
-description: The Eden testnet deployment.
+title: Eden
+description: libID on Eden, a mainnet.
 sidebar:
-  order: 2
+  order: 5
 ---
 
+<!-- generated: networks facts network=eden -->
 | | |
 | --- | --- |
-| Chain id | `3735928814` |
+| Type | Mainnet; its contracts are at the [mainnet addresses](/docs/reference/addresses/#mainnets) |
+| Chain id | `714` |
+| Accepts bindings from | GitHub, X, Google, Telegram |
+| `IdentityRegistry` | [`0xF39343fEbdA25cAa8C3861954E33F8a0189D4FDA`](https://eden.blockscout.com/address/0xF39343fEbdA25cAa8C3861954E33F8a0189D4FDA) |
+| `HandleEscrow` | [`0xf2731aB2c9451A9191e0Ef64D7fd5352068eB1b5`](https://eden.blockscout.com/address/0xf2731aB2c9451A9191e0Ef64D7fd5352068eB1b5) |
+| `FROM_BLOCK` | `235206947`, the block `IdentityRegistry` was deployed in |
+| Explorer | [eden.blockscout.com](https://eden.blockscout.com) |
 
-The Eden testnet's contracts are at the testnet
-[addresses](/docs/reference/addresses/), the same as Sepolia's. GitHub, X,
-Google and Telegram accept bindings there. Eden mainnet, chain id `714`, is
-one of the [mainnets](/docs/networks/).
-
-To run a guide against the Eden testnet, set:
+To run a guide here, set:
 
 ```sh
-export RPC_URL=https://rpc.testnet.eden.gateway.fm/
-export IDENTITY_REGISTRY=0x58Ac0CD5eC19C850A75D6183b3C3B2DE692FB20D
-export HANDLE_ESCROW=0xE7eb0c675B757C12B1312dF652242b863624Bfab
-export FROM_BLOCK=291663483
+export RPC_URL=https://rpc.eden.gateway.fm/
+export IDENTITY_REGISTRY=0xF39343fEbdA25cAa8C3861954E33F8a0189D4FDA
+export HANDLE_ESCROW=0xf2731aB2c9451A9191e0Ef64D7fd5352068eB1b5
+export FROM_BLOCK=235206947
 ```
-
-`FROM_BLOCK` is the block `IdentityRegistry` was deployed in. The
-[events guide](/docs/guides/events/) reads from there.
-
-The Eden testnet's chain id is larger than `2^31`, so ENS libraries such as
-viem cannot compute its coin type. Pass it by hand to resolve a
-`testnet.handles.link` name for the Eden testnet; see
-[ENS names](/docs/ens/names/#testnets).
+<!-- /generated -->

@@ -14,10 +14,12 @@ wallet and no tokens.
 You need [Node.js](https://nodejs.org) 22.12 or later, and a network that runs
 libID. Set `RPC_URL` and `IDENTITY_REGISTRY` for it. For Sepolia:
 
+<!-- generated: networks exports network=sepolia vars=RPC_URL,IDENTITY_REGISTRY -->
 ```sh
 export RPC_URL=https://sepolia.gateway.tenderly.co
 export IDENTITY_REGISTRY=0x58Ac0CD5eC19C850A75D6183b3C3B2DE692FB20D
 ```
+<!-- /generated -->
 
 The other networks are listed under [All networks](/docs/networks/).
 The guides use the GitHub handle `testyakly`, which is bound on Sepolia.

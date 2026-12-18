@@ -9,6 +9,8 @@
     "build": "astro build",
     "preview": "astro preview",
     "test": "node theme.test.mjs && node specs.test.mjs && node worker.test.mjs",
+    "networks": "node scripts/networks.mjs",
+    "networks:check": "node scripts/networks.mjs --check",
     "deploy": "wrangler deploy",
     "deploy:preview": "wrangler preview"
   },

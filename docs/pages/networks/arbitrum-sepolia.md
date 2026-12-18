@@ -1,19 +1,22 @@
 ---
 title: Arbitrum Sepolia
-description: The Arbitrum Sepolia testnet deployment.
+description: libID on Arbitrum Sepolia, a testnet.
 sidebar:
-  order: 4
+  order: 12
 ---
 
+<!-- generated: networks facts network=arbitrum-sepolia -->
 | | |
 | --- | --- |
+| Type | Testnet; its contracts are at the [testnet addresses](/docs/reference/addresses/#testnets) |
 | Chain id | `421614` |
+| Accepts bindings from | GitHub, X, Google, Telegram |
+| `IdentityRegistry` | [`0x58Ac0CD5eC19C850A75D6183b3C3B2DE692FB20D`](https://sepolia.arbiscan.io/address/0x58Ac0CD5eC19C850A75D6183b3C3B2DE692FB20D) |
+| `HandleEscrow` | [`0xE7eb0c675B757C12B1312dF652242b863624Bfab`](https://sepolia.arbiscan.io/address/0xE7eb0c675B757C12B1312dF652242b863624Bfab) |
+| `FROM_BLOCK` | `323452844`, the block `IdentityRegistry` was deployed in |
+| Explorer | [sepolia.arbiscan.io](https://sepolia.arbiscan.io) |
 
-Arbitrum Sepolia is a testnet. Its contracts are at the
-testnet [addresses](/docs/reference/addresses/), the same as Sepolia's.
-GitHub, X, Google and Telegram accept bindings there.
-
-To run a guide against Arbitrum Sepolia, set:
+To run a guide here, set:
 
 ```sh
 export RPC_URL=https://sepolia-rollup.arbitrum.io/rpc
@@ -21,6 +24,4 @@ export IDENTITY_REGISTRY=0x58Ac0CD5eC19C850A75D6183b3C3B2DE692FB20D
 export HANDLE_ESCROW=0xE7eb0c675B757C12B1312dF652242b863624Bfab
 export FROM_BLOCK=323452844
 ```
-
-`FROM_BLOCK` is the block `IdentityRegistry` was deployed in. The
-[events guide](/docs/guides/events/) reads from there.
+<!-- /generated -->
