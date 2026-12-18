@@ -1,0 +1,128 @@
+---
+title: The ceremony
+description: How a libID ceremony turns a sign-in into a proof bound to one transaction, how the popup carries it, what it protects and what it assumes.
+---
+
+A ceremony is the steps that turn a sign-in with Google, X, GitHub or
+Telegram into a proof the chain accepts for one transaction only. It runs in
+the user's browser, in a popup the app opens. Contract links show the
+`libid-contracts` v0.27.0 release.
+
+```mermaid
+sequenceDiagram
+  participant App
+  participant Popup as Popup (ceremony code)
+  participant Platform as Google, X, GitHub or Telegram
+  participant Notary as Notary (X and GitHub)
+  participant Chain as Registry and verifiers
+  App->>App: Fix the transaction and its Authorization Digest
+  App->>Popup: Open the popup over an authenticated connection
+  Popup->>Platform: Sign-in request carrying the digest
+  Platform-->>Popup: Authorization response
+  Popup->>Platform: Token and identity requests (X and GitHub)
+  Notary-->>Popup: Signed attestations of those sessions
+  Popup->>Popup: Make the proof
+  Popup-->>App: Proof and identity fields
+  App->>Chain: Bind call from the user's address
+  Chain->>Chain: Recompute the digest, verify, record it, write
+```
+
+## What it does
+
+1. **Fix the transaction first.** Before the sign-in starts, the ceremony
+   code hashes the operation, the ceremony version, a fresh random nonce
+   and the transaction's data into one Authorization Digest
+   ([§5](/specs/ceremony-common/#5-authorization-digest)):
+
+   ```text
+   authorizationDigest = keccak256(
+       operationDomain || U16BE(platformCeremonyVersion) || authorizationNonce
+       || U32BE(BYTE_LENGTH(transactionData)) || transactionData)
+   ```
+
+2. **Carry the digest into the sign-in.** Google and Telegram sign it into
+   the token as the OIDC `nonce`. X and GitHub carry it as the PKCE
+   verifier, `code_verifier = BASE64URL(SHA256(authorizationDigest ||
+   authorizationNonce))`, which the platform checks against the challenge
+   it saw at sign-in
+   ([§5 binding methods](/specs/ceremony-common/#5-authorization-digest),
+   [§7](/specs/ceremony-common/#7-pkce-construction)).
+3. **Run the sign-in in a popup.** The app and the popup talk over one
+   logical connection that survives the popup's navigation to the platform
+   and back. Each end accepts only origins on its allowlist, and only the
+   app can navigate or close the popup
+   ([popup transport §4](/specs/popup-transport/#4-security-properties)).
+4. **Collect the evidence.** Google and Telegram return a signed ID token
+   (Telegram's through the OAuth Bridge).
+   For X and GitHub, the ceremony code makes the token and identity
+   requests itself, through a [notary](/docs/protocol/notary/) that signs
+   what it saw ([platform ceremonies §4](/specs/platform-ceremonies/#4-browser-tlsnotary-launch-transport)).
+5. **Prove in the browser.** The ceremony code proves the account's id and
+   handle from that evidence and outputs only their hashes, the nodes the
+   registry binds
+   ([§9](/specs/ceremony-common/#9-notarized-transcripts-and-attestation-verification)).
+6. **Verify on chain.** The registry hands the proof to the Proof Verifier,
+   which selects the Platform Verifier for its platform and version. That
+   verifier recomputes the digest from the bind call's own arguments and
+   checks the evidence carries it
+   ([§5.1](/specs/ceremony-common/#51-verification-path),
+   [`TlsNotaryVerifierBase.sol:189`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/TlsNotaryVerifierBase.sol#L189)).
+
+## What it protects
+
+- **One proof, one transaction.** The evidence discharges only for the
+  transaction data its digest commits; changing the address or the
+  operation yields a digest no evidence carries
+  ([SP-BIND-01](/specs/ceremony-common/#4-security-properties)).
+- **One use on each chain.** The registry records each digest it accepts
+  and refuses it the second time
+  ([SP-REPLAY-01](/specs/ceremony-common/#4-security-properties)).
+- **Old evidence expires.** Each profile's time limits are constants of
+  its Platform Verifier, and a caller cannot supply its own
+  ([SP-FRESH-01](/specs/ceremony-common/#4-security-properties),
+  [§10](/specs/ceremony-common/#10-evidence-time)).
+- **The code went to this ceremony.** An attested token exchange redeems
+  the authorization code this ceremony produced and no other
+  ([SP-EXCHANGE-01](/specs/ceremony-common/#4-security-properties)).
+- **The response reaches the right app.** The platform delivers the sign-in
+  response only to the client's registered redirect origin
+  ([SP-DELIVERY-01](/specs/ceremony-common/#4-security-properties)).
+- **Only hashes of the account on chain.** The chain gets the id and handle
+  only as hashes; the
+  handle is written out only from a call that discloses it. A hash is not a
+  secret: anyone can hash a guessed handle or id and compare
+  ([SP-PRIV-01](/specs/ceremony-common/#4-security-properties)).
+- **A page outside the allowlist cannot join.** Knowing the connection id
+  grants a page no access to the popup's messages or controls
+  ([SP-POPUP-01 to SP-POPUP-06](/specs/popup-transport/#4-security-properties)).
+
+These hold against a malicious app, as long as the ceremony code runs
+unmodified.
+
+## What it assumes
+
+- **The platforms behave as OAuth says.** A response goes only to a
+  registered redirect, a code is bound to its account and used once, and a
+  token request with the wrong PKCE verifier is refused (ASM-PROV-01 to
+  ASM-PROV-03, [§3](/specs/ceremony-common/#3-assumptions)).
+- **The notary signs only what it saw**, with a true time (ASM-NOTARY-01).
+- **The ceremony code runs unmodified**, and the browser keeps
+  same-origin rules (ASM-BROWSER-01). The app loads that code from a
+  [CCDP Distribution](/specs/ccdp/#conventions-and-boundary).
+- **The browser stamps each message with its true origin**, and page script
+  cannot forge it
+  ([ASM-POPUP-01](/specs/popup-transport/#3-assumptions)).
+- **The verifier enforces the full proof statement**, and the chain
+  authenticates the sender and keeps time (ASM-PROOF-01, ASM-CHAIN-01).
+
+[How libID protects a binding](/docs/protocol/protections/) says what each
+party could do if one of these fails.
+
+## Further reading
+
+- [Ceremony common rules](/specs/ceremony-common/): the digest, PKCE, client
+  binding, notarized transcripts and evidence time.
+- [Popup transport](/specs/popup-transport/): the connection between the app
+  and the popup.
+- [Platform ceremonies](/specs/platform-ceremonies/): each platform's
+  requests, fields and proof statement.
