@@ -32,12 +32,23 @@ cd libid-link
 npm install viem @libid/contracts@0.27.0 @libid/ceremony@0.9.1 @libid/popup@0.2.5
 ```
 
-Create `.env` with your Bridge, the notary, and IdentityRegistry on Sepolia:
+Create `.env` with your Bridge and the notary:
 
 ```sh
 VITE_BRIDGE_ORIGIN=https://bridge.example
 VITE_NOTARY_ORIGIN=https://notary.example
-VITE_IDENTITY_REGISTRY=0x58Ac0CD5eC19C850A75D6183b3C3B2DE692FB20D
+```
+
+Then add `IdentityRegistry` on Sepolia to it:
+
+<!-- generated: networks exports network=sepolia vars=IDENTITY_REGISTRY -->
+```sh
+export IDENTITY_REGISTRY=0x58Ac0CD5eC19C850A75D6183b3C3B2DE692FB20D
+```
+<!-- /generated -->
+
+```sh
+echo "VITE_IDENTITY_REGISTRY=$IDENTITY_REGISTRY" >> .env
 ```
 
 Replace `index.html`:
@@ -259,7 +270,7 @@ function payloadOf(platform: PlatformId, operation: Operation, { identity, oauth
 
 Google and Telegram send a zero-knowledge proof of the token the platform
 signed. X and GitHub send what the notary signed. Each platform's verifier
-reads its own layout. [How binding works](/docs/advanced/how-binding-works/)
+reads its own layout. [How binding works](/docs/how-binding-works/)
 lists what each one checks.
 
 ## Run it
@@ -326,7 +337,7 @@ testyakly
 
 - [What a binding proves](/docs/concepts/trust/), and whom your users trust
   when they link.
-- [How binding works](/docs/advanced/how-binding-works/) follows one proof
+- [How binding works](/docs/how-binding-works/) follows one proof
   from the sign-in to the chain.
 - [Send funds to a handle](/docs/guides/pay-a-handle/) pays a handle before
   its owner links it.

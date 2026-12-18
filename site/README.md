@@ -17,6 +17,28 @@ pnpm -C site dev
 Run `pnpm -C site build`, then `pnpm -C site preview` to test search.
 Run `pnpm -C site test` for theme and spec-link checks.
 
+## Network data
+
+Networks, chain ids and contract addresses in the docs come from
+[chain-configurations](https://github.com/libid-org/chain-configurations)
+at the commits [`scripts/networks.mjs`](scripts/networks.mjs) pins.
+[`scripts/networks-overlay.json`](scripts/networks-overlay.json) adds what
+those files lack (names, `FROM_BLOCK`, RPC overrides, platforms, ENS
+resolvers), each with its source. The script writes
+[`src/data/networks.json`](src/data/networks.json) and the Markdown between
+`<!-- generated: networks … -->` and `<!-- /generated -->` in the pages, and
+creates a page for a network that has none.
+
+To follow a new deployment, raise the pinned commit, add any new network to
+the overlay, and run:
+
+```sh
+pnpm -C site networks
+```
+
+`pnpm -C site networks:check` fails when the data or a block is out of
+date, or when a page types a known address outside a block. CI runs it.
+
 ## Cloudflare
 
 Worker: **libid**. Root: `/`. Production branch: `main`.

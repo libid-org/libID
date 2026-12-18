@@ -25,6 +25,9 @@ See [the deployed versions](/docs/reference/addresses/#deployed-versions) for th
 - Call builders: `calls`, one per state-changing function.
 - Bind payloads: `encodeTlsNotaryProof` for GitHub and X, `encodeOidcProof`
   for Google and Telegram.
+- Operations: `BIND_DOMAIN` and `bindOperation(holder)` for a bind, and
+  `OPERATIONS_DOMAIN` and `encodeOperationList` for an Operation List, one
+  proof that carries entries for several contracts.
 
 `handleNode`, `idNode`, `foldedHandleNode` and the rules are also in
 `@libid/contracts/platforms`, which loads without viem.
@@ -52,8 +55,26 @@ end to end: listing the platforms a Bridge enables, signing in, and turning
 the result into a `bind` call. Its
 [README](https://github.com/libid-org/libID/tree/main/ts/packages/ceremony)
 and [client guide](https://github.com/libid-org/libID/blob/main/ts/packages/ceremony/docs/client.md),
-on GitHub, cover every option. [How binding works](/docs/advanced/how-binding-works/)
+on GitHub, cover every option. [How binding works](/docs/how-binding-works/)
 explains what the proof contains.
+
+## TypeScript: `@libid/ens`
+
+```sh
+npm install @libid/ens@0.1.1
+```
+
+The ENS name of a handle, such as `ensName('github', 'octocat')` for
+`octocat.github.handles.link`. See [ENS names](/docs/ens/names/).
+
+## TypeScript: `@libid/ledger`
+
+```sh
+npm install @libid/ledger@0.2.0
+```
+
+Shared ledger types for the libID packages. It is in development, and
+exports only the `LedgerId` type today.
 
 ## Rust: `libid-contracts`
 
@@ -76,3 +97,13 @@ cargo add libid-identity@0.27.0 --features node
 
 Handle and id rules, and with the `node` feature the nodes a binding is
 stored under. See [docs.rs/libid-identity](https://docs.rs/libid-identity).
+
+## Rust: `libid-profiles`
+
+```sh
+cargo add libid-profiles@0.27.0
+```
+
+The ceremony profiles: what each platform's notarized sessions request and
+reveal, byte for byte as `CeremonyProfile.sol` has them. You need it only if
+you build proofs yourself. See [docs.rs/libid-profiles](https://docs.rs/libid-profiles).

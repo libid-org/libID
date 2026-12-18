@@ -8,26 +8,33 @@ import { tagline } from '../../site/src/tagline.mjs';
 
 <p>{tagline}</p>
 
+The [libID protocol specification](/specs/) describes how libID works.
+
 libID links a social account, such as your X, GitHub, Google or Telegram
-account, to a wallet address on a blockchain. Anyone can then read that link
-from the chain.
+account, to a wallet address on a blockchain. That link is called a binding.
 
 On a blockchain, people are long addresses like `0x3f5c…`. You cannot send
 money to `@alice`, and you cannot tell who is behind an address.
 
-To link an account, you sign in to the platform as you always do. Your
+To create a binding, you sign in to the platform as you always do. Your
 browser turns that sign-in into a proof, and your wallet sends the proof to
-the libID contract, which checks it and records the link. Your sign-in itself
-never goes on chain.
+the libID contract, which checks it and records the binding. Your sign-in
+itself never goes on chain. To link your own account, go to
+[handles.link](https://handles.link), a separate app built on libID.
 
-Once the link is recorded, anyone can read it. You can pay a handle even
-before its owner has joined, show a name instead of `0x…`, let only verified
-accounts use a contract, or send to a name like
+For X and GitHub, a notary takes part in the sign-in. It is a service that
+watches the encrypted connection between your browser and the platform, and
+signs that the answer really came from the platform. Google and Telegram
+sign their answers themselves.
+
+Once the binding is recorded, anyone can read it from the chain. You can pay
+a handle even before its owner has joined, show a name instead of `0x…`, let
+only verified accounts use a contract, or send to a name like
 `octocat.github.handles.link` from a wallet that supports ENS.
 
 ```mermaid
 flowchart TD
-  S["You sign in to X, GitHub, Google or Telegram"] --> P["Your browser makes a proof"]
+  S["You sign in to X, GitHub,<br>Google or Telegram"] --> P["Your browser makes a proof"]
   P --> W["Your wallet records the link in IdentityRegistry"]
   W --> A["Apps show<br>a name"]
   W --> C["Contracts admit<br>verified accounts"]
@@ -36,19 +43,23 @@ flowchart TD
   class W public
 ```
 
-libID is for developers whose apps or contracts show names, pay handles or
-admit verified accounts, and for the people who link their accounts in those
-apps. It runs on ten mainnets, Ethereum among them, and on three testnets.
-See [Addresses](/docs/reference/addresses/).
+There is no libID server to ask: the binding lives on chain. A binding is
+recorded on one chain. The same proof can be sent to other chains too, for
+about an hour.
 
-There is no libID server to ask: the link lives on chain. You still rely on
-the platforms, the contract owners, and a notary: a service that watches X
-and GitHub sign-ins and signs what it saw, and signs its readings of the keys
-Google and Telegram sign with. See
+A binding costs a verification fee plus gas. On 18 December 2026, on
+Ethereum, an X or GitHub binding paid 0.000562 ETH to the notary, and Google
+and Telegram paid nothing. An app may add its own fee. Through the libID
+referral splitter that fee was 0.005806 ETH on Ethereum. Each chain sets its
+own amounts, in its own coin, and they can change. To read today's amounts,
+call [`quoteBind`](/docs/reference/identity-registry/#quotebind) on
+`IdentityRegistry` for the verification fee, and `fee()` on
+`ReferralSplitterV2` for the splitter's fee.
+
+You rely on the platforms, the notary and the contract owners. The contracts
+have not been audited, and on each network one key owns all of them. See
 [What a binding proves](/docs/concepts/trust/) and
-[How binding works](/docs/advanced/how-binding-works/).
-
-The [protocol specification](/specs/) defines each part exactly.
+[How binding works](/docs/how-binding-works/).
 
 ## Start here
 
@@ -63,4 +74,4 @@ The [protocol specification](/specs/) defines each part exactly.
 
 - [What a binding proves](/docs/concepts/trust/), and whom you trust for it.
 - [Security](/docs/resources/security/): the contracts have not been audited.
-- [Networks](/docs/networks/ethereum/): what is deployed where.
+- [Networks](/docs/networks/): what is deployed where.

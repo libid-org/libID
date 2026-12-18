@@ -21,15 +21,19 @@ import { fileURLToPath } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 const pages = join(here, '..', 'pages');
 
+// The docs' network data, which site/scripts/networks.mjs generates.
+const networks = JSON.parse(readFileSync(join(here, '..', '..', 'site', 'src', 'data', 'networks.json'), 'utf8'));
+const sepolia = networks.networks.find((n) => n.name === 'sepolia');
+
 const FORK_URL = process.env.FORK_URL ?? 'https://sepolia.gateway.tenderly.co';
 const FORK_BLOCK = '12290000';
 const PORT = process.env.FORK_PORT ?? '8645';
 const ENV = {
   ...process.env,
   RPC_URL: `http://127.0.0.1:${PORT}`,
-  IDENTITY_REGISTRY: '0x58Ac0CD5eC19C850A75D6183b3C3B2DE692FB20D',
-  HANDLE_ESCROW: '0xE7eb0c675B757C12B1312dF652242b863624Bfab',
-  FROM_BLOCK: '11963763',
+  IDENTITY_REGISTRY: networks.groups[sepolia.group].contracts.identity_registry,
+  HANDLE_ESCROW: networks.groups[sepolia.group].contracts.handle_escrow,
+  FROM_BLOCK: String(sepolia.fromBlock),
   // The address that holds testyakly on Sepolia.
   ACCOUNT: '0xB2C7C8eA84932a0dADf8F6f0550cFc89A345540c',
   // anvil's second test account, funded on the fork.

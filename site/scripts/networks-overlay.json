@@ -1,0 +1,27 @@
+{
+  "_about": "Facts about each network that chain-configurations does not hold. networks.mjs merges them with the pinned network files. Each field says where it came from.",
+  "fromBlockSource": "The first block at which IdentityRegistry's proxy has code, found by bisecting eth_getCode on an archive RPC, 2026-12-18.",
+  "platformsSource": "IdentityRegistry.acceptsBindings(platformId) on every network, read 2026-12-18. A network entry may list its own platforms.",
+  "platforms": ["GitHub", "X", "Google", "Telegram"],
+  "rpcSource": "The network file's rpc_url, unless rpc is set here: the guides read logs from FROM_BLOCK 1000 blocks at a time, and these networks' rpc_url refused that eth_getLogs on 2026-12-18 while the RPC given here answered it.",
+  "networks": [
+    { "name": "ethereum", "title": "Ethereum", "fromBlock": 26287671, "rpc": "https://mainnet.gateway.tenderly.co" },
+    { "name": "arbitrum", "title": "Arbitrum One", "fromBlock": 519105428 },
+    { "name": "base", "title": "Base", "fromBlock": 53208873, "rpc": "https://base.gateway.tenderly.co" },
+    { "name": "bsc", "title": "BNB Smart Chain", "fromBlock": 130318150, "rpc": "https://56.rpc.thirdweb.com" },
+    { "name": "eden", "title": "Eden", "fromBlock": 235206947 },
+    { "name": "avalanche", "title": "Avalanche C-Chain", "fromBlock": 101907100 },
+    { "name": "optimism", "title": "OP Mainnet", "fromBlock": 160268703 },
+    { "name": "monad", "title": "Monad", "fromBlock": 127031542 },
+    { "name": "arc", "title": "Arc", "fromBlock": 34109653, "rpc": "https://arc.gateway.tenderly.co" },
+    { "name": "polygon", "title": "Polygon PoS", "fromBlock": 98286843 },
+    { "name": "sepolia", "title": "Sepolia", "fromBlock": 11963763, "rpc": "https://sepolia.gateway.tenderly.co" },
+    { "name": "arbitrum-sepolia", "title": "Arbitrum Sepolia", "fromBlock": 323452844 },
+    { "name": "eden-testnet", "title": "Eden testnet", "fromBlock": 291663483 }
+  ],
+  "ensResolversSource": "ENSRegistry.resolver(namehash(parent)) at 0x00000000000C2E074eC69A0dFb2997BA6C7d2e1e, read 2026-12-18.",
+  "ensResolvers": [
+    { "network": "ethereum", "parent": "handles.link", "address": "0xc09bf842bad6350a1600277a11d954c6891974ce" },
+    { "network": "sepolia", "parent": "testnet.handles.link", "address": "0x20e9fed3075fd19c446faac8dd55e6e633629c16" }
+  ]
+}
