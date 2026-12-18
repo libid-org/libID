@@ -49,7 +49,8 @@ sequenceDiagram
   ([`config.rs:68`](https://github.com/libid-org/keeper/blob/v0.9.0/src/config.rs#L68),
   [`JwtRootsBase.sol:406`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L406)).
   An unchanged set is read again about 23 days after its last reading; a
-  key the issuer starts publishing is read within the hour.
+  key the issuer starts publishing is read at the next poll, unless a hold
+  or the cap below delays it.
 - **One notarized reading serves every network.** The keeper asks the notary
   for one reading per issuer per tick, and submits it to each list that
   needs it
@@ -59,10 +60,14 @@ sequenceDiagram
   keeper submits nothing that tick
   ([`run.rs:356`](https://github.com/libid-org/keeper/blob/v0.9.0/src/run.rs#L356)).
 - **It waits out disagreement.** A dropped key calls for a rotation only
-  once the list's reading is six hours old, and the keeper pays for at most
-  two readings per seven hours, so servers that answer with different sets
+  once the list's reading is six hours old, and a key the issuer publishes
+  again only six hours after the reading that dropped it. While the list's
+  previous reading is younger than seven hours, no rotation is sent at all,
+  a new key's included. Servers that answer with different sets therefore
   cannot make it pay a fee every tick
-  ([`config.rs:73-85`](https://github.com/libid-org/keeper/blob/v0.9.0/src/config.rs#L73-L85)).
+  ([`config.rs:73-85`](https://github.com/libid-org/keeper/blob/v0.9.0/src/config.rs#L73-L85),
+  [`chain.rs:95-101`](https://github.com/libid-org/keeper/blob/v0.9.0/src/chain.rs#L95-L101),
+  [`:266`](https://github.com/libid-org/keeper/blob/v0.9.0/src/chain.rs#L266)).
 - **It reads Telegram again when the reply is compressed.** The list refuses
   an encoded reply, so the keeper ends such a session before the notary
   signs and tries again, up to ten times
@@ -78,20 +83,33 @@ response and the reading's time before applying it whole
 
 ## What it protects
 
-- **Keys stay listed while the issuer publishes them.** Polling hourly lists
-  a newly published key within an hour, and renewing with seven days left
-  keeps a published key from lapsing, as REQ-PLAT-82 requires for Telegram
+- **Published keys are renewed and listed.** Renewing with seven days left
+  keeps a published key from lapsing. A newly published key is listed
+  after the next hourly poll whose rotation succeeds outside the cap, and a
+  published key the list moved to its previous set waits out the six-hour
+  restore hold; a reading from a lagging server, which anyone may submit,
+  starts both. Meanwhile anyone may submit a reading that lists the key.
+  REQ-PLAT-82 asks that Telegram's keys be listed within an hour
   ([REQ-PLAT-82](/specs/platform-ceremonies/#6a3-signing-keys),
   [§3.4](/specs/platform-ceremonies/#34-signing-key-lifecycle)).
-- **A dropped key stops being trusted within hours.** Once the issuer stops
-  publishing a key the list trusts, the keeper reads again after its
-  six-hour hold, and that reading leaves the key trusted for at most two
-  hours more
+- **A dropped Telegram key stops being trusted within hours.** Once the
+  issuer stops publishing a key `TelegramJwtRoots` trusts, the keeper reads
+  again after its six-hour hold, and that reading leaves the key trusted
+  for at most two hours more
   ([REQ-PLAT-72](/specs/platform-ceremonies/#34-signing-key-lifecycle),
   [`JwtRootsBase.sol:800-801`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L800-L801)).
-- **An old reading cannot restore a dropped set.** Anyone may submit, so a
-  reading must be at most an hour old and strictly newer than the list's current one, so replaying a
-  reading on any chain changes nothing
+  `GoogleJwtRoots` still runs the code of libID-contracts v0.22.0 (v0.24.1
+  on Avalanche C-Chain, OP Mainnet, Monad, Arc and Polygon PoS): a key
+  Google drops stays trusted for up to 30 days after the last reading that
+  listed it, where v0.27.0 trusts it for 2 hours after the reading that
+  replaced it
+  ([`GoogleJwtRoots.sol:346-351`](https://github.com/libid-org/libid-contracts/blob/v0.22.0/solidity/contracts/ceremony/GoogleJwtRoots.sol#L346-L351),
+  [`:725-728`](https://github.com/libid-org/libid-contracts/blob/v0.22.0/solidity/contracts/ceremony/GoogleJwtRoots.sol#L725-L728)).
+- **An old reading cannot roll a list back.** Anyone may submit, so a
+  reading must be at most an hour old and strictly newer than that list's
+  current reading. Within its hour the same reading can update any list
+  that has not applied it, on any chain: that is how one reading serves
+  every network
   ([REQ-PLAT-71](/specs/platform-ceremonies/#34-signing-key-lifecycle),
   [`JwtRootsBase.sol:792`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L792)).
 
@@ -106,7 +124,8 @@ What a key list accepts from any submitter, the keeper included, is in
   fail
   ([§3.4 Signing-key lifecycle](/specs/platform-ceremonies/#34-signing-key-lifecycle)).
 - **The issuer lists a key before it signs with it.** Nothing guarantees the
-  lead; the hourly poll bounds the failures to tokens issued in that hour
+  lead. Until the reading that lists a new key lands, at the next
+  successful poll outside the cap, proofs under that key fail
   ([§3.4](/specs/platform-ceremonies/#34-signing-key-lifecycle),
   [REQ-PLAT-82](/specs/platform-ceremonies/#6a3-signing-keys)).
 - **The notary is honest.** A notary key that signs a false reading admits
@@ -118,7 +137,7 @@ What a key list accepts from any submitter, the keeper included, is in
 - [Platform ceremonies §3.4](/specs/platform-ceremonies/#34-signing-key-lifecycle)
   and [§6a.3](/specs/platform-ceremonies/#6a3-signing-keys): the key lists'
   rules for Google and Telegram.
-- [Google and Telegram sign-in](/docs/protocol/google-and-telegram/): how a proof uses
-  the key list.
+- [How Google and Telegram sign-in is proved](/docs/protocol/google-and-telegram/):
+  how a proof uses the key list.
 - The keeper's [README](https://github.com/libid-org/keeper/blob/v0.9.0/README.md):
   configuration, the fee cap and its end-to-end test.

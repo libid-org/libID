@@ -34,11 +34,16 @@ flowchart LR
 | --- | --- | --- |
 | `IdentityRegistry` | binds an id node and a handle node to the address a proof names; stores names; answers who holds what | select the Proof Verifier; upgrade |
 | `CeremonyProofVerifier` | routes each proof to the Platform Verifier registered for its platform and version, at that verifier's price | register and remove Platform Verifiers; upgrade |
-| Platform Verifiers | check one platform's proof, evidence and time, and return the digest's operation | select the Notary Service and circuit verifier; upgrade |
+| Platform Verifiers | check one platform's proof, evidence and time, and return the digest's operation | select the Notary Service and circuit verifier and, for Google and Telegram, the key list; upgrade |
 | `NotaryService` | accepts a notary attestation only under a trusted key, for one fee | add and remove notary keys, set the fee and its recipient; upgrade |
 | `GoogleJwtRoots`, `TelegramJwtRoots` | list each issuer's signing keys from notarized readings | select the Notary Service; upgrade |
-| `HandleEscrow` | holds value sent to a handle node until its holder claims it | upgrade |
+| `HandleEscrow` | pays value sent to a handle to its holder, or holds it until someone binds the handle and claims it | upgrade |
 | `HandleResolver` | answers ENS names for handles through a signed gateway | set the gateway URLs and signers |
+
+On every network one key owns every upgradeable contract above
+([Security](/docs/resources/security/#admin-keys)). A Google or Telegram
+verifier's owner picks its key list with `setJwtRoots`
+([`OidcPlatformVerifierBase.sol:125`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/OidcPlatformVerifierBase.sol#L125)).
 
 The owners' authority and what bounds it are in
 [How libID protects a binding](/docs/protocol/protections/#the-contract-owners).
@@ -52,12 +57,12 @@ Submission the ceremony produced
 The registry then works in this order:
 
 - **Verification, at its exact price.** The registry asks the Proof Verifier
-  for the payload's quote and forwards exactly that value with the proof. A
-  proof already verified earlier in the same transaction costs nothing
-  again
+  for the payload's quote and forwards exactly that value with the proof.
+  Only the payload the Proof Verifier verified last in the same
+  transaction, under the same Platform Verifier, costs nothing again
   ([REQ-PLAT-08Q](/specs/platform-ceremonies/#21c-the-bind-operation),
   [`IdentityRegistry.sol:283-287`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L283-L287),
-  [`CeremonyProofVerifier.sol:130`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/CeremonyProofVerifier.sol#L130)).
+  [`CeremonyProofVerifier.sol:124-131`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/CeremonyProofVerifier.sol#L124-L131)).
 - **The bind operation.** The verified operation must be the registry's own,
   `libid.bind-identity`, alone or as one entry of an Operation List, and its
   data must be exactly one encoded address
@@ -164,10 +169,12 @@ stateDiagram-v2
 
 ## Value sent to a handle
 
-`HandleEscrow` lets anyone send native value or a token to a handle node
-before anyone holds it
+`HandleEscrow` lets anyone send native value or a token to a handle. A
+deposit to a handle that has a holder goes straight to that holder; only a
+deposit to an unheld handle is escrowed
 ([`HandleEscrow.sol:198`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/escrow/HandleEscrow.sol#L198),
-[`:210`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/escrow/HandleEscrow.sol#L210)).
+[`:210`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/escrow/HandleEscrow.sol#L210),
+[`:230-236`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/escrow/HandleEscrow.sol#L230-L236)).
 
 - **Only the current holder claims.** `claim` pays everything held for the
   node to a recipient its caller names, and only the address the registry
@@ -212,12 +219,20 @@ page adds the ones a binding's life depends on:
 ## What it assumes
 
 - **The verifiers are correct.** The Proof Verifier is the most concentrated
-  trust root: every binding takes its decision from it, and a Platform
-  Verifier's from it for one platform and version
-  ([System model](/specs/#system-model-and-specification-ownership)).
+  trust root: every binding takes its decision from it, and it takes its
+  own from the Platform Verifier registered for the platform and version.
+  Nothing ties the nodes a Platform Verifier returns to its platform, and
+  the registry caps no observation time, so a faulty verifier can write
+  or move a binding of any platform, and one written with a far-future
+  time stays until an upgrade; removing the verifier does not free it
+  ([System model](/specs/#system-model-and-specification-ownership),
+  [`IdentityRegistry.sol:376-386`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L376-L386),
+  [`CeremonyProofVerifier.sol:152-153`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/CeremonyProofVerifier.sol#L152-L153)).
 - **The chain reports the caller and the time.** The registry takes the
-  immediate caller as the holder and the block's timestamp as the time
-  ([REQ-CHAIN-05](/specs/chain-profiles/#31-transaction-author),
+  immediate caller as the holder, and the Platform Verifiers bound the
+  observation time by the block's timestamp
+  ([`PlatformVerifierBase.sol:229`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/PlatformVerifierBase.sol#L229),
+  [REQ-CHAIN-05](/specs/chain-profiles/#31-transaction-author),
   [REQ-CHAIN-06](/specs/chain-profiles/#32-block-time)).
 - **A node is not a secret.** Anyone who guesses an account's id or handle
   can hash it and find its binding
