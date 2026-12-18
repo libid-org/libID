@@ -351,7 +351,7 @@ while the configured browser response is non-cacheable.
 Object key order carries no meaning.
 
 ```json
-{"ccdpVersions":[1],"platforms":{"github":[1],"google":[1],"x":[1]}}
+{"ccdpVersions":[1],"platforms":{"github":[1],"google":[1],"telegram":[1],"x":[1]}}
 ```
 
 The path is unversioned, beside `/ccdp/callback.html`: the set is a property of

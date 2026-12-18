@@ -111,14 +111,15 @@ authenticates the Transaction Author and supplies Block Time.
 | OAuth Bridge operator | holds OAuth registrations and public application credentials; configures and serves Callback | correct public configuration, Callback delivery, and availability | ledger identity, digest, notary-key, or validity decisions |
 | CCDP Distribution publisher | supplies browser code, proving assets, and response policies to multiple Bridges; its Prover holds the identity evidence | correct code and asset supply under ASM-CCDP-01; a Prover that proves in the zero-knowledge mode with fresh randomness, on which SP-PRIV-01 rests | authority to change ledger verification rules |
 | Identity-platform operator | authenticates accounts and issues signed or TLS-authenticated responses | the `ASM-PROV-*` behavior the selected profile cites | the proof-bound transaction or Transaction Author |
-| Notary operator | operates the attestation key and observes X/GitHub sessions and Google signing-key readings | `ASM-NOTARY-01` | user intent or transaction authorization |
-| Verifier governance administrator | activates verifier artifacts, trust roots other than Google's signing moduli, and the Supported Version Set | correct authority lifecycle | user consent |
+| Notary operator | operates the attestation key and observes X/GitHub sessions and Google and Telegram signing-key readings | `ASM-NOTARY-01` | user intent or transaction authorization |
+| Verifier governance administrator | activates verifier artifacts, trust roots other than Google's and Telegram's signing moduli, and the Supported Version Set | correct authority lifecycle | user consent |
 | ENS Gateway operator | holds the ENS Signer keys; reads the Indexed Store and signs ENS answers | answers that report the Indexed Store, and refusals where it cannot know | bindings, proofs, or anything a Consumer accepts |
 | Handle Resolver and Parent Name owner | sets the Parent Name's resolver, the Handle Resolver's URL list, and its Signers | pointing ENS names at honest Gateways and Signers | bindings or proofs |
 | DNS registrar account and DNSSEC key holder | controls `handles.link` in DNS and, through DNSSEC proofs, its owner in ENS | keeping the Parent Name with its owner | bindings or proofs |
 
 The principal trust roots are Google's active signing moduli, the Google Key
-List that admits them, the active notary keys, the selected proof-verifier
+List that admits them, Telegram's active signing moduli, the
+`TelegramJwtRoots` that admits them, the active notary keys, the selected proof-verifier
 artifacts, the Proof Verifier
 that dispatches to them, the Platform Verifiers it selects, Verifier governance,
 and Consumer Chain consensus. For ENS names only, the ENS Signer keys, the
@@ -134,11 +135,12 @@ stops future acceptance after the change takes effect; it does not undo bindings
 or sessions already committed. Loss of an application deployment is a liveness
 failure. Compromise of the Canonical Runtime build or its supply chain defeats
 local client and operation construction. Compromise of a platform signing root,
-notary key, Google Key List, or selected Platform Verifier can mint future
+notary key, Google Key List, `TelegramJwtRoots`, or selected Platform Verifier can mint future
 evidence for the affected profiles. A notary key also authenticates the readings that admit
 Google's signing moduli
-([platform profiles §3.4](platform-ceremonies.md#34-signing-key-lifecycle)),
-so its compromise reaches Google as well as X and GitHub. Compromise of
+([platform profiles §3.4](platform-ceremonies.md#34-signing-key-lifecycle))
+and Telegram's ([§6a.3](platform-ceremonies.md#6a3-signing-keys)),
+so its compromise reaches Google and Telegram as well as X and GitHub. Compromise of
 Verifier governance can change every accepted root and verifier.
 
 | Subject | Single normative owner |
@@ -165,13 +167,14 @@ required, a compatible Notary Service.
 ## Enforceable guarantees and accepted boundaries
 
 The Platform Verifier enforces the proof-bound operation — comparing the
-Authorization Digest public input on Google, recomputing the revealed
+Authorization Digest public input on Google and Telegram, recomputing the revealed
 `code_verifier` on X and GitHub (REQ-COMMON-02A, REQ-COMMON-15A) — verifies
 the proof under the artifact selected for the submitted platform and version
 (REQ-COMMON-45), and enforces authenticated freshness. Proof-field provenance
-is the signed ID Token on Google and the attestation bytes on X and GitHub;
-the Proving Circuit proves only what cannot be read from that evidence. On
-Google that is the signature relation and the claims it reads; on X and
+is the signed ID Token on Google and Telegram and the attestation bytes on X
+and GitHub; the Proving Circuit proves only what cannot be read from that
+evidence. On Google and Telegram that is the signature relation and the
+claims it reads; on X and
 GitHub, that one hidden bearer opens both sessions' commitments. On every
 platform the circuit also checks that the hidden id and handle are the
 tokens the platform sent and outputs their tagged SHA-256 nodes, which are the keys

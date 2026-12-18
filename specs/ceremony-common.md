@@ -141,8 +141,8 @@ Platform Profile: The immutable, independently versioned definition of one
    text for disclosure and name reads.
 
 Account identifier: The authenticated value a Platform Profile derives an
-   identity's id node from: Google's signed `sub`, and the X and GitHub
-   identifiers (platform §2.1).
+   identity's id node from: Google's signed `sub`, Telegram's signed `id`,
+   and the X and GitHub identifiers (platform §2.1).
 
 Proving Circuit: The zero-knowledge circuit whose proof a Platform Verifier
    checks. It proves only what cannot be read from authenticated evidence,
@@ -158,7 +158,7 @@ Verifier Governance Process: The authority over the verification path: the
    is registered under, and each Platform Verifier's verifier artifact, Notary
    Service, and trust roots. It is not the Consumer's governance.
 
-Identity Platform: Google, X, GitHub, or a future source of authenticated
+Identity Platform: Google, X, GitHub, Telegram, or a future source of authenticated
    identity evidence. "Provider" is reserved for the formal OIDC term and for
    the EIP-1193 wallet provider.
 
@@ -211,8 +211,8 @@ Attestation Count: The number of entries in the closed attestation list a
   An Identity Platform binds an authorization code to the account that approved
   it, and accepts that code exactly once.
 - ASM-PROV-05:
-  Google signs ID Tokens with a key published at its JWKS endpoint, and
-  includes the requested `nonce` verbatim.
+  Google and Telegram each sign ID Tokens with a key published at the
+  platform's JWKS endpoint, and include the requested `nonce` verbatim.
 - ASM-PROV-06:
   An Identity Platform emits a well-formed authenticated response in which
   each authoritative field appears exactly once at the JSON location fixed by
@@ -679,8 +679,8 @@ authorizationDigest   = 0x24083f6c849372d1fa0a95615a7b2b6a888edef92e9fa2bebd520b
 ```
 
 Each platform carries the Authorization Digest in the form its authorization
-allows: Google as the OIDC `nonce`, X and GitHub through the PKCE construction
-in §7.
+allows: Google and Telegram as the OIDC `nonce`, X and GitHub through the
+PKCE construction in §7.
 
 ### 5.1 Verification path
 
