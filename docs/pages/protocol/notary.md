@@ -10,24 +10,14 @@ session, and the chain checks those records. Contract links show the
 `libid-contracts` v0.27.0 release.
 
 ```mermaid
-sequenceDiagram
-  participant Browser as Ceremony code (browser)
-  participant Notary
-  participant Platform as X or GitHub
-  participant Verifier as Platform Verifier
-  participant Service as Notary Service
-  Browser->>Notary: Token exchange (code, code_verifier)
-  Notary->>Platform: Forward to the pinned endpoint
-  Platform-->>Browser: Access token
-  Notary-->>Browser: Signed record: request revealed, token committed
-  Browser->>Notary: Identity request with the token
-  Notary->>Platform: Forward
-  Platform-->>Browser: Account id and handle
-  Notary-->>Browser: Signed record: token, id and handle committed
-  Browser->>Browser: Prove the two tokens match and hash id and handle
-  Browser->>Verifier: Both records and the proof, in the bind call
-  Verifier->>Service: Is each record signed by a trusted notary key? (fee)
-  Verifier->>Verifier: Check host, request, time, code_verifier, proof
+flowchart TB
+  T["Token exchange through the notary<br/>record: request revealed, token committed"]
+  I["Identity request through the notary<br/>record: token, id, handle committed"]
+  P["Browser proves the two tokens match<br/>and outputs the id and handle hashes"]
+  V["Platform Verifier: host, request, time,<br/>code_verifier, proof"]
+  S["Notary Service: signed by a trusted key?<br/>one fee per record"]
+  T --> I --> P --> V
+  V --> S
 ```
 
 ## What it does
@@ -111,6 +101,19 @@ covers those.
   ([platform ceremonies §4](/specs/platform-ceremonies/#4-browser-tlsnotary-launch-transport)).
 - **The platform answers in its fixed format**, each field once where the
   profile expects it (ASM-PROV-06).
+
+## Keys and operation
+
+- **Which keys count is public.** The Notary Service's owner adds or
+  removes a trusted key with `setNotary`, and each change emits
+  `NotaryTrustChanged`, so anyone can list the trusted keys from the chain
+  ([`NotaryService.sol:180`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/NotaryService.sol#L180)).
+- **A compromised key is removed by its owner.** Nothing on chain detects
+  it; once the owner removes the key, no record it signs counts.
+- **No promise on retention.** The protocol does not promise that the
+  notary keeps session traffic, the access token included, confidential or
+  for any bounded time
+  ([Security Considerations](/specs/platform-ceremonies/#9-security-considerations)).
 
 [How libID protects a binding](/docs/protocol/protections/#the-notary) says
 what bounds the notary if these fail.

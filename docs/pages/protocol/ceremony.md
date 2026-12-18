@@ -9,36 +9,24 @@ the user's browser, in a popup the app opens. Contract links show the
 `libid-contracts` v0.27.0 release.
 
 ```mermaid
-sequenceDiagram
-  participant App
-  participant Popup as Popup (ceremony code)
-  participant Platform as Google, X, GitHub or Telegram
-  participant Notary as Notary (X and GitHub)
-  participant Chain as Registry and verifiers
-  App->>App: Fix the transaction and its Authorization Digest
-  App->>Popup: Open the popup over an authenticated connection
-  Popup->>Platform: Sign-in request carrying the digest
-  Platform-->>Popup: Authorization response
-  Popup->>Platform: Token and identity requests (X and GitHub)
-  Notary-->>Popup: Signed attestations of those sessions
-  Popup->>Popup: Make the proof
-  Popup-->>App: Proof and identity fields
-  App->>Chain: Bind call from the user's address
-  Chain->>Chain: Recompute the digest, verify, record it, write
+flowchart TB
+  A["App fixes the transaction<br/>and its Authorization Digest"]
+  B["Popup: sign-in carrying the digest<br/>(Google, X, GitHub or Telegram)"]
+  N["X and GitHub: a notary<br/>signs the sessions"]
+  C["Popup makes the proof,<br/>returns it to the app"]
+  D["Bind call from the user's address"]
+  E["Chain recomputes the digest,<br/>verifies, records it, writes"]
+  A --> B --> C --> D --> E
+  B -.-> N -.-> C
 ```
 
 ## What it does
 
 1. **Fix the transaction first.** Before the sign-in starts, the ceremony
    code hashes the operation, the ceremony version, a fresh random nonce
-   and the transaction's data into one Authorization Digest
-   ([§5](/specs/ceremony-common/#5-authorization-digest)):
-
-   ```text
-   authorizationDigest = keccak256(
-       operationDomain || U16BE(platformCeremonyVersion) || authorizationNonce
-       || U32BE(BYTE_LENGTH(transactionData)) || transactionData)
-   ```
+   and the transaction's data into one keccak256 hash, the Authorization
+   Digest; [§5](/specs/ceremony-common/#5-authorization-digest) gives its
+   exact byte layout.
 
 2. **Carry the digest into the sign-in.** Google and Telegram sign it into
    the token as the OIDC `nonce`. X and GitHub carry it as the PKCE
@@ -105,8 +93,11 @@ sequenceDiagram
   ([SP-POPUP-01 to SP-POPUP-06](/specs/popup-transport/#4-security-properties)).
 
 Except where noted, these hold against a malicious app, as long as the
-ceremony code runs unmodified. The popup's protections hold against pages
-outside the allowlist; the app is on it.
+ceremony code runs unmodified. The app chooses the CCDP Distribution that
+serves that code, so they also rest on that Distribution serving the
+canonical code ([ASM-CCDP-01](/specs/ccdp/#conventions-and-boundary)). The
+popup's protections hold against pages outside the allowlist; the app is on
+it.
 
 ## What it assumes
 
