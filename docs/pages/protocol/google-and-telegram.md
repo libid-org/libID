@@ -9,7 +9,8 @@ the issuer publishes. libID proves that token in zero knowledge in the
 browser, and the chain checks two things the proof cannot: that the signing
 key is one the issuer published, and that the token is still in time. No
 notary observes the sign-in, so a Google or Telegram binding pays no Notary
-Fee.
+Fee. Google bindings are accepted on every network; Telegram bindings on the
+testnets only ([Ethereum](/docs/networks/ethereum/)).
 
 Every statement below links to the [specification](/specs/) section that
 requires it and the code that enforces it. Contract links show the
@@ -23,7 +24,7 @@ and what each party is trusted for is on
 ## The flow
 
 ```mermaid
-flowchart LR
+flowchart TB
   subgraph Browser
     App --> Runtime[Ceremony runtime]
     Runtime --> Prover[Prover<br/>circuit in a worker]
@@ -57,16 +58,16 @@ depends on three things: the proof, the time it carries, and the key list.
 
 | | Google | Telegram |
 | --- | --- | --- |
-| Token | ID token in the redirect fragment, no code exchange | authorization code, swapped for the ID token by the OAuth Bridge |
-| Account id | signed `sub` | signed `id`, decimal digits |
-| Handle | signed `email`, which must be verified | signed `preferred_username` |
-| Address and operation | the Authorization Digest as the signed `nonce` | the same |
-| Time the proof carries | signed `exp` | signed `iat` |
-| Valid until | `exp` itself | one hour after `iat` |
-| Signing keys trusted | those `GoogleJwtRoots` lists | those `TelegramJwtRoots` lists |
-| Key readings from | `www.googleapis.com/oauth2/v3/certs` | `oauth.telegram.org/.well-known/jwks.json` |
+| Token | ID token in the redirect | code, swapped by the Bridge |
+| Account id | `sub` | `id` |
+| Handle | verified `email` | `preferred_username` |
+| Address and operation | digest as `nonce` | digest as `nonce` |
+| Signed time | `exp` | `iat` |
+| Valid until | `exp` | `iat` + 1 hour |
+| Key list | `GoogleJwtRoots` | `TelegramJwtRoots` |
+| Keys read from | `www.googleapis.com` | `oauth.telegram.org` |
 | Circuit | `oidc-google` | `oidc-telegram` |
-| Notary Fee per binding | none | none |
+| Notary Fee | none | none |
 
 ## The token
 
@@ -149,7 +150,7 @@ The proof does not carry a key id, so trust is checked by the modulus alone.
 
 The key list is a contract per issuer: `GoogleJwtRoots` and
 `TelegramJwtRoots`, each deployed on every chain that runs libID, Ethereum
-included. Both share one implementation,
+included, though only the testnets accept Telegram bindings. Both share one implementation,
 [`JwtRootsBase.sol`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol),
 and differ only in the host they read
 ([`CeremonyProfile.sol:63-66`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/CeremonyProfile.sol#L63-L66)).
@@ -207,7 +208,7 @@ The list keeps the current key set and the set it replaced, nothing else
 
 ```mermaid
 stateDiagram-v2
-  direction LR
+  direction TB
   [*] --> Current: first reading
   Current --> Current: newer reading, same keys<br/>restarts its 30 days
   Current --> Replaced: newer reading, other keys
