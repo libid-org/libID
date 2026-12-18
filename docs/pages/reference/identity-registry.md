@@ -222,7 +222,7 @@ function bindWithFeeCall(
 `bind`, but the fee goes to a contract that is told what was bound. After the
 binding is written, the registry calls `feeReceiver.onBindFee` with the fee,
 the caller, the platform, the handle node, the authorization digest and
-`feeData`. `ReferralSplitter` is such a receiver. `feeAmount` must not be
+`feeData`. `ReferralSplitterV2` is such a receiver. `feeAmount` must not be
 zero.
 
 ### quoteBind
