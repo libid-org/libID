@@ -76,7 +76,7 @@ The registry then works in this order:
   The observation time is the platform's evidence time less the profile's
   future allowance, so it never runs ahead of the block
   ([platform ceremonies §2.2](/specs/platform-ceremonies/#22-metadata-ordering-and-validity-ceilings)).
-- **The handle, if the holder discloses it.** A handle passed beside the
+- **The handle, if the call discloses it.** A handle passed beside the
   proof is folded, hashed under the platform's tag, and must equal the
   proved handle node; it is then logged in `HandleRevealed`, and with
   `primary` it becomes the holder's name
@@ -105,8 +105,8 @@ unspent.
 ## A binding's life
 
 A binding is two records, one per node: who holds it and the watermark of
-the proof that last wrote it. Every change comes from a newer proof, sent by
-the wallet it names, or from a holder's own name calls.
+the proof that last wrote it. Short of an upgrade, every change comes from a
+newer proof, sent by the wallet it names, or from a holder's own name calls.
 
 ```mermaid
 stateDiagram-v2
@@ -186,11 +186,12 @@ The registry's rules for the holder, the digest and the owners are in
 [How libID protects a binding](/docs/protocol/protections/#the-user). This
 page adds the ones a binding's life depends on:
 
-- **No account identifier reaches the chain.** The registry keys every
+- **The id never reaches the chain in plaintext.** The registry keys every
   binding on the two nodes, and its events carry nodes; handle text appears
-  only in `HandleRevealed`, and only when the holder discloses it
+  only in `HandleRevealed`, from a call that discloses it. The app builds
+  that call, so it decides what is disclosed
   ([SP-PRIV-01](/specs/ceremony-common/#4-security-properties),
-  [REQ-PLAT-08H, REQ-PLAT-08F](/specs/platform-ceremonies/#21b-bindings-disclosure-and-names)).
+  [REQ-PLAT-03A, REQ-PLAT-08H, REQ-PLAT-08F](/specs/platform-ceremonies/#21b-bindings-disclosure-and-names)).
 - **A renamed account stops receiving under its old handle.** Retirement
   clears the old handle's holder, so a deposit or an ENS lookup made for it
   does not reach the renamed account

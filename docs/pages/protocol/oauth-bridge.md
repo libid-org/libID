@@ -100,9 +100,12 @@ exchange their codes in the browser; the Bridge never sees their tokens.
 
 - **The Bridge serves correct code and configuration.** Its code and
   deployment are trusted for the browser ceremony, not for what the chain
-  accepts
+  accepts. A compromised Bridge can serve a callback page that reads the
+  OAuth return, Google's ID token included, and for Telegram it can leak the
+  client secret and the identities it relays
   ([ASM-CCDP-01](/specs/ccdp/#conventions-and-boundary),
-  [Security Considerations](/specs/oauth-bridge/#security-considerations)).
+  [Security Considerations](/specs/oauth-bridge/#security-considerations),
+  [platform ceremonies §9](/specs/platform-ceremonies/#9-security-considerations)).
 - **The platform returns to the registered redirect URI**
   ([ASM-CCDP-02](/specs/ccdp/#conventions-and-boundary)).
 - **The public credential is public.** CORS and origin checks protect
