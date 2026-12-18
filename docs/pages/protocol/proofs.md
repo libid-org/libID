@@ -26,7 +26,7 @@ flowchart LR
   subgraph Browser
     Prover[Prover<br/>Noir circuit, Barretenberg<br/>in a worker]
   end
-  Prover -->|proof and 57 public inputs| Bind[bind call]
+  Prover -->|proof and its values| Bind[bind call]
   subgraph Chain
     Bind --> PV[Platform Verifier<br/>rebuilds the public inputs]
     PV --> Honk[Honk verifier<br/>pinned by code hash]

@@ -77,14 +77,17 @@ uses, so the browser, the Bridge and the app supply none of them.
 - **Google answers in the redirect.** The ceremony requests
   `response_type=id_token` in the fragment, and refuses a code or an access
   token in the answer
-  ([REQ-PLAT-11, REQ-PLAT-15](/specs/platform-ceremonies/#31-authorization-request)).
-  Google has no server-side exchange, so no libID server sees the token.
+  ([REQ-PLAT-11](/specs/platform-ceremonies/#31-authorization-request),
+  [REQ-PLAT-15](/specs/platform-ceremonies/#32-browser-token-validation)).
+  The fragment reaches no server; the callback page the OAuth Bridge serves
+  reads it in the browser, so the Bridge's code can see Google identities
+  too ([the OAuth Bridge](/docs/protocol/protections/#the-oauth-bridge)).
 - **Telegram answers with a code the Bridge swaps.** Telegram's token
   endpoint needs a client secret, which the
   [OAuth Bridge](/specs/oauth-bridge/#telegram-profile) holds. The Bridge
   forwards the code and returns Telegram's answer unchanged, storing and
   logging none of it
-  ([REQ-PLAT-80](/specs/platform-ceremonies/#6a-telegram-ceremony)). It
+  ([REQ-BRIDGE-07](/specs/oauth-bridge/#telegram-profile)). It
   learns the identity it relays, and can change nothing in it without
   breaking Telegram's signature.
 - **The `nonce` is the Authorization Digest.** Before sign-in the ceremony
@@ -155,7 +158,7 @@ and differ only in the host they read
 
 Keys enter the list only from a reading: one TLSNotary session in which a
 notary watched the issuer's key set cross the wire. Anyone may submit one,
-paying the exact Notary Fee; a refused reading pays nothing
+paying the exact Notary Fee; a refused reading pays no fee
 ([§3.4](/specs/platform-ceremonies/#34-signing-key-lifecycle),
 [`JwtRootsBase.sol:341-347`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L341-L347)).
 The list refuses a reading unless:
@@ -198,7 +201,7 @@ old reading from restoring keys the issuer dropped.
 
 ### Two generations, lapsing by time
 
-The list keeps the latest reading and the one before it, nothing else
+The list keeps the current key set and the set it replaced, nothing else
 ([REQ-PLAT-72](/specs/platform-ceremonies/#34-signing-key-lifecycle),
 [`JwtRootsBase.sol:790-807`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L790-L807)).
 
@@ -207,15 +210,15 @@ stateDiagram-v2
   direction LR
   [*] --> Current: first reading
   Current --> Current: newer reading, same keys<br/>restarts its 30 days
-  Current --> Previous: newer reading, other keys
-  Previous --> [*]: next change of keys,<br/>or its trust ends
+  Current --> Replaced: newer reading, other keys
+  Replaced --> [*]: next change of keys,<br/>or its trust ends
 ```
 
-- **A key the latest reading lists** is trusted until 30 days after that
-  reading's notary time. A newer reading of the same set restarts the 30
-  days.
-- **A key only the previous reading lists** is trusted until the earlier of
-  its own 30 days and two hours after the block that made it previous. The
+- **A key the current set lists** is trusted until 30 days after the
+  notary time of the latest reading of that set. A newer reading of the
+  same set restarts the 30 days.
+- **A key only the replaced set lists** is trusted until the earlier of
+  its own 30 days and two hours after the block that replaced it. The
   two hours cover a token signed just before the issuer rotated, for the rest
   of its life.
 - **Any other key** is not trusted
@@ -227,20 +230,33 @@ reports when its current reading has seven days of trust or less left, so a
 keeper renews well before then
 ([`JwtRootsBase.sol:406-412`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L406-L412)).
 
-Keeping only two generations has a cost: a key still in use leaves the list
-after two readings that each change the set, and proofs under it fail until
-a reading lists it again. Rotation is open to anyone, so anyone can restore
-it with a reading. Telegram's governance commits to readings that list a
-newly published key within one hour
+A key still in use can leave the list early. A reading that omits it, as
+when the issuer's servers answer with different sets during a rotation,
+leaves it trusted for at most two hours more; the next change of keys
+discards it at once. Proofs under it fail until a reading lists it again
+([REQ-PLAT-72](/specs/platform-ceremonies/#34-signing-key-lifecycle),
+[`JwtRootsBase.sol:800-801`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L800-L801)).
+Rotation is open to anyone, so anyone can restore it with a reading. libID's
+governance keeps readings reaching `TelegramJwtRoots` so that a key Telegram
+publishes is listed within one hour
 ([REQ-PLAT-82](/specs/platform-ceremonies/#6a3-signing-keys)).
 
 ### What the owners can change
 
-No owner can add, remove or re-date a key; only readings do
+No owner operation writes a key into a list
 ([REQ-PLAT-73](/specs/platform-ceremonies/#34-signing-key-lifecycle)).
-The owners select which Notary Service a list pins, which list each Platform
-Verifier reads, and upgrade either contract. A Platform Verifier accepts
-only a list that reads its own issuer's host
+The owners still decide which keys are trusted, with no upgrade, through
+what they select: a notary key they trust can sign any reading
+([`NotaryService.sol:179-181`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/NotaryService.sol#L179-L181)),
+and they choose the Notary Service a list reads
+([`JwtRootsBase.sol:317`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L317))
+and the list each Platform Verifier reads
+([`OidcPlatformVerifierBase.sol:125`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/OidcPlatformVerifierBase.sol#L125)).
+An upgrade of either contract can rewrite the list
+([`JwtRootsBase.sol:968`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L968)).
+Each of these is a public transaction; the full list of what the owners
+select is under [the contract owners](/docs/protocol/protections/#the-contract-owners).
+A Platform Verifier accepts only a list that reads its own issuer's host
 ([`OidcPlatformVerifierBase.sol:131-140`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/OidcPlatformVerifierBase.sol#L131-L140)).
 
 ## What the Platform Verifier checks
@@ -254,8 +270,8 @@ In order, it:
 
 1. refuses any attached value, and a payload made for another ceremony
    version;
-2. rebuilds the Authorization Digest from the operation, the nonce and the
-   transaction data in the payload;
+2. rebuilds the Authorization Digest from the operation, the ceremony
+   version, the nonce and the transaction data in the payload;
 3. refuses an empty client identifier;
 4. refuses a signing modulus the key list does not trust now;
 5. applies the profile's time rule above;
