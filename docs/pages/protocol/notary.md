@@ -54,7 +54,7 @@ sequenceDiagram
   the notary saw, the exact request line and form fields, that every byte
   is either revealed or committed, and that the revealed `code_verifier`
   matches the digest it recomputed from the bind call
-  ([`PlatformVerifierBase.sol:195`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/PlatformVerifierBase.sol#L195),
+  ([`PlatformVerifierBase.sol:194`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/PlatformVerifierBase.sol#L194),
   [`TlsNotaryVerifierBase.sol:172`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/TlsNotaryVerifierBase.sol#L172),
   [`:189`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/TlsNotaryVerifierBase.sol#L189)).
 
@@ -74,14 +74,19 @@ covers those.
 - **The client is authenticated.** The client identifier the verifier
   returns is the `client_id` in the notarized request
   ([§8](/specs/ceremony-common/#8-client-binding)).
-- **Records expire.** A token record is accepted for one hour after the
-  notary's time and at most five minutes ahead of the block
+- **The token record expires.** It is accepted for one hour after the
+  notary's time and at most five minutes ahead of the block; the identity
+  record's own time is not checked. This stops replay of an honest record,
+  not a compromised notary, which signs with the current time
   ([Protocol parameters](/specs/#protocol-parameters),
   [`TlsNotaryVerifierBase.sol:159`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/TlsNotaryVerifierBase.sol#L159),
-  [`PlatformVerifierBase.sol:202-211`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/PlatformVerifierBase.sol#L202-L211)).
-- **The account stays off chain.** The access token and the openings of the
-  id and handle commitments never leave the browser
+  [`PlatformVerifierBase.sol:207-211`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/PlatformVerifierBase.sol#L207-L211)).
+- **The token stays in the browser.** The access token and the openings of
+  the id and handle commitments never leave it
   ([REQ-PLAT-55](/specs/platform-ceremonies/#63-browser-notarization)).
+  Only the hashes of the id and handle reach the chain, and the handle
+  itself only when the user discloses it
+  ([the ceremony](/docs/protocol/ceremony/#what-it-protects)).
 - **A fee change cannot forge evidence.** The fee is fixed per record,
   readable before a call, the same for every caller, and a call with the
   wrong value fails; a raised fee can only stop ceremonies
@@ -92,10 +97,14 @@ covers those.
 - **The notary signs only what it observed**, with a true time, and its key
   cannot be forged
   ([ASM-NOTARY-01](/specs/ceremony-common/#3-assumptions)). A notary key that
-  signs a false session can bind any X or GitHub account.
+  signs a false session can bind any X or GitHub account until the Notary
+  Service removes it, and a false reading of Google's or Telegram's keys
+  stays trusted up to 30 days
+  ([Security Considerations](/specs/platform-ceremonies/#9-security-considerations)).
 - **The path from the notary to the platform is not adversarial.** In the
   launch Proxy profile the notary connects to the pinned endpoint, and the
-  platform sees the notary's address, not the user's
+  platform sees the notary's address, not the user's. Session traffic, the
+  access token included, passes through the notary
   ([platform ceremonies §4](/specs/platform-ceremonies/#4-browser-tlsnotary-launch-transport)).
 - **The platform answers in its fixed format**, each field once where the
   profile expects it (ASM-PROV-06).

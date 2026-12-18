@@ -50,7 +50,7 @@ sequenceDiagram
 3. **Run the sign-in in a popup.** The app and the popup talk over one
    logical connection that survives the popup's navigation to the platform
    and back. Each end accepts only origins on its allowlist, and only the
-   app can navigate or close the popup
+   app can navigate or close the popup through the connection
    ([popup transport §4](/specs/popup-transport/#4-security-properties)).
 4. **Collect the evidence.** Google and Telegram return a signed ID token
    (Telegram's through the OAuth Bridge).
@@ -59,14 +59,16 @@ sequenceDiagram
    what it saw ([platform ceremonies §4](/specs/platform-ceremonies/#4-browser-tlsnotary-launch-transport)).
 5. **Prove in the browser.** The ceremony code proves the account's id and
    handle from that evidence and outputs only their hashes, the nodes the
-   registry binds
-   ([§9](/specs/ceremony-common/#9-notarized-transcripts-and-attestation-verification)).
+   registry binds ([Google's proof statement](/specs/platform-ceremonies/#33-proof-statement),
+   [X](/specs/platform-ceremonies/#5-x-ceremony),
+   [GitHub](/specs/platform-ceremonies/#6-github-ceremony)).
 6. **Verify on chain.** The registry hands the proof to the Proof Verifier,
    which selects the Platform Verifier for its platform and version. That
    verifier recomputes the digest from the bind call's own arguments and
    checks the evidence carries it
-   ([§5.1](/specs/ceremony-common/#51-verification-path),
-   [`TlsNotaryVerifierBase.sol:189`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/TlsNotaryVerifierBase.sol#L189)).
+   ([§5.1](/specs/ceremony-common/#51-verification-path); for Google and
+   Telegram [`OidcPlatformVerifierBase.sol:171-187`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/OidcPlatformVerifierBase.sol#L171-L187),
+   for X and GitHub [`TlsNotaryVerifierBase.sol:189`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/TlsNotaryVerifierBase.sol#L189)).
 
 ## What it protects
 
@@ -84,20 +86,25 @@ sequenceDiagram
 - **The code went to this ceremony.** An attested token exchange redeems
   the authorization code this ceremony produced and no other
   ([SP-EXCHANGE-01](/specs/ceremony-common/#4-security-properties)).
-- **The response reaches the right app.** The platform delivers the sign-in
-  response only to the client's registered redirect origin
+- **The response goes only to the client's redirect origin.** The platform
+  delivers the sign-in response only to the client's registered redirect
+  origin. This does not show the app owns the client: a shared or wildcard
+  deployment admits other apps
   ([SP-DELIVERY-01](/specs/ceremony-common/#4-security-properties)).
 - **Only hashes of the account on chain.** The chain gets the id and handle
   only as hashes; the
   handle is written out only from a call that discloses it. A hash is not a
   secret: anyone can hash a guessed handle or id and compare
-  ([SP-PRIV-01](/specs/ceremony-common/#4-security-properties)).
+  ([SP-PRIV-01](/specs/ceremony-common/#4-security-properties)). The app
+  receives the id and handle in the ceremony result and can keep or pass
+  them on.
 - **A page outside the allowlist cannot join.** Knowing the connection id
-  grants a page no access to the popup's messages or controls
+  grants such a page no access to the popup's messages or controls
   ([SP-POPUP-01 to SP-POPUP-06](/specs/popup-transport/#4-security-properties)).
 
-These hold against a malicious app, as long as the ceremony code runs
-unmodified.
+Except where noted, these hold against a malicious app, as long as the
+ceremony code runs unmodified. The popup's protections hold against pages
+outside the allowlist; the app is on it.
 
 ## What it assumes
 
@@ -105,6 +112,11 @@ unmodified.
   registered redirect, a code is bound to its account and used once, and a
   token request with the wrong PKCE verifier is refused (ASM-PROV-01 to
   ASM-PROV-03, [§3](/specs/ceremony-common/#3-assumptions)).
+- **Google and Telegram sign honestly.** Each signs its ID token with a key
+  it publishes and copies the requested `nonce` verbatim (ASM-PROV-05 states
+  it for Google), and the chain's key list holds that platform's own keys,
+  learned from notarized readings
+  ([platform ceremonies §3.4](/specs/platform-ceremonies/#34-signing-key-lifecycle)).
 - **The notary signs only what it saw**, with a true time (ASM-NOTARY-01).
 - **The ceremony code runs unmodified**, and the browser keeps
   same-origin rules (ASM-BROWSER-01). The app loads that code from a
