@@ -9,6 +9,7 @@ import { ensName } from '@libid/ens'
 
 ensName('github', 'octocat')            // 'octocat.github.handles.link'
 ensName('x', 'Some_Handle')             // 'some-handle.x.handles.link'
+ensName('telegram', 'Some_Handle')      // 'some-handle.telegram.handles.link'
 ensName('google', 'alice@gmail.com')    // 'alice.google.handles.link'
 ensName('google', 'alice@company.com')  // 'alice._at.company.com.google.handles.link'
 ensName('x', 'alice', { chain: 'base' }) // 'alice.x.base.handles.link'
@@ -34,14 +35,15 @@ npm install @libid/ens
 | --- | --- | --- |
 | GitHub | `octocat` | the handle |
 | X | `some_handle` | every `_` becomes `-` |
+| Telegram | `some_handle` | every `_` becomes `-` |
 | Google, Gmail | `alice.smith@gmail.com` | the local part, split at dots |
 | Google, other domains | `alice@company.com` | the local part, `_at`, then the domain |
 
 These handles have no name:
 
 - a handle with a character no label holds, such as `@` or a space;
-- an X handle with `-`, or whose third and fourth characters are both `_`,
-  which ENS reserves (`ab__cd` would be `ab--cd`);
+- an X or Telegram handle with `-`, or whose third and fourth characters are
+  both `_`, which ENS reserves (`ab__cd` would be `ab--cd`);
 - a GitHub handle with `_`, or whose third and fourth characters are both `-`;
 - a Gmail address with `+`, `-` or `_` in the local part, or an empty piece
   (`.alice@`, `alice.@`, `a..b@`);

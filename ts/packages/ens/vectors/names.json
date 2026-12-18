@@ -41,6 +41,19 @@
       "parent": "testnet.handles.link",
       "name": "alice.x.eden.testnet.handles.link"
     },
+    { "platform": "telegram", "handle": "bob", "chain": null, "name": "bob.telegram.handles.link" },
+    {
+      "platform": "telegram",
+      "handle": "some_handle",
+      "chain": null,
+      "name": "some-handle.telegram.handles.link"
+    },
+    {
+      "platform": "telegram",
+      "handle": "alice",
+      "chain": "base",
+      "name": "alice.telegram.base.handles.link"
+    },
     {
       "platform": "google",
       "handle": "alice@gmail.com",
@@ -91,6 +104,16 @@
       "why": "`--` at the third and fourth characters (ENSIP-15)"
     },
     { "platform": "x", "handle": "a-b", "why": "an X handle with `-` would not read back" },
+    {
+      "platform": "telegram",
+      "handle": "ab__cd",
+      "why": "`--` at the third and fourth characters (ENSIP-15)"
+    },
+    {
+      "platform": "telegram",
+      "handle": "a-b",
+      "why": "a Telegram handle with `-` would not read back"
+    },
     { "platform": "github", "handle": "a_b", "why": "`_` is not a GitHub label character" },
     {
       "platform": "github",

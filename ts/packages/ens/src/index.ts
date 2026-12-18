@@ -7,6 +7,7 @@ import {
   normalize,
   PLATFORM_GITHUB_KEY,
   PLATFORM_GOOGLE_KEY,
+  PLATFORM_TELEGRAM_KEY,
   PLATFORM_X_KEY,
   rulesFor,
 } from '@libid/contracts/platforms'
@@ -16,7 +17,12 @@ export { HandleError } from '@libid/contracts/platforms'
 /** The production deployment's Parent Name (ENS integration spec §2). */
 const PARENT_NAME = 'handles.link'
 
-const PLATFORMS = [PLATFORM_GITHUB_KEY, PLATFORM_X_KEY, PLATFORM_GOOGLE_KEY] as const
+const PLATFORMS = [
+  PLATFORM_GITHUB_KEY,
+  PLATFORM_X_KEY,
+  PLATFORM_GOOGLE_KEY,
+  PLATFORM_TELEGRAM_KEY,
+] as const
 
 /** The platforms with a label of their own. The label is the platform's key. */
 export type Platform = (typeof PLATFORMS)[number]
@@ -86,7 +92,8 @@ function isLabel(label: unknown): label is string {
 function handleLabels(platform: Platform, handle: string): string[] | null {
   switch (platform) {
     case PLATFORM_X_KEY:
-      return xLabels(handle)
+    case PLATFORM_TELEGRAM_KEY:
+      return underscoreLabels(handle)
     case PLATFORM_GITHUB_KEY:
       return isLabel(handle) ? [handle] : null
     case PLATFORM_GOOGLE_KEY:
@@ -95,10 +102,11 @@ function handleLabels(platform: Platform, handle: string): string[] | null {
 }
 
 /**
- * X issues no `-`, so `_` becomes `-` and comes back. `__` at the third and
- * fourth characters becomes ENSIP-15's reserved `--`, which has no name.
+ * X and Telegram issue no `-`, so `_` becomes `-` and comes back. `__` at the
+ * third and fourth characters becomes ENSIP-15's reserved `--`, which has no
+ * name.
  */
-function xLabels(handle: string): string[] | null {
+function underscoreLabels(handle: string): string[] | null {
   if (handle.includes('-')) return null
   const label = handle.replaceAll('_', '-')
   return isLabel(label) ? [label] : null
