@@ -65,7 +65,7 @@ flowchart TB
   transaction data its digest commits; changing the address or the
   operation yields a digest no evidence carries
   ([SP-BIND-01](/specs/ceremony-common/#4-security-properties)).
-- **One use on each chain.** The registry records each digest it accepts
+- **One use at each registry.** The registry records each digest it accepts
   and refuses it the second time
   ([SP-REPLAY-01](/specs/ceremony-common/#4-security-properties)).
 - **Old evidence expires.** Each profile's time limits are constants of
