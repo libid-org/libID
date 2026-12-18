@@ -39,6 +39,7 @@ export default defineConfig({
           items: [
             { label: 'Introduction', slug: 'docs' },
             ...[
+              ['Overview', 'overview'],
               ['Get started', 'get-started'],
               ['Concepts', 'concepts'],
               ['Guides', 'guides'],
@@ -47,6 +48,7 @@ export default defineConfig({
               ['Reference', 'reference'],
               ['Networks', 'networks'],
               ['Resources', 'resources'],
+              ['Protocol', 'protocol'],
               ['Advanced', 'advanced'],
             ].map(([label, dir]) => ({ label, items: [{ autogenerate: { directory: `docs/${dir}` } }] })),
           ],
