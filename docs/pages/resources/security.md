@@ -1,13 +1,15 @@
 ---
 title: Security
-description: Audit status, admin keys, and how to report a problem.
+description: Audit status, the owner key, the notary key, and how to report a problem.
 sidebar:
   order: 3
 ---
 
 ## Audits
 
-The libID contracts, circuits and notary have not been audited.
+No outside firm has audited the contracts yet; outside audits are planned.
+Frontier AI models have reviewed the contracts and tried to break them. See
+[What you rely on](/docs/overview/why-safe/#what-you-rely-on).
 
 ## Admin keys
 
@@ -15,6 +17,12 @@ The contracts are upgradeable proxies. Their owners can upgrade them and
 change which proofs are accepted. On every network, one key owns all of them.
 It is a single ordinary account, not a multisig or a contract, and a change
 it makes takes effect at once, with no waiting period.
+
+The owner key is an AWS KMS key: its private key never leaves KMS, and AWS
+access policies decide who can have it sign. Upgrades are planned to move
+under governance, or, once the protocol matures, the registry stops being
+upgradeable and becomes append-only: new verifiers can still be added, but
+the contracts no longer change. See [What you rely on](/docs/overview/why-safe/#what-you-rely-on).
 
 <!-- generated: networks owners -->
 | Network | Owner of every libID contract |
@@ -40,6 +48,14 @@ key. See [Addresses](/docs/reference/addresses/) for the other contracts.
 
 See [What a binding proves](/docs/concepts/trust/#whom-you-trust) for what
 the owner of a contract can do.
+
+## Notary key
+
+The notary is the one service whose key carries power. Its key is an AWS KMS
+key that only the notary service can use. Running the notary inside a TEE (a
+trusted execution environment) is planned, and so is spreading it across
+independent operators. See
+[What you rely on](/docs/overview/why-safe/#what-you-rely-on).
 
 ## Reporting a problem
 

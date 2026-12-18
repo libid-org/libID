@@ -68,11 +68,13 @@
    The covers scroll with the content and hide the shade once that edge is reached. */
 .sl-markdown-content :is(table, pre.mermaid[data-processed]) {
   --scroll-cover: var(--sl-color-bg);
+  /* The text colour, so the shade shows on the dark theme as on the light one. */
+  --scroll-shade: color-mix(in srgb, var(--sl-color-white) 45%, transparent);
   background:
     linear-gradient(to right, var(--scroll-cover) 40%, transparent) left / 2.5rem 100% no-repeat local,
     linear-gradient(to left, var(--scroll-cover) 40%, transparent) right / 2.5rem 100% no-repeat local,
-    radial-gradient(farthest-side at 0 50%, rgb(0 0 0 / 0.3), transparent) left / 0.9rem 100% no-repeat scroll,
-    radial-gradient(farthest-side at 100% 50%, rgb(0 0 0 / 0.3), transparent) right / 0.9rem 100% no-repeat scroll;
+    radial-gradient(farthest-side at 0 50%, var(--scroll-shade), transparent) left / 1.1rem 100% no-repeat scroll,
+    radial-gradient(farthest-side at 100% 50%, var(--scroll-shade), transparent) right / 1.1rem 100% no-repeat scroll;
   /* The diagram script paints its own background after load; the covers only hide the shade
      while the box shows their colour. */
   background-color: var(--scroll-cover) !important;
@@ -99,20 +101,6 @@
   font-size: inherit;
   white-space: nowrap;
 }
-/* On a phone, headers wrap and code in a cell breaks anywhere, so an address fits its column.
-   A first column names things, so it breaks only between words. */
-@media (max-width: 50rem) {
-  .sl-markdown-content th {
-    white-space: normal;
-  }
-  .sl-markdown-content :is(th, td) code {
-    white-space: normal;
-    overflow-wrap: anywhere;
-  }
-  .sl-markdown-content :is(th, td):first-child code {
-    overflow-wrap: break-word;
-  }
-}
 
 /* Diagrams: colours come from the palette, so they follow the theme. */
 .sl-markdown-content pre.mermaid[data-processed] {
@@ -130,6 +118,13 @@
   max-width: none !important;
   margin-inline: auto;
 }
+/* On a wide screen a diagram scales down to fit the column; on a phone it keeps its size and scrolls. */
+@media (min-width: 50rem) {
+  .sl-markdown-content pre.mermaid svg {
+    max-width: 100% !important;
+    height: auto;
+  }
+}
 /* Until the script draws it, a diagram is an empty box rather than its source text. */
 @media (scripting: enabled) {
   pre.mermaid:not([data-processed]) {
@@ -144,10 +139,17 @@ pre.mermaid svg .cluster-label {
   color: var(--text) !important;
   fill: var(--text) !important;
 }
-pre.mermaid svg :is(.node rect, .node polygon, rect.actor) {
+pre.mermaid svg :is(.node rect, .node polygon, .node path, .node circle, rect.actor) {
   fill: var(--background) !important;
   stroke: var(--border) !important;
   stroke-width: 1px !important;
+}
+pre.mermaid svg .note {
+  fill: var(--surface) !important;
+  stroke: var(--border) !important;
+}
+pre.mermaid svg :is(.noteText, .noteText tspan) {
+  fill: var(--text) !important;
 }
 pre.mermaid svg .cluster rect {
   fill: transparent !important;

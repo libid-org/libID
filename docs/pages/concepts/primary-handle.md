@@ -46,7 +46,7 @@ function reveal(bytes32 platformId, string handle)
 function unpublish()
 ```
 
-Three calls put a handle's text on chain:
+`bind`, `publish` and `reveal` put a handle's text on chain:
 
 | Call | Makes it the primary handle |
 | --- | --- |

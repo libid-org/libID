@@ -16,20 +16,26 @@ The exact rules for the resolver, the gateway and its answers are in the
 ## Resolving a name
 
 ```mermaid
+---
+config:
+  sequence:
+    actorMargin: 24
+    width: 110
+---
 sequenceDiagram
-  participant W as Wallet on Ethereum
+  participant W as Wallet
   participant E as ENS
   participant R as Resolver
   participant G as Gateway
-  W->>E: resolver for the name?
+  W->>E: which resolver?
   E-->>W: Resolver
   W->>R: resolve, for Ethereum
   R-->>W: ask the gateway
   W->>G: same question
-  G->>G: look up its copy of IdentityRegistry on Ethereum
+  Note over G: reads its copy<br/>of IdentityRegistry<br/>on Ethereum
   G-->>W: signed answer
   W->>R: resolveWithProof
-  R-->>W: address on Ethereum, or none
+  R-->>W: address, or none
 ```
 
 The wallet names the chain it will send on, here Ethereum mainnet, and gets

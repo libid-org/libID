@@ -18,16 +18,16 @@ rests on. The full rules are in the [specification](/specs/).
 
 ```mermaid
 flowchart TD
-  U["User in the browser"] -- "signs in" --> P["Platform (trusted)"]
-  P -- "Google, Telegram: signed token" --> G["Proof that the platform signed it"]
-  P -- "GitHub, X: two TLS sessions" --> N["Notary signs the sessions (trusted)"]
-  N --> Z["Proof that one token opened both"]
+  U["User in the browser"] -- "signs in" --> P["Platform<br>(trusted)"]
+  P -- "Google, Telegram" --> G["Proof that the<br>platform signed<br>the token"]
+  P -- "GitHub, X" --> N["Notary signs<br>two TLS sessions<br>(trusted)"]
+  N --> Z["Proof that one<br>token opened both"]
   G --> B["Holder sends bind"]
   Z --> B
-  B --> V["Proof verifier and platform verifier (trusted)"]
-  V --> I["IdentityRegistry stores the binding (public)"]
-  K["Keeper"] -- "key readings the notary signed" --> J["GoogleJwtRoots, TelegramJwtRoots"]
-  J -- "Google's and Telegram's signing keys" --> V
+  B --> V["Proof verifier and<br>platform verifier<br>(trusted)"]
+  V --> I["IdentityRegistry<br>stores the binding<br>(public)"]
+  K["Keeper"] -- "notarized<br>key readings" --> J["GoogleJwtRoots,<br>TelegramJwtRoots"]
+  J -- "signing keys" --> V
   class P,N,V trusted
   class I public
 ```
@@ -59,7 +59,10 @@ there lets a fake key bind any account on that platform. See
 - The app may add a service fee: `feeAmount` and `feeReceiver` in the `bind`
   call. The proof does not cover it. The user agrees to it by sending the
   transaction.
-- Gas. Most of it goes to verifying the zero-knowledge proof.
+- Gas. Most of it goes to verifying the zero-knowledge proof. On Sepolia
+  in November and December 2026, a bind used about 1.2 million gas for
+  Google, 2.0 million for Telegram and 2.4 million for GitHub. The price of
+  gas is each network's own.
 
 ## The steps
 
@@ -78,21 +81,19 @@ there lets a fake key bind any account on that platform. See
    :::
 2. The user signs in to the platform in a popup, with the normal OAuth
    sign-in. The digest goes into the sign-in request, so the platform's answer
-   is tied to this one binding. For Telegram, the OAuth Bridge swaps the
-   sign-in code for the token with the app's client secret, so it sees the
-   user's Telegram identity.
+   is tied to this one binding.
 3. The browser collects evidence.
    - For Google and Telegram, the evidence is the signed sign-in token. A
-     zero-knowledge proof shows that the platform signed it, without putting
-     the token on chain.
+     zero-knowledge proof shows that the platform signed it, with a key
+     `GoogleJwtRoots` or `TelegramJwtRoots` lists, without putting the token
+     on chain. Getting Telegram's token needs the app's client secret, so the
+     OAuth Bridge swaps the sign-in code for it, and sees who the user is.
+     Google's answer comes back to a page the Bridge serves, but stays in the
+     browser and never reaches the Bridge's server.
    - For GitHub and X, the browser records two sessions with the platform
      using TLSNotary: getting the access token, and asking who the user is. A
      notary signs both records. A zero-knowledge proof shows the two sessions
      used the same token.
-   - For Telegram, the evidence is also a signed sign-in token. Getting it
-     needs a client secret, so the OAuth Bridge swaps the sign-in code for
-     the token, and sees who the user is. A zero-knowledge proof shows that
-     Telegram signed it, with a key `TelegramJwtRoots` lists.
 
    On every platform the proof also checks that the id and the handle are
    exactly what the platform sent, and outputs their nodes. The proof sent to

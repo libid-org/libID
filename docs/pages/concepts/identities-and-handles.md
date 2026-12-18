@@ -30,7 +30,8 @@ flowchart TB
   s1 --> s2 --> s3
 ```
 
-The id stays the same through every step; the handle moves.
+Alice's identity keeps id 1001 through steps 1 and 2. In step 3 the handle
+`alice` moves to Bob's identity, id 2002.
 `resolveHandle('alice')` returns address A, then nobody, then address B.
 
 ## Ids stay
