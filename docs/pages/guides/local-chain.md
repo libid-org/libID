@@ -66,20 +66,20 @@ sees the same state. The docs' own check does this.
 
 [chain-configurations](https://github.com/libid-org/chain-configurations)
 has a network file for anvil, `local-dev.toml`, and the `libid-deploy` tool
-that applies it. Release v0.25.0 deploys libID-contracts v0.25.0, the
+that applies it. Release v0.27.0 deploys libID-contracts v0.27.0, the
 version these docs describe. Install it with [Rust](https://rustup.rs):
 
 ```sh
-cargo install --locked --git https://github.com/libid-org/chain-configurations --tag v0.25.0 libid-deploy
+cargo install --locked --git https://github.com/libid-org/chain-configurations --tag v0.27.0 libid-deploy
 ```
 
-The [release](https://github.com/libid-org/chain-configurations/releases/tag/v0.25.0)
+The [release](https://github.com/libid-org/chain-configurations/releases/tag/v0.27.0)
 also has prebuilt binaries for Linux and macOS.
 
 Then download the network file from the same release:
 
 ```sh
-curl -LO https://raw.githubusercontent.com/libid-org/chain-configurations/v0.25.0/networks/local-dev.toml
+curl -LO https://raw.githubusercontent.com/libid-org/chain-configurations/v0.27.0/networks/local-dev.toml
 ```
 
 Start anvil in its own terminal:

@@ -20,9 +20,9 @@ change which proofs are accepted. On every network, one key owns all of them:
 | Sepolia, Arbitrum Sepolia, Eden testnet | `0xDAEb247f5A90C53F2D7A80A81f6cb6acB0D8b907` |
 
 On every mainnet that key owns `IdentityRegistry`, `HandleEscrow`,
-`CeremonyProofVerifier`, `NotaryService`, the three platform verifiers,
-`GoogleJwtRoots`, `ReferralSplitter` and `LibidFactory`. On the testnets
-it also owns the Telegram verifier and `TelegramJwtRoots`. On Ethereum it also owns the
+`CeremonyProofVerifier`, `NotaryService`, the four platform verifiers,
+`GoogleJwtRoots`, `TelegramJwtRoots`, `ReferralSplitterV2` and `LibidFactory`.
+On Ethereum it also owns the
 `handles.link` name in ENS, and so chooses its resolver. Check it yourself:
 
 ```sh

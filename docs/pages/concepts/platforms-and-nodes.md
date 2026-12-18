@@ -8,9 +8,8 @@ sidebar:
 The contracts never use an account's name or number directly. They use a
 hash of each, called a node. This page shows how they are made.
 
-These docs cover GitHub, X and Google. The contracts also know Telegram,
-which only the testnets accept. Each platform has a key, and the contracts
-identify it by the hash of that key:
+libID supports GitHub, X, Google and Telegram. Each platform has a key, and
+the contracts identify it by the hash of that key:
 
 ```js
 platformId('github') // keccak256("github")
@@ -22,10 +21,10 @@ The keys are `github`, `x`, `google` and `telegram`.
 
 An identity, a platform account proved to a holder, has two things:
 
-| | GitHub | X | Google |
-| --- | --- | --- | --- |
-| Id | the numeric user id | the numeric user id | the `sub` claim of its sign-in token |
-| Handle | the login, like `octocat` | the username, like `jack` | the email address |
+| | GitHub | X | Google | Telegram |
+| --- | --- | --- | --- | --- |
+| Id | the numeric user id | the numeric user id | the `sub` claim of its sign-in token | the `id` claim of its sign-in token, the numeric user id |
+| Handle | the login, like `octocat` | the username, like `jack` | the email address | the username, like `Brynn_QX` |
 
 The id never changes. The handle can: users rename themselves, and platforms
 give old handles to new users.
@@ -48,6 +47,7 @@ the kind of value:
 | GitHub | `libid.github.user-id` | `libid.github.handle` |
 | X | `libid.x.user-id` | `libid.x.handle` |
 | Google | `libid.google.user-id` | `libid.google.handle` |
+| Telegram | `libid.telegram.user-id` | `libid.telegram.handle` |
 
 The platform is part of the tag, so `alice` on X and `alice` on GitHub are
 different nodes. From a shell:
@@ -91,8 +91,8 @@ address for it, and `resolveHandle` from `@libid/contracts` returns `null`.
 
 The circuit only proves a handle exactly as the platform sent it. It refuses
 an empty handle, a byte outside printable ASCII, `"` and `\`, and handles
-longer than 39 bytes on GitHub and X or 62 for Google. The contracts do not
-check these rules again: text the circuit refuses has no binding, so it
+longer than 39 bytes on GitHub and X, 32 on Telegram, or 62 on Google. The
+contracts do not check these rules again: text the circuit refuses has no binding, so it
 resolves to nobody.
 
 `handleNode` in the TypeScript package applies the same checks and throws

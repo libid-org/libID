@@ -6,11 +6,11 @@ tableOfContents: false
 
 import { tagline } from '../../site/src/tagline.mjs';
 
-<p>The <a href="/specs/">libID protocol specification</a> describes how libID works.</p>
-
 <p>{tagline}</p>
 
-libID links a social account, such as your X, GitHub or Google account, to a
+The [libID protocol specification](/specs/) describes how libID works.
+
+libID links a social account, such as your X, GitHub, Google or Telegram account, to a
 wallet address on a blockchain.
 
 On a blockchain, people are long addresses like `0x3f5c…`. You cannot send
@@ -28,7 +28,7 @@ only verified accounts use a contract, or send to a name like
 
 ```mermaid
 flowchart TD
-  S["You sign in to X, GitHub or Google"] --> P["Your browser makes a proof"]
+  S["You sign in to X, GitHub, Google or Telegram"] --> P["Your browser makes a proof"]
   P --> W["Your wallet records the link in IdentityRegistry"]
   W --> A["Apps show<br>a name"]
   W --> C["Contracts admit<br>verified accounts"]

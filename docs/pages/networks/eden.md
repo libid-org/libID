@@ -9,7 +9,7 @@ sidebar:
 | --- | --- |
 | Chain id | `3735928814` |
 
-The Eden testnet runs libID-contracts v0.25.0, at the testnet
+The Eden testnet runs libID-contracts v0.27.0, at the testnet
 [addresses](/docs/reference/addresses/), the same as Sepolia's. GitHub, X,
 Google and Telegram accept bindings there. Eden mainnet, chain id `714`, is
 one of the [mainnets](/docs/reference/addresses/).

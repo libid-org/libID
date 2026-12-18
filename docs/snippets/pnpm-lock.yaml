@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       '@libid/contracts':
-        specifier: 0.25.0
-        version: 0.25.0(viem@2.57.1)
+        specifier: 0.27.0
+        version: 0.27.0(viem@2.57.1)
       viem:
         specifier: 2.57.1
         version: 2.57.1
@@ -20,8 +20,8 @@ packages:
   '@adraffy/ens-normalize@1.11.1':
     resolution: {integrity: sha512-nhCBV3quEgesuf7c7KYfperqSS14T8bYuvJ8PcLJp6znkZpFc0AuW4qBtr8eKVyPPe/8RSr7sglCWPU5eaxwKQ==}
 
-  '@libid/contracts@0.25.0':
-    resolution: {integrity: sha512-ydTJ7WBEwvHiCQSHpn90G0HlTQvtNNzUGyh2phwInCkIGC/eRmdPNnNd/TmgRToB5i3jvt/NjM7RqPZHXjqcwg==}
+  '@libid/contracts@0.27.0':
+    resolution: {integrity: sha512-kvF0w9QgviOsvjr/yihtVhn0vWYNL4ALjNNIDB3Mn3KZ5LJoCnccOOny0+arAgPBSTTFuzhUArTjQy0rR9DCZQ==}
     peerDependencies:
       viem: ^2.48.11
     peerDependenciesMeta:
@@ -100,7 +100,7 @@ snapshots:
 
   '@adraffy/ens-normalize@1.11.1': {}
 
-  '@libid/contracts@0.25.0(viem@2.57.1)':
+  '@libid/contracts@0.27.0(viem@2.57.1)':
     dependencies:
       '@noble/hashes': 1.8.0
     optionalDependencies:
