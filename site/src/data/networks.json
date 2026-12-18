@@ -5,7 +5,7 @@
     "localRelease": "v0.25.0",
     "explorers": "https://github.com/ethereum-lists/chains/tree/9208aeeacc41ec990b8f156434000c4f1ddd95e6/_data/chains",
     "fromBlock": "The first block at which IdentityRegistry's proxy has code, found by bisecting eth_getCode on an archive RPC, 2026-12-18.",
-    "platforms": "IdentityRegistry.acceptsBindings(platformId) on every network, read 2026-12-18.",
+    "platforms": "IdentityRegistry.acceptsBindings(platformId) on every network, read 2026-12-18. A network entry may list its own platforms.",
     "rpc": "The network file's rpc_url, unless rpc is set here: the guides read logs from FROM_BLOCK 1000 blocks at a time, and these networks' rpc_url refused that eth_getLogs on 2026-12-18 while the RPC given here answered it.",
     "ensResolvers": "ENSRegistry.resolver(namehash(parent)) at 0x00000000000C2E074eC69A0dFb2997BA6C7d2e1e, read 2026-12-18."
   },

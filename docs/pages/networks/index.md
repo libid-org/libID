@@ -37,6 +37,10 @@ The guides' examples, such as `testyakly`, are bound on
 [events guide](/docs/guides/events/) reads from there. Any RPC for the same
 chain works, as long as it keeps logs that old.
 
+An X or GitHub binding pays the notary fee twice, once for each
+attestation; a Google or Telegram binding pays none. Each network sets its
+own fee, so read it with `quoteBind` instead of hard-coding it.
+
 Where the data comes from:
 
 - Networks, chain ids and addresses: the network files of

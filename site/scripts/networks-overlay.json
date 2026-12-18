@@ -1,7 +1,7 @@
 {
   "_about": "Facts about each network that chain-configurations does not hold. networks.mjs merges them with the pinned network files. Each field says where it came from.",
   "fromBlockSource": "The first block at which IdentityRegistry's proxy has code, found by bisecting eth_getCode on an archive RPC, 2026-12-18.",
-  "platformsSource": "IdentityRegistry.acceptsBindings(platformId) on every network, read 2026-12-18.",
+  "platformsSource": "IdentityRegistry.acceptsBindings(platformId) on every network, read 2026-12-18. A network entry may list its own platforms.",
   "platforms": ["GitHub", "X", "Google", "Telegram"],
   "rpcSource": "The network file's rpc_url, unless rpc is set here: the guides read logs from FROM_BLOCK 1000 blocks at a time, and these networks' rpc_url refused that eth_getLogs on 2026-12-18 while the RPC given here answered it.",
   "networks": [

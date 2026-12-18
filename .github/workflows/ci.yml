@@ -63,9 +63,10 @@ jobs:
           if changed "$ceremony|^ts/apps/dev/"; then workspaces+=(dev); fi
           image=false
           if changed "$ceremony"; then image=true; fi
-          # The site, the brand assets, the docs and specs it renders through symlinks, and CI itself.
+          # The site, the brand assets, the docs and specs it renders through symlinks,
+          # the snippets check its network data check scans, and CI itself.
           site=false
-          if grep -qE '^(site/|brand/|docs/pages/|specs/|\.github/workflows/ci\.yml)' <<<"$files"; then site=true; fi
+          if grep -qE '^(site/|brand/|docs/pages/|docs/snippets/check\.mjs|specs/|\.github/workflows/ci\.yml)' <<<"$files"; then site=true; fi
           # The guides' code, the network data it reads, and the check that runs it.
           docs=false
           if grep -qE '^(docs/(pages|snippets)/|site/src/data/networks\.json|\.github/workflows/ci\.yml)' <<<"$files"; then docs=true; fi

@@ -32,9 +32,9 @@ async function readEvents(filter) {
 ```
 
 `FROM_BLOCK` is the block the contracts were deployed in. Nothing happened
-before it, so do not read earlier blocks. Each network's page gives it; on
-[Sepolia](/docs/networks/sepolia/) it is `11963763`. On a fresh anvil, leave
-it unset to start from block 0.
+before it, so do not read earlier blocks. Each network's page gives it, as
+[Sepolia's](/docs/networks/sepolia/) does. On a fresh anvil, leave it unset
+to start from block 0.
 
 Most RPC providers limit how many blocks one request can cover. The
 Tenderly gateway these docs use allows 1400 on Sepolia and 1500 on

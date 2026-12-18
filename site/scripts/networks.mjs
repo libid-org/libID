@@ -48,7 +48,7 @@ const jsonPath = join(site, 'src', 'data', 'networks.json');
 const snippetsCheck = join(site, '..', 'docs', 'snippets', 'check.mjs');
 const overlay = JSON.parse(readFileSync(join(here, 'networks-overlay.json'), 'utf8'));
 
-export function checksum(address) {
+function checksum(address) {
   const hex = address.toLowerCase().replace(/^0x/, '');
   const hash = createHash('keccak-256').update(hex).digest('hex');
   return '0x' + [...hex].map((c, i) => (parseInt(hash[i], 16) >= 8 ? c.toUpperCase() : c)).join('');
@@ -114,7 +114,7 @@ async function load() {
       rpc: o.rpc ?? toml.network.rpc_url,
       explorer: chain?.explorers?.[0]?.url?.replace(/\/$/, '') ?? null,
       fromBlock: o.fromBlock,
-      platforms: overlay.platforms,
+      platforms: o.platforms ?? overlay.platforms,
       contracts,
     });
   }
@@ -226,8 +226,8 @@ const RENDER = {
   },
   exports: exportsBlock,
   owners(data) {
-    const nets = (group) => (group === 'mainnet' ? 'Every mainnet' : data.groups[group].networks.map((n) => byName(data, n).title).join(', '));
-    return ['| Networks | Owner |', '| --- | --- |',
+    const nets = (group) => (group === 'mainnet' ? 'Every [mainnet](/docs/reference/addresses/#mainnets)' : data.groups[group].networks.map((n) => byName(data, n).title).join(', '));
+    return ['| Network | Owner of every libID contract |', '| --- | --- |',
       ...Object.keys(GROUPS).map((g) => `| ${nets(g)} | ${code(data.groups[g].owner)} |`)].join('\n');
   },
 };
@@ -292,6 +292,9 @@ for (const file of [...markdownFiles(pagesDir), snippetsCheck]) {
     if (check) problems.push(`${relative(join(site, '..'), file)}: a generated block is out of date`);
     else writeFileSync(file, next);
   }
+  const opened = next.match(/<!-- generated: networks/g)?.length ?? 0;
+  const filled = [...next.matchAll(BLOCK)].length;
+  if (opened !== filled) problems.push(`${relative(join(site, '..'), file)}: a generated block has no \`<!-- /generated -->\``);
   const outside = next.replace(BLOCK, '');
   for (const m of outside.matchAll(/0x[0-9a-fA-F]{40}\b/g)) {
     if (known.has(m[0].toLowerCase())) problems.push(`${relative(join(site, '..'), file)}: types ${m[0]} by hand; use a generated block`);
