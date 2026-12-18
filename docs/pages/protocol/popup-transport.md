@@ -65,9 +65,9 @@ Bridge and the CCDP share one; otherwise each page authenticates a fresh one.
    list. Each side then holds that exact origin for the Carrier's life
    ([§6](/specs/popup-transport/#6-origin-allowlists-and-binding)). Through
    the opener, the app accepts only the window it opened, and the popup only
-   its opener. In a ceremony, the app's list holds exactly two origins: the
-   OAuth Bridge origin of its redirect and the CCDP origin
-   ([CCDP origin policy](/specs/ccdp/#origin-policy)).
+   its opener. In a ceremony, the app's list holds only the OAuth Bridge
+   origin of its redirect and the CCDP origin, one entry when they are the
+   same ([CCDP origin policy](/specs/ccdp/#origin-policy)).
 4. **Messages arrive in order, at most once, with no receipt.** A message is
    a plain record routed by its `type`. Each side registers one decoder and
    one handler per type. A value of an unregistered type, or one its decoder
@@ -103,7 +103,7 @@ Bridge and the CCDP share one; otherwise each page authenticates a fresh one.
    with a stable code. A failure releases resources and does nothing else:
    it sends no Control, closes no popup and picks no weaker Carrier.
    Diagnostics hold no origin, URL, Connection ID or message content, and
-   never leave the device
+   the transport never sends them off the device
    ([§11](/specs/popup-transport/#11-failure-semantics)). Some in-app
    browsers say so through their engine; there, a popup would open where
    the app cannot reach it. The transport opens no window there and tells
@@ -115,7 +115,9 @@ Bridge and the CCDP share one; otherwise each page authenticates a fresh one.
 These hold against a hostile page outside the allowlist that holds a
 reference to either window, against a platform page shown in the popup, and
 against anyone who learned the Connection ID
-([§4](/specs/popup-transport/#4-security-properties)).
+([§4](/specs/popup-transport/#4-security-properties)). They assume the
+transport code and the browser run unmodified and that every admitted origin
+is trusted: a compromised OAuth Bridge or CCDP origin is a full peer.
 
 - **Only allowlisted pages join.** A page becomes an endpoint only from an
   origin on the other side's allowlist, and only after both origins are
@@ -125,16 +127,24 @@ against anyone who learned the Connection ID
   opened. A page that has not authenticated cannot take over or steer that
   binding (SP-POPUP-02).
 - **Messages travel only over the authenticated Carrier.** No cookie,
-  storage, URL or request carries one (SP-POPUP-03).
-- **Only the app steers the popup.** Only the Application Endpoint can
-  navigate or close the popup through the connection. No message, URL or
-  stored value authorizes a Control (SP-POPUP-04).
+  storage, URL or request carries one. A same-origin handoff carries,
+  within its bound, only the messages the Carrier delivered that no handler
+  received (SP-POPUP-03).
+- **Only the app steers the popup through the connection.** Only the
+  Application Endpoint sends Controls that navigate or close the popup. No
+  message, URL or stored value authorizes a Control. A ceremony page in the
+  popup still navigates or closes its own window, as the callback and the
+  Prover do in the diagram (SP-POPUP-04).
 - **A loss is never read as an outcome.** A lost Carrier, page, popup or
   continuity never looks like delivery, success, denial, cancellation or
   recovery to the protocol above (SP-POPUP-05).
 - **The Connection ID is not a key.** Knowing it grants no binding, delivery
   or control. It does not stop hostile traffic from delaying a connection,
   or a sign-in page that never returns from stalling it (SP-POPUP-06).
+  The exception is continuity: a page on the same origin as a ceremony page
+  that knows the ID can claim the handed-over Carrier within its bound. Such
+  a page is already inside that ceremony page's trust boundary
+  ([§13](/specs/popup-transport/#13-security-considerations)).
 
 The transport admits every page its allowlists name. Listing an origin that
 serves someone else's pages, a `*.suffix` others can register, or `'*'`
