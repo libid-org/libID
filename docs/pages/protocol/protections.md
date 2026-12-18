@@ -56,7 +56,7 @@ Verifier has checked the proof, its evidence and its time.
 | The notary | signing only sessions it observed, with a true time | can bind any X or GitHub account, and, through a false key reading, any Google or Telegram account | the keys the Notary Service trusts, and the one-hour proof lifetime |
 | Google's and Telegram's keys | signing true ID tokens | a stolen key can bind any account of that issuer | key lists filled only by notarized readings, each lapsing at most 30 days after one |
 | The verifiers | checking proofs correctly | the Proof Verifier can accept false bindings for every platform, a Platform Verifier for its own | one verifier per platform and version, with fixed parameters and a pinned circuit |
-| The contract owners | selecting verifiers, notary keys and key lists, and upgrading the contracts | can change every rule, and so every later binding | no direct write to a binding; every change is a public transaction that acts on later proofs |
+| The contract owners | selecting verifiers, notary keys and key lists, and upgrading the contracts | can change every rule and, by an upgrade, any binding already stored | no direct write to a binding; every change is a public transaction |
 | The OAuth Bridge | serving public configuration and the callback | can stop the ceremony; for Telegram, can see the identity it relays | no part in what the chain accepts |
 | The keeper | submitting fresh key readings | can stop submitting; anyone else can submit instead | every reading checked against the notary's signature and the issuer's host |
 | The chain | naming the transaction's sender and the time | the usual risks of the chain | its own consensus |
@@ -221,10 +221,12 @@ them a trust root: they can change every accepted root and verifier
   that writes or moves a binding; a binding comes only from a verified
   proof, sent by its holder
   ([`IdentityRegistry.sol:21-23`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L21-L23)).
-- **Every change is a public transaction on later proofs.** Replacing a
-  verifier, a notary key or a key list stops later acceptance under the old
-  one and does not undo bindings already written
-  ([System model](/specs/#system-model-and-specification-ownership)).
+- **Replacements act on later proofs.** Replacing a verifier, a notary key
+  or a key list stops later acceptance under the old one and does not undo
+  bindings already written
+  ([System model](/specs/#system-model-and-specification-ownership)). An
+  upgrade is different: it changes the contract's code, and so can reach the
+  bindings it stores. Every replacement and upgrade is a public transaction.
 - **Ownership cannot be dropped.** Each contract refuses to renounce its
   owner, so a key can always be rotated
   ([`IdentityRegistry.sol:596`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L596)).
