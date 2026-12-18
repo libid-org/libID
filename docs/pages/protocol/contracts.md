@@ -64,17 +64,22 @@ The registry then works in this order:
   [`IdentityRegistry.sol:283-287`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L283-L287),
   [`CeremonyProofVerifier.sol:124-131`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/CeremonyProofVerifier.sol#L124-L131)).
 - **The bind operation.** The verified operation must be the registry's own,
-  `libid.bind-identity`, alone or as one entry of an Operation List, and its
-  data must be exactly one encoded address
+  `libid.bind-identity`, alone or as one entry of an Operation List
   ([REQ-PLAT-08P](/specs/platform-ceremonies/#21c-the-bind-operation),
-  [REQ-CHAIN-07](/specs/chain-profiles/#33-authorized-transaction-data),
-  [`IdentityRegistry.sol:289`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L289),
-  [`:296-298`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L296-L298)).
-- **The digest, the sender and the fee.** The registry spends the
-  Authorization Digest, requires the sender to be the proof's address, and
-  takes the service fee as `(0, zero address)` or a nonzero amount with a
-  receiver, paid in exactly the value sent above the quote
-  ([`IdentityRegistry.sol:291-309`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L291-L309)).
+  [`IdentityRegistry.sol:289`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L289)).
+- **The digest.** The registry spends the Authorization Digest, so one proof
+  binds once
+  ([`IdentityRegistry.sol:291-294`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L291-L294)).
+- **The sender.** The operation's data must be exactly one encoded address,
+  and it must be the sender's
+  ([REQ-CHAIN-07](/specs/chain-profiles/#33-authorized-transaction-data),
+  [`IdentityRegistry.sol:296-302`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L296-L302)).
+- **The fee's terms.** `bind` and `bindPrivately` take the service fee as
+  `(0, zero address)` or a nonzero amount with a receiver; `bindWithFeeCall`
+  takes only a nonzero one. The fee is exactly the value sent above the
+  quote
+  ([`IdentityRegistry.sol:250`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L250),
+  [`:304-309`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L304-L309)).
 - **The nodes and the time.** The proof must return an id node, a handle
   node and an observation time
   ([`IdentityRegistry.sol:311-313`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L311-L313)).
@@ -83,16 +88,20 @@ The registry then works in this order:
   ([platform ceremonies §2.2](/specs/platform-ceremonies/#22-metadata-ordering-and-validity-ceilings)).
 - **The handle, if the call discloses it.** A handle passed beside the
   proof is folded, hashed under the platform's tag, and must equal the
-  proved handle node; it is then logged in `HandleRevealed`, and with
-  `primary` it becomes the holder's name
+  proved handle node
   ([REQ-PLAT-08D](/specs/platform-ceremonies/#21b-bindings-disclosure-and-names),
-  [`IdentityRegistry.sol:317-327`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L317-L327)).
+  [`IdentityRegistry.sol:317-321`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L317-L321)).
 - **The write.** Both nodes take the sender as their holder and the
   observation time as their watermark, the two nodes are paired, and
   `IdentityBound` logs the nodes, the platform and the time, never a
   plaintext id or handle
   ([REQ-PLAT-08I](/specs/platform-ceremonies/#21b-bindings-disclosure-and-names),
-  [`IdentityRegistry.sol:376-402`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L376-L402)).
+  [`IdentityRegistry.sol:323`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L323),
+  [`:376-402`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L376-L402)).
+- **The disclosure.** After the write, a disclosed handle is logged in
+  `HandleRevealed`, and with `primary` it becomes the holder's name, so a
+  log reader sees `IdentityBound` first
+  ([`IdentityRegistry.sol:324-327`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L324-L327)).
 - **The fee, last.** `bind` and `bindPrivately` transfer the fee to its
   receiver and revert if it refuses
   ([`IdentityRegistry.sol:333-338`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L333-L338)).
@@ -164,7 +173,7 @@ stateDiagram-v2
 - **Removing a verifier strands no binding.** A binding does not belong to
   the proof that made it; an unsupported ceremony version is run again
   under a supported one
-  ([REQ-COMMON-05C](/specs/ceremony-common/#51-verification-path),
+  ([REQ-COMMON-05B](/specs/ceremony-common/#51-verification-path),
   [`CeremonyProofVerifier.sol:148`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/CeremonyProofVerifier.sol#L148)).
 
 ## Value sent to a handle
