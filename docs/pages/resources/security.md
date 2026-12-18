@@ -1,6 +1,6 @@
 ---
 title: Security
-description: Audit status, the owner key, the notary key, and how to report a problem.
+description: Audit status, the owner key, the notary key, and where to report a wrong binding or a security problem.
 sidebar:
   order: 3
 ---
@@ -59,7 +59,9 @@ it across independent operators. See
 
 ## Reporting a problem
 
-Please do not open a public issue for a security problem. Email
-[security@lib.id](mailto:security@lib.id). See
+To report a wrong binding or another problem, open an issue on
+[libID's GitHub](https://github.com/libid-org/libID/issues). Report anything
+security-related privately to [security@lib.id](mailto:security@lib.id).
+Please do not open a public issue for a security problem. See
 [SECURITY.md](https://github.com/libid-org/libID/blob/main/SECURITY.md) for
 what to include.
