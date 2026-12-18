@@ -15,17 +15,17 @@ release. Each function's arguments, events and errors are in the
 addresses in [Addresses](/docs/reference/addresses/).
 
 ```mermaid
-flowchart LR
-  Holder[Holder's wallet] -->|bind call: proof, handle, fee| Registry[IdentityRegistry]
-  Registry -->|verify, at the quote| PV[CeremonyProofVerifier]
+flowchart TB
+  Holder[Holder's wallet] -->|bind call: proof,<br/>handle, fee| Registry[IdentityRegistry]
+  Registry -->|verify, at<br/>the quote| PV[CeremonyProofVerifier]
   PV --> PlatV[Platform Verifier<br/>one per platform and version]
-  PlatV -->|X, GitHub: one fee per attestation| NS[NotaryService]
+  PlatV -->|X, GitHub: one fee<br/>per attestation| NS[NotaryService]
   PlatV -->|Google, Telegram| Keys[GoogleJwtRoots<br/>TelegramJwtRoots]
-  Registry -->|optional service fee| Fee[Fee receiver]
-  Fee -. a referrer's share .-> Escrow[HandleEscrow]
-  Sender[Anyone] -->|deposit to a handle| Escrow
-  Escrow -->|who holds this handle?| Registry
-  Resolver[HandleResolver] -. a gateway reads .-> Registry
+  Registry -->|optional<br/>service fee| Fee[Fee receiver]
+  Fee -. a referrer's<br/>share .-> Escrow[HandleEscrow]
+  Sender[Anyone] -->|deposit to<br/>a handle| Escrow
+  Escrow -->|who holds<br/>this handle?| Registry
+  Resolver[HandleResolver] -. a gateway<br/>reads .-> Registry
 ```
 
 ## At a glance
