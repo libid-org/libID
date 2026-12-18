@@ -15,8 +15,8 @@ export default defineConfig({
       mermaidConfig: {
         fontFamily: "'JetBrains Mono', monospace",
         themeVariables: { fontFamily: "'JetBrains Mono', monospace", fontSize: '14px' },
-        flowchart: { curve: 'basis', padding: 12, nodeSpacing: 40, rankSpacing: 44 },
-        sequence: { mirrorActors: false, actorMargin: 40, messageMargin: 32 },
+        flowchart: { curve: 'basis', padding: 12, nodeSpacing: 40, rankSpacing: 44, useMaxWidth: false },
+        sequence: { mirrorActors: false, actorMargin: 40, messageMargin: 32, useMaxWidth: false },
       },
     }),
     starlight({
@@ -32,6 +32,8 @@ export default defineConfig({
         { tag: 'meta', attrs: { name: 'twitter:image:alt', content: 'The libID wordmark on a dark background.' } },
       ],
       customCss: ['./src/styles/custom.css'],
+      // Long lines wrap inside the block, keeping their indent, instead of scrolling off a phone's screen.
+      expressiveCode: { defaultProps: { wrap: true } },
       routeMiddleware: './src/route-data.ts',
       sidebar: [
         {

@@ -11,8 +11,8 @@ sidebar:
 npm install @libid/contracts@0.27.0 viem
 ```
 
-These docs describe version 0.27.0, which matches libID-contracts v0.27.0,
-the version every network runs. The package works with
+These docs describe version 0.27.0, which matches libID-contracts v0.27.0.
+See [the deployed versions](/docs/reference/addresses/#deployed-versions) for the code each network runs. The package works with
 [viem](https://viem.sh). It has:
 
 - ABIs: `identityRegistryAbi`, `handleEscrowAbi`, and the other contracts.
@@ -47,11 +47,13 @@ builds the proof in their browser, and hands your app the result to submit
 with `bind`. These docs describe version 0.9.1. `@libid/popup` is a peer
 dependency.
 
-See its
+[Link an account from your app](/docs/get-started/link-an-account/) uses it
+end to end: listing the platforms a Bridge enables, signing in, and turning
+the result into a `bind` call. Its
 [README](https://github.com/libid-org/libID/tree/main/ts/packages/ceremony)
 and [client guide](https://github.com/libid-org/libID/blob/main/ts/packages/ceremony/docs/client.md),
-and [How binding works](/docs/advanced/how-binding-works/) for what the proof
-contains.
+on GitHub, cover every option. [How binding works](/docs/advanced/how-binding-works/)
+explains what the proof contains.
 
 ## Rust: `libid-contracts`
 

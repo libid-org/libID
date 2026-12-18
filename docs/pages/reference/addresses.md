@@ -34,11 +34,6 @@ chain-configurations lists in its
 [Ethereum](/docs/networks/ethereum/), Arbitrum One, Base, BNB Smart Chain,
 Eden, Avalanche C-Chain, OP Mainnet, Monad, Arc and Polygon PoS.
 
-These docs describe libID-contracts v0.27.0, which every network runs. Its
-functions, events and errors are the ones these pages show, and
-`@libid/contracts` 0.27.0 matches it. GitHub, X, Google and Telegram accept
-bindings on every network.
-
 Most apps only need `IdentityRegistry`, and `HandleEscrow` to send funds to
 a handle. `ReferralSplitterV2` takes the service fee of a bind sent with
 `bindWithFeeCall`, and pays part of it to a referrer's handle. It accepts
@@ -53,6 +48,29 @@ These addresses come from
 [chain-configurations](https://github.com/libid-org/chain-configurations/tree/main/networks),
 where `libid-deploy plan --print-addresses` generates them. If this page and
 that repository disagree, trust the repository.
+
+## Deployed versions
+
+These docs describe libID-contracts v0.27.0, and `@libid/contracts` 0.27.0
+matches it. Every network enforces its rules, with one exception:
+`GoogleJwtRoots` runs the code of v0.22.0, or v0.24.1 on Avalanche C-Chain, OP
+Mainnet, Monad, Arc and Polygon PoS. There, a Google key that a new reading
+replaces stays trusted up to 30 days after the last reading that listed it,
+unless Google rotates its keys again first. v0.27.0 trusts it for two hours,
+and the deployed code has no `PREVIOUS_GRACE()`. GitHub, X, Google and
+Telegram accept bindings on every network.
+
+`NotaryService`, the GitHub verifier and, on eight networks, the Google
+verifier run earlier builds with the same rules, functions, events and errors.
+Each row gives the release whose build matches the deployed code:
+
+| Contract | Ethereum, Arbitrum One, Base, BNB Smart Chain, Eden and the testnets | Avalanche C-Chain, OP Mainnet, Monad, Arc and Polygon PoS |
+| --- | --- | --- |
+| `GoogleJwtRoots` | v0.22.0 | v0.24.1 |
+| Google platform verifier | v0.22.0 | v0.27.0 |
+| GitHub platform verifier | v0.22.0 | v0.26.0 |
+| `NotaryService` | v0.26.0 | v0.26.0 |
+| Every other contract | v0.27.0 | v0.27.0 |
 
 ## Local stacks
 

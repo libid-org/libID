@@ -11,6 +11,7 @@ sidebar:
 
 Arbitrum Sepolia is a testnet. It runs libID-contracts v0.27.0, at the
 testnet [addresses](/docs/reference/addresses/), the same as Sepolia's.
+`GoogleJwtRoots` runs earlier code; see [the deployed versions](/docs/reference/addresses/#deployed-versions).
 GitHub, X, Google and Telegram accept bindings there.
 
 To run a guide against Arbitrum Sepolia, set:

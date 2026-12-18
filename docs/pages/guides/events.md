@@ -88,7 +88,7 @@ On Sepolia, when these docs were written, you will see:
 ```
 
 Each new proof emits the event again, so this counts proofs, not
-identities. The address holds three identities.
+identities. The address held three identities then.
 
 ## Other IdentityRegistry events
 

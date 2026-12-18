@@ -5,11 +5,11 @@ sidebar:
   order: 1
 ---
 
-Runnable projects will live in
-[libid-org/examples](https://github.com/libid-org/examples). The first one, an
-app that pays GitHub and X handles through `HandleEscrow`, is in progress.
+[Link an account from your app](/docs/get-started/link-an-account/) is a
+complete web page: a connect button, the sign-in, the price before signing,
+and the link read back from the chain.
 
-Until then, each guide has code you can run against
+Each guide also has code you can run against
 [Sepolia](/docs/networks/sepolia/), or a
 [fork of it](/docs/guides/local-chain/):
 

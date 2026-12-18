@@ -8,10 +8,9 @@ import { tagline } from '../../site/src/tagline.mjs';
 
 <p>{tagline}</p>
 
-The [libID protocol specification](/specs/) describes how libID works.
-
-libID links a social account, such as your X, GitHub, Google or Telegram account, to a
-wallet address on a blockchain.
+libID links a social account, such as your X, GitHub, Google or Telegram
+account, to a wallet address on a blockchain. Anyone can then read that link
+from the chain.
 
 On a blockchain, people are long addresses like `0x3f5c…`. You cannot send
 money to `@alice`, and you cannot tell who is behind an address.
@@ -21,9 +20,9 @@ browser turns that sign-in into a proof, and your wallet sends the proof to
 the libID contract, which checks it and records the link. Your sign-in itself
 never goes on chain.
 
-Once the link is recorded, anyone can read it from the chain. You can pay a
-handle even before its owner has joined, show a name instead of `0x…`, let
-only verified accounts use a contract, or send to a name like
+Once the link is recorded, anyone can read it. You can pay a handle even
+before its owner has joined, show a name instead of `0x…`, let only verified
+accounts use a contract, or send to a name like
 `octocat.github.handles.link` from a wallet that supports ENS.
 
 ```mermaid
@@ -37,26 +36,28 @@ flowchart TD
   class W public
 ```
 
+libID is for developers whose apps or contracts show names, pay handles or
+admit verified accounts, and for the people who link their accounts in those
+apps. It runs on ten mainnets, Ethereum among them, and on three testnets.
+See [Addresses](/docs/reference/addresses/).
+
 There is no libID server to ask: the link lives on chain. You still rely on
-the platforms, the notary and the contract owners. See
+the platforms, the contract owners, and a notary: a service that watches X
+and GitHub sign-ins and signs what it saw, and signs its readings of the keys
+Google and Telegram sign with. See
 [What a binding proves](/docs/concepts/trust/) and
 [How binding works](/docs/advanced/how-binding-works/).
+
+The [protocol specification](/specs/) defines each part exactly.
 
 ## Start here
 
 - [Quickstart](/docs/get-started/quickstart/): read your first binding in a
   few minutes.
+- [Link an account from your app](/docs/get-started/link-an-account/): a page
+  that links a user's account, showing the cost before they sign.
 - [Test on a local chain](/docs/guides/local-chain/): run the guides on a
   fork of Sepolia.
-
-## Guides
-
-- [Look up a wallet](/docs/guides/lookup-wallet/)
-- [Resolve a handle](/docs/guides/resolve-handle/)
-- [Gate a contract](/docs/guides/gate-contract/)
-- [Send funds to a handle](/docs/guides/pay-a-handle/)
-- [Listen to events](/docs/guides/events/)
-- [ENS names](/docs/ens/names/)
 
 ## Before you build on it
 

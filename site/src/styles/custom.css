@@ -64,6 +64,19 @@
   border-spacing: 0;
   font-size: var(--sl-text-sm);
 }
+/* A wide table or diagram scrolls sideways; a shade on the edge with more to see says so.
+   The covers scroll with the content and hide the shade once that edge is reached. */
+.sl-markdown-content :is(table, pre.mermaid[data-processed]) {
+  --scroll-cover: var(--sl-color-bg);
+  background:
+    linear-gradient(to right, var(--scroll-cover) 40%, transparent) left / 2.5rem 100% no-repeat local,
+    linear-gradient(to left, var(--scroll-cover) 40%, transparent) right / 2.5rem 100% no-repeat local,
+    radial-gradient(farthest-side at 0 50%, rgb(0 0 0 / 0.3), transparent) left / 0.9rem 100% no-repeat scroll,
+    radial-gradient(farthest-side at 100% 50%, rgb(0 0 0 / 0.3), transparent) right / 0.9rem 100% no-repeat scroll;
+  /* The diagram script paints its own background after load; the covers only hide the shade
+     while the box shows their colour. */
+  background-color: var(--scroll-cover) !important;
+}
 .sl-markdown-content :is(th, td) {
   padding: 0.55rem 0.9rem;
   border: 0;
@@ -86,13 +99,42 @@
   font-size: inherit;
   white-space: nowrap;
 }
+/* On a phone, headers wrap and code in a cell breaks anywhere, so an address fits its column.
+   A first column names things, so it breaks only between words. */
+@media (max-width: 50rem) {
+  .sl-markdown-content th {
+    white-space: normal;
+  }
+  .sl-markdown-content :is(th, td) code {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .sl-markdown-content :is(th, td):first-child code {
+    overflow-wrap: break-word;
+  }
+}
 
 /* Diagrams: colours come from the palette, so they follow the theme. */
 .sl-markdown-content pre.mermaid[data-processed] {
-  background: var(--surface);
+  --scroll-cover: var(--surface);
   border: 1px solid var(--border);
   border-radius: 0.5rem;
   padding: 1.25rem;
+  overflow-x: auto;
+  justify-content: flex-start;
+}
+/* A diagram keeps its drawn size, so its labels stay legible, and scrolls when wider than the page. */
+.sl-markdown-content pre.mermaid svg {
+  display: block;
+  flex-shrink: 0;
+  max-width: none !important;
+  margin-inline: auto;
+}
+/* Until the script draws it, a diagram is an empty box rather than its source text. */
+@media (scripting: enabled) {
+  pre.mermaid:not([data-processed]) {
+    color: transparent;
+  }
 }
 pre.mermaid svg text,
 pre.mermaid svg .nodeLabel,

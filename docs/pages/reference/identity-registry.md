@@ -165,7 +165,8 @@ Always `true`: the registry stores bindings under SHA-256 nodes.
 
 A holder binds an identity by calling `bind` with a proof. Your app normally
 does not build the proof by hand; the [libID ceremony](/docs/reference/packages/#typescript-libidceremony) does, and your app
-sends it. See
+sends it. [Link an account from your app](/docs/get-started/link-an-account/)
+quotes, shows the price and sends `bind` with viem. See
 [How binding works](/docs/advanced/how-binding-works/).
 
 ### bind

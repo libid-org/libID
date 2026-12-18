@@ -15,6 +15,19 @@ this:
 The holder had to send the transaction itself. A proof made for one holder
 cannot bind another.
 
+## Current status
+
+The contracts have not been audited. They are upgradeable. On each network
+one key owns all of them, and on Ethereum mainnet the same key owns
+`handles.link` in ENS. That key is a single ordinary account, not a multisig
+or a contract, and a change it makes takes effect at once, with no waiting
+period. See [Security](/docs/resources/security/#admin-keys).
+
+These docs describe libID-contracts v0.27.0. Every network enforces its
+rules, except that `GoogleJwtRoots` runs earlier code: a replaced Google key
+stays trusted up to 30 days, not two hours. See
+[the deployed versions](/docs/reference/addresses/#deployed-versions).
+
 ## What it does not prove
 
 - That the same person still controls the account today. See
@@ -45,11 +58,14 @@ A handle or id that was never disclosed is still not secret:
 - A GitHub or X binding shows the byte lengths of the id and the handle.
 - Every use of a node links to every other use of it.
 - The app that runs the sign-in sees the id and the handle, and builds the
-  `bind` call. It decides whether the handle is disclosed. For Telegram, the
-  OAuth Bridge that swaps the sign-in code sees them too.
+  `bind` call. So the app, not the contract, carries out your choice of
+  whether the handle is disclosed. For Telegram, the OAuth Bridge that swaps
+  the sign-in code sees them too.
 - A disclosure cannot be taken back. `unpublish` clears only the primary
   handle. The `HandleRevealed` log and the transaction that carried the
   handle stay in the chain's history.
+- A binding cannot be deleted. A newer proof of the same account moves it
+  to another address, and the old one stays in the chain's history.
 
 ## Whom you trust
 
@@ -64,8 +80,10 @@ A binding is only as good as the parties that produce and check it:
   call `GoogleJwtRoots.rotate` or `TelegramJwtRoots.rotate` with a
   notary-signed reading of that platform's key list. So a notary key that
   signs false records can bind any GitHub, X, Google or Telegram account.
+  Once that key is removed, a false key reading it signed stays trusted for
+  up to 30 days.
 - The verifier contracts that check each proof, and the proving circuits
-  they check against.
+  they check against. A faulty verifier can write or move any binding.
 - The owners of the contracts. The owners of `IdentityRegistry`, the proof
   verifier, the notary service, the platform verifiers, `GoogleJwtRoots` and
   `TelegramJwtRoots`
@@ -80,7 +98,9 @@ A binding is only as good as the parties that produce and check it:
 `HandleEscrow` pays whoever `IdentityRegistry` says holds a handle. So every
 party above can also redirect funds waiting in the escrow.
 
-The [trust model](/docs/advanced/trust-model/) page goes into more detail.
+For every party, what it can do if it misbehaves and what limits it, see
+[Who does what](/docs/overview/#who-does-what) in plain words, or
+[Protections](/docs/protocol/protections/#the-trust-boundaries) in full.
 
 ## When things go wrong
 
@@ -102,15 +122,8 @@ handle points to them. See
 
 ### A key or verifier is compromised
 
-The owners can replace a verifier or
-remove a notary key. That stops new bad bindings. It does not undo bindings
-already written.
-
-## Current status
-
-The contracts have not been audited. They are upgradeable. On each network
-one key owns all of them, and on Ethereum mainnet the same key owns
-`handles.link` in ENS. See [Security](/docs/resources/security/#admin-keys).
-
-These docs describe libID-contracts v0.27.0, which every network runs. See
-[Addresses](/docs/reference/addresses/) for the networks libID runs on.
+The owners can replace a verifier or remove a notary key. That stops new
+bad bindings. It does not undo bindings already written: a wrong binding
+stays until a newer proof of the same account replaces it. A faulty
+verifier can also write a binding with a time far in the future. No honest
+proof is newer, so only an upgrade by the owners can clear it.

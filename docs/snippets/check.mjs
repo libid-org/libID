@@ -30,6 +30,8 @@ const ENV = {
   IDENTITY_REGISTRY: '0x58Ac0CD5eC19C850A75D6183b3C3B2DE692FB20D',
   HANDLE_ESCROW: '0xE7eb0c675B757C12B1312dF652242b863624Bfab',
   FROM_BLOCK: '11963763',
+  // The address that holds testyakly on Sepolia.
+  ACCOUNT: '0xB2C7C8eA84932a0dADf8F6f0550cFc89A345540c',
   // anvil's second test account, funded on the fork.
   PRIVATE_KEY: '0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d',
 };
@@ -38,6 +40,7 @@ const SENDER = '0x70997970C51812dc3A010C7d01b50e0d17dc79C8';
 
 const PAGES = [
   'get-started/quickstart',
+  'get-started/link-an-account',
   'guides/lookup-wallet',
   'guides/resolve-handle',
   'guides/gate-contract',
