@@ -234,8 +234,9 @@ requires neither knowledge of the Bridge's public origin nor its membership in
 `Sec-Fetch-Site` values reject this absent-Origin case. Do not infer admission from
 `Referer`, `Host`, or forwarding headers; an explicit invalid, `null`, or
 unadmitted `Origin` always fails, even with `Sec-Fetch-Site: same-origin`.
-This exception admits only the public, read-only configuration response; it
-does not change Callback's connection allowlist.
+This exception admits only the routes whose origin enforcement above names
+it: the configuration GET and Telegram's token and key routes. It does not
+change Callback's connection allowlist.
 
 Both cases use `Content-Type: application/json`, `Cache-Control: no-store`,
 `Vary: Origin, Sec-Fetch-Site`, and `X-Content-Type-Options: nosniff`. Rejected
