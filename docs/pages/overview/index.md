@@ -66,7 +66,7 @@ it returns the wallet that bound it.
 | You | choose the account, sign in and send the proof from your wallet | everything about your own account | — |
 | The app | runs the sign-in, builds the transaction and sets its service fee | your account's id and handle | change the account or wallet a proof names |
 | The platform (Google, X, GitHub, Telegram) | confirms you own the account | that you signed in to this app | vouch for another platform's accounts |
-| The notary | watches X and GitHub sign-ins and signs what it saw | the sign-in, including the access token the platform issues, which can read your profile (and on X, your posts) | sign anything that counts once its key is removed |
+| The notary | watches X and GitHub sign-ins and signs what it saw; signs readings of Google's and Telegram's published keys | the sign-in, including the access token the platform issues, which can read your profile (and on X, your posts) | sign anything that counts once its key is removed |
 | The OAuth Bridge, the server holding the app's sign-in registrations | gives the app its sign-in settings; relays Telegram sign-ins | Telegram accounts it relays, and Google's sign-in answer on its page | decide what the chain accepts |
 | The keeper, a program anyone can run | brings Google's and Telegram's current keys on chain | public key lists | submit a key list a notary did not read |
 | The verifiers, contracts on chain | check each proof | the proof and its public inputs | widen a proof's time limits for a caller |

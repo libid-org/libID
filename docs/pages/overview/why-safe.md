@@ -63,6 +63,8 @@ These parties are trusted, not checked.
 ## If a binding is wrong
 
 Sign in again and send a new proof from the right wallet: a newer proof
-replaces the binding. If you think the contracts or a notary key have been
+replaces the binding. The one exception is a binding a misbehaving verifier
+wrote with a time far in the future; only the owners can undo it, by an
+upgrade. If you think the contracts or a notary key have been
 misused, the changes are public on chain, and the registry shows which
 wallet each account is bound to.
