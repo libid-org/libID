@@ -10,12 +10,31 @@ misbehaved, and the mechanism that bounds it. Every protection links to the
 [specification](/specs/) section that requires it and the contract line that
 enforces it. Contract links show the
 [`libid-contracts` v0.27.0](https://github.com/libid-org/libid-contracts/tree/v0.27.0)
-release.
+release, the one deployed, with one exception: `GoogleJwtRoots` runs
+v0.22.0 (v0.24.1 on five networks), so its deployed code can differ from
+the `JwtRootsBase.sol` lines linked here.
+
+## In short
+
+- **Checked on chain for every binding:** the proof names the sending
+  wallet, is spent once per chain, is newer than the binding it replaces,
+  and carries evidence from the platform or a trusted notary within its
+  time limit.
+- **Trusted, not checked:** each platform for its own accounts; the notary
+  for X and GitHub sign-ins and for Google's and Telegram's keys; and the
+  contract owners.
+- **One owner key reaches every binding.** The owners choose the verifiers,
+  and the registry writes whatever a verifier accepts, as long as its time
+  is later than the stored one, with no cap at the block time. A
+  misbehaving verifier can therefore move any binding, and a far-future
+  time leaves it impossible to replace. An upgrade can change stored
+  bindings directly. The only limit is that every such change is a public
+  transaction; the contracts add no waiting period.
 
 ## The trust boundaries
 
 ```mermaid
-flowchart LR
+flowchart TB
   subgraph Browser
     User --> App
     App --> Runtime[Ceremony runtime<br/>from the Distribution]
