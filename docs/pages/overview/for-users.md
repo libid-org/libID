@@ -20,8 +20,9 @@ You link it inside an app that uses libID. One such app is
 [handles.link](https://handles.link); any app that uses libID works the same
 way. The app opens a window where you sign in to your account as you always
 do. Then your wallet asks you to
-approve one transaction, which records the link. It carries a proof of your
-sign-in that names your account and your wallet, and the app cannot change
+approve one transaction, which pays the fees it shows and records the link.
+It gives no one a right to spend from your wallet later. It carries a proof
+of your sign-in that names your account and your wallet, and the app cannot change
 either. Before you approve, check on the app's page that the account and
 the wallet are yours, and stop if either is wrong.
 

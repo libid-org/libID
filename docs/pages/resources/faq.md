@@ -21,6 +21,13 @@ accounts, and the people who link their accounts in those apps.
 Yes. It runs on ten mainnets, Ethereum among them, and on three testnets.
 See [Addresses](/docs/reference/addresses/).
 
+## Is it safe?
+
+The chain checks every proof, but you also rely on the platforms, the
+notary and the contracts' owners. No outside firm has audited the contracts
+yet, and one owner key on each network can change any binding. See
+[What protects you](/docs/overview/why-safe/).
+
 ## Where do I link my account?
 
 In an app built on libID that offers it. One such app is
@@ -28,6 +35,17 @@ In an app built on libID that offers it. One such app is
 way. See [For users](/docs/overview/for-users/#how-you-link-it). libID has no
 sign-up of its own: you sign in to the platform in a popup, then approve the
 transaction your wallet sends.
+
+## What do I need to link an account?
+
+A wallet app, which holds your address and approves transactions; enough of
+the network's coin to pay the fees; and the account you want to link.
+
+## Can linking take money from my wallet?
+
+Only the amount you approve. The transaction pays the fees your wallet shows
+and records the link. It gives no one a right to spend from your wallet
+later.
 
 ## Where can I test today?
 

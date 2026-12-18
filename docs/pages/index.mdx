@@ -15,7 +15,9 @@ anyone can look up which wallet an account is linked to.
 
 On a blockchain, people are long addresses like `0x3f5c…`. You cannot send
 money to `@alice`, and you cannot tell who is behind an address. libID
-connects the names people already use to their wallets.
+connects the names people already use to their wallets. It is for apps and
+contracts that show names, pay handles or admit verified accounts, and for
+the people who link their accounts in them.
 
 The [libID protocol specification](/specs/) defines it in full.
 
@@ -36,10 +38,7 @@ watches those sign-ins and signs what it saw.
 flowchart TD
   S["You sign in to X, GitHub,<br>Google or Telegram"] --> P["Your browser makes a proof"]
   P --> W["Your wallet records the link<br>in the libID registry"]
-  W --> A["Apps show<br>a name"]
-  W --> C["Contracts admit<br>verified accounts"]
-  W --> E["ENS names<br>resolve"]
-  W --> H["Anyone can<br>pay a handle"]
+  W --> U["Apps and contracts read it:<br>show names, admit verified accounts,<br>send to ENS names, pay handles"]
   class W public
 ```
 
@@ -53,8 +52,9 @@ flowchart TD
   its name.
 - **Admit only verified accounts:** a contract can let in only wallets
   linked to an account.
-- **Send with ENS:** every linked handle is also an ENS name, so any wallet
-  that supports ENS can send to it.
+- **Send to a name:** every linked handle is also an ENS name, the readable
+  wallet names of the Ethereum Name Service, so any wallet that supports ENS
+  can send to it.
 
 ## What libID provides
 
@@ -72,7 +72,8 @@ flowchart TD
 
 ## Linking your own account
 
-Use an app built on libID; [handles.link](https://handles.link) is one.
+You need a wallet app, which holds your address and approves transactions,
+and an app built on libID; [handles.link](https://handles.link) is one.
 [Linking your account](/docs/overview/for-users/) says what happens, what
 you pay and who can see the link.
 

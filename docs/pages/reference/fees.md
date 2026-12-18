@@ -5,8 +5,10 @@ sidebar:
   order: 5
 ---
 
-A bind transaction pays up to three amounts, in the network's own coin.
-Reading a binding is free.
+Linking an account takes one transaction, and it pays up to three amounts,
+in the network's own coin: a verification fee for X and GitHub, the app's
+own fee if it charges one, and the network's transaction fee. Your wallet
+shows the total before you approve. Reading a binding is free.
 
 ## Verification fee
 
@@ -21,7 +23,8 @@ fees per binding, one per recorded session. Google and Telegram pay none.
 
 ## Service fee
 
-An app may add its own fee, as `feeAmount` and `feeReceiver` in
+An app may add its own fee, which the user pays in the same transaction. It
+is `feeAmount` and `feeReceiver` in
 [`bind`](/docs/reference/identity-registry/#bind). The proof does not cover
 it; the user agrees to it by sending the transaction.
 
@@ -39,12 +42,15 @@ has used.
 
 ## Amounts
 
-Read on 18 December 2026, with verifier version 1:
+Read on 18 December 2026, at Ethereum block 26,660,523 and Sepolia block
+12,365,876, with verifier version 1:
 
-| Network | GitHub or X | Google or Telegram | `ReferralSplitterV2` `fee()` | `shareBps()` |
-| --- | --- | --- | --- | --- |
-| Ethereum, block 26,660,523 | 0.000562 ETH | 0 | 0.005806 ETH | 3000 (30%) |
-| Sepolia, block 12,365,876 | 0.00036 ETH | 0 | 0.0055 ETH | 3000 (30%) |
+| Amount | Ethereum | Sepolia |
+| --- | --- | --- |
+| Verification fee, GitHub or X | 0.000562 ETH | 0.00036 ETH |
+| Verification fee, Google or Telegram | 0 | 0 |
+| An app's fee through `ReferralSplitterV2` | 0.005806 ETH | 0.0055 ETH |
+| The referrer's share of it, `shareBps()` | 30% | 30% |
 
 Each network sets its own amounts, in its own coin, and the owners can
 change them: read them before you show a price.

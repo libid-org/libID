@@ -37,7 +37,8 @@ it returns the wallet that bound it.
 
 ## Words used here
 
-- **Wallet:** the address you send transactions from.
+- **Wallet:** the app that holds your keys, and the address it sends
+  transactions from.
 - **Handle:** your account's public name, such as an X username.
 - **Fingerprint:** a hash of a value. The same value always gives the same
   fingerprint, and the fingerprint cannot be turned back into the value,
