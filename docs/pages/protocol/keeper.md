@@ -92,12 +92,19 @@ response and the reading's time before applying it whole
   REQ-PLAT-82 asks that Telegram's keys be listed within an hour
   ([REQ-PLAT-82](/specs/platform-ceremonies/#6a3-signing-keys),
   [§3.4](/specs/platform-ceremonies/#34-signing-key-lifecycle)).
-- **A dropped key stops being trusted within hours.** Once the issuer stops
-  publishing a key the list trusts, the keeper reads again after its
-  six-hour hold, and that reading leaves the key trusted for at most two
-  hours more
+- **A dropped Telegram key stops being trusted within hours.** Once the
+  issuer stops publishing a key `TelegramJwtRoots` trusts, the keeper reads
+  again after its six-hour hold, and that reading leaves the key trusted
+  for at most two hours more
   ([REQ-PLAT-72](/specs/platform-ceremonies/#34-signing-key-lifecycle),
   [`JwtRootsBase.sol:800-801`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L800-L801)).
+  `GoogleJwtRoots` still runs the code of libID-contracts v0.22.0 (v0.24.1
+  on Avalanche C-Chain, OP Mainnet, Monad, Arc and Polygon PoS): a key
+  Google drops stays trusted for up to 30 days after the last reading that
+  listed it, where v0.27.0 trusts it for 2 hours after the reading that
+  replaced it
+  ([`GoogleJwtRoots.sol:346-351`](https://github.com/libid-org/libid-contracts/blob/v0.22.0/solidity/contracts/ceremony/GoogleJwtRoots.sol#L346-L351),
+  [`:725-728`](https://github.com/libid-org/libid-contracts/blob/v0.22.0/solidity/contracts/ceremony/GoogleJwtRoots.sol#L725-L728)).
 - **An old reading cannot roll a list back.** Anyone may submit, so a
   reading must be at most an hour old and strictly newer than that list's
   current reading. Within its hour the same reading can update any list

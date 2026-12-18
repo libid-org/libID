@@ -102,6 +102,14 @@ Callback on the Bridge's
   its publisher
   ([ASM-CCDP-01](/specs/ccdp/#conventions-and-boundary),
   [Security Considerations](/specs/ccdp-distribution/#security-considerations)).
+  A release can be traced to its source. The repository's CI builds each
+  release image from a commit on `main` and promotes it by digest, never
+  rebuilding it. The Worker's URL is the SHA-256 of its bytes, which embed
+  its whole resource graph, so comparing the Worker URL an origin's
+  Prefetch pins with the one in the image built from the release's commit
+  shows whether the origin serves that release
+  ([Publication and upgrades](https://github.com/libid-org/libid/blob/main/ts/packages/ceremony/docs/distribution.md#publication-and-upgrades),
+  [Worker selection](/specs/ccdp-distribution/#worker-selection)).
 - **The Prover proves in zero-knowledge mode with fresh randomness.** The
   privacy of the account behind a binding rests on it
   ([System model](/specs/#system-model-and-specification-ownership)).
