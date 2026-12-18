@@ -8,7 +8,10 @@ key list (`GoogleJwtRoots`, `TelegramJwtRoots`) trusts, and the list learns
 keys only from notarized readings of the issuer's published key set. The
 [keeper](https://github.com/libid-org/keeper) is a service that submits
 those readings. Submitting is open to anyone: `rotate` takes no role and no
-allowlist, only the Notary Fee and gas. Keeper links show the
+allowlist, only the Notary Fee and gas, but each reading must carry the
+signature of a notary key the Notary Service trusts. Anyone can run an OAuth
+Bridge or a keeper: their code is open and their images are public
+([What you rely on](/docs/overview/why-safe/#what-you-rely-on)). Keeper links show the
 [v0.9.0](https://github.com/libid-org/keeper/tree/v0.9.0) release, contract
 links the
 [`libid-contracts` v0.27.0](https://github.com/libid-org/libid-contracts/tree/v0.27.0)
@@ -17,20 +20,20 @@ release.
 ```mermaid
 sequenceDiagram
   participant Keeper
-  participant Issuer as Google or Telegram key endpoint
+  participant Issuer as Key endpoint<br/>(Google or Telegram)
   participant Notary
-  participant List as Key list (each network)
-  participant NS as Notary Service
+  participant List as Key list<br/>(each network)
+  participant NS as Notary<br/>Service
   loop Every hour
-    Keeper->>Issuer: Fetch the published key set
-    Keeper->>List: How long is each key trusted?
-    alt A key is untrusted, expired, expiring or dropped
-      Keeper->>Notary: Read the key set again, notarized
-      Notary->>Issuer: The same request, observed over TLS
+    Keeper->>Issuer: Fetch the<br/>published key set
+    Keeper->>List: How long is each<br/>key trusted?
+    alt A key is untrusted,<br/>expired, expiring or dropped
+      Keeper->>Notary: Read the key set<br/>again, notarized
+      Notary->>Issuer: The same request,<br/>observed over TLS
       Notary-->>Keeper: Signed reading
-      Keeper->>List: rotate(reading), paying the Notary Fee
-      List->>NS: Is the reading signed by a trusted notary key?
-      List->>List: Check host, request, time and keys, then store
+      Keeper->>List: rotate(reading), paying<br/>the Notary Fee
+      List->>NS: Signed by a trusted<br/>notary key?
+      List->>List: Check host, request,<br/>time and keys, then store
     end
   end
 ```

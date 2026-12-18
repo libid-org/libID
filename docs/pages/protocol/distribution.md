@@ -4,7 +4,7 @@ description: What a CCDP Distribution serves to the ceremony popup, how an OAuth
 ---
 
 The ceremony runs in a popup, on pages the application does not host. A
-CCDP Distribution is the static web origin that serves them: the Prefetch
+CCDP (Ceremony Cross-Document Protocol) Distribution is the static web origin that serves them: the Prefetch
 and Prover pages, the callback page that OAuth Bridges serve, a Service
 Worker, a version list, and the proving assets (JavaScript, WASM and
 circuits). One Distribution serves any number of Bridges and keeps no list
@@ -12,18 +12,18 @@ of them. It may be the canonical libID release or one an operator publishes
 ([Distribution boundary](/specs/ccdp-distribution/#distribution-boundary)).
 
 ```mermaid
-flowchart LR
+flowchart TB
+  App[Application] -->|reads versions.json| Dist[(CCDP Distribution)]
+  Dist -->|callback.html,<br/>fetched server-side| Bridge[OAuth Bridge]
   subgraph Popup[One ceremony popup]
-    direction LR
+    direction TB
     Prefetch --> SignIn[Platform sign-in] --> Callback --> Prover
   end
-  Dist[(CCDP Distribution)] -->|served from the CCDP origin| Prefetch
-  Dist -->|served from the CCDP origin| Prover
-  Dist -->|callback.html, fetched server-side| Bridge[OAuth Bridge]
-  Bridge -->|served at its /auth/callback| Callback
+  Dist -->|served from<br/>the CCDP origin| Prefetch
+  Dist -->|served from<br/>the CCDP origin| Prover
+  Bridge -->|served at its<br/>/auth/callback| Callback
   Prefetch -->|registers| Worker[Service Worker]
-  Worker -->|proving assets, cached| Prover
-  App[Application] -->|reads versions.json| Dist
+  Worker -->|proving assets,<br/>cached| Prover
 ```
 
 The popup is one window whose page changes at each step. Prefetch and Prover

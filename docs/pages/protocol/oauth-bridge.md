@@ -9,32 +9,34 @@ publishes the public ceremony configuration, serves the callback page at the
 registered redirect URI, and, for Telegram only, swaps the code for a token
 with the app's secret. It decides nothing the chain accepts. The Bridge, the
 application and the [CCDP Distribution](/docs/protocol/distribution/) may
-each have a different operator.
+each have a different operator. Anyone can run an OAuth Bridge or a keeper:
+their code is open and their images are public
+([What you rely on](/docs/overview/why-safe/#what-you-rely-on)).
 
 ```mermaid
 sequenceDiagram
   participant App as Application
   participant Bridge as OAuth Bridge
-  participant Dist as CCDP Distribution
-  participant Popup as Ceremony popup
-  participant Platform as Identity platform
-  Bridge->>Dist: Fetch the callback page (at startup, then revalidated)
-  Bridge->>Bridge: Insert allowed origins and the CCDP origin
-  App->>Bridge: GET /api/v1/ceremony/config
-  Bridge-->>App: Client ids, public credentials, CCDP origin
+  participant Dist as CCDP<br/>Distribution
+  participant Popup as Ceremony<br/>popup
+  participant Platform as Identity<br/>platform
+  Bridge->>Dist: Fetch the callback<br/>page (at startup,<br/>then revalidated)
+  Bridge->>Bridge: Insert allowed<br/>origins and the<br/>CCDP origin
+  App->>Bridge: GET /api/v1/<br/>ceremony/config
+  Bridge-->>App: Client ids, public<br/>credentials,<br/>CCDP origin
   App->>Dist: GET /ccdp/versions.json
   App->>Popup: Open the ceremony
   Popup->>Platform: Sign in and consent
-  Platform-->>Popup: Redirect to the Bridge's /auth/callback
+  Platform-->>Popup: Redirect to the<br/>Bridge's<br/>/auth/callback
   Popup->>Bridge: GET /auth/callback
-  Bridge-->>Popup: The configured callback page
-  Popup->>Popup: Callback authenticates the application, then opens the Prover
+  Bridge-->>Popup: The configured<br/>callback page
+  Popup->>Popup: Callback<br/>authenticates the<br/>application, then<br/>opens the Prover
   opt Telegram
-    Popup->>Bridge: POST /api/v1/ceremony/telegram/token
-    Bridge->>Platform: Code exchange with the client secret
+    Popup->>Bridge: POST /api/v1/ceremony/<br/>telegram/token
+    Bridge->>Platform: Code exchange with<br/>the client secret
     Platform-->>Bridge: Token response
     Bridge-->>Popup: The response, unchanged
-    Popup->>Bridge: GET /api/v1/ceremony/telegram/jwks
+    Popup->>Bridge: GET /api/v1/ceremony/<br/>telegram/jwks
     Bridge-->>Popup: Telegram's key set
   end
 ```
@@ -56,7 +58,7 @@ sequenceDiagram
   ([Public configuration](/specs/oauth-bridge/#public-configuration)).
 - **Origin admission.** The configuration and Telegram routes answer a
   browser only from an origin in the deployment's allowlist, which always
-  adds the CCDP origin, or, for a GET that sends no `Origin`, when the
+  adds the CCDP origin, or, for a request that sends no `Origin`, when the
   browser marks it same-origin. The allowlist comes from
   deployment configuration, never from a request
   ([REQ-BRIDGE-01](/specs/oauth-bridge/#deployment-configuration),
@@ -107,8 +109,9 @@ of their tokens reaches the Bridge's server.
 - **The Bridge serves correct code and configuration.** Its code and
   deployment are trusted for the browser ceremony, not for what the chain
   accepts. A compromised Bridge can serve a callback page that reads the
-  OAuth return, Google's ID token included, and for Telegram it can leak the
-  client secret and the identities it relays
+  OAuth return in the browser, Google's ID token included: the fragment never
+  reaches the server, but it reaches the page the Bridge served. For Telegram
+  it can leak the client secret and the identities it relays
   ([ASM-CCDP-01](/specs/ccdp/#conventions-and-boundary),
   [Security Considerations](/specs/oauth-bridge/#security-considerations),
   [platform ceremonies §9](/specs/platform-ceremonies/#9-security-considerations)).
