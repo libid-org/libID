@@ -7,7 +7,9 @@ sidebar:
 
 libID links your Google, X, GitHub or Telegram account to your wallet, so
 that someone who knows your username can find your wallet and pay you
-([How libID works](/docs/overview/)).
+([How libID works](/docs/overview/)). The rest of these docs call this link
+a binding. Whom you rely on, and what the chain checks for you, is in
+[What protects you](/docs/overview/why-safe/).
 
 ## How you link it
 
@@ -15,8 +17,10 @@ You link it inside an app that uses libID. The app opens a window where you
 sign in to your account as you always do. Then your wallet asks you to
 approve one transaction, which records the link
 ([From your account to your wallet](/docs/overview/#from-your-account-to-your-wallet)).
-Before you approve, check that the wallet and the account are yours, and
-stop if either is wrong.
+It carries a proof of your sign-in that names your account and your
+wallet, and the app cannot change either
+([Who does what](/docs/overview/#who-does-what)). Before you approve, check
+that the wallet and the account are yours, and stop if either is wrong.
 
 ## What you pay
 
@@ -79,7 +83,7 @@ so warn the people who pay you.
 - **Your wallet's name:** you can stop showing your username as your
   wallet's name. The account stays linked
   ([A binding's life](/docs/protocol/contracts/#a-bindings-life)).
-- **Deleting it:** you cannot delete a link. Only a newer link replaces it,
+- **Deleting it:** you cannot delete a link. A newer link replaces it,
   and what was once written stays in the public record
   ([A binding's life](/docs/protocol/contracts/#a-bindings-life),
   [A disclosure is permanent](/docs/concepts/primary-handle/#a-disclosure-is-permanent)).
