@@ -5,8 +5,7 @@ description: What the oidc-google and oidc-telegram circuits prove about an ID t
 
 A Google or Telegram binding carries a zero-knowledge proof that the user
 holds an ID token the issuer signed, and that the token names the account
-and the address of this binding. The token itself never leaves the browser. Telegram bindings are accepted on
-the testnets only ([Ethereum](/docs/networks/ethereum/)).
+and the address of this binding. The token itself never leaves the browser.
 The proof exposes only what the chain needs: the Authorization Digest, a
 hash of the client, two account nodes, a time and the signing key.
 

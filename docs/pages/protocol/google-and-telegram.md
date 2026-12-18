@@ -9,8 +9,7 @@ the issuer publishes. libID proves that token in zero knowledge in the
 browser, and the chain checks two things the proof cannot: that the signing
 key is one the issuer published, and that the token is still in time. No
 notary observes the sign-in, so a Google or Telegram binding pays no Notary
-Fee. Google bindings are accepted on every network; Telegram bindings on the
-testnets only ([Ethereum](/docs/networks/ethereum/)).
+Fee.
 
 Every statement below links to the [specification](/specs/) section that
 requires it and the code that enforces it. Contract links show the
@@ -150,7 +149,7 @@ The proof does not carry a key id, so trust is checked by the modulus alone.
 
 The key list is a contract per issuer: `GoogleJwtRoots` and
 `TelegramJwtRoots`, each deployed on every chain that runs libID, Ethereum
-included, though only the testnets accept Telegram bindings. Both share one implementation,
+included. Both share one implementation,
 [`JwtRootsBase.sol`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol),
 and differ only in the host they read
 ([`CeremonyProfile.sol:63-66`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/CeremonyProfile.sol#L63-L66)).
