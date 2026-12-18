@@ -16,7 +16,9 @@ requires it and the code that enforces it. Contract links show the
 [`libid-contracts` v0.27.0](https://github.com/libid-org/libid-contracts/tree/v0.27.0)
 release, circuit links the
 [`libid-circuits` v0.9.0](https://github.com/libid-org/libid-circuits/tree/v0.9.0)
-release it pins. The proof itself has [its own page](/docs/protocol/proofs/).
+release it pins. The proof itself has [its own page](/docs/protocol/proofs/),
+and what each party is trusted for is on
+[How libID protects a binding](/docs/protocol/protections/).
 
 ## The flow
 
