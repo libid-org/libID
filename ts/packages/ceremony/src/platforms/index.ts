@@ -6,6 +6,9 @@ import * as googleEvents from './google/1/events.js'
 import * as googleUrl from './google/1/url.js'
 import * as google from './google/1/validation.js'
 import type { ReturnRules } from './oauthReturn.js'
+import * as telegramEvents from './telegram/1/events.js'
+import * as telegramUrl from './telegram/1/url.js'
+import * as telegram from './telegram/1/validation.js'
 import { type Identity, resultAdapter } from './validation.js'
 import { provider as x } from './x/1/provider.js'
 
@@ -67,6 +70,20 @@ export const platforms = {
   },
   [x.platform]: x.entry,
   [github.platform]: github.entry,
+  telegram: {
+    requiresClientCredential: false,
+    loginIsolatesWindow: false,
+    isClientId: telegram.isClientId,
+    versions: {
+      1: {
+        assetSet: 'telegram',
+        tokenFirst: false,
+        ...telegramUrl,
+        ...telegramEvents,
+        ...resultAdapter(telegram),
+      },
+    },
+  },
 } as const satisfies Record<string, PlatformEntry>
 
 export type PlatformId = keyof typeof platforms

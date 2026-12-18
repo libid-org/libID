@@ -15,6 +15,7 @@ import {
   type SupportedCeremonyVersion,
   supportedPlatforms,
 } from '../../platforms/index.js'
+import { buildTelegramPublicInputs } from '../../platforms/telegram/1/validation.js'
 import { b64urlDecode, b64urlEncode } from '../../primitives.js'
 import {
   BRIDGE,
@@ -149,14 +150,28 @@ const identity = {
   userName: 'a@b.c',
 }
 
-function proofFor(connection: FakeConnection, claimed: Identity<'google'> = identity) {
+/** The digest the last authorization request carried as its nonce. */
+function navigatedDigest(connection: FakeConnection) {
   const url = connection.navigations.filter((navigation) => navigation.away).at(-1)?.url
-  const digest = url ? b64urlDecode(new URL(url).searchParams.get('nonce')!)! : new Uint8Array(32)
+  return url ? b64urlDecode(new URL(url).searchParams.get('nonce')!)! : new Uint8Array(32)
+}
+
+function proofFor(connection: FakeConnection, claimed: Identity<'google'> = identity) {
+  const digest = navigatedDigest(connection)
   const fields = { tokenExpiresAt: 42, signingKeyModulus: new Uint8Array(256) }
   return {
     identityProof: new Uint8Array([1]),
     ...fields,
     publicInputs: buildGooglePublicInputs(digest, claimed, fields),
+  }
+}
+
+function telegramProofFor(connection: FakeConnection, claimed: Identity<'telegram'>) {
+  const fields = { tokenIssuedAt: 42, signingKeyModulus: new Uint8Array(256) }
+  return {
+    identityProof: new Uint8Array([1]),
+    ...fields,
+    publicInputs: buildTelegramPublicInputs(navigatedDigest(connection), claimed, fields),
   }
 }
 
@@ -429,7 +444,7 @@ it('rejects a duplicate live ID without coercing boxed strings [KIT-008]', async
 it.each(supportedPlatforms)(
   'snapshots ledger routing once for %s [LIBID-MOD-014/015] [LIBID-OAUTH-003] [LIBID-OAUTH-016]',
   async (platformId) => {
-    const oidc = fixtures[platformId].proverKind === 'oidc'
+    const { pkce } = platforms[platformId].versions[1]
     const domain = new Uint8Array(32)
     const data = new Uint8Array([1, 2])
     const ledger = {
@@ -454,7 +469,7 @@ it.each(supportedPlatforms)(
     connection.receive({ type: 'event', event: 'prover', phase: 'started', timestamp: 3 })
     const message = connection.send.mock.calls[0][0]
     expect(message.notaryAddress).toBe('https://local-notary.test:8443')
-    if (oidc) {
+    if (!pkce) {
       expect(message.codeVerifier).toBeNull()
       expect(authorization.searchParams.has('code_challenge')).toBe(false)
     } else {
@@ -465,7 +480,7 @@ it.each(supportedPlatforms)(
     }
     for (const key of ['ledgerId', 'chainId', 'isTestnet']) expect(message).not.toHaveProperty(key)
     // Every platform delivers an accepted result bound to the retained client digest.
-    const { identity: claimed } = fixtures[platformId]
+    const { identity: claimed, proverKind } = fixtures[platformId]
     const attestation = {
       attestedData: LIBID_RS_ATTESTED_DATA.slice(),
       signature: new Uint8Array(65),
@@ -476,11 +491,13 @@ it.each(supportedPlatforms)(
       proof:
         claimed.platformId === 'google'
           ? proofFor(connection, claimed)
-          : {
-              bearerLinkProof: new Uint8Array([1]),
-              tokenAttestation: attestation,
-              identityAttestation: attestation,
-            },
+          : claimed.platformId === 'telegram'
+            ? telegramProofFor(connection, claimed)
+            : {
+                bearerLinkProof: new Uint8Array([1]),
+                tokenAttestation: attestation,
+                identityAttestation: attestation,
+              },
     })
     const result = await pending
     if (result.status !== 'accepted') throw new Error('Expected proof')
@@ -491,7 +508,9 @@ it.each(supportedPlatforms)(
       authorizationNonce: result.oauthProof.authorizationNonce,
     })
     expect(result.oauthProof.authorizationDigest).toEqual(expectedDigest)
-    if (oidc) expect(authorization.searchParams.get('nonce')).toBe(b64urlEncode(expectedDigest))
+    expect(authorization.searchParams.get('nonce')).toBe(
+      proverKind === 'oidc' ? b64urlEncode(expectedDigest) : null,
+    )
   },
 )
 
@@ -604,14 +623,17 @@ it('keeps the Prefetch navigation error like the authorization navigation error'
   })
 })
 
-describe('a window lost during authorization [LIBID-BROWSER-031]', () => {
+describe('a window lost before or during authorization [LIBID-BROWSER-031]', () => {
   // The agreed wording, written out. X's login page isolates the window from a browser signed out
   // of x.com.
   const lostText = {
     x: 'The X window closed or lost its connection. If X asked you to log in, log in to X in this browser first, then try again.',
     google: 'The Google window closed before you finished. Try again.',
     github: 'The GitHub window closed before you finished. Try again.',
+    telegram: 'The Telegram window closed before you finished. Try again.',
   } satisfies Record<PlatformId, string>
+  // Before Prefetch readiness the window has not reached the platform's login.
+  const earlyText = { ...lostText, x: 'The X window closed before you finished. Try again.' }
 
   const lost = { outcome: 'failed', code: 'popup-unavailable' } as const
   const fromLoss = { name: 'PopupError', code: 'popup-unavailable' }
@@ -653,8 +675,30 @@ describe('a window lost during authorization [LIBID-BROWSER-031]', () => {
     })
   })
 
+  it.each(supportedPlatforms)(
+    'names %s, without the login advice, for a window lost before Prefetch is ready',
+    async (platformId) => {
+      const { connection, result } = await started(platformId)
+      connection.end(lost)
+      await expect(result).rejects.toMatchObject({
+        event: 'prefetch-dispatch',
+        message: earlyText[platformId],
+        cause: fromLoss,
+      })
+    },
+  )
+
+  it('names the platform when the Prefetch navigation finds the window lost', async () => {
+    const { connection, ceremony } = await setup({ client: await clientFor('x'), platformId: 'x' })
+    connection.navigate.mockRejectedValueOnce(new PopupError('popup-unavailable'))
+    await expect(ceremony.proveUserIdentity()).rejects.toMatchObject({
+      event: 'prefetch-dispatch',
+      message: earlyText.x,
+      cause: fromLoss,
+    })
+  })
+
   it.each([
-    ['before Prefetch is ready', 'prefetch-dispatch', () => {}],
     [
       'once Callback forwarded the return',
       'prover',
