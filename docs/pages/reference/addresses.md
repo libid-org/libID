@@ -114,10 +114,18 @@ unless Google rotates its keys again first. v0.27.0 trusts it for two hours,
 and the deployed code has no `PREVIOUS_GRACE()`.
 
 `NotaryService`, the GitHub verifier and, on eight networks, the Google
-verifier run earlier builds with the same rules, functions, events and errors.
+verifier run earlier builds with the same functions, events, errors and checks
+on every binding. The earlier Google verifier's `setJwtRoots`, which only the
+owners call, does not check that the key list reads Google's key host.
+The networks fall in two groups:
+
+- **First eight:** Ethereum, Arbitrum One, Base, BNB Smart Chain, Eden, and
+  the three testnets.
+- **Last five:** Avalanche C-Chain, OP Mainnet, Monad, Arc and Polygon PoS.
+
 Each row gives the release whose build matches the deployed code:
 
-| Contract | Ethereum, Arbitrum One, Base, BNB Smart Chain, Eden and the testnets | Avalanche C-Chain, OP Mainnet, Monad, Arc and Polygon PoS |
+| Contract | First eight | Last five |
 | --- | --- | --- |
 | `GoogleJwtRoots` | v0.22.0 | v0.24.1 |
 | Google platform verifier | v0.22.0 | v0.27.0 |

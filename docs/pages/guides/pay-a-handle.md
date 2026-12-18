@@ -16,8 +16,8 @@ flowchart TD
   D["Sender deposits to carol"] --> Q["Is carol bound?"]
   Q -- yes --> F["Carol is paid at once"]
   Q -- no --> H["The escrow holds the funds"]
-  H -- "Carol binds, then claims" --> C["Carol is paid"]
-  H -- "30 days on, the sender refunds first" --> R["The sender is paid back"]
+  H -- "Carol binds,<br>then claims" --> C["Carol is paid"]
+  H -- "30 days on, the<br>sender refunds first" --> R["The sender is<br>paid back"]
 ```
 
 A paid deposit emits `Forwarded`, a held one `Deposited`. Held funds end one

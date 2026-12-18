@@ -17,15 +17,18 @@ cannot bind another.
 
 ## Current status
 
-The contracts have not been audited. They are upgradeable. On each network
+The contracts have had no outside audit yet. They are upgradeable. On each network
 one key owns all of them, and on Ethereum mainnet the same key owns
 `handles.link` in ENS. That key is a single ordinary account, not a multisig
 or a contract, and a change it makes takes effect at once, with no waiting
-period. See [Security](/docs/resources/security/#admin-keys).
+period. See [Security](/docs/resources/security/#admin-keys) and
+[What you rely on](/docs/overview/why-safe/#what-you-rely-on).
 
 These docs describe libID-contracts v0.27.0. Every network enforces its
-rules, except that `GoogleJwtRoots` runs earlier code: a replaced Google key
-stays trusted up to 30 days, not two hours. See
+rules, except that `GoogleJwtRoots` runs earlier code. When Google replaces
+a signing key, v0.27.0 stops trusting the old one two hours later; the
+deployed code can keep trusting it up to 30 days. Under either, no key
+stays trusted more than 30 days after the last reading that listed it. See
 [the deployed versions](/docs/reference/addresses/#deployed-versions).
 
 ## What it does not prove

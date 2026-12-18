@@ -8,8 +8,6 @@ import { tagline } from '../../site/src/tagline.mjs';
 
 <p>{tagline}</p>
 
-The [libID protocol specification](/specs/) describes how libID works.
-
 libID links a social account, such as your X, GitHub, Google or Telegram
 account, to a wallet address on a blockchain. That link is called a binding.
 
@@ -25,7 +23,8 @@ itself never goes on chain. To link your own account, go to
 For X and GitHub, a notary takes part in the sign-in. It is a service that
 watches the encrypted connection between your browser and the platform, and
 signs that the answer really came from the platform. Google and Telegram
-sign their answers themselves.
+sign their answers themselves, and the chain checks that signature, so it
+holds even though Telegram's answer passes through a server the app runs.
 
 Once the binding is recorded, anyone can read it from the chain. You can pay
 a handle even before its owner has joined, show a name instead of `0x…`, let
@@ -57,9 +56,12 @@ call [`quoteBind`](/docs/reference/identity-registry/#quotebind) on
 `ReferralSplitterV2` for the splitter's fee.
 
 You rely on the platforms, the notary and the contract owners. The contracts
-have not been audited, and on each network one key owns all of them. See
+have had no outside audit yet, and on each network one key owns all of them.
+See [What you rely on](/docs/overview/why-safe/#what-you-rely-on),
 [What a binding proves](/docs/concepts/trust/) and
 [How binding works](/docs/how-binding-works/).
+
+The [libID protocol specification](/specs/) describes how libID works.
 
 ## Start here
 
@@ -73,5 +75,5 @@ have not been audited, and on each network one key owns all of them. See
 ## Before you build on it
 
 - [What a binding proves](/docs/concepts/trust/), and whom you trust for it.
-- [Security](/docs/resources/security/): the contracts have not been audited.
+- [Security](/docs/resources/security/): no outside audit yet.
 - [Networks](/docs/networks/): what is deployed where.

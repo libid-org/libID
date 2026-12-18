@@ -193,7 +193,9 @@ reverts `PrimaryWithoutHandle`.
 
 `feeAmount` is a service fee that goes to `feeReceiver`. A bind with no fee
 passes `(0, address(0))`. Send `quoteBindFor(platformId, verifierVersion,
-payload)` plus `feeAmount` as `msg.value`, exactly.
+payload)` plus `feeAmount` as `msg.value`, exactly: less than the quote
+reverts `WrongBindValue`, and any other amount above it reverts
+`WrongFeeValue`.
 
 ### bindPrivately
 

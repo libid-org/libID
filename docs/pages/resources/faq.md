@@ -23,8 +23,9 @@ See [Addresses](/docs/reference/addresses/).
 
 ## Where do I link my account?
 
-In an app built on libID that offers it. libID has no sign-up of its own;
-the link is a transaction your wallet sends.
+In an app built on libID that offers it. libID has no sign-up of its own:
+you sign in to the platform in a popup, then approve the transaction your
+wallet sends.
 
 ## Where can I test today?
 
@@ -34,17 +35,17 @@ On [Sepolia](/docs/networks/sepolia/),
 guides use Sepolia. To send transactions without spending anything, fork
 Sepolia with anvil; see [Test on a local chain](/docs/guides/local-chain/).
 
-## How does a user create a binding?
-
-People link an account at [handles.link](https://handles.link), a separate
-app built on libID.
+## How do I let users link accounts in my app?
 
 libID does not run an OAuth Bridge that other apps can use today. To create
 bindings in your own app, you run your own
 [OAuth Bridge](https://github.com/libid-org/libID-bridge-rs), with your own
 OAuth app registered at each platform. The Bridge points the browser at a
-CCDP Distribution, the code that runs the sign-in and builds the proof: the
-one libID publishes at `https://ccdp.lib.id`, or your own. The libID repository's
+CCDP Distribution: CCDP, the
+[Ceremony Cross-Document Protocol](/specs/ccdp/), is how the sign-in pages
+talk to each other, and a Distribution serves the code that runs the sign-in
+and builds the proof. Use the one libID publishes at `https://ccdp.lib.id`,
+or your own. The libID repository's
 dev app starts a Bridge, a CCDP Distribution and a notary on your machine:
 
 ```sh

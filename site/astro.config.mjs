@@ -5,6 +5,9 @@ import { unified } from '@astrojs/markdown-remark';
 import specMarkdown from './src/spec-markdown.mjs';
 import { description } from './src/tagline.mjs';
 
+// A sidebar group listing one folder of the docs.
+const group = (label, dir) => ({ label, items: [{ autogenerate: { directory: `docs/${dir}` } }] });
+
 export default defineConfig({
   site: 'https://lib.id',
   redirects: { '/docs/advanced/how-binding-works/': '/docs/how-binding-works/' },
@@ -41,9 +44,9 @@ export default defineConfig({
           label: 'Docs',
           items: [
             { label: 'Introduction', slug: 'docs' },
+            group('Overview', 'overview'),
             { label: 'How binding works', slug: 'docs/how-binding-works' },
             ...[
-              ['Overview', 'overview'],
               ['Get started', 'get-started'],
               ['Concepts', 'concepts'],
               ['Guides', 'guides'],
@@ -54,7 +57,7 @@ export default defineConfig({
               ['Resources', 'resources'],
               ['Protocol', 'protocol'],
               ['Advanced', 'advanced'],
-            ].map(([label, dir]) => ({ label, items: [{ autogenerate: { directory: `docs/${dir}` } }] })),
+            ].map(([label, dir]) => group(label, dir)),
           ],
         },
         { label: 'Specs', items: [{ autogenerate: { directory: 'specs' } }] },

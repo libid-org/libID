@@ -11,9 +11,11 @@ transaction, and then sees the chain name their address by that account.
 
 ## Before you start
 
-- **An OAuth Bridge that lists your page's origin.** The sign-in reads its
-  settings from a Bridge, and a Bridge answers only the origins in its
-  `allowedAppOrigins`. You can run one from
+- **Your own OAuth Bridge, listing your page's origin.** The sign-in reads
+  its settings from a Bridge, and a Bridge answers only the origins in its
+  `allowedAppOrigins`, so an app runs its own. Anyone can run an OAuth
+  Bridge or a keeper: their code is open and their images are public
+  ([What you rely on](/docs/overview/why-safe/#what-you-rely-on)). Run one from
   [libID-bridge-rs](https://github.com/libid-org/libID-bridge-rs), with an
   OAuth app registered at each platform you enable. For this guide, list
   `http://localhost:5173`.
@@ -206,16 +208,16 @@ async function bind(platform: PlatformId, operation: Operation, result: Accepted
     account,
   } as const
   const gas = await chain.estimateContractGas(call)
-  const { maxFeePerGas } = await chain.estimateFeesPerGas()
-  const total = fee + gas * maxFeePerGas
+  const fees = await chain.estimateFeesPerGas()
+  const total = fee + gas * fees.maxFeePerGas
   const agreed = confirm(
     `Link ${platform} account ${handle} to ${account}? It shows ${handle} on chain as this ` +
       `address's name. It costs at most ${formatEther(total)} ETH: ${formatEther(fee)} to ` +
-      `verify the proof and up to ${formatEther(gas * maxFeePerGas)} for gas.`,
+      `verify the proof and up to ${formatEther(gas * fees.maxFeePerGas)} for gas.`,
   )
   if (!agreed) return say('You did not link the account.')
 
-  const hash = await wallet.writeContract({ ...call, gas })
+  const hash = await wallet.writeContract({ ...call, gas, ...fees })
   say('Waiting for the transaction…')
   await chain.waitForTransactionReceipt({ hash })
   const primary = await primaryHandleOf({ client: chain, address: registry }, account)
@@ -223,8 +225,16 @@ async function bind(platform: PlatformId, operation: Operation, result: Accepted
 }
 ```
 
-`quoteBindFor` is what verifying this proof costs. With the gas estimate, it
-gives the most the user can pay, shown before the wallet asks them to sign.
+`quoteBindFor` is what verifying this proof costs. With the gas limit and
+the most per gas the transaction may pay, both passed to the wallet, it gives
+the most the user can pay, shown before the wallet asks them to sign. For the
+gas a bind has used, see
+[What it costs](/docs/how-binding-works/#what-it-costs).
+
+The `1` in both calls is the verifier version. `CeremonyProofVerifier` keeps
+one verifier per platform and version, and checks the proof with the one the
+call names. On 18 December 2026, version 1 was the only one Sepolia and
+Ethereum answered `quoteBind` for.
 
 `bind` with a handle and `primary` set shows the handle on chain as the
 address's name. That is what lets `primaryHandleOf` read it back. For Google,
