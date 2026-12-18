@@ -21,6 +21,8 @@ rule that enforces it.
 
 - The app cannot swap the account or the wallet a proof names.
   [How](/docs/protocol/protections/#the-app)
+- The app sets the transaction's service fee; check it before you send.
+  [How](/docs/protocol/protections/#the-app)
 - Your handle is written out on chain only when you choose to show it;
   otherwise the chain keeps only its fingerprint, which anyone who knows or
   guesses the handle can match.
@@ -29,10 +31,11 @@ rule that enforces it.
 
 ## The platforms and the notary
 
-- Each platform vouches only for its own accounts.
+- Each platform vouches only for its own accounts: the proof is tied to
+  that platform.
   [How](/docs/protocol/protections/#the-platform)
-- A notary's signature on an X or GitHub sign-in is accepted only from a
-  trusted key, and only for an hour.
+- A notary's record of an X or GitHub sign-in is accepted only under a
+  trusted key, and only for an hour, so an old record cannot be replayed.
   [How](/docs/protocol/protections/#the-notary)
 - Google's and Telegram's keys come only from notarized readings of the keys
   they publish, and lapse at most 30 days after the last reading that lists them.
@@ -60,9 +63,10 @@ lists what each could do and what bounds it.
 - **The platform:** a platform that lies can bind any of its own accounts.
   [How](/docs/protocol/protections/#the-platform)
 - **The notary:** a notary key that signs a false session can bind any X or
-  GitHub account, and a false reading of Google's or Telegram's keys can
-  bind accounts there.
+  GitHub account until the key is removed, and a false reading of Google's
+  or Telegram's keys can bind accounts there for up to 30 days.
   [How](/docs/protocol/protections/#the-notary)
-- **The contract owners:** they choose the verifiers and keys, and an
-  upgrade can change stored bindings.
+- **The contract owners:** they choose the verifiers, the notary keys and
+  the key lists. A verifier they choose or an upgrade can change stored
+  bindings.
   [How](/docs/protocol/protections/#the-contract-owners)

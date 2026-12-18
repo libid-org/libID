@@ -21,13 +21,13 @@ flowchart LR
 | Who | Does | Sees | Cannot |
 | --- | --- | --- | --- |
 | You | choose the account and send the proof | everything about your own account | — |
-| The app | runs the sign-in and builds the transaction | your account's id and handle | change the account or wallet a proof names |
+| The app | runs the sign-in and builds the transaction, including its service fee | your account's id and handle | change the account or wallet a proof names |
 | The platform | confirms you own the account | that you signed in to this app | bind an account on another platform |
-| The notary | watches X and GitHub sign-ins and signs what it saw | the sessions it watches | make a signature last past its time limit |
-| The OAuth Bridge | gives the app its sign-in settings | for Telegram, the account it relays | decide what the chain accepts |
+| The notary | watches X and GitHub sign-ins and signs what it saw | the sessions it watches, your access token included | sign anything once its key is removed |
+| The OAuth Bridge | gives the app its sign-in settings | Telegram accounts it relays, and Google's sign-in answer on its callback page | decide what the chain accepts |
 | The keeper | brings Google's and Telegram's current keys on chain | public key lists | add a key the notary did not read from the platform |
 | The verifiers | check each proof on chain | the proof and its public inputs | widen a proof's time limits |
-| The contract owners | choose the verifiers, notary keys and key lists, and can upgrade the contracts | what is on chain | write a binding directly, though an upgrade can change stored bindings; every change they make is public |
+| The contract owners | choose the verifiers, notary keys and key lists, and can upgrade the contracts | what is on chain | write a binding directly, though a verifier they choose or an upgrade can change stored bindings; every change they make is public |
 | The chain | records who sent a transaction and when | what is on chain | — |
 
 The chain keeps only fingerprints of your account's id and handle, and your
