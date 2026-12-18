@@ -16,21 +16,8 @@ Your app encodes it and asks the user's wallet to send `bind`, step 4.
 both halves. This page explains what happens, so you know what a binding
 rests on. The full rules are in the [specification](/specs/).
 
-```mermaid
-flowchart TD
-  U["User in the browser"] -- "signs in" --> P["Platform<br>(trusted)"]
-  P -- "Google, Telegram" --> G["Proof that the<br>platform signed<br>the token"]
-  P -- "GitHub, X" --> N["Notary signs<br>two TLS sessions<br>(trusted)"]
-  N --> Z["Proof that one<br>token opened both"]
-  G --> B["Holder sends bind"]
-  Z --> B
-  B --> V["Proof verifier and<br>platform verifier<br>(trusted)"]
-  V --> I["IdentityRegistry<br>stores the binding<br>(public)"]
-  K["Keeper"] -- "notarized<br>key readings" --> J["GoogleJwtRoots,<br>TelegramJwtRoots"]
-  J -- "signing keys" --> V
-  class P,N,V trusted
-  class I public
-```
+![You sign in at the platform. For Google and Telegram the platform signs your token; for GitHub and X the notary signs the TLS sessions. Your browser proves the signed token is yours, you send the proof in a bind transaction, the verifiers check the proof and the platform's key, and IdentityRegistry stores the binding. The platform, the notary and the verifiers are trusted to behave; the binding is public on chain.](./diagrams/how-binding-works.svg)
+![You sign in at the platform. For Google and Telegram the platform signs your token; for GitHub and X the notary signs the TLS sessions. Your browser proves the signed token is yours, you send the proof in a bind transaction, the verifiers check the proof and the platform's key, and IdentityRegistry stores the binding. The platform, the notary and the verifiers are trusted to behave; the binding is public on chain.](./diagrams/how-binding-works.dark.svg)
 
 The parties marked trusted must behave: the platform says who owns the
 account, the notary signs only true records, and the verifiers and their
@@ -48,6 +35,9 @@ notary-signed reading of that platform's key list. The
 submits those readings. A false notary signature
 there lets a fake key bind any account on that platform. See
 [What a binding proves](/docs/concepts/trust/#whom-you-trust).
+
+![The notary signs a reading of each platform's key list. The keeper, a program anyone can run, sends it on chain. GoogleJwtRoots and TelegramJwtRoots store the keys, and the verifiers check each signed token against them. The notary and the verifiers are trusted to behave; the stored keys are public on chain.](./diagrams/platform-keys.svg)
+![The notary signs a reading of each platform's key list. The keeper, a program anyone can run, sends it on chain. GoogleJwtRoots and TelegramJwtRoots store the keys, and the verifiers check each signed token against them. The notary and the verifiers are trusted to behave; the stored keys are public on chain.](./diagrams/platform-keys.dark.svg)
 
 ## What it costs
 
