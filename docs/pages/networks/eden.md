@@ -14,9 +14,10 @@ The Eden testnet's contracts are at the testnet
 Google and Telegram accept bindings there. Eden mainnet, chain id `714`, is
 one of the [mainnets](/docs/networks/).
 
-To run a guide against the Eden testnet, set `RPC_URL` to an Eden RPC endpoint, and:
+To run a guide against the Eden testnet, set:
 
 ```sh
+export RPC_URL=https://rpc.testnet.eden.gateway.fm/
 export IDENTITY_REGISTRY=0x58Ac0CD5eC19C850A75D6183b3C3B2DE692FB20D
 export HANDLE_ESCROW=0xE7eb0c675B757C12B1312dF652242b863624Bfab
 export FROM_BLOCK=291663483

@@ -31,11 +31,6 @@ mainnets are Ethereum, Arbitrum One, Base, BNB Smart Chain, Eden, Avalanche
 C-Chain, OP Mainnet, Monad, Arc and Polygon PoS. [All networks](/docs/networks/)
 lists their chain ids.
 
-Each network is upgraded on its own, so networks can run different builds
-of the contracts. These docs describe the functions, events and errors of
-libID-contracts v0.25.0, and every network answers the read calls they use.
-GitHub, X, Google and Telegram accept bindings on every network.
-
 Most apps only need `IdentityRegistry`, and `HandleEscrow` to send funds to
 a handle. `ReferralSplitterV2` takes the service fee of a bind sent with
 `bindWithFeeCall`, and pays part of it to a referrer's handle. Your code
@@ -50,11 +45,39 @@ These addresses come from
 where `libid-deploy plan --print-addresses` generates them. If this page and
 that repository disagree, trust the repository.
 
+## What is live
+
+A read of every network on 2026-12-18 found:
+
+- `IdentityRegistry` runs the same code on all 13 networks, and so does
+  `HandleEscrow`.
+- GitHub, X, Google and Telegram accept bindings on every network.
+  `TelegramJwtRoots` is live on every network.
+- `ReferralSplitterV2` is live on every network. Its discounts, added in
+  libID-contracts v0.28.0, are not: `discounts()` reverts.
+
+These docs describe the functions, events and errors of libID-contracts
+v0.25.0. The registry and the escrow have not changed them since.
+
+## ENS resolvers
+
+`HandleResolver` answers for the ENS names under `handles.link`. Its address
+is the resolver the ENS registry holds for the parent name:
+
+| Parent name | Chain | Resolver |
+| --- | --- | --- |
+| `handles.link` | Ethereum | `0xc09bF842BAD6350a1600277a11D954c6891974CE` |
+| `testnet.handles.link` | Sepolia | `0x20E9fED3075Fd19c446FaAC8Dd55e6E633629c16` |
+
+See [How it works](/docs/ens/how-it-works/).
+
 ## Local stacks
 
 `local-dev.toml` in chain-configurations deploys the full stack the way the
 public networks do: through a factory with CREATE3, with anvil's first
-account as the deployer. On a fresh anvil:
+account as the deployer. With release v0.25.0, which
+[Test on a local chain](/docs/guides/local-chain/) installs, a fresh anvil
+gets:
 
 | Contract | Address |
 | --- | --- |
@@ -68,7 +91,7 @@ account as the deployer. On a fresh anvil:
 | `GoogleJwtRoots` | `0x6D5BC82C9a8a6A05a9319c9e9D5FC43fF80552ac` |
 | Telegram platform verifier | `0x0E1bDBb8Cf019601a3661a537eC53bC646B1033F` |
 | `TelegramJwtRoots` | `0x3c2382C9e38f6808baf6630DCDC5D504bf614827` |
-| `ReferralSplitterV2` | `0x7A8517448A5497B3B19F5AE0377BEefE1ba04f7e` |
+| `ReferralSplitter` | `0xdB87a06A28a5dCe92eb19D6AaAd886CD58E85AF0` |
 | `LibidFactory` | `0x13089b18e7fDcdeDDe55F6B85451561a8B725825` |
 
 To run the guides against Sepolia's contracts and bindings on your machine,

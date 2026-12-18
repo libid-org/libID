@@ -225,6 +225,30 @@ the caller, the platform, the handle node, the authorization digest and
 `feeData`. `ReferralSplitterV2` is such a receiver. `feeAmount` must not be
 zero.
 
+A receiver implements `IBindFeeReceiver`:
+
+```solidity
+function onBindFee(
+    address binder,
+    bytes32 platformId,
+    bytes32 handleNode,
+    bytes32 sessionId,
+    bytes feeData
+) payable returns (bytes4)
+```
+
+It receives the fee as the call's value and returns
+`IBindFeeReceiver.onBindFee.selector` to accept it. `sessionId` is the
+bind's authorization digest.
+
+`ReferralSplitterV2` takes `fee()`, or `WAIVED()`, 1 wei, for a waived fee.
+Any other amount reverts the bind with `WrongBindFee`. With
+`feeData = abi.encode(bytes32 referrerPlatformId, bytes32 referrerNode)`,
+`shareBps()` of the fee goes to the referrer's handle through
+`HandleEscrow`, and the rest to the treasury. On Ethereum the fee is
+0.005806 ETH and the share 3000 basis points. Every bind through it logs
+`BindFee`.
+
 ### quoteBind
 
 ```solidity
@@ -343,6 +367,11 @@ ownership and upgrade events.
 | `StaleProof(uint64 observedAt, uint64 known)` | A newer proof already exists for this identity or handle. |
 | `NotProofTarget(address proved, address caller)` | The proof was made for a different holder. |
 | `DigestAlreadySpent(bytes32 digest)` | The proof was already used. |
+| `BadTransactionData(uint256 length)` | The proof's bind entry is not exactly the holder's address, ABI-encoded. |
+| `ForeignOperationDomain(bytes32 operationDomain)` | The proof is for neither a bind nor an Operation List. |
+| `NoncanonicalOperationList()` | The Operation List is not encoded exactly as `abi.encode` encodes it. |
+| `NoOwnOperation()` | The Operation List has no bind entry. |
+| `SeveralOwnOperations()` | The Operation List has more than one bind entry. |
 | `WrongBindValue(uint256 required, uint256 provided)` | `msg.value` is less than `quoteBindFor`. |
 | `WrongFeeValue(uint256 required, uint256 provided)` | The value above `quoteBindFor` is not `feeAmount`. |
 | `NoncanonicalFee(uint256 amount, address receiver)` | Only one of `feeAmount` and `feeReceiver` is zero. |

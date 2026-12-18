@@ -25,7 +25,8 @@ export FROM_BLOCK=11963763
 
 `FROM_BLOCK` is the block `IdentityRegistry` was deployed in. The
 [events guide](/docs/guides/events/) reads from there. Some free RPCs drop
-logs that old; this one keeps them.
+logs that old. This one keeps them, and answers up to 1400 blocks of logs
+per request.
 
 The guides use the GitHub handle `testyakly`, bound there to
 `0xB2C7C8eA84932a0dADf8F6f0550cFc89A345540c`. That address also holds two

@@ -19,12 +19,12 @@ const client = createPublicClient({ transport: http(process.env.RPC_URL) });
 const IDENTITY_REGISTRY = process.env.IDENTITY_REGISTRY;
 const FROM_BLOCK = BigInt(process.env.FROM_BLOCK ?? 0);
 
-// Read events from FROM_BLOCK to the latest block, 5000 blocks at a time.
+// Read events from FROM_BLOCK to the latest block, 1000 blocks at a time.
 async function readEvents(filter) {
   const latest = await client.getBlockNumber();
   const events = [];
-  for (let from = FROM_BLOCK; from <= latest; from += 5000n) {
-    const to = from + 4999n < latest ? from + 4999n : latest;
+  for (let from = FROM_BLOCK; from <= latest; from += 1000n) {
+    const to = from + 999n < latest ? from + 999n : latest;
     events.push(...(await client.getContractEvents({ ...filter, fromBlock: from, toBlock: to })));
   }
   return events;
@@ -36,8 +36,9 @@ before it, so do not read earlier blocks. Each network's page gives it; on
 [Sepolia](/docs/networks/sepolia/) it is `11963763`. On a fresh anvil, leave
 it unset to start from block 0.
 
-Most RPC providers limit how many blocks one request can cover, so
-`readEvents` reads in ranges. Free public RPCs may also refuse log requests
+Most RPC providers limit how many blocks one request can cover. The
+Tenderly gateway these docs use allows 1400 on Sepolia and 1500 on
+Ethereum, so `readEvents` reads 1000 at a time. Free public RPCs may also refuse log requests
 for older blocks, sometimes only on some attempts. For a reliable index, use
 an RPC that keeps the full history.
 
@@ -81,14 +82,15 @@ const forWallet = await readEvents({
 console.log(forWallet.length, 'bindings');
 ```
 
-On Sepolia, when these docs were written, you will see:
+At Sepolia block 12290000, where these docs were checked, you will see:
 
 ```
 6 bindings
 ```
 
 Each new proof emits the event again, so this counts proofs, not
-identities. The address holds three identities.
+identities, and the count grows after that block. At that block the
+address holds three identities.
 
 ## Other IdentityRegistry events
 

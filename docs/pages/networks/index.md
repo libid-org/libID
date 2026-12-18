@@ -56,10 +56,9 @@ deployment block in a block explorer.
 
 ## Versions
 
-Each network is upgraded on its own, so networks can run different builds
-of the contracts. These docs describe the functions, events and errors of
-libID-contracts v0.25.0. Every network above answers the read calls these
-pages use.
+These docs describe the functions, events and errors of libID-contracts
+v0.25.0. [What is live](/docs/reference/addresses/#what-is-live) says what
+the networks run today.
 
 The list comes from the network files of
 [chain-configurations](https://github.com/libid-org/chain-configurations/tree/main/networks),

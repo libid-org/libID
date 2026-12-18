@@ -95,7 +95,7 @@ address for it, and `resolveHandle` from `@libid/contracts` returns `null`.
 
 The circuit only proves a handle exactly as the platform sent it. It refuses
 an empty handle, a byte outside printable ASCII, `"` and `\`, and handles
-longer than 39 bytes on GitHub and X or 62 for Google. The contracts do not
+longer than 39 bytes on GitHub and X, 62 for Google, or 32 for Telegram. The contracts do not
 check these rules again: text the circuit refuses has no binding, so it
 resolves to nobody.
 

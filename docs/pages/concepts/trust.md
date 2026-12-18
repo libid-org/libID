@@ -111,7 +111,7 @@ The contracts have not been audited. They are upgradeable. On each network
 one key owns all of them, and on Ethereum mainnet the same key owns
 `handles.link` in ENS. See [Security](/docs/resources/security/#admin-keys).
 
-Each network is upgraded on its own, so networks can run different builds
-of the contracts. These docs describe the functions, events and errors of
-libID-contracts v0.25.0, and every network answers the read calls they use.
+These docs describe the functions, events and errors of libID-contracts
+v0.25.0. [What is live](/docs/reference/addresses/#what-is-live) says what
+the networks run today.
 See [All networks](/docs/networks/) for where libID runs.

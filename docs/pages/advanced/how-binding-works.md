@@ -15,7 +15,7 @@ The full rules are in the [specification](/specs/).
 ```mermaid
 flowchart TD
   U["User in the browser"] -- "signs in" --> P["Platform (trusted)"]
-  P -- "Google: signed token" --> G["Proof that Google signed it"]
+  P -- "Google, Telegram: signed token" --> G["Proof that the platform signed it"]
   P -- "GitHub, X: two TLS sessions" --> N["Notary signs the sessions (trusted)"]
   N --> Z["Proof that one token opened both"]
   G --> B["Holder sends bind"]

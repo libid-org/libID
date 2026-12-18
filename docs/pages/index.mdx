@@ -9,19 +9,24 @@ import { tagline } from '../../site/src/tagline.mjs';
 <p>{tagline}</p>
 
 libID links a social account, such as your X, GitHub, Google or Telegram
-account, to a
-wallet address on a blockchain.
+account, to a wallet address on a blockchain. That link is called a binding.
 
 On a blockchain, people are long addresses like `0x3f5c…`. You cannot send
 money to `@alice`, and you cannot tell who is behind an address.
 
-To link an account, you sign in to the platform as you always do. Your
+To create a binding, you sign in to the platform as you always do. Your
 browser turns that sign-in into a proof, and your wallet sends the proof to
-the libID contract, which checks it and records the link. Your sign-in itself
-never goes on chain.
+the libID contract, which checks it and records the binding. Your sign-in
+itself never goes on chain. To link your own account, go to
+[handles.link](https://handles.link), a separate app built on libID.
 
-Once the link is recorded, anyone can read it from the chain. You can pay a
-handle even before its owner has joined, show a name instead of `0x…`, let
+For X and GitHub, a notary takes part in the sign-in. It is a service that
+watches the encrypted connection between your browser and the platform, and
+signs that the answer really came from the platform. Google and Telegram
+sign their answers themselves.
+
+Once the binding is recorded, anyone can read it from the chain. You can pay
+a handle even before its owner has joined, show a name instead of `0x…`, let
 only verified accounts use a contract, or send to a name like
 `octocat.github.handles.link` from a wallet that supports ENS.
 
@@ -36,8 +41,18 @@ flowchart TD
   class W public
 ```
 
-There is no libID server to ask: the link lives on chain. You still rely on
-the platforms, the notary and the contract owners. See
+There is no libID server to ask: the binding lives on chain. A binding is
+recorded on one chain. The same proof can be sent to other chains too, for
+about an hour.
+
+A binding costs a verification fee plus gas. On Ethereum, an X or GitHub
+binding pays 0.000562 ETH to the notary, and Google and Telegram pay
+nothing. An app may add its own fee. Through the libID referral splitter
+that fee is 0.005806 ETH on Ethereum. Each chain sets its own amounts, in
+its own coin.
+
+You rely on the platforms, the notary and the contract owners. The contracts
+have not been audited, and on each network one key owns all of them. See
 [What a binding proves](/docs/concepts/trust/) and
 [How binding works](/docs/advanced/how-binding-works/).
 

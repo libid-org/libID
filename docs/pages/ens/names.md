@@ -1,11 +1,12 @@
 ---
 title: ENS names
-description: Every libID handle is also an ENS name under handles.link.
+description: Every GitHub, X and Google handle in libID is also an ENS name under handles.link.
 sidebar:
   order: 1
 ---
 
-Every handle proved in libID is also an ENS name. A user can put
+Every GitHub, X and Google handle proved in libID is also an ENS name.
+Telegram handles have no ENS name. A user can put
 `octocat.github.handles.link` in their profile, and anyone can paste it into a
 wallet that supports ENS to send them funds. The sender does not need to know
 about libID.
