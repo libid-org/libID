@@ -104,11 +104,10 @@ Callback on the Bridge's
   [Security Considerations](/specs/ccdp-distribution/#security-considerations)).
   A release image can be traced to its source: the repository's CI builds
   it from a commit on `main` and promotes it by digest, never rebuilding
-  it. The Worker's URL is the SHA-256 of the Worker and the resource graph
-  it embeds, so a Worker URL that an origin's Prefetch pins and that
-  matches the one in that image shows the origin serves that release's
-  Worker and proving assets. Other Distribution changes leave the Worker
-  URL as it is, so the pages need their own byte comparison
+  it. The Worker's URL names the bytes that release built, but nothing
+  checks at run time that an origin serves those bytes at it, so checking
+  an origin against a release takes a byte comparison of its pages, its
+  Worker and its assets with that image
   ([Publication and upgrades](https://github.com/libid-org/libid/blob/main/ts/packages/ceremony/docs/distribution.md#publication-and-upgrades),
   [Worker selection](/specs/ccdp-distribution/#worker-selection)).
 - **The Prover proves in zero-knowledge mode with fresh randomness.** The
