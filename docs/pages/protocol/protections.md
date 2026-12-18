@@ -12,11 +12,11 @@ enforces it. Contract links show the
 [`libid-contracts` v0.27.0](https://github.com/libid-org/libid-contracts/tree/v0.27.0)
 release, whose rules every network enforces, with one exception:
 `GoogleJwtRoots` runs v0.22.0 (v0.24.1 on five networks), where a Google
-key that a new reading replaces stays trusted up to 30 days after its last
-reading, until a second newer reading drops it; v0.27.0 cuts that to two
-hours. `NotaryService` and, on some networks, the GitHub and Google
-verifiers run earlier builds with the same rules, so their deployed code
-can differ from the lines linked here.
+key that a new reading replaces stays trusted up to 30 days after the last
+reading that listed it, unless Google rotates its keys again first; v0.27.0
+cuts that to two hours. `NotaryService`, the GitHub verifier and, on eight
+networks, the Google verifier run earlier builds with the same rules, so
+their deployed code can differ from the lines linked here.
 
 ## In short
 
