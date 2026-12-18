@@ -48,7 +48,7 @@ Indexed Store: The mirror of every indexed Consumer Chain's `IdentityRegistry`
    that `usernames-indexer` writes, with each chain's index position and
    indexer report.
 
-Platform Label: One of `x`, `github`, `google`. It names the platform whose
+Platform Label: One of `x`, `github`, `google`, `telegram`. It names the platform whose
    Platform ID the `IdentityRegistry` registers for that key.
 
 Chain Label: A label naming one Consumer Chain. The set of Chain Labels is
@@ -182,13 +182,14 @@ label's third and fourth characters must not both be `-`. The rules below
 keep every Handle Label within both, so ENSIP-15 leaves every name they
 produce unchanged.
 
-- REQ-ENS-LABEL-01 (X):
-  The Handle Labels of an X handle are one label: the handle with every `_`
-  replaced by `-`. The transform MUST refuse a handle containing `-`, and a
-  handle whose third and fourth characters are both `_`. Necessity: the
-  substitution reverses exactly only while no handle holds `-`. X issues
-  none, but the circuits' token check admits it, and the refusal keeps
-  every name reversible should X issue one; the second refusal is
+- REQ-ENS-LABEL-01 (X and Telegram):
+  The Handle Labels of an X or Telegram handle are one label: the handle
+  with every `_` replaced by `-`. The transform MUST refuse a handle
+  containing `-`, and a handle whose third and fourth characters are both
+  `_`. Necessity: the substitution reverses exactly only while no handle
+  holds `-`. Neither platform issues one, but the circuits' token check
+  admits it, and the refusal keeps every name reversible should either
+  issue one; the second refusal is
   ENSIP-15's `/^..--/`
   rule.
 - REQ-ENS-LABEL-02 (GitHub):
@@ -451,7 +452,7 @@ produce unchanged.
 - TEST-ENS-01 (exercises REQ-ENS-LABEL-01 to -05):
   Forward and inverse vectors for each platform round-trip; `a__b` maps to
   `a--b` and `ab__cd` is refused; a Gmail local part with `+`, `-` or `_` is
-  refused; the X handle `a-b`, and the GitHub handles `a_b` and `ab--c`,
+  refused; the X and Telegram handle `a-b`, and the GitHub handles `a_b` and `ab--c`,
   have no name; `a.b@c.com` and `a@b.c.com` give different names;
   `ab--x@company.com` and `alice@xn--bcher-kva.example` have no name.
 - TEST-ENS-02 (exercises REQ-ENS-RES-03, REQ-ENS-GW-08):

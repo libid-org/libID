@@ -141,8 +141,8 @@ Platform Profile: The immutable, independently versioned definition of one
    text for disclosure and name reads.
 
 Account identifier: The authenticated value a Platform Profile derives an
-   identity's id node from: Google's signed `sub`, and the X and GitHub
-   identifiers (platform §2.1).
+   identity's id node from: Google's signed `sub`, Telegram's signed `id`,
+   and the X and GitHub identifiers (platform §2.1).
 
 Proving Circuit: The zero-knowledge circuit whose proof a Platform Verifier
    checks. It proves only what cannot be read from authenticated evidence,
@@ -158,7 +158,7 @@ Verifier Governance Process: The authority over the verification path: the
    is registered under, and each Platform Verifier's verifier artifact, Notary
    Service, and trust roots. It is not the Consumer's governance.
 
-Identity Platform: Google, X, GitHub, or a future source of authenticated
+Identity Platform: Google, X, GitHub, Telegram, or a future source of authenticated
    identity evidence. "Provider" is reserved for the formal OIDC term and for
    the EIP-1193 wallet provider.
 
@@ -211,8 +211,8 @@ Attestation Count: The number of entries in the closed attestation list a
   An Identity Platform binds an authorization code to the account that approved
   it, and accepts that code exactly once.
 - ASM-PROV-05:
-  Google signs ID Tokens with a key published at its JWKS endpoint, and
-  includes the requested `nonce` verbatim.
+  Google and Telegram each sign ID Tokens with a key published at the
+  platform's JWKS endpoint, and include the requested `nonce` verbatim.
 - ASM-PROV-06:
   An Identity Platform emits a well-formed authenticated response in which
   each authoritative field appears exactly once at the JSON location fixed by
@@ -679,8 +679,8 @@ authorizationDigest   = 0x24083f6c849372d1fa0a95615a7b2b6a888edef92e9fa2bebd520b
 ```
 
 Each platform carries the Authorization Digest in the form its authorization
-allows: Google as the OIDC `nonce`, X and GitHub through the PKCE construction
-in §7.
+allows: Google and Telegram as the OIDC `nonce`, X and GitHub through the
+PKCE construction in §7.
 
 ### 5.1 Verification path
 
@@ -734,11 +734,11 @@ upgrade cadence and end a proof's validity at a verifier upgrade instead of at
 the Consumer's nullifier.
 
 The last hop is conditional. A Platform Profile whose evidence is a signed
-platform token reaches no Notary Service at all: Google's Attestation Count
-is zero, so its path stops at the Platform Verifier and costs nothing. X and
-GitHub each verify two attestations — a token or token-exchange session and
-an identity session — so each verification of one Submission on either path
-pays two fees.
+platform token reaches no Notary Service at all: Google's and Telegram's
+Attestation Counts are zero, so each path stops at the Platform Verifier and
+costs nothing. X and GitHub each verify two attestations — a token or
+token-exchange session and an identity session — so each verification of one
+Submission on either path pays two fees.
 
 - REQ-COMMON-05:
   The Consumer MUST call the Proof Verifier with the identity platform, the
@@ -1978,17 +1978,19 @@ Proof Verifier's decision, operation domain, and Authorized Transaction Data
 without rechecking them, so a compromised Proof Verifier authorizes arbitrary
 transactions at every Consumer at once; a compromised Platform Verifier does
 the same for one platform and version; a compromised Notary Service accepts
-attestations no notary signed, including readings that admit Google signing
-keys. Their selection is verifier governance, which
+attestations no notary signed, including readings that admit Google and
+Telegram signing keys. Their selection is verifier governance, which
 is therefore a trust root rather than configuration. The Notary Fees are a
 liveness dependency only: they cannot forge evidence, but an unbounded fee
 stops every ceremony for the platforms whose profiles carry attestations.
-Google's profile carries none, yet each reading that renews its signing keys
-pays one Notary Fee
-([platform profiles §3.4](platform-ceremonies.md#34-signing-key-lifecycle)).
-An unpayable fee, like a gap with no reading, therefore stops every Google
-ceremony at most 30 days after the last reading, and sooner once Google signs
-with a key the Google Key List does not trust.
+Google's and Telegram's profiles carry none, yet each reading that renews
+their signing keys pays one Notary Fee
+([platform profiles §3.4](platform-ceremonies.md#34-signing-key-lifecycle),
+[§6a.3](platform-ceremonies.md#6a3-signing-keys)). An unpayable fee, like a
+gap with no reading, therefore stops every Google or Telegram ceremony at most
+30 days after the last reading of that platform's keys, and sooner once the
+platform signs with a key the Google Key List or `TelegramJwtRoots` does not
+trust.
 
 The client identifier is published deliberately: a binding exists to be
 read, and the client is discoverable from the identity platform. The id and
