@@ -17,9 +17,9 @@ import { fileURLToPath } from 'node:url';
 const CONFIGS = 'libid-org/chain-configurations';
 // main: the public networks, as deployed.
 const CONFIGS_COMMIT = 'ba955093d836df767d62b7b12bedc5464a367557';
-// Release v0.25.0: the local stack, as the local-chain guide installs it.
-const LOCAL_TAG = 'v0.25.0';
-const LOCAL_COMMIT = '702b48dd4c9cc9a68e926207cb47472573c26154';
+// Release v0.27.0: the local stack, as the local-chain guide installs it.
+const LOCAL_TAG = 'v0.27.0';
+const LOCAL_COMMIT = '2c376cc4f5009e8cb429b4753e94c72de4c90ffa';
 const CHAINS = 'ethereum-lists/chains';
 const CHAINS_COMMIT = '9208aeeacc41ec990b8f156434000c4f1ddd95e6';
 // anvil's second test account, funded on a fork; public, never for real networks.
@@ -83,6 +83,13 @@ async function get(url) {
 }
 const raw = (repo, commit, path) => get(`https://raw.githubusercontent.com/${repo}/${commit}/${path}`);
 
+// The splitter's generation shows only in the file's comment naming its
+// canonical name, such as `libid.ReferralSplitter.2`.
+function splitterName(text) {
+  const n = /`libid\.ReferralSplitter\.(\d+)`/.exec(text)?.[1];
+  return n && n !== '1' ? `ReferralSplitterV${n}` : 'ReferralSplitter';
+}
+
 async function load() {
   const listing = JSON.parse(await get(`https://api.github.com/repos/${CONFIGS}/contents/networks?ref=${CONFIGS_COMMIT}`));
   const names = listing.map((f) => f.name).filter((n) => n.endsWith('.toml')).map((n) => n.slice(0, -5)).filter((n) => n !== 'local-dev');
@@ -96,14 +103,16 @@ async function load() {
   const networks = [];
   const groups = {};
   for (const o of overlay.networks) {
-    const toml = parseToml(await raw(CONFIGS, CONFIGS_COMMIT, `networks/${o.name}.toml`));
+    const text = await raw(CONFIGS, CONFIGS_COMMIT, `networks/${o.name}.toml`);
+    const toml = parseToml(text);
     const group = /^alias\/libid-(mainnet|testnet)-deployer$/.exec(toml.aws?.kms_deployer ?? '')?.[1];
     if (!group) throw new Error(`${o.name}: cannot tell mainnet from testnet by aws.kms_deployer`);
     // ethereum-lists may not list a chain: a 404 means no explorer, any other failure stops.
     const chain = JSON.parse(await raw(CHAINS, CHAINS_COMMIT, `_data/chains/eip155-${toml.network.chain_id}.json`)
       .catch((e) => { if (/HTTP 404$/.test(e.message)) return 'null'; throw e; }));
     const contracts = Object.fromEntries(CONTRACTS.map(([k]) => [k, toml.contracts[k] ? checksum(toml.contracts[k]) : null]));
-    (groups[group] ??= { networks: [], owner: new Set(), contracts: {} }).networks.push(o.name);
+    (groups[group] ??= { networks: [], owner: new Set(), splitter: new Set(), contracts: {} }).networks.push(o.name);
+    groups[group].splitter.add(splitterName(text));
     // An empty owner is the deployer (the network file's own rule).
     groups[group].owner.add(checksum(toml.accounts.owner || toml.accounts.deployer));
     networks.push({
@@ -124,7 +133,9 @@ async function load() {
   const exceptions = [];
   for (const [group, g] of Object.entries(groups)) {
     if (g.owner.size !== 1) throw new Error(`${group}: networks have different owners`);
+    if (g.splitter.size !== 1) throw new Error(`${group}: networks deploy different splitters`);
     g.owner = [...g.owner][0];
+    g.splitter = [...g.splitter][0];
     for (const [k] of CONTRACTS) {
       const seen = new Set(networks.filter((n) => n.group === group).map((n) => n.contracts[k]));
       if (seen.size === 1 && !seen.has(null)) g.contracts[k] = [...seen][0];
@@ -138,7 +149,8 @@ async function load() {
   }
   for (const n of networks) n.contracts = Object.fromEntries(Object.entries(n.contracts).filter(([k]) => !(k in groups[n.group].contracts)));
 
-  const local = parseToml(await raw(CONFIGS, LOCAL_COMMIT, 'networks/local-dev.toml'));
+  const localText = await raw(CONFIGS, LOCAL_COMMIT, 'networks/local-dev.toml');
+  const local = parseToml(localText);
   return {
     sources: {
       networks: `https://github.com/${CONFIGS}/tree/${CONFIGS_COMMIT}/networks`,
@@ -150,10 +162,11 @@ async function load() {
       rpc: overlay.rpcSource,
       ensResolvers: overlay.ensResolversSource,
     },
-    groups: Object.fromEntries(Object.entries(groups).map(([k, g]) => [k, { networks: g.networks, owner: g.owner, contracts: g.contracts }])),
+    groups: Object.fromEntries(Object.entries(groups).map(([k, g]) => [k, { networks: g.networks, owner: g.owner, splitter: g.splitter, contracts: g.contracts }])),
     local: {
       chainId: local.network.chain_id,
       owner: checksum(local.accounts.owner || local.accounts.deployer),
+      splitter: splitterName(localText),
       contracts: Object.fromEntries(CONTRACTS.filter(([k]) => local.contracts[k]).map(([k]) => [k, checksum(local.contracts[k])])),
     },
     exceptions,
@@ -161,13 +174,14 @@ async function load() {
   };
 }
 
-// Names the splitter by the generation its source deploys.
-function contractName(k, source) {
-  if (k === 'referral_splitter') return source === 'local' ? '`ReferralSplitter`' : '`ReferralSplitterV2`';
+const code = (s) => `\`${s}\``;
+
+// `source` is the group, or 'local', whose splitter generation names the splitter.
+function contractName(k, data, source) {
+  if (k === 'referral_splitter') return code(source === 'local' ? data.local.splitter : data.groups[source].splitter);
   if (k === 'handle_resolver') return '`HandleResolver`';
   return CONTRACTS.find(([c]) => c === k)[1];
 }
-const code = (s) => `\`${s}\``;
 const link = (n) => `[${n.title}](/docs/networks/${n.name}/)`;
 const byName = (data, name) => data.networks.find((n) => n.name === name) ?? (() => { throw new Error(`unknown network ${name}`); })();
 
@@ -190,11 +204,11 @@ const RENDER = {
   addresses(data, { group }) {
     const contracts = group === 'local' ? data.local.contracts : data.groups[group].contracts;
     return ['| Contract | Address |', '| --- | --- |',
-      ...Object.entries(contracts).map(([k, a]) => `| ${contractName(k, group)} | ${code(a)} |`)].join('\n');
+      ...Object.entries(contracts).map(([k, a]) => `| ${contractName(k, data, group)} | ${code(a)} |`)].join('\n');
   },
   exceptions(data) {
     return ['| Contract | Network | Address | Why |', '| --- | --- | --- | --- |',
-      ...data.exceptions.map((e) => `| ${contractName(e.contract)} | ${link(byName(data, e.network))} | ${e.address ? code(e.address) : 'none'} | ${e.note} |`)].join('\n');
+      ...data.exceptions.map((e) => `| ${contractName(e.contract, data, byName(data, e.network).group)} | ${link(byName(data, e.network))} | ${e.address ? code(e.address) : 'none'} | ${e.note} |`)].join('\n');
   },
   // The platforms get a column only while networks differ in them.
   table(data) {
@@ -219,7 +233,7 @@ const RENDER = {
       ['`HandleEscrow`', explore(g.handle_escrow)],
       ['`FROM_BLOCK`', `${code(n.fromBlock)}, the block \`IdentityRegistry\` was deployed in`],
       ['Explorer', n.explorer ? `[${new URL(n.explorer).host}](${n.explorer})` : 'none listed in ethereum-lists'],
-      ...data.exceptions.filter((e) => e.network === n.name).map((e) => [contractName(e.contract), e.address ? explore(e.address) : 'not deployed']),
+      ...data.exceptions.filter((e) => e.network === n.name).map((e) => [contractName(e.contract, data, n.group), e.address ? explore(e.address) : 'not deployed']),
     ];
     return ['| | |', '| --- | --- |', ...rows.map(([k, v]) => `| ${k} | ${v} |`), '',
       'To run a guide here, set:', '', exportsBlock(data, { network })].join('\n');

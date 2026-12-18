@@ -1,7 +1,7 @@
 # Docs snippets check
 
 Runs the code in the guides, unchanged, against a fork of Sepolia. It pins
-`@libid/contracts` 0.25.0, the version the pages describe. CI runs it on
+`@libid/contracts` 0.28.0, the version the pages describe. CI runs it on
 every change to `docs/pages` or `docs/snippets`. `pnpm-workspace.yaml`
 holds the same install policy as `ts/`: a third-party release must be a
 week old before it installs, and libID's own `@libid/*` packages are exempt.

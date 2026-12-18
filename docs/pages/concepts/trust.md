@@ -112,6 +112,6 @@ one key owns all of them, and on Ethereum mainnet the same key owns
 `handles.link` in ENS. See [Security](/docs/resources/security/#admin-keys).
 
 These docs describe the functions, events and errors of libID-contracts
-v0.25.0. [What is live](/docs/reference/addresses/#what-is-live) says what
+v0.28.0. [What is live](/docs/reference/addresses/#what-is-live) says what
 the networks run today.
 See [All networks](/docs/networks/) for where libID runs.

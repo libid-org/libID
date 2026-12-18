@@ -99,13 +99,14 @@ A read of every network on 2026-12-18 found:
   libID-contracts v0.28.0, are not: `discounts()` reverts.
 
 These docs describe the functions, events and errors of libID-contracts
-v0.25.0. The registry and the escrow have not changed them since.
+v0.28.0. The registry and the escrow have had the same ones since v0.25.0,
+so the read and write calls these docs show work on every network.
 
 ## Local stacks
 
 `local-dev.toml` in chain-configurations deploys the full stack the way the
 public networks do: through a factory with CREATE3, with anvil's first
-account as the deployer. With release v0.25.0, which
+account as the deployer. With release v0.27.0, which
 [Test on a local chain](/docs/guides/local-chain/) installs, a fresh anvil
 gets:
 
@@ -122,7 +123,7 @@ gets:
 | `GoogleJwtRoots` | `0x6D5BC82C9a8a6A05a9319c9e9D5FC43fF80552ac` |
 | Telegram platform verifier | `0x0E1bDBb8Cf019601a3661a537eC53bC646B1033F` |
 | `TelegramJwtRoots` | `0x3c2382C9e38f6808baf6630DCDC5D504bf614827` |
-| `ReferralSplitter` | `0xdB87a06A28a5dCe92eb19D6AaAd886CD58E85AF0` |
+| `ReferralSplitterV2` | `0x7A8517448A5497B3B19F5AE0377BEefE1ba04f7e` |
 | `LibidFactory` | `0x13089b18e7fDcdeDDe55F6B85451561a8B725825` |
 <!-- /generated -->
 

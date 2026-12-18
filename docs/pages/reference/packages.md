@@ -8,10 +8,10 @@ sidebar:
 ## TypeScript: `@libid/contracts`
 
 ```sh
-npm install @libid/contracts@0.25.0 viem
+npm install @libid/contracts@0.28.0 viem
 ```
 
-These docs describe version 0.25.0, which matches libID-contracts v0.25.0.
+These docs describe version 0.28.0, which matches libID-contracts v0.28.0.
 It reads every network libID runs on. The package works with
 [viem](https://viem.sh). It has:
 
@@ -42,14 +42,13 @@ Source and README:
 ## TypeScript: `@libid/ceremony`
 
 ```sh
-npm install @libid/ceremony@0.8.2 @libid/popup@0.2.5
+npm install @libid/ceremony@0.9.1 @libid/popup@0.2.5
 ```
 
 The libID ceremony: it signs the user in to GitHub, X, Google or Telegram
 in a popup,
 builds the proof in their browser, and hands your app the result to submit
-with `bind`. These docs describe version 0.8.2. Telegram needs version
-0.9.0 or later. `@libid/popup` is a peer
+with `bind`. These docs describe version 0.9.1. `@libid/popup` is a peer
 dependency.
 
 See its
@@ -79,7 +78,7 @@ exports only the `LedgerId` type today.
 ## Rust: `libid-contracts`
 
 ```sh
-cargo add libid-contracts@0.25.0
+cargo add libid-contracts@0.28.0
 ```
 
 Bindings for the contracts, built on [alloy](https://alloy.rs) 2. See
@@ -92,7 +91,7 @@ platform verifier that accepts any binding without a proof. Enable it in
 ## Rust: `libid-identity`
 
 ```sh
-cargo add libid-identity@0.25.0 --features node
+cargo add libid-identity@0.28.0 --features node
 ```
 
 Handle and id rules, and with the `node` feature the nodes a binding is
@@ -101,7 +100,7 @@ stored under. See [docs.rs/libid-identity](https://docs.rs/libid-identity).
 ## Rust: `libid-profiles`
 
 ```sh
-cargo add libid-profiles@0.25.0
+cargo add libid-profiles@0.28.0
 ```
 
 The ceremony profiles: what each platform's notarized sessions request and
