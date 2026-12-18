@@ -124,10 +124,10 @@ covers those.
   The log scan needs an RPC that serves logs over that whole range, such as
   an archive or keyed endpoint; many public endpoints refuse or cap it.
 - **Who holds the key.** The notary is the one service whose key carries
-  power. Its key is an AWS KMS key that only the notary service can use.
-  Running the notary inside a TEE (a trusted execution environment) is
-  planned, and so is spreading it across independent operators
-  ([What you rely on](/docs/overview/why-safe/#what-you-rely-on)).
+  power over bindings. Its key is an AWS KMS key that only the notary
+  service can use. Running the notary inside a TEE (a trusted execution
+  environment) is planned, and so is spreading it across independent
+  operators ([What you rely on](/docs/overview/why-safe/#what-you-rely-on)).
 - **A compromised key is removed by its owner.** Nothing on chain detects
   it; once the owner removes the key, no record it signs counts.
 - **No promise on retention.** The protocol does not promise that the
