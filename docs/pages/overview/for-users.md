@@ -34,12 +34,12 @@ You pay when you approve the transaction. The amount can have three parts:
 
 - **The network fee** that every transaction pays; most of it pays for
   checking that your sign-in was real.
-- **A checking fee for GitHub and X:** two fixed fees, one for each record
-  of your sign-in. Google and Telegram have none.
+- **A small fee for GitHub and X,** set per chain, which pays for checking
+  your sign-in. Google and Telegram have none.
 - **The app's own fee**, if it charges one. The app sets it and chooses who
   receives it, so check it before you approve.
 
-Read more: [What it costs](/docs/how-binding-works/#what-it-costs),
+Read more: [Fees](/docs/reference/fees/),
 [What the notary does](/docs/protocol/notary/#what-it-does),
 [step 3](/docs/overview/#from-your-account-to-your-wallet),
 [The app](/docs/protocol/protections/#the-app).

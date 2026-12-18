@@ -7,9 +7,9 @@ sidebar:
 
 ## What is libID?
 
-A way to link a social account, on GitHub, X, Google or Telegram, to a
-wallet address, so that anyone can read the link from the chain. See the
-[Introduction](/docs/).
+An open protocol that links a social account, on GitHub, X, Google or
+Telegram, to a wallet address. The link is kept in a public registry on the
+chain, so anyone can read it. See the [Introduction](/docs/).
 
 ## Who is it for?
 
@@ -64,20 +64,19 @@ Your app then:
    against your Bridge with that domain and data.
 3. Encodes the proof with `encodeTlsNotaryProof` for GitHub and X, or
    `encodeOidcProof` for Google and Telegram.
-4. Reads the fee with `quoteBindFor`, and sends `bind` to `IdentityRegistry`
-   from the holder's wallet.
+4. Reads the fee with `quoteBindFor` (see [Fees](/docs/reference/fees/)),
+   and sends `bind` to `IdentityRegistry` from the holder's wallet.
 
 [Link an account from your app](/docs/get-started/link-an-account/) does
 all four in one web page. See [How binding works](/docs/how-binding-works/).
 
 ## What does it cost?
 
-Reading is free. A binding costs gas plus `quoteBind`, which is zero for
-Google and Telegram and two notary fees for GitHub and X: 0.000562 ETH on
-Ethereum and 0.00036 ETH on Sepolia when this page was written. The owners
-can change it, so read `quoteBind` before you show a price; see
-[Link an account from your app](/docs/get-started/link-an-account/#read-it-from-anywhere).
-An app may add its own fee. The escrow costs gas only.
+Reading a binding is free. Linking pays the network's transaction fee,
+plus a small fee for GitHub and X, set per chain; Google and Telegram have
+none. An app may add its own fee. Paying a handle through the escrow costs
+the transaction fee only. [Fees](/docs/reference/fees/) gives the amounts
+and how to read them.
 
 ## Can I unlink my account?
 
