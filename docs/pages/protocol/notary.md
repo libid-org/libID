@@ -81,11 +81,14 @@ covers those.
   ([Protocol parameters](/specs/#protocol-parameters),
   [`TlsNotaryVerifierBase.sol:159`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/TlsNotaryVerifierBase.sol#L159),
   [`PlatformVerifierBase.sol:207-211`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/PlatformVerifierBase.sol#L207-L211)).
-- **The token stays in the browser.** The access token and the openings of
-  the id and handle commitments never leave it
-  ([REQ-PLAT-55](/specs/platform-ceremonies/#63-browser-notarization)).
-  Only the hashes of the id and handle reach the chain, and the handle
-  itself only when the user discloses it
+- **The token stays off chain.** The published proof hides the
+  access token, the id and the handle behind commitments, and the token and
+  the commitment openings go into no submission, log or published artifact
+  ([REQ-PLAT-55](/specs/platform-ceremonies/#63-browser-notarization)). In
+  Proxy mode the notary sees the token
+  ([Security Considerations](/specs/platform-ceremonies/#9-security-considerations)). Only the hashes of the id and handle
+  reach the chain, and the handle itself only from a bind call that
+  discloses it
   ([the ceremony](/docs/protocol/ceremony/#what-it-protects)).
 - **A fee change cannot forge evidence.** The fee is fixed per record,
   readable before a call, the same for every caller, and a call with the

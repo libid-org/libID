@@ -61,7 +61,8 @@ sequenceDiagram
    handle from that evidence and outputs only their hashes, the nodes the
    registry binds ([Google's proof statement](/specs/platform-ceremonies/#33-proof-statement),
    [X](/specs/platform-ceremonies/#5-x-ceremony),
-   [GitHub](/specs/platform-ceremonies/#6-github-ceremony)).
+   [GitHub](/specs/platform-ceremonies/#6-github-ceremony),
+   [Telegram](/specs/platform-ceremonies/#6a-telegram-ceremony)).
 6. **Verify on chain.** The registry hands the proof to the Proof Verifier,
    which selects the Platform Verifier for its platform and version. That
    verifier recomputes the digest from the bind call's own arguments and
@@ -113,8 +114,7 @@ outside the allowlist; the app is on it.
   token request with the wrong PKCE verifier is refused (ASM-PROV-01 to
   ASM-PROV-03, [§3](/specs/ceremony-common/#3-assumptions)).
 - **Google and Telegram sign honestly.** Each signs its ID token with a key
-  it publishes and copies the requested `nonce` verbatim (ASM-PROV-05 states
-  it for Google), and the chain's key list holds that platform's own keys,
+  it publishes and copies the requested `nonce` verbatim (ASM-PROV-05), and the chain's key list holds that platform's own keys,
   learned from notarized readings
   ([platform ceremonies §3.4](/specs/platform-ceremonies/#34-signing-key-lifecycle)).
 - **The notary signs only what it saw**, with a true time (ASM-NOTARY-01).
