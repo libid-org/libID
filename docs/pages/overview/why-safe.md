@@ -15,8 +15,10 @@ gives the rule and the contract line behind each one.
 **Your proof**
 
 - Your proof works only when your own wallet sends it.
-- A proof is used once at each registry. Since it works only from your own
-  wallet, nobody else can replay it anywhere.
+- A proof is used once at each registry. Since it works only from your
+  wallet's address, nobody else can replay it, unless someone else controls
+  that address on another chain, as can happen with a contract wallet
+  ([Contract wallets](/docs/how-binding-works/)).
 - An older proof never replaces a newer one.
 
 **The app**
@@ -40,8 +42,9 @@ gives the rule and the contract line behind each one.
 
 **On chain**
 
-- Every proof is checked by the same fixed program, with the same time
-  limits for every caller.
+- Every proof is checked by the verifier the owners selected, with the
+  same time limits for every caller. The owners can replace a verifier at
+  any time, in a public transaction.
 - The registry has no button that writes a binding directly.
 - The OAuth Bridge has no say in what the chain accepts.
 - Anyone can run the keeper, and it can submit only key lists a notary read.
@@ -66,6 +69,10 @@ These parties are trusted, not checked.
 Sign in again and send a new proof from the right wallet: a newer proof
 replaces the binding. The one exception is a binding a misbehaving verifier
 wrote with a time far in the future; only the owners can undo it, by an
-upgrade. If you think the contracts or a notary key have been
-misused, the changes are public on chain, and the registry shows which
-wallet each account is bound to.
+upgrade. If you think the contracts or a notary key have been misused,
+every change the owners make is public on chain: a new verifier
+(`VerifierConfigured`, `ProofVerifierConfigured`), a notary key added or
+removed (`NotaryTrustChanged`), a new key list or notary service
+(`JwtRootsChanged`, `NotaryServiceChanged`), and an upgrade (`Upgraded`).
+[Contracts](/docs/protocol/contracts/) lists the addresses to watch, and
+the registry shows which wallet each account is bound to.
