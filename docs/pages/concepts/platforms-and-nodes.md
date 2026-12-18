@@ -8,9 +8,8 @@ sidebar:
 The contracts never use an account's name or number directly. They use a
 hash of each, called a node. This page shows how they are made.
 
-libID supports four platforms: GitHub, X, Google and Telegram. Each
-platform has a key, and the contracts
-identify it by the hash of that key:
+libID supports GitHub, X, Google and Telegram. Each platform has a key, and
+the contracts identify it by the hash of that key:
 
 ```js
 platformId('github') // keccak256("github")
@@ -24,8 +23,8 @@ An identity, a platform account proved to a holder, has two things:
 
 | | GitHub | X | Google | Telegram |
 | --- | --- | --- | --- | --- |
-| Id | the numeric user id | the numeric user id | the `sub` claim of its sign-in token | the numeric user id, the `id` claim of its sign-in token |
-| Handle | the login, like `octocat` | the username, like `jack` | the email address | the username |
+| Id | the numeric user id | the numeric user id | the `sub` claim of its sign-in token | the `id` claim of its sign-in token, the numeric user id |
+| Handle | the login, like `octocat` | the username, like `jack` | the email address | the username, like `Brynn_QX` |
 
 A Telegram account needs a username to bind. Telegram's `sub` claim is not
 the account id and is not used.
@@ -95,8 +94,8 @@ address for it, and `resolveHandle` from `@libid/contracts` returns `null`.
 
 The circuit only proves a handle exactly as the platform sent it. It refuses
 an empty handle, a byte outside printable ASCII, `"` and `\`, and handles
-longer than 39 bytes on GitHub and X, 62 for Google, or 32 for Telegram. The contracts do not
-check these rules again: text the circuit refuses has no binding, so it
+longer than 39 bytes on GitHub and X, 32 on Telegram, or 62 on Google. The
+contracts do not check these rules again: text the circuit refuses has no binding, so it
 resolves to nobody.
 
 `handleNode` in the TypeScript package applies the same checks and throws

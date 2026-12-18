@@ -71,9 +71,15 @@ exists on the chain ENS runs on. See [How it works](/docs/ens/how-it-works/).
 [All networks](/docs/networks/) lists which networks are mainnets and which
 are testnets.
 
+These docs describe libID-contracts v0.27.0, which every network runs. Its
+functions, events and errors are the ones these pages show, and
+`@libid/contracts` 0.27.0 matches it. GitHub, X, Google and Telegram accept
+bindings on every network.
+
 Most apps only need `IdentityRegistry`, and `HandleEscrow` to send funds to
 a handle. `ReferralSplitterV2` takes the service fee of a bind sent with
-`bindWithFeeCall`, and pays part of it to a referrer's handle. Your code
+`bindWithFeeCall`, and pays part of it to a referrer's handle. It accepts
+exactly its `fee()`, or one wei for a waived fee. Your code
 talks to the others only if it builds proofs itself.
 
 The same address on two networks does not by itself mean the same version:
@@ -98,9 +104,9 @@ A read of every network on 2026-12-18 found:
 - `ReferralSplitterV2` is live on every network. Its discounts, added in
   libID-contracts v0.28.0, are not: `discounts()` reverts.
 
-These docs describe the functions, events and errors of libID-contracts
-v0.28.0. The registry and the escrow have had the same ones since v0.25.0,
-so the read and write calls these docs show work on every network.
+The registry and the escrow have had the same functions, events and errors
+since v0.25.0, so the read and write calls these docs show work on every
+network.
 
 ## Local stacks
 

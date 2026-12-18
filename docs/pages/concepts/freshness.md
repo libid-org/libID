@@ -20,16 +20,18 @@ evidence, moved back by a fixed allowance for each platform:
 | --- | --- | --- |
 | GitHub, X | the time the notary signed the user's session, minus 5 minutes | 0 to 65 minutes old |
 | Google | the expiry in Google's sign-in token, minus 2 hours | 1 to 2 hours old, for Google's 1-hour tokens |
-| Telegram | the issue time in Telegram's sign-in token, minus 5 minutes | 0 to 65 minutes old |
+| Telegram | the time Telegram signed its sign-in token, `iat`, minus 5 minutes | 0 to 65 minutes old |
 
 The allowance puts every platform on one scale and keeps `observedAt` from
 ever being ahead of the block. The ranges come from how old the evidence may
-be when it is bound: a GitHub or X session or a Telegram token up to an
-hour, a Google token until it expires. The notary's clock may run up to 5 minutes ahead of the block, so
-a GitHub or X binding can read 0 minutes old. A limit below the top of the range rejects some honest holders.
+be when it is bound: a GitHub or X session or a Telegram token up to an hour,
+a Google token until it expires. The notary's clock, or Telegram's, may run up
+to 5 minutes ahead of the block, so a GitHub, X or Telegram binding can read 0
+minutes old. A limit below the top of the range rejects some honest holders.
 
-A GitHub, X or Telegram proof must reach the chain within an hour of that time, and the
-time cannot be more than five minutes ahead of the block. A Google proof must
+A GitHub or X proof must reach the chain within an hour of the notary's time,
+and a Telegram proof within an hour of `iat`. Neither time can be more than
+five minutes ahead of the block. A Google proof must
 reach the chain before its token expires. Each platform's ceremony version
 fixes these limits; see [Protocol parameters](/specs/#protocol-parameters).
 

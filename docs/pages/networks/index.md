@@ -56,6 +56,6 @@ Where the data comes from:
 
 ## Versions
 
-These docs describe the functions, events and errors of libID-contracts
-v0.28.0. [What is live](/docs/reference/addresses/#what-is-live) says what
-the networks run today.
+These docs describe libID-contracts v0.27.0, which every network runs.
+[What is live](/docs/reference/addresses/#what-is-live) says what a read of
+every network found.

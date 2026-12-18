@@ -1,10 +1,10 @@
 # Docs snippets check
 
 Runs the code in the guides, unchanged, against a fork of Sepolia. It pins
-`@libid/contracts` 0.28.0, the version the pages describe. CI runs it on
+`@libid/contracts` 0.27.0, the version the pages describe. CI runs it on
 every change to `docs/pages` or `docs/snippets`. `pnpm-workspace.yaml`
-holds the same install policy as `ts/`: a third-party release must be a
-week old before it installs, and libID's own `@libid/*` packages are exempt.
+holds the same install policy as `ts/`: a release must be a week old before
+it installs, except libID's own `@libid/*` packages.
 
 Each page gets a fresh `anvil` fork at a fixed block, `FORK_BLOCK` in
 `check.mjs`. The Sepolia addresses and `FROM_BLOCK` come from

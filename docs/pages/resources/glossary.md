@@ -13,16 +13,17 @@ sidebar:
 - **Folding**: lowercasing `A` to `Z` in a handle before it is hashed.
   Nothing else changes, so `@octocat` and `octocat` are different handles.
 - **Handle**: the name an identity uses on its platform: a GitHub login, an X
-  username, or a Google email address. It can change.
+  username, a Google email address, or a Telegram username. It can change.
 - **`handleNode`, `idNode`**: the `bytes32` keys a handle and an id are stored
   under. See [Platforms and nodes](/docs/concepts/platforms-and-nodes/).
 - **Holder**: the address an identity is bound to.
 - **Id**: the id a platform gives an account. It never changes. For Google,
-  it is the `sub` claim of the sign-in token. libID stores only its node.
+  it is the `sub` claim of the sign-in token; for Telegram, the `id` claim.
+  libID stores only its node.
 - **Identity**: a platform account proved to a holder. It has an id and a
   handle.
 - **Notary**: the service that signs records of a user's sessions with GitHub
-  and X.
+  and X, and readings of Google's and Telegram's signing keys.
 - **`observedAt`**: when the platform confirmed a binding, in Unix seconds.
   See [Freshness](/docs/concepts/freshness/).
 - **Owner**: the admin of a contract, who can upgrade it or change its

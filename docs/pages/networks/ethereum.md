@@ -5,6 +5,11 @@ sidebar:
   order: 1
 ---
 
+Ethereum mainnet is one of libID's mainnets. It runs libID-contracts
+v0.27.0, at the mainnet [addresses](/docs/reference/addresses/), which
+also lists the other mainnets. GitHub, X, Google and Telegram accept
+bindings there.
+
 <!-- generated: networks facts network=ethereum -->
 | | |
 | --- | --- |

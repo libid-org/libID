@@ -68,8 +68,8 @@ sees the same state. The docs' own check does this.
 
 [chain-configurations](https://github.com/libid-org/chain-configurations)
 has a network file for anvil, `local-dev.toml`, and the `libid-deploy` tool
-that applies it. Release v0.27.0 deploys libID-contracts v0.27.0, whose
-registry and escrow match the version these docs describe. Install it with [Rust](https://rustup.rs):
+that applies it. Release v0.27.0 deploys libID-contracts v0.27.0, the
+version these docs describe. Install it with [Rust](https://rustup.rs):
 
 ```sh
 cargo install --locked --git https://github.com/libid-org/chain-configurations --tag v0.27.0 libid-deploy
