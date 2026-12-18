@@ -29,11 +29,13 @@ their deployed code can differ from the lines linked here.
   contract owners.
 - **One owner key reaches every binding.** The owners choose the verifiers,
   and the registry writes whatever a verifier accepts, as long as its time
-  is later than the stored one, with no cap at the block time. A
-  misbehaving verifier can therefore move any binding, and a far-future
-  time leaves it impossible to replace. An upgrade can change stored
-  bindings directly. The only limit is that every such change is a public
-  transaction; the contracts add no waiting period.
+  is later than the stored one, with no cap at the block time. A misbehaving
+  verifier can therefore move any binding, and a far-future time leaves it
+  impossible to replace. An upgrade can change stored bindings directly. The
+  only limit is that every such change is a public transaction; the
+  contracts add no waiting period. The owner key is an AWS KMS key: its
+  private key never leaves KMS, and AWS access policies decide who can have
+  it sign ([What you rely on](/docs/overview/why-safe/#what-you-rely-on)).
 
 ## The trust boundaries
 
@@ -44,7 +46,7 @@ flowchart TB
     App --> Runtime[Ceremony runtime<br/>from the Distribution]
   end
   Runtime --> Platforms[Platforms, and the<br/>notary for X and GitHub]
-  Platforms -->|proof, sent from<br/>the holder's wallet| Registry
+  Platforms -->|their answer, as a proof<br/>sent from the holder's wallet| Registry
   subgraph Chain
     Registry[IdentityRegistry] --> Verifiers[Proof and Platform<br/>Verifiers]
     Verifiers --> Trust[Notary Service<br/>and key lists]
@@ -161,7 +163,9 @@ For X and GitHub, a notary observes the user's sessions with the platform
 and signs what it saw. For Google and Telegram, it signs readings of the
 platform's published signing keys. It is trusted to sign only what it
 observed, with a true time
-([ASM-NOTARY-01](/specs/ceremony-common/#3-assumptions)).
+([ASM-NOTARY-01](/specs/ceremony-common/#3-assumptions)). Its key is an AWS
+KMS key that only the notary service can use
+([What you rely on](/docs/overview/why-safe/#what-you-rely-on)).
 
 - **Only trusted notary keys count.** The Notary Service accepts an
   attestation only under a key it holds as trusted
