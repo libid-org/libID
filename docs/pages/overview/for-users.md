@@ -52,12 +52,14 @@ You pay when you approve the transaction. The amount can have three parts:
   public record keeps a fingerprint of your username, and anyone with the
   username can compute that fingerprint
   ([How libID works](/docs/overview/)).
-- **Your username in plain text** is written out only if the app sends it,
-  and the app should send it only when you ask. Once written, it stays in
-  the public record, even after you stop showing it as your wallet's name
+- **Your username in plain text** is written out when the app sends it, and
+  the app should send it only when you ask. Anyone who pays you by your
+  username writes it out too. Once written, it stays in the public record,
+  even after you stop showing it as your wallet's name
   ([step 4](/docs/overview/#from-your-account-to-your-wallet),
   [The app](/docs/protocol/protections/#the-app),
-  [A disclosure is permanent](/docs/concepts/primary-handle/#a-disclosure-is-permanent)).
+  [A disclosure is permanent](/docs/concepts/primary-handle/#a-disclosure-is-permanent),
+  [Security considerations](/specs/ceremony-common/#12-security-considerations)).
 - **For X and GitHub**, the service that watches your sign-in sees it,
   including the access the platform grants, which can read your profile
   (and on X, your posts)
