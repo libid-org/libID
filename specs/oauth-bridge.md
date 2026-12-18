@@ -227,7 +227,7 @@ and a pattern member's own spelling never admits itself. A successful
 cross-origin response sets the exact requesting origin in
 `Access-Control-Allow-Origin`, never a pattern member, permits no credentials,
 and never uses `*`.
-A same-origin browser GET may omit `Origin`: accept that case only when
+A same-origin browser request may omit `Origin`: accept that case only when
 `Sec-Fetch-Site` is exactly `same-origin`. This browser-supplied relationship
 requires neither knowledge of the Bridge's public origin nor its membership in
 `allowedOrigins`; the response needs no CORS header. Missing or other
@@ -396,7 +396,12 @@ cryptographic soundness.
   An Origin admitted only by a pattern member succeeds, and the response echoes
   that exact origin rather than the pattern. An Origin spelling a configured
   pattern rejects.
-  Rejections occur before dependency work; accepted same-origin GET does not
+  With Telegram configured, a `POST /api/v1/ceremony/telegram/token` and a
+  `GET /api/v1/ceremony/telegram/jwks` without Origin each proceed to route
+  work with exactly `Sec-Fetch-Site: same-origin`, and reject with
+  missing, `same-site`, `cross-site`, `none`, or malformed Fetch Metadata
+  without contacting Telegram.
+  Rejections occur before dependency work; accepted same-origin request does not
   admit an otherwise unadmitted Application to Callback.
 - TEST-BRIDGE-03 (exercises REQ-BRIDGE-03):
   Exact public config includes GitHub's public token-exchange credential and has
