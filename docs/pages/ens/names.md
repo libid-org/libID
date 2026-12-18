@@ -23,15 +23,16 @@ page covers what you need to use the names.
 <handle>.<platform>.<chain>.handles.link
 ```
 
-The platform is `github`, `x` or `google`. Some examples:
+The platform is `github`, `x`, `google` or `telegram`. Some examples:
 
 | Account | ENS name |
 | --- | --- |
 | GitHub `octocat` | `octocat.github.handles.link` |
 | X `@some_handle` | `some-handle.x.handles.link` |
 | Gmail `alice.smith@gmail.com` | `alice.smith.google.handles.link` |
+| Telegram `Brynn_QX` | `brynn-qx.telegram.handles.link` |
 
-Names are always lowercase. On X, each `_` becomes `-`. For Gmail, the part
+Names are always lowercase. On X and Telegram, each `_` becomes `-`. For Gmail, the part
 before `@` becomes the name. Some handles have no name, for example an email
 address with `_` or `+` in it. The full rules, Google Workspace addresses
 included, are in [Handle labels](/specs/ens-integration/#6-handle-labels).

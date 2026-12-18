@@ -51,7 +51,7 @@ const github = platformId('github');
 ```
 
 Every platform has an id. `platformId('github')` is the keccak256 hash of the
-string `github`. The other platforms are `'x'` and `'google'`.
+string `github`. The other platforms are `'x'`, `'google'` and `'telegram'`.
 
 ## Find the holder of a handle
 

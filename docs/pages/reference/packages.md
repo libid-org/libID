@@ -42,7 +42,7 @@ Source and README:
 npm install @libid/ceremony@0.9.1 @libid/popup@0.2.5
 ```
 
-The libID ceremony: it signs the user in to GitHub, X or Google in a popup,
+The libID ceremony: it signs the user in to GitHub, X, Google or Telegram in a popup,
 builds the proof in their browser, and hands your app the result to submit
 with `bind`. These docs describe version 0.9.1. `@libid/popup` is a peer
 dependency.

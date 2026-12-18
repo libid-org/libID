@@ -40,12 +40,13 @@ A handle or id that was never disclosed is still not secret:
 - A node is a SHA-256 of a public tag and the value, with no salt. Anyone
   who guesses a handle, an email address or an id can hash it and look it up.
 - GitHub ids are sequential, so every GitHub id node is in effect public.
-  X ids and Google `sub` values are longer, but not secret: every app a user
-  signs in to with Google knows that user's `sub`.
+  X and Telegram ids and Google `sub` values are longer, but not secret:
+  every app a user signs in to with Google knows that user's `sub`.
 - A GitHub or X binding shows the byte lengths of the id and the handle.
 - Every use of a node links to every other use of it.
 - The app that runs the sign-in sees the id and the handle, and builds the
-  `bind` call. It decides whether the handle is disclosed.
+  `bind` call. It decides whether the handle is disclosed. For Telegram, the
+  OAuth Bridge that swaps the sign-in code sees them too.
 - A disclosure cannot be taken back. `unpublish` clears only the primary
   handle. The `HandleRevealed` log and the transaction that carried the
   handle stay in the chain's history.
@@ -54,19 +55,20 @@ A handle or id that was never disclosed is still not secret:
 
 A binding is only as good as the parties that produce and check it:
 
-- The platform. GitHub, X and Google decide who can sign in to an account
+- The platform. GitHub, X, Google and Telegram decide who can sign in to an account
   and what their servers say about it.
 - The notary. For GitHub and X, the browser records the user's session with
   the platform using [TLSNotary](https://tlsnotary.org), and the notary signs
-  that record. Google signs its sign-in tokens itself, but the keys it signs
-  with reach the chain through the notary too: anyone can call
-  `GoogleJwtRoots.rotate` with a notary-signed reading of Google's key list.
-  So a notary key that signs false records can bind any GitHub, X or Google
-  account.
+  that record. Google and Telegram sign their sign-in tokens themselves, but
+  the keys they sign with reach the chain through the notary too: anyone can
+  call `GoogleJwtRoots.rotate` or `TelegramJwtRoots.rotate` with a
+  notary-signed reading of that platform's key list. So a notary key that
+  signs false records can bind any GitHub, X, Google or Telegram account.
 - The verifier contracts that check each proof, and the proving circuits
   they check against.
 - The owners of the contracts. The owners of `IdentityRegistry`, the proof
-  verifier, the notary service, the platform verifiers and `GoogleJwtRoots`
+  verifier, the notary service, the platform verifiers, `GoogleJwtRoots` and
+  `TelegramJwtRoots`
   can change which proofs are accepted, or upgrade the contracts. Whoever
   controls these keys can bind any account to any address.
 - The owner of `HandleEscrow`. It can upgrade the escrow to new code, and

@@ -15,7 +15,7 @@ The full rules are in the [specification](/specs/).
 ```mermaid
 flowchart TD
   U["User in the browser"] -- "signs in" --> P["Platform (trusted)"]
-  P -- "Google: signed token" --> G["Proof that Google signed it"]
+  P -- "Google, Telegram: signed token" --> G["Proof that the platform signed it"]
   P -- "GitHub, X: two TLS sessions" --> N["Notary signs the sessions (trusted)"]
   N --> Z["Proof that one token opened both"]
   G --> B["Holder sends bind"]
@@ -33,11 +33,12 @@ the holder and the nodes of the id and the handle. The handle text is
 stored only if the holder discloses it; see
 [Primary handle](/docs/concepts/primary-handle/).
 
-The Google path has no notary in the sign-in itself, because Google signs
-its tokens. The notary still matters for Google: the contracts learn
-Google's signing keys from `GoogleJwtRoots`, and anyone can update that list
-with `rotate` and a notary-signed reading of Google's key list. A false
-notary signature there lets a fake key bind any Google account. See
+The Google and Telegram paths have no notary in the sign-in itself, because
+those platforms sign their tokens. The notary still matters for them: the
+contracts learn each platform's signing keys from `GoogleJwtRoots` or
+`TelegramJwtRoots`, and anyone can update a list with `rotate` and a
+notary-signed reading of that platform's key list. A false notary signature
+there lets a fake key bind any account on that platform. See
 [What a binding proves](/docs/concepts/trust/#whom-you-trust).
 
 ## The steps
@@ -52,10 +53,13 @@ notary signature there lets a fake key bind any Google account. See
    there can bind the identity to it.
 2. The user signs in to the platform in a popup, with the normal OAuth
    sign-in. The digest goes into the sign-in request, so the platform's answer
-   is tied to this one binding.
+   is tied to this one binding. For Telegram, the OAuth Bridge swaps the
+   sign-in code for the token with the app's client secret, so it sees the
+   user's Telegram identity.
 3. The browser collects evidence.
-   - For Google, the evidence is the signed sign-in token. A zero-knowledge
-     proof shows that Google signed it, without putting the token on chain.
+   - For Google and Telegram, the evidence is the signed sign-in token. A
+     zero-knowledge proof shows that the platform signed it, without putting
+     the token on chain.
    - For GitHub and X, the browser records two sessions with the platform
      using TLSNotary: getting the access token, and asking who the user is. A
      notary signs both records. A zero-knowledge proof shows the two sessions
@@ -71,8 +75,8 @@ notary signature there lets a fake key bind any Google account. See
    with an empty handle.
 5. The contracts check it. `IdentityRegistry` hands the proof to the proof
    verifier, which picks the verifier for that platform and version. The
-   verifier checks the proof, the notary signatures or Google's key, and the
-   time limits, and
+   verifier checks the proof, the notary signatures or the platform's
+   signing key, and the time limits, and
    returns the id node, the handle node and `observedAt`.
 6. `IdentityRegistry` writes the binding if the proof is for the calling
    address, has not been used on this chain, and is newer than what is stored. It emits
