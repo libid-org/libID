@@ -92,9 +92,10 @@ flowchart TB
   ([SP-POPUP-01 to SP-POPUP-06](/specs/popup-transport/#4-security-properties)).
 
 Except where noted, these hold against a malicious app, as long as the
-ceremony code runs unmodified. The app chooses the CCDP Distribution that
-serves that code, so they also rest on that Distribution serving the
-canonical code ([ASM-CCDP-01](/specs/ccdp/#conventions-and-boundary)). The
+ceremony code runs unmodified. The app chooses the OAuth Bridge, and the
+Bridge chooses the CCDP Distribution that serves that code, so they also
+rest on that Distribution serving the canonical code
+([ASM-CCDP-01](/specs/ccdp/#conventions-and-boundary)). The
 popup's protections hold against pages outside the allowlist; the app is on
 it.
 
@@ -110,10 +111,13 @@ it.
   ([platform ceremonies §3.4](/specs/platform-ceremonies/#34-signing-key-lifecycle)).
 - **The notary signs only what it saw**, with a true time (ASM-NOTARY-01).
 - **The ceremony code runs unmodified**, and the browser keeps
-  same-origin rules (ASM-BROWSER-01). The app loads that code from a
-  [CCDP Distribution](/specs/ccdp/#conventions-and-boundary).
-- **The browser stamps each message with its true origin**, and page script
-  cannot forge it
+  same-origin rules (ASM-BROWSER-01). The code comes from the
+  [CCDP Distribution](/specs/ccdp/#conventions-and-boundary) the Bridge
+  names in its configuration.
+- **The browser stamps each window message with its sender's origin and
+  window**, and page script cannot forge them; the MessagePort messages
+  that follow carry no new stamp and rely on the channel those first
+  messages set up
   ([ASM-POPUP-01](/specs/popup-transport/#3-assumptions)).
 - **The verifier enforces the full proof statement**, and the chain
   authenticates the sender and keeps time (ASM-PROOF-01, ASM-CHAIN-01).

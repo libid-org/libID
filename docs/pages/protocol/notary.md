@@ -38,8 +38,10 @@ flowchart TB
   ([§9.1](/specs/ceremony-common/#91-attestation-verification-and-its-fee),
   [`NotaryService.sol:113`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/NotaryService.sol#L113),
   [`:128`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/NotaryService.sol#L128)).
-  The Platform Verifier pays both fees in one call
-  ([`TlsNotaryVerifierBase.sol:122`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/TlsNotaryVerifierBase.sol#L122)).
+  The caller sends exactly both fees to the Platform Verifier
+  ([`TlsNotaryVerifierBase.sol:122`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/TlsNotaryVerifierBase.sol#L122)),
+  which pays one fee to the Notary Service with each record it checks
+  ([`PlatformVerifierBase.sol:188`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/PlatformVerifierBase.sol#L188)).
 - **The verifier reads the records itself.** It checks the platform host
   the notary saw, the exact request line and form fields, that every byte
   is either revealed or committed, and that the revealed `code_verifier`
