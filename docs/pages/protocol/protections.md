@@ -21,7 +21,7 @@ their deployed code can differ from the lines linked here.
 ## In short
 
 - **Checked on chain for every binding:** the proof names the sending
-  wallet, is spent once per chain, is newer than the binding it replaces,
+  wallet, is spent once at each registry, is newer than the binding it replaces,
   and carries evidence from the platform or a trusted notary within its
   time limit.
 - **Trusted, not checked:** each platform for its own accounts; the notary
@@ -94,10 +94,10 @@ can bind one address only, and only when that address sends it.
   ([REQ-COMMON-04](/specs/ceremony-common/#5-authorization-digest),
   [`IdentityRegistry.sol:302`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L302)).
   A copied proof binds nothing to another address.
-- **A proof is spent once on each chain.** The registry records the
+- **A proof is spent once at each registry.** The registry records the
   proof's Authorization Digest before writing the binding, and refuses a
-  digest it has seen. The digest names no chain, so on another chain the
-  same proof binds the same holder only
+  digest it has seen. The digest names no chain or registry, so at another
+  registry the same proof binds the same holder only
   ([REQ-COMMON-03, REQ-COMMON-03A](/specs/ceremony-common/#5-authorization-digest),
   [`IdentityRegistry.sol:291-294`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L291-L294)).
 - **An older proof never replaces a newer one.** Each binding keeps its
