@@ -1,6 +1,6 @@
 ---
 title: Security
-description: Audit status, the owner key, the notary key, and how to report a problem.
+description: Audit status, the owner key, the notary key, and where to report a wrong binding or a security problem.
 sidebar:
   order: 3
 ---
@@ -51,15 +51,17 @@ the owner of a contract can do.
 
 ## Notary key
 
-The notary is the one service whose key carries power. Its key is an AWS KMS
-key that only the notary service can use. Running the notary inside a TEE (a
-trusted execution environment) is planned, and so is spreading it across
-independent operators. See
+The notary is the one service whose key carries power over bindings. Its key
+is an AWS KMS key that only the notary service can use. Running the notary
+inside a TEE (a trusted execution environment) is planned, and so is spreading
+it across independent operators. See
 [What you rely on](/docs/overview/why-safe/#what-you-rely-on).
 
 ## Reporting a problem
 
-Please do not open a public issue for a security problem. Email
-[security@lib.id](mailto:security@lib.id). See
+To report a wrong binding or another problem, open an issue on
+[libID's GitHub](https://github.com/libid-org/libID/issues). Report anything
+security-related privately to [security@lib.id](mailto:security@lib.id).
+Please do not open a public issue for a security problem. See
 [SECURITY.md](https://github.com/libid-org/libID/blob/main/SECURITY.md) for
 what to include.
