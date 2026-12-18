@@ -21,7 +21,10 @@ rule that enforces it.
 
 - The app cannot swap the account or the wallet a proof names.
   [How](/docs/protocol/protections/#the-app)
-- Your handle goes on chain only when you choose to show it.
+- Your handle is written out on chain only when you choose to show it;
+  otherwise the chain keeps only its fingerprint, which anyone who knows or
+  guesses the handle can match.
+  [Why](/specs/ceremony-common/#12-security-considerations)
   [How](/docs/protocol/protections/#the-app)
 
 ## The platforms and the notary
@@ -39,11 +42,27 @@ rule that enforces it.
 
 - Every proof is checked by a fixed circuit with fixed time limits.
   [How](/docs/protocol/protections/#the-verifiers)
-- No one can write a binding directly, and every change the contract owners
-  make is a public transaction.
+- The registry has no operation that writes a binding directly, and every
+  change the contract owners make, an upgrade included, is a public
+  transaction.
   [How](/docs/protocol/protections/#the-contract-owners)
 - The OAuth Bridge has no say in what the chain accepts.
   [How](/docs/protocol/protections/#the-oauth-bridge)
 - Anyone can run the keeper, and it can submit only readings a notary
   signed.
   [How](/docs/protocol/protections/#the-keeper)
+
+## What you rely on
+
+These parties are trusted, not checked. [At a glance](/docs/protocol/protections/#at-a-glance)
+lists what each could do and what bounds it.
+
+- **The platform:** a platform that lies can bind any of its own accounts.
+  [How](/docs/protocol/protections/#the-platform)
+- **The notary:** a notary key that signs a false session can bind any X or
+  GitHub account, and a false reading of Google's or Telegram's keys can
+  bind accounts there.
+  [How](/docs/protocol/protections/#the-notary)
+- **The contract owners:** they choose the verifiers and keys, and an
+  upgrade can change stored bindings.
+  [How](/docs/protocol/protections/#the-contract-owners)

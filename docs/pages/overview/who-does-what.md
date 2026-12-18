@@ -27,9 +27,11 @@ flowchart LR
 | The OAuth Bridge | gives the app its sign-in settings | for Telegram, the account it relays | decide what the chain accepts |
 | The keeper | brings Google's and Telegram's current keys on chain | public key lists | add a key the notary did not read from the platform |
 | The verifiers | check each proof on chain | the proof and its public inputs | widen a proof's time limits |
-| The contract owners | choose the verifiers, notary keys and key lists, and can upgrade the contracts | what is on chain | write a binding directly; every change they make is public |
+| The contract owners | choose the verifiers, notary keys and key lists, and can upgrade the contracts | what is on chain | write a binding directly, though an upgrade can change stored bindings; every change they make is public |
 | The chain | records who sent a transaction and when | what is on chain | — |
 
-Your account's id never reaches the chain. Your handle reaches it only when
-you choose to show it. [How libID protects a binding](/docs/protocol/protections/)
+The chain keeps only fingerprints of your account's id and handle, and your
+handle written out only when you choose to show it. Anyone who knows or
+guesses your handle or id can still find your wallet
+([why](/specs/ceremony-common/#12-security-considerations)). [How libID protects a binding](/docs/protocol/protections/)
 gives each party's full detail, with the rules behind it.
