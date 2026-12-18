@@ -47,15 +47,18 @@ sequenceDiagram
   carries no redirect URI, secret, user token, allowlist or notary setting
   ([REQ-BRIDGE-03](/specs/oauth-bridge/#public-configuration)).
 - **The application picks the versions.** The application reads the
-  configuration, then the Distribution's version list, and enables a
-  platform only when both name a version it implements. It derives the
+  configuration, then the Distribution's version list. It enables a
+  platform only when the configuration lists it and the version list names
+  a version of it the application implements; the configuration names no
+  versions. It derives the
   redirect URI from the Bridge's origin, not from the response, and freezes
   all of it for the live ceremony
   ([Public configuration](/specs/oauth-bridge/#public-configuration)).
 - **Origin admission.** The configuration and Telegram routes answer a
   browser only from an origin in the deployment's allowlist, which always
-  adds the CCDP origin, or from the Bridge's own origin. The allowlist comes from deployment configuration,
-  never from a request
+  adds the CCDP origin; the configuration route alone also answers a
+  same-origin GET that sends no `Origin`. The allowlist comes from
+  deployment configuration, never from a request
   ([REQ-BRIDGE-01](/specs/oauth-bridge/#deployment-configuration),
   [REQ-BRIDGE-02](/specs/oauth-bridge/#route-surface)).
 - **The callback page.** `/auth/callback` serves the Distribution's callback
@@ -73,8 +76,11 @@ sequenceDiagram
 
 The Bridge has no other ceremony route: no notarization, proving, status or
 result route, and it keeps no ceremony state
-([Route surface](/specs/oauth-bridge/#route-surface)). Google, X and GitHub
-exchange their codes in the browser; the Bridge never sees their tokens.
+([Route surface](/specs/oauth-bridge/#route-surface)). X and GitHub exchange
+their codes in the browser, and Google's ID token arrives in the URL
+fragment with no code to exchange
+([REQ-PLAT-11](/specs/platform-ceremonies/#31-authorization-request)); none
+of their tokens reaches the Bridge's server.
 
 ## What it protects
 
