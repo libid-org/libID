@@ -61,7 +61,7 @@ change it. Its one registration remains at root scope across replacements.
 ## Version catalog
 
 `/ccdp/versions.json` publishes the bundled platform ceremony versions, for example
-`{"ccdpVersions":[1],"platforms":{"google":[1],"x":[1],"github":[1]}}`.
+`{"ccdpVersions":[1],"platforms":{"google":[1],"x":[1],"github":[1],"telegram":[1]}}`.
 CCDP versions are positive safe integers; client creation requires this package's
 CCDP version in that list. The platform lists are nonempty, duplicate-free,
 ascending and limited to unsigned 16-bit versions. The build derives the record
