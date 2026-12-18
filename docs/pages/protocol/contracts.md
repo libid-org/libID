@@ -1,0 +1,239 @@
+---
+title: The contracts and a binding's life
+description: Which contracts take part in a binding, how a bind call becomes a binding, how a binding later moves, retires and names its holder, and what the contracts protect and assume.
+---
+
+On each chain, `IdentityRegistry` holds the bindings. It never checks
+evidence itself: it asks the Proof Verifier, which hands the proof to the
+Platform Verifier registered for its platform and version. Around the
+registry, `HandleEscrow` holds value sent to a handle before anyone holds
+it, and `HandleResolver` gives handles ENS names. Contract links show the
+[`libid-contracts` v0.27.0](https://github.com/libid-org/libid-contracts/tree/v0.27.0)
+release. Each function's arguments, events and errors are in the
+[IdentityRegistry](/docs/reference/identity-registry/) and
+[HandleEscrow](/docs/reference/handle-escrow/) references, and each chain's
+addresses in [Addresses](/docs/reference/addresses/).
+
+```mermaid
+flowchart LR
+  Holder[Holder's wallet] -->|bind call: proof, handle, fee| Registry[IdentityRegistry]
+  Registry -->|verify, at the quote| PV[CeremonyProofVerifier]
+  PV --> PlatV[Platform Verifier<br/>one per platform and version]
+  PlatV -->|X, GitHub: one fee per attestation| NS[NotaryService]
+  PlatV -->|Google, Telegram| Keys[GoogleJwtRoots<br/>TelegramJwtRoots]
+  Registry -->|optional service fee| Fee[Fee receiver]
+  Fee -. a referrer's share .-> Escrow[HandleEscrow]
+  Sender[Anyone] -->|deposit to a handle| Escrow
+  Escrow -->|who holds this handle?| Registry
+  Resolver[HandleResolver] -. a gateway reads .-> Registry
+```
+
+## At a glance
+
+| Contract | What it does | Its owner can |
+| --- | --- | --- |
+| `IdentityRegistry` | binds an id node and a handle node to the address a proof names; stores names; answers who holds what | select the Proof Verifier; upgrade |
+| `CeremonyProofVerifier` | routes each proof to the Platform Verifier registered for its platform and version, at that verifier's price | register and remove Platform Verifiers; upgrade |
+| Platform Verifiers | check one platform's proof, evidence and time, and return the digest's operation | select the Notary Service and circuit verifier; upgrade |
+| `NotaryService` | accepts a notary attestation only under a trusted key, for one fee | add and remove notary keys, set the fee and its recipient; upgrade |
+| `GoogleJwtRoots`, `TelegramJwtRoots` | list each issuer's signing keys from notarized readings | select the Notary Service; upgrade |
+| `HandleEscrow` | holds value sent to a handle node until its holder claims it | upgrade |
+| `HandleResolver` | answers ENS names for handles through a signed gateway | set the gateway URLs and signers |
+
+The owners' authority and what bounds it are in
+[How libID protects a binding](/docs/protocol/protections/#the-contract-owners).
+
+## A bind call
+
+A holder sends `bind`, `bindPrivately` or `bindWithFeeCall` with the
+Submission the ceremony produced
+([platform ceremonies §2.1b](/specs/platform-ceremonies/#21b-bindings-disclosure-and-names),
+[`IdentityRegistry.sol:206`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L206)).
+The registry then works in this order:
+
+- **Verification, at its exact price.** The registry asks the Proof Verifier
+  for the payload's quote and forwards exactly that value with the proof. A
+  proof already verified earlier in the same transaction costs nothing
+  again
+  ([REQ-PLAT-08Q](/specs/platform-ceremonies/#21c-the-bind-operation),
+  [`IdentityRegistry.sol:283-287`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L283-L287),
+  [`CeremonyProofVerifier.sol:130`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/CeremonyProofVerifier.sol#L130)).
+- **The bind operation.** The verified operation must be the registry's own,
+  `libid.bind-identity`, alone or as one entry of an Operation List, and its
+  data must be exactly one encoded address
+  ([REQ-PLAT-08P](/specs/platform-ceremonies/#21c-the-bind-operation),
+  [REQ-CHAIN-07](/specs/chain-profiles/#33-authorized-transaction-data),
+  [`IdentityRegistry.sol:289`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L289),
+  [`:296-298`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L296-L298)).
+- **The digest, the sender and the fee.** The registry spends the
+  Authorization Digest, requires the sender to be the proof's address, and
+  takes the service fee as `(0, zero address)` or a nonzero amount with a
+  receiver, paid in exactly the value sent above the quote
+  ([`IdentityRegistry.sol:291-309`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L291-L309)).
+- **The nodes and the time.** The proof must return an id node, a handle
+  node and an observation time
+  ([`IdentityRegistry.sol:311-313`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L311-L313)).
+  The observation time is the platform's evidence time less the profile's
+  future allowance, so it never runs ahead of the block
+  ([platform ceremonies §2.2](/specs/platform-ceremonies/#22-metadata-ordering-and-validity-ceilings)).
+- **The handle, if the holder discloses it.** A handle passed beside the
+  proof is folded, hashed under the platform's tag, and must equal the
+  proved handle node; it is then logged in `HandleRevealed`, and with
+  `primary` it becomes the holder's name
+  ([REQ-PLAT-08D](/specs/platform-ceremonies/#21b-bindings-disclosure-and-names),
+  [`IdentityRegistry.sol:317-327`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L317-L327)).
+- **The write.** Both nodes take the sender as their holder and the
+  observation time as their watermark, the two nodes are paired, and
+  `IdentityBound` logs the nodes, the platform and the time, never a
+  plaintext id or handle
+  ([REQ-PLAT-08I](/specs/platform-ceremonies/#21b-bindings-disclosure-and-names),
+  [`IdentityRegistry.sol:376-402`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L376-L402)).
+- **The fee, last.** `bind` and `bindPrivately` transfer the fee to its
+  receiver and revert if it refuses
+  ([`IdentityRegistry.sol:333-338`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L333-L338)).
+  `bindWithFeeCall` instead calls the receiver's `onBindFee` with the binder,
+  the platform, the handle node and the digest, and reverts unless it
+  answers with its selector
+  ([`IdentityRegistry.sol:254-268`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L254-L268)).
+  `ReferralSplitterV2` is one such receiver: it pays a share of the fee to
+  a referring handle through the escrow and the rest to its treasury
+  ([`ReferralSplitterV2.sol:192`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/referral/ReferralSplitterV2.sol#L192)).
+
+A failed step reverts the whole call, so a refused bind leaves the digest
+unspent.
+
+## A binding's life
+
+A binding is two records, one per node: who holds it and the watermark of
+the proof that last wrote it. Every change comes from a newer proof, sent by
+the wallet it names, or from a holder's own name calls.
+
+```mermaid
+stateDiagram-v2
+  direction LR
+  [*] --> Held: bind
+  Held --> Held: a newer proof, by any wallet
+  Held --> Retired: its account proves another handle
+  Retired --> Held: a newer proof of this handle
+  state Held {
+    direction LR
+    Unnamed --> Named: publish, or bind with primary
+    Named --> Unnamed: unpublish, or the node moves
+  }
+```
+
+- **A newer proof replaces, an older one never does.** A write must be
+  strictly newer than both nodes' watermarks
+  ([REQ-PLAT-08I](/specs/platform-ceremonies/#21b-bindings-disclosure-and-names),
+  [`IdentityRegistry.sol:382-383`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L382-L383)).
+  The same account proved again from another wallet moves both nodes there;
+  the old wallet's identity list loses the id
+  ([`IdentityRegistry.sol:393-399`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L393-L399)).
+- **A rename retires the old handle.** When an account proves a handle other
+  than the one it last proved, the old handle node loses its holder and
+  `HandleRetired` is logged, unless another account has proved that handle
+  since. The retired node keeps its watermark, so evidence no newer than
+  the last binding cannot claim it back
+  ([REQ-PLAT-08I](/specs/platform-ceremonies/#21b-bindings-disclosure-and-names),
+  [`IdentityRegistry.sol:406-415`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L406-L415)).
+- **A name is one handle per wallet.** `publish` makes a handle the wallet
+  holds its name, replacing any name on any platform; `reveal` only logs the
+  handle; `unpublish` withdraws the name. None of them needs a new proof
+  ([REQ-PLAT-08E, REQ-PLAT-08J](/specs/platform-ceremonies/#21b-bindings-disclosure-and-names),
+  [`IdentityRegistry.sol:432-449`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L432-L449)).
+- **A name leaves with its handle.** When a handle node moves to another
+  wallet or retires, the previous holder's name is withdrawn if it was that
+  handle
+  ([REQ-PLAT-08J](/specs/platform-ceremonies/#21b-bindings-disclosure-and-names),
+  [`IdentityRegistry.sol:387`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L387),
+  [`:419-425`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L419-L425)),
+  and a read of a name answers none once its wallet no longer holds the
+  handle
+  ([REQ-PLAT-08K](/specs/platform-ceremonies/#21b-bindings-disclosure-and-names),
+  [`IdentityRegistry.sol:525`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L525)).
+- **Reads follow the current holder.** `resolveHandle`, `resolveId` and
+  `identitiesOf` answer from the latest write, and `resolveHandleAndId`
+  answers whether a handle and an id still go together
+  ([REQ-PLAT-08O](/specs/platform-ceremonies/#21b-bindings-disclosure-and-names),
+  [Resolving](/docs/reference/identity-registry/#resolving)).
+- **Removing a verifier strands no binding.** A binding does not belong to
+  the proof that made it; an unsupported ceremony version is run again
+  under a supported one
+  ([REQ-COMMON-05C](/specs/ceremony-common/#51-verification-path),
+  [`CeremonyProofVerifier.sol:148`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/CeremonyProofVerifier.sol#L148)).
+
+## Value sent to a handle
+
+`HandleEscrow` lets anyone send native value or a token to a handle node
+before anyone holds it
+([`HandleEscrow.sol:198`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/escrow/HandleEscrow.sol#L198),
+[`:210`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/escrow/HandleEscrow.sol#L210)).
+
+- **Only the current holder claims.** `claim` pays everything held for the
+  node to a recipient its caller names, and only the address the registry
+  shows as the node's holder at that moment may call it
+  ([`HandleEscrow.sol:267`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/escrow/HandleEscrow.sol#L267)).
+- **A sender can take back its own deposit after 30 days.** Each deposit
+  sets its sender's refund time 30 days ahead; a claim ends the round and
+  its refunds
+  ([`HandleEscrow.sol:245`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/escrow/HandleEscrow.sol#L245),
+  [`:302`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/escrow/HandleEscrow.sol#L302),
+  [Refunds](/docs/reference/handle-escrow/#refunds)).
+
+## What it protects
+
+The registry's rules for the holder, the digest and the owners are in
+[How libID protects a binding](/docs/protocol/protections/#the-user). This
+page adds the ones a binding's life depends on:
+
+- **No account identifier reaches the chain.** The registry keys every
+  binding on the two nodes, and its events carry nodes; handle text appears
+  only in `HandleRevealed`, and only when the holder discloses it
+  ([SP-PRIV-01](/specs/ceremony-common/#4-security-properties),
+  [REQ-PLAT-08H, REQ-PLAT-08F](/specs/platform-ceremonies/#21b-bindings-disclosure-and-names)).
+- **A renamed account stops receiving under its old handle.** Retirement
+  clears the old handle's holder, so a deposit or an ENS lookup made for it
+  does not reach the renamed account
+  ([REQ-PLAT-08I](/specs/platform-ceremonies/#21b-bindings-disclosure-and-names)).
+- **A name never shows a handle its wallet no longer holds**
+  ([REQ-PLAT-08K](/specs/platform-ceremonies/#21b-bindings-disclosure-and-names)).
+- **The caller never picks the verifier.** The Proof Verifier uses only the
+  verifier its owner registered for the platform and version, and refuses
+  one registered under another platform
+  ([REQ-COMMON-05A](/specs/ceremony-common/#51-verification-path),
+  [`CeremonyProofVerifier.sol:153`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/CeremonyProofVerifier.sol#L153),
+  [`:169`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/CeremonyProofVerifier.sol#L169)).
+- **Value is exact.** Verification takes exactly its quote and the fee
+  exactly its amount, so no path refunds or keeps a remainder
+  ([REQ-COMMON-06D](/specs/ceremony-common/#51-verification-path),
+  [REQ-PLAT-08Q](/specs/platform-ceremonies/#21c-the-bind-operation)).
+
+## What it assumes
+
+- **The verifiers are correct.** The Proof Verifier is the most concentrated
+  trust root: every binding takes its decision from it, and a Platform
+  Verifier's from it for one platform and version
+  ([System model](/specs/#system-model-and-specification-ownership)).
+- **The chain reports the caller and the time.** The registry takes the
+  immediate caller as the holder and the block's timestamp as the time
+  ([REQ-CHAIN-05](/specs/chain-profiles/#31-transaction-author),
+  [REQ-CHAIN-06](/specs/chain-profiles/#32-block-time)).
+- **A node is not a secret.** Anyone who guesses an account's id or handle
+  can hash it and find its binding
+  ([Enforceable guarantees](/specs/#enforceable-guarantees-and-accepted-boundaries)).
+- **A deposit through a contract is that contract's.** Whoever can make it
+  call `refund` can take the deposit back
+  ([`HandleEscrow.sol:24-27`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/escrow/HandleEscrow.sol#L24-L27)).
+
+[How libID protects a binding](/docs/protocol/protections/#the-contract-owners)
+says what bounds the owners if these fail.
+
+## Further reading
+
+- [Platform ceremonies §2.1b and §2.1c](/specs/platform-ceremonies/#21b-bindings-disclosure-and-names):
+  bindings, disclosure, names and the bind operation.
+- [Ceremony common §5.1](/specs/ceremony-common/#51-verification-path):
+  the verification path and its prices.
+- [Chain profiles §3](/specs/chain-profiles/#3-the-evm-chain-profile): the
+  Transaction Author, Block Time and the transaction data on EVM chains.
+- [ENS integration](/specs/ens-integration/): names for handles.
