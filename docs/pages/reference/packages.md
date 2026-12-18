@@ -54,7 +54,7 @@ dependency.
 See its
 [README](https://github.com/libid-org/libID/tree/main/ts/packages/ceremony)
 and [client guide](https://github.com/libid-org/libID/blob/main/ts/packages/ceremony/docs/client.md),
-and [How binding works](/docs/advanced/how-binding-works/) for what the proof
+and [How binding works](/docs/how-binding-works/) for what the proof
 contains.
 
 ## TypeScript: `@libid/ens`

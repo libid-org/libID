@@ -43,7 +43,7 @@ Your app then:
 4. Reads the fee with `quoteBindFor`, and sends `bind` to `IdentityRegistry`
    from the holder's wallet.
 
-See [How binding works](/docs/advanced/how-binding-works/).
+See [How binding works](/docs/how-binding-works/).
 
 ## What does it cost?
 

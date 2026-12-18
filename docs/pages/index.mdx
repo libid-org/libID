@@ -45,16 +45,19 @@ There is no libID server to ask: the binding lives on chain. A binding is
 recorded on one chain. The same proof can be sent to other chains too, for
 about an hour.
 
-A binding costs a verification fee plus gas. On Ethereum, an X or GitHub
-binding pays 0.000562 ETH to the notary, and Google and Telegram pay
-nothing. An app may add its own fee. Through the libID referral splitter
-that fee is 0.005806 ETH on Ethereum. Each chain sets its own amounts, in
-its own coin.
+A binding costs a verification fee plus gas. On 18 December 2026, on
+Ethereum, an X or GitHub binding paid 0.000562 ETH to the notary, and Google
+and Telegram paid nothing. An app may add its own fee. Through the libID
+referral splitter that fee was 0.005806 ETH on Ethereum. Each chain sets its
+own amounts, in its own coin, and they can change. To read today's amounts,
+call [`quoteBind`](/docs/reference/identity-registry/#quotebind) on
+`IdentityRegistry` for the verification fee, and `fee()` on
+`ReferralSplitterV2` for the splitter's fee.
 
 You rely on the platforms, the notary and the contract owners. The contracts
 have not been audited, and on each network one key owns all of them. See
 [What a binding proves](/docs/concepts/trust/) and
-[How binding works](/docs/advanced/how-binding-works/).
+[How binding works](/docs/how-binding-works/).
 
 ## Start here
 
