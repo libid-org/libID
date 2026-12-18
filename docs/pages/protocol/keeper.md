@@ -118,7 +118,7 @@ What a key list accepts from any submitter, the keeper included, is in
 - [Platform ceremonies §3.4](/specs/platform-ceremonies/#34-signing-key-lifecycle)
   and [§6a.3](/specs/platform-ceremonies/#6a3-signing-keys): the key lists'
   rules for Google and Telegram.
-- [Google and Telegram sign-in](/docs/protocol/google/): how a proof uses
+- [Google and Telegram sign-in](/docs/protocol/google-and-telegram/): how a proof uses
   the key list.
 - The keeper's [README](https://github.com/libid-org/keeper/blob/v0.9.0/README.md):
   configuration, the fee cap and its end-to-end test.
