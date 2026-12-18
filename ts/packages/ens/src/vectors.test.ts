@@ -6,6 +6,7 @@ import {
   normalize,
   PLATFORM_GITHUB_KEY,
   PLATFORM_GOOGLE_KEY,
+  PLATFORM_TELEGRAM_KEY,
   PLATFORM_X_KEY,
   rulesFor,
 } from '@libid/contracts/platforms'
@@ -78,7 +79,12 @@ describe('nonNames', () => {
   })
 })
 
-const PLATFORMS: readonly string[] = [PLATFORM_GITHUB_KEY, PLATFORM_X_KEY, PLATFORM_GOOGLE_KEY]
+const PLATFORMS: readonly string[] = [
+  PLATFORM_GITHUB_KEY,
+  PLATFORM_X_KEY,
+  PLATFORM_GOOGLE_KEY,
+  PLATFORM_TELEGRAM_KEY,
+]
 const LABEL = /^[a-z0-9-]+$/
 
 /** The handle a name asks about, read right to left, or `null` for none. */
@@ -110,9 +116,9 @@ function handleOf(
 
 function handleFromLabels(platform: string, labels: string[]): string | null {
   const wellformed = (part: string[]) => part.length > 0 && part.every((l) => LABEL.test(l))
-  if (platform === 'x' || platform === 'github') {
+  if (platform === 'x' || platform === 'telegram' || platform === 'github') {
     if (labels.length !== 1 || !wellformed(labels)) return null
-    return platform === 'x' ? labels[0]!.replaceAll('-', '_') : labels[0]!
+    return platform === 'github' ? labels[0]! : labels[0]!.replaceAll('-', '_')
   }
   const at = labels.indexOf('_at')
   if (at >= 0) {
