@@ -10,9 +10,13 @@ misbehaved, and the mechanism that bounds it. Every protection links to the
 [specification](/specs/) section that requires it and the contract line that
 enforces it. Contract links show the
 [`libid-contracts` v0.27.0](https://github.com/libid-org/libid-contracts/tree/v0.27.0)
-release, the one deployed, with one exception: `GoogleJwtRoots` runs
-v0.22.0 (v0.24.1 on five networks), so its deployed code can differ from
-the `JwtRootsBase.sol` lines linked here.
+release, whose rules every network enforces, with one exception:
+`GoogleJwtRoots` runs v0.22.0 (v0.24.1 on five networks), where a Google
+key that a new reading replaces stays trusted up to 30 days after its last
+reading, until a second newer reading drops it; v0.27.0 cuts that to two
+hours. `NotaryService` and, on some networks, the GitHub and Google
+verifiers run earlier builds with the same rules, so their deployed code
+can differ from the lines linked here.
 
 ## In short
 
@@ -219,7 +223,8 @@ An ID token verifies only under a key the chain lists as the issuer's own.
   ([`OidcPlatformVerifierBase.sol:125`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/OidcPlatformVerifierBase.sol#L125))
   can install any key, with no upgrade.
 - **Trust lapses by time alone.** A key stays trusted at most 30 days after
-  the latest reading that lists it, and less once newer readings replace it;
+  the latest reading that lists it, and, at v0.27.0, less once newer
+  readings replace it (see the version note for Google as deployed);
   a proof under a key the list does not trust at that block is refused
   ([REQ-PLAT-23](/specs/platform-ceremonies/#33-proof-statement),
   [`JwtRootsBase.sol:380-385`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L380-L385),
