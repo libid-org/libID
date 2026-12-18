@@ -1,0 +1,124 @@
+---
+title: The keeper
+description: How the keeper keeps Google's and Telegram's signing keys trusted on chain, when it submits a notarized reading and what that costs, and what it protects and assumes.
+---
+
+A Google or Telegram proof verifies only under a signing key the issuer's
+key list (`GoogleJwtRoots`, `TelegramJwtRoots`) trusts, and the list learns
+keys only from notarized readings of the issuer's published key set. The
+[keeper](https://github.com/libid-org/keeper) is a service that submits
+those readings. Submitting is open to anyone: `rotate` takes no role and no
+allowlist, only the Notary Fee and gas. Keeper links show the
+[v0.9.0](https://github.com/libid-org/keeper/tree/v0.9.0) release, contract
+links the
+[`libid-contracts` v0.27.0](https://github.com/libid-org/libid-contracts/tree/v0.27.0)
+release.
+
+```mermaid
+sequenceDiagram
+  participant Keeper
+  participant Issuer as Google or Telegram key endpoint
+  participant Notary
+  participant List as Key list (each network)
+  participant NS as Notary Service
+  loop Every hour
+    Keeper->>Issuer: Fetch the published key set
+    Keeper->>List: How long is each key trusted?
+    alt A key is untrusted, expired, expiring or dropped
+      Keeper->>Notary: Read the key set again, notarized
+      Notary->>Issuer: The same request, observed over TLS
+      Notary-->>Keeper: Signed reading
+      Keeper->>List: rotate(reading), paying the Notary Fee
+      List->>NS: Is the reading signed by a trusted notary key?
+      List->>List: Check host, request, time and keys, then store
+    end
+  end
+```
+
+## What it does
+
+- **It polls every hour.** Each tick fetches each issuer's published key
+  set directly and asks each configured key list, on every network, how
+  long it trusts each published key
+  ([`config.rs:64`](https://github.com/libid-org/keeper/blob/v0.9.0/src/config.rs#L64),
+  [`JwtRootsBase.sol:380`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L380)).
+- **It rotates when trust runs short.** A list needs a reading when a
+  published key is untrusted, expired or within seven days of expiry, the
+  list's own renewal margin, or when the list trusts a key the issuer no
+  longer publishes
+  ([`config.rs:68`](https://github.com/libid-org/keeper/blob/v0.9.0/src/config.rs#L68),
+  [`JwtRootsBase.sol:406`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L406)).
+  An unchanged set is read again about 23 days after its last reading; a
+  key the issuer starts publishing is read within the hour.
+- **One notarized reading serves every network.** The keeper asks the notary
+  for one reading per issuer per tick, and submits it to each list that
+  needs it
+  ([`run.rs:338`](https://github.com/libid-org/keeper/blob/v0.9.0/src/run.rs#L338)).
+- **It submits only the set it decided on.** If the notarized reading lists
+  other keys than the poll saw, as while the issuer's servers disagree, the
+  keeper submits nothing that tick
+  ([`run.rs:356`](https://github.com/libid-org/keeper/blob/v0.9.0/src/run.rs#L356)).
+- **It waits out disagreement.** A dropped key calls for a rotation only
+  once the list's reading is six hours old, and the keeper pays for at most
+  two readings per seven hours, so servers that answer with different sets
+  cannot make it pay a fee every tick
+  ([`config.rs:73-85`](https://github.com/libid-org/keeper/blob/v0.9.0/src/config.rs#L73-L85)).
+- **It reads Telegram again when the reply is compressed.** The list refuses
+  an encoded reply, so the keeper ends such a session before the notary
+  signs and tries again, up to ten times
+  ([`proof.rs:28`](https://github.com/libid-org/keeper/blob/v0.9.0/src/proof.rs#L28)).
+- **It caps gas.** Each network sets the most a send may pay per gas; a
+  rotation above it fails before it is signed
+  ([`fee.rs:1-6`](https://github.com/libid-org/keeper/blob/v0.9.0/src/fee.rs#L1-L6)).
+
+On chain, `rotate` takes exactly the Notary Fee, has the Notary Service
+authenticate the reading, then checks the issuer's host, the request, the
+response and the reading's time before applying it whole
+([`JwtRootsBase.sol:341-370`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L341-L370)).
+
+## What it protects
+
+- **Keys stay listed while the issuer publishes them.** Polling hourly lists
+  a newly published key within an hour, and renewing with seven days left
+  keeps a published key from lapsing, as REQ-PLAT-82 requires for Telegram
+  ([REQ-PLAT-82](/specs/platform-ceremonies/#6a3-signing-keys),
+  [§3.4](/specs/platform-ceremonies/#34-signing-key-lifecycle)).
+- **A dropped key stops being trusted within hours.** Once the issuer stops
+  publishing a key the list trusts, the keeper reads again after its
+  six-hour hold, and that reading leaves the key trusted for at most two
+  hours more
+  ([REQ-PLAT-72](/specs/platform-ceremonies/#34-signing-key-lifecycle),
+  [`JwtRootsBase.sol:800-801`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L800-L801)).
+- **An old reading cannot restore a dropped set.** Anyone may submit, so a
+  reading must be at most an hour old and strictly newer than the list's current one, so replaying a
+  reading on any chain changes nothing
+  ([REQ-PLAT-71](/specs/platform-ceremonies/#34-signing-key-lifecycle),
+  [`JwtRootsBase.sol:792`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L792)).
+
+What a key list accepts from any submitter, the keeper included, is in
+[How libID protects a binding](/docs/protocol/protections/#the-keeper).
+
+## What it assumes
+
+- **Someone submits.** Rotation permits recovery, not uninterrupted service:
+  if no reading lands for 30 days the list trusts no key, and until a
+  reading lists a key the issuer just started signing with, proofs under it
+  fail
+  ([§3.4 Signing-key lifecycle](/specs/platform-ceremonies/#34-signing-key-lifecycle)).
+- **The issuer lists a key before it signs with it.** Nothing guarantees the
+  lead; the hourly poll bounds the failures to tokens issued in that hour
+  ([§3.4](/specs/platform-ceremonies/#34-signing-key-lifecycle),
+  [REQ-PLAT-82](/specs/platform-ceremonies/#6a3-signing-keys)).
+- **The notary is honest.** A notary key that signs a false reading admits
+  a key the issuer never published
+  ([ASM-NOTARY-01](/specs/ceremony-common/#3-assumptions)).
+
+## Further reading
+
+- [Platform ceremonies §3.4](/specs/platform-ceremonies/#34-signing-key-lifecycle)
+  and [§6a.3](/specs/platform-ceremonies/#6a3-signing-keys): the key lists'
+  rules for Google and Telegram.
+- [Google and Telegram sign-in](/docs/protocol/google/): how a proof uses
+  the key list.
+- The keeper's [README](https://github.com/libid-org/keeper/blob/v0.9.0/README.md):
+  configuration, the fee cap and its end-to-end test.
