@@ -401,7 +401,7 @@ cryptographic soundness.
   work with exactly `Sec-Fetch-Site: same-origin`, and reject with
   missing, `same-site`, `cross-site`, `none`, or malformed Fetch Metadata
   without contacting Telegram.
-  Rejections occur before dependency work; accepted same-origin GET does not
+  Rejections occur before dependency work; accepted same-origin request does not
   admit an otherwise unadmitted Application to Callback.
 - TEST-BRIDGE-03 (exercises REQ-BRIDGE-03):
   Exact public config includes GitHub's public token-exchange credential and has
