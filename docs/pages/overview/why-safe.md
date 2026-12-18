@@ -15,7 +15,8 @@ gives the rule and the contract line behind each one.
 **Your proof**
 
 - Your proof works only when your own wallet sends it.
-- A proof is used once on each chain, so nobody can replay it there.
+- A proof is used once at each registry. Since it works only from your own
+  wallet, nobody else can replay it anywhere.
 - An older proof never replaces a newer one.
 
 **The app**
