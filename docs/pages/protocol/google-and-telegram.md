@@ -226,9 +226,13 @@ stateDiagram-v2
 
 `TelegramJwtRoots` runs these v0.27.0 rules. `GoogleJwtRoots` still runs the
 code of libID-contracts v0.22.0 (v0.24.1 on Avalanche C-Chain, OP Mainnet,
-Monad, Arc and Polygon PoS): a key Google drops stays trusted until 30 days
-after the last reading that listed it, where v0.27.0 trusts it until the
-earlier of its own 30 days and two hours after the block that replaced it.
+Monad, Arc and Polygon PoS): a Google key that a new reading replaces stays
+trusted up to 30 days after the last reading that listed it, unless Google
+rotates its keys again first, where v0.27.0 trusts it until the earlier of its
+own 30 days and two hours after the block that replaced it. `NotaryService`,
+the GitHub verifier and, on eight networks, the Google verifier run earlier
+builds with the same rules, so their deployed code can differ from the lines
+linked here.
 
 Trust ends by time, with no transaction from anyone: a key the issuer stops
 publishing drops out within 30 days even if no one submits again. The list
