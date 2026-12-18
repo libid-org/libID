@@ -35,9 +35,9 @@ export const messages = {
   proofDelivered: 'Proof delivered.',
   authorizationDeclined: 'Authorization declined.',
   /**
-   * The platform's window lost during authorization, in place of `popup-unavailable`'s text. After
-   * a login page that isolates the window, the platform never returns to the authorization, so the
-   * person logs in first and tries again.
+   * The platform's window lost before Prefetch readiness or during authorization, in place of
+   * `popup-unavailable`'s text. After a login page that isolates the window, the platform never
+   * returns to the authorization, so the person logs in first and tries again.
    */
   windowLost: (platform: string, loginIsolatesWindow: boolean) =>
     loginIsolatesWindow
@@ -65,7 +65,7 @@ export const messages = {
   cancelled: 'Ceremony cancelled',
   connectionInitializationFailed: 'Unable to initialize ceremony connection',
   invalidProvingRequest: 'Invalid proving request',
-  platformNames: { google: 'Google', x: 'X', github: 'GitHub' },
+  platformNames: { google: 'Google', x: 'X', github: 'GitHub', telegram: 'Telegram' },
 } as const
 
 /** Translate transport codes here; popup owns codes, CCDP owns their presentation. */

@@ -38,12 +38,34 @@ it('covers exactly the catalog platforms', () => {
   expect([...notarizedPlatforms, ...oidcPlatforms].sort()).toEqual([...supportedPlatforms].sort())
 })
 
+it('ships telegram/1 the libid-circuits v0.9.0 oidc_telegram circuit and key, pinned by sha256', () => {
+  const release =
+    'https://github.com/libid-org/libid-circuits/releases/download/v0.9.0/libid-circuits-0.9.0-oidc-telegram.tar.gz'
+  const pinned = profiles[profileKey('telegram', 1)].flatMap((asset) =>
+    asset.source === release &&
+    !asset.isExternal &&
+    /^sha256:[0-9a-f]{64}$/.test(String(asset.sha256))
+      ? [asset.member]
+      : [],
+  )
+  expect(pinned.sort()).toEqual(['oidc_telegram.json', 'vk'])
+})
+
 it.each([
   [59, true],
   [60, false],
   [undefined, false],
 ] as const)('selects token priority for a code lifetime of %s seconds', (seconds, tokenFirst) => {
   expect(notarizedProfile(seconds)).toEqual({ assetSet: 'notarized', tokenFirst })
+})
+
+// Each platform's PKCE, fixed here: the checks elsewhere read it from the value under test.
+const pkce = { google: false, x: true, github: true, telegram: true } as const
+
+it('fixes PKCE for each platform', () => {
+  expect(Object.keys(pkce).sort()).toEqual([...supportedPlatforms].sort())
+  for (const platformId of supportedPlatforms)
+    expect([platformId, ceremonyFor(platformId, 1).pkce]).toEqual([platformId, pkce[platformId]])
 })
 
 describe.each(supportedPlatforms)('%s catalog contract', (platformId) => {
@@ -74,8 +96,6 @@ describe.each(supportedPlatforms)('%s catalog contract', (platformId) => {
       'returnRules',
       'tokenFirst',
     ])
-    // Code exchange binds the digest through PKCE; an implicit ID token carries it as the nonce.
-    expect(ceremony.pkce).toBe(fixture.proverKind === 'notarized')
   })
 
   it('requests exactly its authorization endpoint and fields, in order, with the digest binding [TEST-PLAT-12]', () => {

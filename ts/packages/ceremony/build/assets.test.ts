@@ -257,7 +257,7 @@ test('external declarations retain exact URL/range and derive size without downl
       externalRequest({ source: 'https://cdn.test/x', isExternal: true, range: 'bytes=9-3' }),
     )
     const catalog = await loadAssetCatalog()
-    assert.deepEqual(Object.keys(catalog.profiles), ['google/1', 'x/1', 'github/1'])
+    assert.deepEqual(Object.keys(catalog.profiles), ['google/1', 'x/1', 'github/1', 'telegram/1'])
   } finally {
     globalThis.fetch = fetch
   }

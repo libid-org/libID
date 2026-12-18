@@ -1,6 +1,6 @@
 ---
 title: Identity-platform ceremonies
-description: libID ceremony profiles for Google, X, and GitHub, defining authenticated identity fields, OAuth flows, evidence, proof validity, and failure behavior.
+description: libID ceremony profiles for Google, X, GitHub, and Telegram, defining authenticated identity fields, OAuth flows, evidence, proof validity, and failure behavior.
 sidebar:
   order: 3
 ---
@@ -531,6 +531,7 @@ Proof validity and mutable-metadata ordering use the authenticated times below.
 | Google | signed ID-Token `exp` | evidence time minus `futureObservationAllowance` | evidence time |
 | X | the token attestation's signed creation time | evidence time minus `futureObservationAllowance` | evidence time plus `proofLifetime` |
 | GitHub | the token-exchange attestation's signed creation time | evidence time minus `futureObservationAllowance` | evidence time plus `proofLifetime` |
+| Telegram | signed ID-Token `iat` (REQ-PLAT-78) | evidence time minus `futureObservationAllowance` | evidence time plus `proofLifetime` |
 
 The subtraction saturates at zero: an evidence time no greater than the
 allowance gives a `metadataObservedAt` of zero.
@@ -1232,7 +1233,8 @@ the bearer range and constrains its charset under REQ-PLAT-30. Per common
 | attestation timestamp | not a range | the attestation's own signed creation time, which derives the authenticated validity ceiling per §2.2 |
 | `"access_token":"` and the closing quote immediately around the bearer value | yes | anchor the committed bearer range as that field's value, per common REQ-COMMON-18A |
 | bearer range | committed | a blinded commitment, opened only in circuit |
-| everything else | no | the response status line and headers, `scope`, `token_type`, other response fields |
+| `HTTP/1.1 200 ` at offset zero and the response's first `\r\n\r\n` | yes | the response framing of common REQ-COMMON-19G: the Platform Verifier refuses any other status and counts anchors only after the head end |
+| everything else | no | the rest of the status line, the headers, `scope`, `token_type`, other response fields |
 
 Neither the authority nor the attestation timestamp is a transcript range.
 The authority reaches the Platform Verifier as
@@ -1243,7 +1245,7 @@ REQ-PLAT-56A holds to the pinned authority, and that header is
 prover-composed text that says nothing about which server answered. The
 timestamp is the signed creation time of the attested data itself, which is why common REQ-COMMON-25 can forbid inferring it from a
 response header. The two delimiter reveals are what anchor the committed range in the
-received direction, which would otherwise reveal no byte at all and leave that
+received direction, which would otherwise reveal no byte of its body and leave that
 range indistinguishable from a `refresh_token` value.
 
 Those reveals and the Platform Verifier's `code_verifier` comparison under
@@ -1376,8 +1378,8 @@ The two ranges account for the request's signed transcript length exactly,
 with no gap and no overlap, per common REQ-COMMON-35 and REQ-COMMON-36, so
 the request leaves no byte undisclosed and uncommitted.
 
-The response direction reveals only the anchors around the two identity
-values. Each value is its own committed range, and every other response
+The response direction reveals the response framing of common REQ-COMMON-19G
+and the anchors around the two identity values, and nothing else. Each value is its own committed range, and every other response
 byte stays behind a [§4.1](#41-attested-data) range commitment:
 
 | Range | Revealed | Why |
@@ -1386,7 +1388,8 @@ byte stays behind a [§4.1](#41-attested-data) range commitment:
 | the `data.id` value | committed | its own range commitment, opened only in circuit (REQ-PLAT-32D) |
 | `"username":"` and, after the value, its closing quote | yes | anchor the committed `username` range per REQ-PLAT-31 |
 | the `data.username` value | committed | its own range commitment, opened only in circuit (REQ-PLAT-32D) |
-| everything else | no | status line, headers, display name, and every other response field |
+| `HTTP/1.1 200 ` at offset zero and the response's first `\r\n\r\n` | yes | the response framing of common REQ-COMMON-19G: the Platform Verifier refuses any other status and counts anchors only after the head end |
+| everything else | no | the rest of the status line, the headers, display name, and every other response field |
 
 Every committed range of this direction is bounded by a revealed delimiter
 on each side that faces one, and by the signed transcript boundary of common
@@ -1398,7 +1401,8 @@ requires.
   delimiters and their closing quotes in the `/2/users/me` response, and
   MUST commit each value, exactly the bytes between its delimiter and its
   closing quote, as its own range. The Implementation MUST redact every
-  other response byte behind a range commitment. Necessity: the anchors are
+  other response byte, except the framing of common REQ-COMMON-19G, behind a
+  range commitment. Necessity: the anchors are
   what tell the Platform Verifier which commitments hold the identity, and a
   revealed value would put the id and handle on the Consumer Chain.
 - REQ-PLAT-31 (upholds SP-BIND-01):
@@ -1704,7 +1708,8 @@ as it verifies the `/user` attestation.
 | token endpoint authority | not a range | the Notary Service authenticated the TLS server identity, and the Platform Verifier compares the attested authority against its pinned constant per common REQ-COMMON-21A |
 | the request line and every request header | yes | the Platform Verifier compares the method and path with its profile constants, requires `host` and the media type that selects the parser the platform applied to the body rows beneath this one (common REQ-COMMON-21B), and refuses the headers REQ-PLAT-56A forbids |
 | `client_secret` | yes | public application credential; complete form validation under REQ-PLAT-61 leaves no hidden request field |
-| everything else | no | the response status line and headers, `scope`, `token_type`, other response fields |
+| `HTTP/1.1 200 ` at offset zero and the response's first `\r\n\r\n` | yes | the response framing of common REQ-COMMON-19G: the Platform Verifier refuses any other status and counts anchors only after the head end |
+| everything else | no | the rest of the status line, the headers, `scope`, `token_type`, other response fields |
 
 Every unrevealed range stays behind a [§4.1](#41-attested-data) range
 commitment. The delimiter row is what anchors the committed bearer range in
@@ -1744,7 +1749,7 @@ body; common REQ-COMMON-18A holds the request range to the signed layout.
   immediately following it. The Platform Verifier MUST reject a
   token-exchange attestation whose committed range is not framed by exactly
   those revealed bytes. Necessity: the exchange response reveals no other
-  byte, so without this anchor nothing distinguishes the committed range from
+  byte of its body, so without this anchor nothing distinguishes the committed range from
   a `refresh_token` value, and the revealed bound common REQ-COMMON-18A wants
   on every hidden range is absent.
 - REQ-PLAT-43E (upholds SP-CLIENT-01):
@@ -1826,8 +1831,8 @@ The two ranges account for the request's signed transcript length exactly,
 with no gap and no overlap, per common REQ-COMMON-35 and REQ-COMMON-36, so
 the request leaves no byte undisclosed and uncommitted.
 
-The response direction reveals only the anchors around the two identity
-values. Each value is its own committed range, and every other response
+The response direction reveals the response framing of common REQ-COMMON-19G
+and the anchors around the two identity values, and nothing else. Each value is its own committed range, and every other response
 byte stays behind a [§4.1](#41-attested-data) range commitment:
 
 | Range | Revealed | Why |
@@ -1836,7 +1841,8 @@ byte stays behind a [§4.1](#41-attested-data) range commitment:
 | the `id` integer token's digits | committed | its own range commitment, opened only in circuit (REQ-PLAT-52C) |
 | `"login":"` and, after the value, its closing quote | yes | anchor the committed `login` range per REQ-PLAT-51 |
 | the `login` value | committed | its own range commitment, opened only in circuit (REQ-PLAT-52C) |
-| everything else | no | status line, headers, and every other response field |
+| `HTTP/1.1 200 ` at offset zero and the response's first `\r\n\r\n` | yes | the response framing of common REQ-COMMON-19G: the Platform Verifier refuses any other status and counts anchors only after the head end |
+| everything else | no | the rest of the status line, the headers, and every other response field |
 
 Every committed range of this direction is bounded by a revealed delimiter
 on each side that faces one, and by the signed transcript boundary of common
@@ -1851,7 +1857,8 @@ requires.
   its own range. The Implementation MUST keep the JSON whitespace GitHub puts
   inside either member in a revealed range, per common REQ-COMMON-19F, and
   out of the committed value. The Implementation MUST redact every other
-  response byte behind a range commitment. Necessity: the anchors are what
+  response byte, except the framing of common REQ-COMMON-19G, behind a range
+  commitment. Necessity: the anchors are what
   tell the Platform Verifier which commitments hold the identity, and a
   revealed value would put the id and handle on the Consumer Chain.
 - REQ-PLAT-51 (upholds SP-BIND-01):
@@ -1908,6 +1915,113 @@ proof.
   The Canonical Runtime MUST start a fresh ceremony when GitHub consumed the
   code but usable evidence was lost. Necessity: browser token exchange remains
   a single-use, non-recoverable step; no Bridge result or replay exists.
+
+## 6a. Telegram ceremony
+
+```text
+identityPlatform = "telegram"
+platformCeremonyVersion = 1
+```
+
+Telegram uses OIDC with an authorization code. Its token endpoint needs a
+confidential client secret, so the [OAuth Bridge](oauth-bridge.md#telegram-profile)
+swaps the code. The evidence is the signed ID token. The Prover checks it
+with Telegram's keys, which the Bridge relays.
+
+The digest is bound by the OIDC `nonce` (common REQ-COMMON-02A). PKCE only
+protects the code at the swap; no verifier compares it.
+
+### 6a.1 Authorization request
+
+`GET https://oauth.telegram.org/auth`:
+
+| Order | Field | Exact value |
+|---|---|---|
+| 1 | `response_type` | `code` |
+| 2 | `client_id` | configured client identifier (the bot id) |
+| 3 | `redirect_uri` | immutable redirect URI |
+| 4 | `scope` | `openid profile` |
+| 5 | `state` | immutable one-use OAuth state |
+| 6 | `nonce` | `BASE64URL_NOPAD(authorizationDigest)` |
+| 7 | `code_challenge` | PKCE challenge per common §7 |
+| 8 | `code_challenge_method` | `S256` |
+
+- REQ-PLAT-80 (upholds SP-DELIVERY-01):
+  The Prover MUST accept the Telegram return only as a query carrying one
+  `code` and one `state` matching its live ceremony. The Bridge bounds the
+  swapped `code` ([OAuth Bridge](oauth-bridge.md#telegram-profile)). An
+  `error` of `access_denied` is a denial and any other `error` a failure. A
+  nonempty fragment, a duplicated field, both `code` and `error`, or an
+  `id_token`, `access_token`, or `refresh_token` is refused before the swap.
+  An `iss` field is provider metadata and changes nothing.
+
+### 6a.2 Token rules
+
+- REQ-PLAT-77 (upholds SP-BIND-01, SP-CLIENT-01):
+  The Prover MUST accept only an RS256 ID token with a non-empty `kid`, where:
+  - `iss` is exactly `https://oauth.telegram.org`;
+  - `aud` is a string equal to the configured client id;
+  - `nonce` is 43 base64url characters encoding 32 bytes. The Prover never
+    holds the digest: the Platform Verifier and the Client compare the nonce
+    with it;
+  - `iat` is an integer with `iat ≤ now + 5 min` and `now < iat + 1 h`.
+- REQ-PLAT-78 (upholds SP-BIND-01):
+  Telegram's evidence time MUST be the signed `iat`, so
+  `metadataObservedAt` is `iat − 300` under §2.2. `exp` is not used.
+  Necessity: Telegram's tokens live 30 seconds, too short for proving, and an
+  `iat` inside the skew must not outrank a later binding.
+- REQ-PLAT-79:
+  The token MUST carry `preferred_username`. Version 1 refuses an account
+  without one and tells the user to set a username.
+
+| Field | Source | Rule |
+|---|---|---|
+| id | signed `id` | decimal digits, at most 20 |
+| handle | signed `preferred_username` | the identity table's rule: not empty, at most 32 bytes, no quote or backslash, A–Z folded under REQ-PLAT-05B |
+
+`sub` is not the account id and is not used. The circuit and the Platform
+Verifier own their checks of these fields. Its tags, circuit buffers, and
+conformance vectors follow the circuit's Telegram entry under §7.
+
+### 6a.3 Signing keys
+
+The bot signs its ID tokens with RS256. BotFather also offers ES256, EdDSA
+and ES256K; the Prover and the circuit refuse them, so a bot set to one of
+those cannot prove an identity.
+
+A key may sign tokens before any reading lists it. The Bridge relays the
+keys to the Prover and could substitute them, so only the Platform
+Verifier's list decides which key is trusted.
+
+`TelegramJwtRoots` holds the latest notarized reading of the key set and the
+one before it. A key the latest reading lists stays trusted for 30 days after
+the notary's time of that reading, and a later reading of the same set
+extends it. A reading of a different set moves the latest reading to the
+previous one and drops what the previous one held. A key only the previous
+reading lists stays trusted until the earlier of 30 days after that reading's
+notary time and 2 hours after the block that made it previous. A later
+reading of the same set leaves that end unchanged. Where the previous reading
+has no recorded end, as after an upgrade from a layout without one, a key
+only it lists is not trusted. Nothing else adds or removes a key.
+
+The 2 hours cover a proof's hour (REQ-PLAT-77) and the next reading, and end
+trust in a dropped key within hours rather than 30 days. They count from the
+block because a reading may land up to an hour after its notary time.
+
+- REQ-PLAT-81 (upholds SP-CLIENT-01):
+  The Platform Verifier MUST reject a proof whose RSA modulus
+  `TelegramJwtRoots` does not list as trusted. `TelegramJwtRoots` MUST refuse a
+  reading that holds an RSA key whose exponent is not 65537, the exponent the
+  circuit verifies.
+- REQ-PLAT-82:
+  The Verifier Governance Process MUST keep notarized readings of
+  `https://oauth.telegram.org/.well-known/jwks.json` reaching
+  `TelegramJwtRoots`, so that a key published in that key set is listed
+  within one hour of its publication, the proof lifetime of REQ-PLAT-77
+  (`PROOF_LIFETIME_SECONDS_TELEGRAM`), and no listed key lapses while
+  Telegram still publishes it.
+  Necessity: a proof under an unlisted key fails; listing a published key
+  within one lifetime limits the failures to tokens issued in that hour.
 
 ## 7. Adding an identity platform
 
@@ -2241,6 +2355,22 @@ Platform Verifier, Google Key List, Notary Service, Consumer.
   until 2592000 seconds after the current generation's creation time. On a
   Google Key List upgraded from a layout without the previous generation's
   trust end, a modulus only the previous generation lists is not trusted.
+
+- TEST-PLAT-26 (exercises REQ-PLAT-80):
+  A Telegram return in the fragment, with a duplicated `state` or `code`,
+  both `code` and `error`, another ceremony's `state`, or an `id_token`,
+  `access_token`, or `refresh_token` is refused before any Bridge request;
+  `access_denied` resolves as a denial; an added `iss` leaves the outcome
+  unchanged.
+- TEST-PLAT-27 (exercises REQ-PLAT-81, REQ-PLAT-82):
+  A Telegram proof that satisfies the circuit under a modulus
+  `TelegramJwtRoots` does not list is rejected by the Platform Verifier. The
+  deployment names the keeper that submits notarized readings of Telegram's
+  key set. Once Telegram publishes a new key, that keeper's next reading
+  lists it within one hour. A reading holding an RSA key with an exponent
+  other than 65537 is refused. A proof under a modulus only the previous
+  reading lists is rejected from the earlier of 30 days after that reading's
+  notary time and 2 hours after the block that made it previous.
 
 ## 9. Security Considerations
 

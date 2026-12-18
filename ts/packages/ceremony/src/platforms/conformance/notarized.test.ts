@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import { MAX_BEARER_BYTES } from '../../barretenberg/circuits/bearer-link/parameters.js'
 import { CeremonyError } from '../../errors.js'
@@ -52,6 +53,9 @@ vi.mock('../../notary/session.js', async () => (await import('./mocks.js')).sess
 /** The text of each range of `bytes`. */
 const revealed = (bytes: Uint8Array, ranges: readonly { start: number; end: number }[]) =>
   ranges.map(({ start, end }) => text(bytes.slice(start, end)))
+
+/** What every response reveals ahead of its members: the status and the head's end. */
+const responseHead = ['HTTP/1.1 200 ', '\r\n\r\n']
 
 /** JSON whitespace a selector must keep exact around member colons. */
 const jsonWhitespace = [' ', '\t', '\r', '\n', ' \t\r\n']
@@ -341,6 +345,7 @@ describe.each(notarizedPlatforms)('%s notarized prover', async (platformId) => {
             evidence.bearer,
           )
           expect(revealed(received, selected.ranges.received)).toEqual([
+            ...responseHead,
             `"access_token"${space}:${space}"`,
             '"',
           ])
@@ -448,6 +453,98 @@ describe.each(notarizedPlatforms)('%s notarized prover', async (platformId) => {
       )
     })
 
+    describe('response framing [TEST-COMMON-10B]', () => {
+      // Hand-written by the verifier's tests: libID-contracts a0ec32488d09,
+      // solidity/contracts/ceremony/test/fixtures/response-framing.json. The client reads the
+      // whole body, so it gives each case's `reader` answer.
+      const framing: {
+        cases: { name: string; platform: string; segments: string[]; reader: string }[]
+      } = JSON.parse(
+        readFileSync(new URL('../x/1/response-framing.fixture.json', import.meta.url), 'utf8'),
+      )
+      it.each(framing.cases.filter((c) => c.platform === platformId))(
+        'gives the verifier fixture "$name" its whole-body answer',
+        ({ segments, reader }) => {
+          const received = segments.map((segment) => segment.slice(2)).join('')
+          const select = () =>
+            requests.identity.select(
+              { sent: utf8(identitySent), received: utf8(received) },
+              evidence.bearer,
+            )
+          if (reader === 'refuse') expect(select).toThrow(/^Invalid transcript: /)
+          else expect(select()).toMatchObject({ userId: '2244994945', userName: 'Alice_1' })
+        },
+      )
+
+      it.each([
+        ['a string', '"5"'],
+        ['an integer', '5'],
+      ])('counts a nested id holding %s as the verifier frames the id', (_shape, value) => {
+        // The verifier frames a string id by `"id":"` and an integer id by `"id":`.
+        const quoted = evidence.identityBody.includes(JSON.stringify(identity.userId))
+        const counted = quoted ? value.startsWith('"') : true
+        const body = evidence.identityBody.replace('{', `{"extra":{"id":${value}},`)
+        const select = () => identityOf(body)
+        if (counted) expect(select).toThrow(/^Invalid transcript: id is duplicated$/)
+        else expect(select()).toMatchObject({ userId: identity.userId })
+      })
+
+      const responses = {
+        token: {
+          body: evidence.tokenBody,
+          select: (received: Uint8Array) =>
+            requests.token.select({ sent: utf8(tokenSent()), received }, input),
+        },
+        identity: {
+          body: evidence.identityBody,
+          select: (received: Uint8Array) =>
+            requests.identity.select({ sent: utf8(identitySent), received }, evidence.bearer),
+        },
+      }
+      const each = Object.entries(responses)
+
+      describe.each(each)('%s response', (_name, { body, select }) => {
+        it.each([
+          ['a notarized 404', httpResponse(body, '', '404 Not Found')],
+          ['an HTTP/1.0 status line', utf8(`HTTP/1.0 200 OK\r\n\r\n${body}`)],
+          [
+            'an interim 100 ahead of the 200',
+            utf8(`HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\n\r\n${body}`),
+          ],
+          ['a 200 with no space after its code', utf8(`HTTP/1.1 200\r\n\r\n${body}`)],
+          ['its members only in a header', httpResponse('{}', `X-Echo: ${body}\r\n`)],
+          ['no head terminator', utf8(`HTTP/1.1 200 OK\r\n${body}`)],
+        ])('refuses %s', (_case, received) => {
+          expect(() => select(received)).toThrow(/^Invalid transcript: /)
+        })
+
+        it('reveals the status and the head end, and no header line', () => {
+          const head = 'Date: Mon, 14 Dec 2026 00:00:00 GMT\r\nSet-Cookie: session=hidden\r\n'
+          const received = httpResponse(body, head)
+          const ranges = select(received).ranges.received
+          const headEnd = 'HTTP/1.1 200 OK\r\n'.length + head.length - 2
+          expect(ranges.slice(0, 2)).toEqual([
+            { start: 0, end: 13 },
+            { start: headEnd, end: headEnd + 4 },
+          ])
+          const shown = revealed(received, ranges).join('')
+          for (const value of ['OK', 'Date', 'Mon', 'Set-Cookie', 'session', 'hidden'])
+            expect(shown).not.toContain(value)
+        })
+
+        it('reads a 200 with no reason phrase', () => {
+          const received = utf8(`HTTP/1.1 200 \r\n\r\n${body}`)
+          expect(revealed(received, select(received).ranges.received).slice(0, 2)).toEqual(
+            responseHead,
+          )
+        })
+
+        it('reads its members from the body only', () => {
+          expect(() => select(httpResponse(body, `X-Echo: ${body}\r\n`))).not.toThrow()
+        })
+      })
+    })
+
     describe('identity response', () => {
       it('checks the selected ID at the expected JSON location and with its original type', () => {
         const selected = identityOf(evidence.identityBody)
@@ -472,7 +569,7 @@ describe.each(notarizedPlatforms)('%s notarized prover', async (platformId) => {
         (_name, body, expected) => {
           const selected = identityOf(body)
           expect(selected).toMatchObject({ userId: identity.userId, userName: identity.userName })
-          expect(anchors(body)).toEqual(expected)
+          expect(anchors(body)).toEqual([...responseHead, ...expected])
           const received = httpResponse(body)
           const plan = planNotarization({ sent: utf8(identitySent), received }, selected.ranges)
           expect(plan.commit.sent).toEqual([{ ...selected.bearerRange, algorithm: 'SHA256' }])
@@ -497,9 +594,10 @@ describe.each(notarizedPlatforms)('%s notarized prover', async (platformId) => {
             userId: identity.userId,
             userName: identity.userName,
           })
-          expect(anchors(body)).toEqual(
-            evidence.identityAnchors.map((anchor) => spaced(anchor, space)),
-          )
+          expect(anchors(body)).toEqual([
+            ...responseHead,
+            ...evidence.identityAnchors.map((anchor) => spaced(anchor, space)),
+          ])
         },
       )
 

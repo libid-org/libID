@@ -325,7 +325,7 @@ export class ClientCeremony<P extends PlatformId> implements Ceremony<P> {
     if (this.sequence.is('prefetch'))
       void this.connection
         .navigate(this.prefetchUrl, this.fragment)
-        .catch((error) => this.fail(ccdpError(error, 'prefetch-dispatch')))
+        .catch((error) => this.fail(this.failure(error, 'prefetch-dispatch')))
     return result.promise
   }
 
@@ -337,16 +337,18 @@ export class ClientCeremony<P extends PlatformId> implements Ceremony<P> {
   }
 
   /**
-   * A failure of `event` in CCDP text. The platform's window lost during authorization names the
-   * platform, and how to recover where its login page isolates the window.
+   * A failure of `event` in CCDP text. The platform's window lost before Prefetch readiness or
+   * during authorization names the platform; during authorization, also how to recover where its
+   * login page isolates the window.
    */
   private failure(error: unknown, event: string): CeremonyError {
     const lost = error instanceof PopupError && error.code === 'popup-unavailable'
-    if (!lost || event !== 'authorization') return ccdpError(error, event)
+    const authorizing = event === 'authorization'
+    if (!lost || (!authorizing && event !== 'prefetch-dispatch')) return ccdpError(error, event)
     const { platform } = this
     const text = messages.windowLost(
       messages.platformNames[platform],
-      platforms[platform].loginIsolatesWindow,
+      authorizing && platforms[platform].loginIsolatesWindow,
     )
     return new CeremonyError(event, text, { cause: error })
   }

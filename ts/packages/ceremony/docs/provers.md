@@ -96,7 +96,8 @@ session URLs, form field order, identity keys and ID type directly from the
 released contract profile. It checks the redirect URI, PKCE verifier and bearer width.
 The [token](../src/notary/oauth/token.ts) and [identity](../src/notary/oauth/identity.ts)
 selectors preserve the original bytes, including integer IDs beyond JavaScript's
-safe range. The identity response reveals the anchors around the ID and handle.
+safe range. Each response reveals its `HTTP/1.1 200 ` status and the end of its head;
+the identity response also reveals the anchors around the ID and handle.
 The circuit opens both commitments and outputs their nodes. Delivery includes
 the proof, both attestations and a convenience view of the identity.
 
