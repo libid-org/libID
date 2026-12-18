@@ -169,7 +169,7 @@ An ID token verifies only under a key the chain lists as the issuer's own.
   notarized reading of the issuer's published key set; short of an upgrade,
   no owner operation adds, removes or re-dates a key
   ([REQ-PLAT-73](/specs/platform-ceremonies/#34-signing-key-lifecycle),
-  [`JwtRootsBase.sol:24-32`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L24-L32)).
+  [`JwtRootsBase.sol:341-353`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L341-L353)).
 - **Trust lapses by time alone.** A key stays trusted at most 30 days after
   the latest reading that lists it, and less once newer readings replace it;
   a proof under a key the list does not trust at that block is refused
@@ -220,7 +220,7 @@ them a trust root: they can change every accepted root and verifier
 - **No direct write to a binding.** The registry has no owner operation
   that writes or moves a binding; a binding comes only from a verified
   proof, sent by its holder
-  ([`IdentityRegistry.sol:21-23`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L21-L23)).
+  ([`IdentityRegistry.sol:385-386`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/identity/IdentityRegistry.sol#L385-L386)).
 - **Replacements act on later proofs.** Replacing a verifier, a notary key
   or a key list stops later acceptance under the old one and does not undo
   bindings already written
