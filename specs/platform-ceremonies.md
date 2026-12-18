@@ -52,8 +52,8 @@ lowercase ASCII `identityPlatform`; the version is a separate integer and is
 never appended to that string.
 
 Each profile also fixes the attestation list of common REQ-COMMON-41 and the
-digest-binding method of common REQ-COMMON-02C. Google verifies no attestation
-and binds the digest as a public proof input; X and GitHub each verify two
+digest-binding method of common REQ-COMMON-02C. Google and Telegram verify no
+attestation and bind the digest as a public proof input; X and GitHub each verify two
 attestations — a token or token-exchange session and an identity session — and
 bind the digest through the revealed `code_verifier` of common
 REQ-COMMON-15A.
@@ -1987,7 +1987,7 @@ protects the code at the swap; no verifier compares it.
 
 `sub` is not the account id and is not used. The circuit and the Platform
 Verifier own their checks of these fields. Its tags, circuit buffers, and
-conformance vectors follow the circuit's Telegram entry under §7.
+conformance vectors are the circuit's Telegram entry, given in §2.1.
 
 ### 6a.3 Signing keys
 
@@ -2259,8 +2259,9 @@ Platform Verifier, Google Key List, Notary Service, Consumer.
 - TEST-PLAT-16 (exercises REQ-PLAT-53):
   A ceremony whose exchange response was lost restarts from authorization.
 - TEST-PLAT-17 (exercises REQ-PLAT-01, REQ-PLAT-01A, REQ-PLAT-01B, REQ-PLAT-02, REQ-PLAT-03):
-  The launch profile pairs are exactly `("google", 1)`, `("x", 1)`, and
-  `("github", 1)`; a suffixed platform string is not one of those profiles. A
+  The launch profile pairs are exactly `("google", 1)`, `("x", 1)`,
+  `("github", 1)`, and `("telegram", 1)`; a suffixed platform string is not
+  one of those profiles. A
   live ceremony that substitutes a newer profile is rejected, a profile missing
   from the Application, Distribution list, or Bridge configuration is
   ineligible, and the profile identifies the same proof statement
@@ -2395,11 +2396,14 @@ This document enforces SP-BIND-01, SP-CLIENT-01, SP-EXCHANGE-01,
 SP-FRESH-01, and SP-PRIV-01 for the launch platforms, under the assumptions of
 [common §3](ceremony-common.md#3-assumptions).
 
-Google is the only platform whose evidence is a bearer artifact: an ID Token
-is complete evidence to whoever holds it. Its delivery is therefore
-trust-bearing, and ASM-PROV-01 carries that weight. X and GitHub deliver an
-authorization code, which is not evidence until redeemed, so a code alone
-grants nothing.
+Google's and Telegram's evidence is a bearer artifact: an ID Token is
+complete evidence to whoever holds it. Google delivers its ID Token in the
+authorization response, so that delivery is trust-bearing, and ASM-PROV-01
+carries that weight. X, GitHub, and Telegram deliver an authorization code,
+which is not evidence until redeemed, so a code alone grants nothing.
+Telegram's ID Token comes from the OAuth Bridge's code swap, so the Bridge
+sees that evidence as well
+([OAuth Bridge](oauth-bridge.md#telegram-profile)).
 
 X and GitHub are public clients. GitHub's application credential is a
 required request field, not a confidential authenticator of the presenter.

@@ -82,7 +82,7 @@ which selects the Platform Verifier registered for the named identity platform
 and ledger-local Verifier Version. Several Verifier Versions may implement the
 same Platform Ceremony Version. The selected Platform Verifier obtains
 attestation authenticity from the Notary Service once for each attestation
-that profile carries. Google carries none, so its path reaches no Notary
+that profile carries. Google and Telegram carry none, so the path of each reaches no Notary
 Service and pays no fee; X and GitHub carry two each. The result travels
 back as an accept-or-reject decision plus the authenticated operation domain,
 Authorized Transaction Data, and client identifier, and the Consumer decides
@@ -270,17 +270,18 @@ on are active.
 
 ## Security Considerations
 
-Each X and GitHub Platform Profile fixes its acceptance window, which is
+Each X, GitHub, and Telegram Platform Profile fixes its acceptance window, which is
 therefore the same on every Consumer Chain and at every Verifier Version
 implementing that profile. Verifier governance can end a proof's acceptance
 before the window closes by retiring a trust root it relies on or every
 Verifier Version implementing its profile. Google remains bounded by its
-signed expiry. Its signing moduli enter by notarized reading, not by
-governance, and lapse at most 30 days after the latest reading that lists
-them. Two later readings that each change the set end their trust early.
-Short of upgrading the Google Key List or the Platform Verifier, governance
-can end their trust sooner only all at once, by selecting another Google Key
-List or retiring every Verifier Version of the profile. The linked
+signed expiry. Google's and Telegram's signing moduli enter by notarized
+reading, not by governance, and lapse at most 30 days after the latest
+reading that lists them. Two later readings that each change the set end
+their trust early. Short of upgrading the Google Key List, `TelegramJwtRoots`,
+or the Platform Verifier, governance can end their trust sooner only all at
+once, by selecting another Google Key List or `TelegramJwtRoots`, or retiring
+every Verifier Version of the profile. The linked
 chapters define the remaining assumptions, security
 properties, requirements, and platform-specific security considerations.
 
