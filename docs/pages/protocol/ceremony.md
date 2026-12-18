@@ -51,7 +51,8 @@ sequenceDiagram
    logical connection that survives the popup's navigation to the platform
    and back. Each end accepts only origins on its allowlist, and only the
    app can navigate or close the popup through the connection
-   ([popup transport §4](/specs/popup-transport/#4-security-properties)).
+   ([the popup transport](/docs/protocol/popup-transport/),
+   [popup transport §4](/specs/popup-transport/#4-security-properties)).
 4. **Collect the evidence.** Google and Telegram return a signed ID token
    (Telegram's through the OAuth Bridge).
    For X and GitHub, the ceremony code makes the token and identity
