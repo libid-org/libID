@@ -1,29 +1,44 @@
 ---
 title: Introduction
-description: Introduction to libID, its social identity primitives, protocol specifications, and software. Developer documentation is under construction.
+description: What libID is, how linking a social account to a wallet works, and what anyone can do with the link.
 tableOfContents: false
 ---
 
 import { tagline } from '../../site/src/tagline.mjs';
 
-<p><span aria-hidden="true">🚧</span>{' '}Under construction</p>
-
 <p>{tagline}</p>
 
-libID lets an address prove it holds a GitHub, X or Google account. The proof is
-checked on chain, and the result is stored in the `IdentityRegistry` contract.
-Any app or contract can then ask who holds the GitHub handle `octocat`, or
-which identities an address holds, by reading the chain. There is no libID server to ask. You still
-rely on the platforms, the notary and the contract owners; see
-[What a binding proves](/docs/concepts/trust/).
+libID links a social account, such as your X, GitHub or Google account, to a
+wallet address on a blockchain.
 
-With that you can:
+On a blockchain, people are long addresses like `0x3f5c…`. You cannot send
+money to `@alice`, and you cannot tell who is behind an address.
 
-- show a name instead of an address,
-- send funds to a handle, even before anyone holds it,
-- let only verified accounts call a contract,
-- resolve a handle as an ENS name, such as `octocat.github.handles.link`,
-  or `testyakly.github.testnet.handles.link` on a testnet.
+To link an account, you sign in to the platform as you always do. Your
+browser turns that sign-in into a proof, and your wallet sends the proof to
+the libID contract, which checks it and records the link. Your sign-in itself
+never goes on chain.
+
+Once the link is recorded, anyone can read it from the chain. You can pay a
+handle even before its owner has joined, show a name instead of `0x…`, let
+only verified accounts use a contract, or send to a name like
+`octocat.github.handles.link` from a wallet that supports ENS.
+
+```mermaid
+flowchart TD
+  S["You sign in to X, GitHub or Google"] --> P["Your browser makes a proof"]
+  P --> W["Your wallet records the link in IdentityRegistry"]
+  W --> A["Apps show<br>a name"]
+  W --> C["Contracts admit<br>verified accounts"]
+  W --> E["ENS names<br>resolve"]
+  W --> H["Escrow pays<br>a handle"]
+  class W public
+```
+
+There is no libID server to ask: the link lives on chain. You still rely on
+the platforms, the notary and the contract owners. See
+[What a binding proves](/docs/concepts/trust/) and
+[How binding works](/docs/advanced/how-binding-works/).
 
 ## Start here
 

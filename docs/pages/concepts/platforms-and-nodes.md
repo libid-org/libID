@@ -5,6 +5,9 @@ sidebar:
   order: 1
 ---
 
+The contracts never use an account's name or number directly. They use a
+hash of each, called a node. This page shows how they are made.
+
 These docs cover GitHub, X and Google. The contracts also know Telegram,
 which only the testnets accept. Each platform has a key, and the contracts
 identify it by the hash of that key:

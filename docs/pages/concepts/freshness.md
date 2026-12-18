@@ -5,6 +5,9 @@ sidebar:
   order: 3
 ---
 
+A binding records when the person last proved they hold the account. Your
+app decides how old is too old.
+
 Every binding stores `observedAt`: a time, in Unix seconds, that tells you
 when the platform confirmed who holds the identity. `handleBinding` and `idBinding` return it.
 

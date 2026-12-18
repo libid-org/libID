@@ -5,6 +5,9 @@ sidebar:
   order: 1
 ---
 
+Binding is how a social account gets linked to a wallet address. The user
+signs in, the browser makes a proof, and the wallet sends it to the chain.
+
 Most apps never do this themselves: the [libID ceremony](/docs/reference/packages/#typescript-libidceremony) does it for the
 user. This page explains what happens, so you know what a binding rests on.
 The full rules are in the [specification](/specs/).
