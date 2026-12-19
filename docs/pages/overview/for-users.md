@@ -7,10 +7,9 @@ sidebar:
 
 libID links your Google, X, GitHub or Telegram account to your wallet, so
 that someone who knows your username can find your wallet and pay you. The
-rest of these docs call this link a binding. One owner key, an AWS KMS key,
-can change any binding, and no outside firm has audited the contracts yet.
-That key, whom else you rely on, and what the chain checks for you are in
-[What protects you](/docs/overview/why-safe/#what-you-rely-on).
+rest of these docs call this link a binding. The chain checks every proof
+you send; what it checks, and the one service you trust, are in
+[What protects you](/docs/overview/why-safe/).
 
 Read more: [How libID works](/docs/overview/).
 
@@ -20,8 +19,9 @@ You link it inside an app that uses libID. One such app is
 [handles.link](https://handles.link); any app that uses libID works the same
 way. The app opens a window where you sign in to your account as you always
 do. Then your wallet asks you to
-approve one transaction, which records the link. It carries a proof of your
-sign-in that names your account and your wallet, and the app cannot change
+approve one transaction, which pays the fees it shows and records the link.
+It gives no one a right to spend from your wallet later. It carries a proof
+of your sign-in that names your account and your wallet, and the app cannot change
 either. Before you approve, check on the app's page that the account and
 the wallet are yours, and stop if either is wrong.
 
@@ -34,12 +34,12 @@ You pay when you approve the transaction. The amount can have three parts:
 
 - **The network fee** that every transaction pays; most of it pays for
   checking that your sign-in was real.
-- **A checking fee for GitHub and X:** two fixed fees, one for each record
-  of your sign-in. Google and Telegram have none.
+- **A small fee for GitHub and X,** set per chain, which pays for checking
+  your sign-in. Google and Telegram have none.
 - **The app's own fee**, if it charges one. The app sets it and chooses who
   receives it, so check it before you approve.
 
-Read more: [What it costs](/docs/how-binding-works/#what-it-costs),
+Read more: [Fees](/docs/reference/fees/),
 [What the notary does](/docs/protocol/notary/#what-it-does),
 [step 3](/docs/overview/#from-your-account-to-your-wallet),
 [The app](/docs/protocol/protections/#the-app).

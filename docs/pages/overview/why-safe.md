@@ -1,14 +1,19 @@
 ---
 title: What protects you and whom you trust
-description: What the chain checks in every libID binding, what you rely on others for, and what to do if a binding is wrong, in plain words.
+description: What the chain checks in every libID binding, the one service you trust and the road to remove it, and what to do if a binding is wrong, in plain words.
 sidebar:
   order: 2
 ---
 
-Some of libID is checked by the chain on every binding. The rest rests on a
-few parties you have to trust, named in [Who does what](/docs/overview/#who-does-what).
-This page lists both. [How libID protects a binding](/docs/protocol/protections/)
-gives the rule and the contract line behind each one.
+libID is built so that the chain, not a company, decides what counts. The
+chain checks every proof, anyone can read a binding, and anyone can run the
+open services around it. One service is trusted, the notary; the plan is
+to spread it across independent operators, which removes that last trust
+point.
+Contract upgrades, held by the owners today, are planned to end as the
+protocol matures. [Who does what](/docs/overview/#who-does-what) names each
+party, and [How libID protects a binding](/docs/protocol/protections/) gives
+the rule and the contract line behind each check.
 
 ## What the chain checks
 
@@ -51,43 +56,37 @@ gives the rule and the contract line behind each one.
 
 ## What you rely on
 
-These parties are trusted, not checked.
-
-- **The platform:** a platform that lies can bind any of its own accounts.
-- **The notary:** a notary key that signs a false sign-in can bind any X or
-  GitHub account until its key is removed. A false copy of Google's or
-  Telegram's keys can bind accounts there for up to 30 days. The notary also
-  sees the access token of each X and GitHub sign-in it watches. The notary
-  is the one service whose key carries power over bindings. Its key is an
-  AWS KMS key that only the notary service can use. Running the notary
-  inside a TEE (a trusted execution environment) is planned, and so is
-  spreading it across independent operators.
-- **The contract owners:** one owner key chooses the verifiers, the notary
-  keys and the key lists, and can upgrade the contracts. Through any of
-  these they can change any binding. Every such change is a public
-  transaction; the contracts add no waiting period before it takes effect.
-  The owner key is an AWS KMS key: its private key never leaves KMS, and AWS
-  access policies decide who can have it sign. Upgrades are planned to move
-  under governance, or, once the protocol matures, the registry stops being
-  upgradeable and becomes append-only: new verifiers can still be added, but
-  the contracts no longer change.
-- **Audits:** No outside firm has audited the contracts yet; outside audits
-  are planned. Frontier AI models have reviewed the contracts and tried to
-  break them.
+- **The notary, the one trusted service.** It vouches for X and GitHub
+  sign-ins, which those platforms do not sign, and reads Google's and
+  Telegram's signing keys for the chain. Its key is an AWS KMS key that
+  only the notary service can use, and it sees the access token of each X
+  and GitHub sign-in it watches. A false notary record could bind an X or
+  GitHub account until its key is removed, and a false copy of Google's or
+  Telegram's keys could bind accounts there for up to 30 days. The plan
+  removes this last trust point: the notary will run inside a TEE (a
+  trusted execution environment), then across independent operators.
+- **The owner key, until upgrades end.** Today one owner key chooses the
+  verifiers, the notary keys and the key lists, and can upgrade the
+  contracts; through these it could change any binding. It is an AWS KMS
+  key: its private key never leaves KMS, and AWS access policies decide who
+  can have it sign. Every change it makes is a public transaction.
+  Upgrades are planned to move under governance, or, once the protocol
+  matures, to end: the registry becomes append-only, so new verifiers can
+  still be added, but the contracts no longer change.
+- **Each platform, for its own accounts,** as with any sign-in on the web:
+  libID takes a platform's word only for the accounts it runs.
+- **Audits:** an outside audit is planned. Frontier AI models have reviewed
+  the contracts and tried to break them.
 
 ## If a binding is wrong
 
 Sign in again and send a new proof from the right wallet: a newer proof
-replaces the binding. The one exception is a binding a misbehaving verifier
-wrote with a time far in the future; only the owners can undo it, by an
-upgrade. If you think the contracts or a notary key have been misused,
-every change the owners make is public on chain: a new verifier
-(`VerifierConfigured`, `ProofVerifierConfigured`), a notary key added or
-removed (`NotaryTrustChanged`), a new key list, notary service or proof
-checker behind a verifier (`JwtRootsChanged`, `NotaryServiceChanged`,
-`TrustRootsChanged`), and an upgrade (`Upgraded`).
-[Contracts](/docs/protocol/contracts/) lists the addresses to watch, and
-the registry shows which wallet each account is bound to.
+replaces the binding. The one exception is a binding that a faulty verifier
+stamped with a time far in the future: no newer proof can replace it, and
+only the owners can undo it, by an upgrade. If you think the contracts or a
+notary key have been misused, every change the owners make is a public
+event on chain; [Security](/docs/resources/security/#watching-the-owners)
+lists them, and the registry shows which wallet each account is bound to.
 
 To report a wrong binding or another problem, open an issue on
 [libID's GitHub](https://github.com/libid-org/libID/issues). Report anything
