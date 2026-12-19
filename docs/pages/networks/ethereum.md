@@ -7,8 +7,7 @@ sidebar:
 
 Ethereum mainnet is one of libID's mainnets. It runs libID-contracts
 v0.27.0, at the mainnet [addresses](/docs/reference/addresses/), which
-also lists the other mainnets. `GoogleJwtRoots` runs earlier code; see
-[the deployed versions](/docs/reference/addresses/#deployed-versions). GitHub, X, Google and Telegram accept
+also lists the other mainnets. GitHub, X, Google and Telegram accept
 bindings there.
 
 <!-- generated: networks facts network=ethereum -->
