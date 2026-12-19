@@ -62,8 +62,8 @@ the rule and the contract line behind each check.
   only the notary service can use, and it sees the access token of each X
   and GitHub sign-in it watches. A false notary record could bind an X or
   GitHub account until its key is removed, and a false copy of Google's or
-  Telegram's keys could bind accounts there for up to 30 days. The road
-  ahead removes this last trust point: the notary runs inside a TEE (a
+  Telegram's keys could bind accounts there for up to 30 days. The plan
+  removes this last trust point: the notary will run inside a TEE (a
   trusted execution environment), then across independent operators.
 - **The owner key, until upgrades end.** Today one owner key chooses the
   verifiers, the notary keys and the key lists, and can upgrade the

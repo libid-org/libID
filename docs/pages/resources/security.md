@@ -35,7 +35,9 @@ On every mainnet that key owns `IdentityRegistry`, `HandleEscrow`,
 `CeremonyProofVerifier`, `NotaryService`, the four platform verifiers,
 `GoogleJwtRoots`, `TelegramJwtRoots`, `ReferralSplitterV2` and `LibidFactory`,
 and the testnet key owns the same contracts on the testnets. On Ethereum it also owns the
-`handles.link` name in ENS, and so chooses its resolver. Check it yourself:
+`handles.link` name in ENS, and so chooses its resolver, and `HandleResolver`,
+the resolver that answers for those names; the testnet key owns Sepolia's.
+Check it yourself:
 
 ```sh
 cast call $IDENTITY_REGISTRY 'owner()(address)' --rpc-url $RPC_URL
@@ -57,7 +59,16 @@ Every change the owners make is a public event on chain:
 - a notary key added or removed: `NotaryTrustChanged`;
 - a new key list, notary service or proof checker behind a verifier:
   `JwtRootsChanged`, `NotaryServiceChanged`, `TrustRootsChanged`;
-- an upgrade: `Upgraded`.
+- an upgrade: `Upgraded`;
+- the owner handed to another key: `OwnershipTransferStarted`, then
+  `OwnershipTransferred`;
+- a gateway signer or URL of `HandleResolver`: `SignerChanged`,
+  `UrlsChanged`. A signer it trusts can answer any address for a
+  `handles.link` name, with no binding moved;
+- a fee, its recipient, the referrer's share or a discount: `FeeChanged`
+  and `FeeRecipientSet` on `NotaryService`; `FeeSet`, `ShareSet`,
+  `TreasurySet`, `DiscountAllowed` and `DiscountDisallowed` on
+  `ReferralSplitterV2`.
 
 [Contracts](/docs/protocol/contracts/) lists the addresses to watch.
 
