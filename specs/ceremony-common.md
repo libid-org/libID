@@ -409,6 +409,9 @@ Transaction Submitter or is harmless when anyone applies it first.
 |---|---|---|
 | `libid.operations` | Operation List; every Consumer (REQ-COMMON-01K) | [chain profiles](chain-profiles.md) §3.3 |
 | `libid.bind-identity` | libID identity binding | [platform ceremonies](platform-ceremonies.md) §2.1c; EVM: [chain profiles](chain-profiles.md) §3.3 |
+| `libid.webwallet.link-identity` | libID WebWallet (`WalletRegistry`) | [chain profiles](chain-profiles.md) §3.4 |
+| `libid.webwallet.add-session` | libID WebWallet (`WalletRegistry`) | [chain profiles](chain-profiles.md) §3.4 |
+| `libid.webwallet.remove-sessions` | libID WebWallet (`WalletRegistry`) | [chain profiles](chain-profiles.md) §3.4 |
 | `libid.claim-identity` | conformance tests: the §5 digest vector | the §5 vector |
 | `libid.test.a`, `libid.test.b` | conformance tests: the Operation List vectors | [chain profiles](chain-profiles.md) §3.3 |
 
@@ -517,7 +520,9 @@ lists differently go in a separate ceremony.
   second entry it would apply would never be applied though the user
   approved it; with no entry of its own the list authorizes nothing at that
   Consumer; and an entry under `libid.operations` selects no effect
-  (REQ-COMMON-01A).
+  (REQ-COMMON-01A). Chain profiles REQ-CHAIN-07E makes one exception: a
+  Consumer that serves every chain from one domain selects its entry by
+  chain.
 - REQ-COMMON-01J (upholds SP-BIND-01):
   The Consumer MUST apply only its own entry. The Consumer decodes the
   whole list only to check its encoding under REQ-COMMON-01H and to read
@@ -589,7 +594,9 @@ every entry's domain and `data` is public wherever any entry is submitted,
 on every Consumer Chain. Nothing in the list is hidden; REQ-COMMON-01L
 keeps out of it what must stay private. Once the Submission is public,
 anyone may apply any entry first at a Consumer that accepts any
-Transaction Submitter (REQ-COMMON-01L).
+Transaction Submitter (REQ-COMMON-01L); a Consumer that binds the
+Transaction Submitter rejects the copy (EVM WebWallet: [chain
+profiles](chain-profiles.md) REQ-CHAIN-07C).
 
 Each Consumer that applies an entry verifies the proof through the Proof
 Verifier; Consumers called in one transaction share one verification only
