@@ -7,7 +7,6 @@ sidebar:
 
 Sepolia is a testnet. It runs libID-contracts v0.27.0, at the testnet
 [addresses](/docs/reference/addresses/), the same as the Eden testnet's.
-`GoogleJwtRoots` runs earlier code; see [the deployed versions](/docs/reference/addresses/#deployed-versions).
 GitHub, X, Google and Telegram accept bindings there. The guides run
 against Sepolia.
 

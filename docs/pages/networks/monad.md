@@ -25,3 +25,6 @@ export HANDLE_ESCROW=0xf2731aB2c9451A9191e0Ef64D7fd5352068eB1b5
 export FROM_BLOCK=127031542
 ```
 <!-- /generated -->
+
+`GoogleJwtRoots` here runs the code of libID-contracts v0.24.1, where a Google
+key that a new reading replaces stays trusted up to 30 days; see [the deployed versions](/docs/reference/addresses/#deployed-versions).
