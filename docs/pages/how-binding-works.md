@@ -16,8 +16,8 @@ Your app encodes it and asks the user's wallet to send `bind`, step 4.
 both halves. This page explains what happens, so you know what a binding
 rests on. The full rules are in the [specification](/specs/).
 
-![Sign in to one platform. Google and Telegram issue signed tokens. For GitHub and X, the notary signs two records that seal the access token, account ID and handle. Today the notary sees the session traffic, including the token. Your browser makes a zero-knowledge proof that you signed in for this wallet and, for GitHub and X, used the same token in both sessions. Your wallet submits the proof. The chain checks it and records your wallet and the hashes of your account ID and handle. The token and ID stay off chain. You can choose to reveal the handle.](./diagrams/how-binding-works.svg)
-![Sign in to one platform. Google and Telegram issue signed tokens. For GitHub and X, the notary signs two records that seal the access token, account ID and handle. Today the notary sees the session traffic, including the token. Your browser makes a zero-knowledge proof that you signed in for this wallet and, for GitHub and X, used the same token in both sessions. Your wallet submits the proof. The chain checks it and records your wallet and the hashes of your account ID and handle. The token and ID stay off chain. You can choose to reveal the handle.](./diagrams/how-binding-works.dark.svg)
+![Your app gives the browser your wallet address. The platform sees your handle but does not learn that address from the sign-in. Google and Telegram sign the login. For GitHub and X a trusted notary signs two records. Logins use Proxy mode today, so the notary sees your session, including your handle and account ID. The built-in MPC mode hides the session when used. Your browser makes a zero-knowledge proof of the signed login or the link between the two sessions for this wallet. It checks the ID and handle against the platform’s reply. Your wallet sends the proof to the chain, which checks it and records your wallet with a tag for each value. You choose whether to reveal the handle.](./diagrams/how-binding-works.svg)
+![Your app gives the browser your wallet address. The platform sees your handle but does not learn that address from the sign-in. Google and Telegram sign the login. For GitHub and X a trusted notary signs two records. Logins use Proxy mode today, so the notary sees your session, including your handle and account ID. The built-in MPC mode hides the session when used. Your browser makes a zero-knowledge proof of the signed login or the link between the two sessions for this wallet. It checks the ID and handle against the platform’s reply. Your wallet sends the proof to the chain, which checks it and records your wallet with a tag for each value. You choose whether to reveal the handle.](./diagrams/how-binding-works.dark.svg)
 
 The parties involved must behave: the platform says who owns the
 account, the notary signs only true records, and the verifiers and their
@@ -36,8 +36,8 @@ submits those readings. A false notary signature
 there lets a fake key bind any account on that platform. See
 [What a binding proves](/docs/concepts/trust/#whom-you-trust).
 
-![A trusted notary signs readings of the Google and Telegram public key lists. The keeper, a program anyone can run, submits them on chain. Verifiers check the token signing key against the platform’s list.](./diagrams/platform-keys.svg)
-![A trusted notary signs readings of the Google and Telegram public key lists. The keeper, a program anyone can run, submits them on chain. Verifiers check the token signing key against the platform’s list.](./diagrams/platform-keys.dark.svg)
+![Anyone can run the keeper. It reads the public keys for Google or Telegram. A trusted notary signs the reading. The keeper sends it to the chain, which checks the signature and updates the list. When you bind, the verifier checks the signing key against that list.](./diagrams/platform-keys.svg)
+![Anyone can run the keeper. It reads the public keys for Google or Telegram. A trusted notary signs the reading. The keeper sends it to the chain, which checks the signature and updates the list. When you bind, the verifier checks the signing key against that list.](./diagrams/platform-keys.dark.svg)
 
 ## What it costs
 
