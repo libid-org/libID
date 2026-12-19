@@ -23,9 +23,10 @@ See [Addresses](/docs/reference/addresses/).
 
 ## Is it safe?
 
-The chain checks every proof, and the notary is the one service you
-trust. Today an owner key can also upgrade the contracts, and through them
-change a binding (below); upgrades are planned to end.
+The chain checks every proof, and the notary is the one libID service
+whose word it accepts. Today an owner key also chooses the verifiers, notary
+keys and key lists and can upgrade the contracts; through these it can
+change a binding (below). Upgrades are planned to end.
 [What protects you](/docs/overview/why-safe/) has each part.
 
 ## Where do I link my account?

@@ -18,8 +18,9 @@ fees per binding, one per recorded session. Google and Telegram pay none.
 - [`quoteBind(platformId, verifierVersion)`](/docs/reference/identity-registry/#quotebind)
   on `IdentityRegistry` returns it before a proof exists, to show a price.
 - [`quoteBindFor(platformId, verifierVersion, payload)`](/docs/reference/identity-registry/#quotebindfor)
-  returns what to send with a given proof: the same amount, or zero when the
-  transaction has already paid for this proof.
+  returns what to send with a given proof: the same amount, or zero when
+  this payload, under this platform's verifier, is the last proof the
+  transaction verified.
 
 ## Service fee
 

@@ -1,16 +1,16 @@
 ---
 title: What protects you and whom you trust
-description: What the chain checks in every libID binding, the one service you trust and the road to remove it, and what to do if a binding is wrong, in plain words.
+description: What the chain checks in every libID binding, whom you rely on and the road ahead, and what to do if a binding is wrong, in plain words.
 sidebar:
   order: 2
 ---
 
 libID is built so that the chain, not a company, decides what counts. The
 chain checks every proof, anyone can read a binding, and anyone can run the
-open services around it. One service is trusted, the notary; the plan is
-to spread it across independent operators, which removes that last trust
-point.
-Contract upgrades, held by the owners today, are planned to end as the
+open services around it. The notary is the one libID service whose word
+the chain accepts; the plan is to spread it across independent operators.
+Today an owner key chooses the verifiers, the notary keys and the key
+lists and can upgrade the contracts; upgrades are planned to end as the
 protocol matures. [Who does what](/docs/overview/#who-does-what) names each
 party, and [How libID protects a binding](/docs/protocol/protections/) gives
 the rule and the contract line behind each check.
@@ -56,16 +56,16 @@ the rule and the contract line behind each check.
 
 ## What you rely on
 
-- **The notary, the one trusted service.** It vouches for X and GitHub
-  sign-ins, which those platforms do not sign, and reads Google's and
-  Telegram's signing keys for the chain. Its key is an AWS KMS key that
+- **The notary, the one libID service whose word the chain accepts.** It
+  vouches for X and GitHub sign-ins, which those platforms do not sign,
+  and reads Google's and Telegram's signing keys for the chain. Its key is an AWS KMS key that
   only the notary service can use, and it sees the access token of each X
   and GitHub sign-in it watches. A false notary record could bind an X or
   GitHub account until its key is removed, and a false copy of Google's or
   Telegram's keys could bind accounts there for up to 30 days. The plan
-  removes this last trust point: the notary will run inside a TEE (a
-  trusted execution environment), then across independent operators.
-- **The owner key, until upgrades end.** Today one owner key chooses the
+  spreads that trust: the notary will run inside a TEE (a trusted
+  execution environment), then across independent operators.
+- **The owner key.** Today one owner key chooses the
   verifiers, the notary keys and the key lists, and can upgrade the
   contracts; through these it could change any binding. It is an AWS KMS
   key: its private key never leaves KMS, and AWS access policies decide who
@@ -75,6 +75,11 @@ the rule and the contract line behind each check.
   still be added, but the contracts no longer change.
 - **Each platform, for its own accounts,** as with any sign-in on the web:
   libID takes a platform's word only for the accounts it runs.
+- **The ceremony code your app loads,** from a CCDP Distribution, as with
+  any web page's code: it handles your sign-in in your browser and chooses
+  what the proof authorizes, so false code there could use your sign-in to
+  link your account to another wallet, though it cannot make a proof
+  without your sign-in or change what the chain accepts.
 - **Audits:** an outside audit is planned. Frontier AI models have reviewed
   the contracts and tried to break them.
 

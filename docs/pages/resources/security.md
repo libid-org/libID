@@ -65,12 +65,11 @@ Every change the owners make is a public event on chain:
 - a gateway signer or URL of `HandleResolver`: `SignerChanged`,
   `UrlsChanged`. A signer it trusts can answer any address for a
   `handles.link` name, with no binding moved;
-- a fee, its recipient, the referrer's share or a discount: `FeeChanged`
-  and `FeeRecipientSet` on `NotaryService`; `FeeSet`, `ShareSet`,
-  `TreasurySet`, `DiscountAllowed` and `DiscountDisallowed` on
-  `ReferralSplitterV2`.
+- a fee, its recipient or the referrer's share: `FeeChanged` and
+  `FeeRecipientSet` on `NotaryService`; `FeeSet`, `ShareSet` and
+  `TreasurySet` on `ReferralSplitterV2`.
 
-[Contracts](/docs/protocol/contracts/) lists the addresses to watch.
+[Addresses](/docs/reference/addresses/) lists the contracts to watch.
 
 ## Notary key
 

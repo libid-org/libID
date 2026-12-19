@@ -85,9 +85,12 @@ can see the link, and [Fees](/docs/reference/fees/) gives the amounts.
 
 ## Checked by the chain
 
-The chain checks every proof. The notary is the one service you trust,
-with a plan to spread it across independent operators, and contract
-upgrades, held by an owner key today, are planned to end.
+The chain checks every proof. The notary is the one libID service whose
+word the chain accepts, with a plan to spread it across independent
+operators.
+Today an owner key, held under AWS KMS policy, chooses the verifiers,
+notary keys and key lists and can upgrade the contracts; upgrades are
+planned to end as the protocol matures.
 [What protects you](/docs/overview/why-safe/) shows each part.
 
 ## Start here
