@@ -112,7 +112,7 @@ covers those.
   `NotaryTrustChanged(key, trusted)`, so anyone can list the trusted keys
   from the chain
   ([`NotaryService.sol:180`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/NotaryService.sol#L180)).
-  With the Notary Service address from [Contracts](/docs/protocol/contracts/),
+  With the Notary Service address from [Addresses](/docs/reference/addresses/),
   ask about one key, or list every change since the service was deployed:
 
   ```sh
