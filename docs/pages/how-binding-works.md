@@ -16,12 +16,12 @@ Your app encodes it and asks the user's wallet to send `bind`, step 4.
 both halves. This page explains what happens, so you know what a binding
 rests on. The full rules are in the [specification](/specs/).
 
-![Four platforms, Google, Telegram, GitHub and X, drawn as gentlemen in top hats, are trusted and know who you are. Google and Telegram hand your browser a signed token; for GitHub and X, the notary, trusted, records the sessions and hands your browser signed records. Your browser makes a zero-knowledge proof: it proves the platform signed in this account for your wallet, and keeps the token, your id and handle private; only their hashes go on chain. Your wallet sends bind to the chain, drawn as a judge: IdentityRegistry checks the proof and the platform's key, then records your wallet with this account, as hashes, in public.](./diagrams/how-binding-works.svg)
-![Four platforms, Google, Telegram, GitHub and X, drawn as gentlemen in top hats, are trusted and know who you are. Google and Telegram hand your browser a signed token; for GitHub and X, the notary, trusted, records the sessions and hands your browser signed records. Your browser makes a zero-knowledge proof: it proves the platform signed in this account for your wallet, and keeps the token, your id and handle private; only their hashes go on chain. Your wallet sends bind to the chain, drawn as a judge: IdentityRegistry checks the proof and the platform's key, then records your wallet with this account, as hashes, in public.](./diagrams/how-binding-works.dark.svg)
+![Google and Telegram issue signed tokens. For GitHub and X, a notary signs two session records. Your browser makes a zero-knowledge proof that you signed in for this wallet and, for GitHub and X, used the same token in both sessions. Your wallet submits the proof. The chain checks it and records your wallet and the hashes of your account ID and handle. The token and ID stay off chain. You can choose to reveal the handle.](./diagrams/how-binding-works.svg)
+![Google and Telegram issue signed tokens. For GitHub and X, a notary signs two session records. Your browser makes a zero-knowledge proof that you signed in for this wallet and, for GitHub and X, used the same token in both sessions. Your wallet submits the proof. The chain checks it and records your wallet and the hashes of your account ID and handle. The token and ID stay off chain. You can choose to reveal the handle.](./diagrams/how-binding-works.dark.svg)
 
-The parties marked trusted must behave: the platform says who owns the
+The parties involved must behave: the platform says who owns the
 account, the notary signs only true records, and the verifiers and their
-owners check proofs correctly. What the last box stores is public on chain:
+owners check proofs correctly. What the registry stores is public on chain:
 the holder and the nodes of the id and the handle. The handle text is
 stored only if the holder discloses it; see
 [Primary handle](/docs/concepts/primary-handle/).
@@ -36,8 +36,8 @@ submits those readings. A false notary signature
 there lets a fake key bind any account on that platform. See
 [What a binding proves](/docs/concepts/trust/#whom-you-trust).
 
-![The notary, trusted, signs Google's and Telegram's key lists as read today. The keeper, a program anyone can run, carries the signed lists on chain, where GoogleJwtRoots and TelegramJwtRoots keep the keys, in public. The verifiers check every signed token against them.](./diagrams/platform-keys.svg)
-![The notary, trusted, signs Google's and Telegram's key lists as read today. The keeper, a program anyone can run, carries the signed lists on chain, where GoogleJwtRoots and TelegramJwtRoots keep the keys, in public. The verifiers check every signed token against them.](./diagrams/platform-keys.dark.svg)
+![A trusted notary signs readings of the Google and Telegram public key lists. The keeper, a program anyone can run, submits them on chain. Verifiers check the token signing key against the platform’s list.](./diagrams/platform-keys.svg)
+![A trusted notary signs readings of the Google and Telegram public key lists. The keeper, a program anyone can run, submits them on chain. Verifiers check the token signing key against the platform’s list.](./diagrams/platform-keys.dark.svg)
 
 ## What it costs
 
