@@ -5,11 +5,12 @@ sidebar:
   order: 5
 ---
 
-Every binding and every escrow payment is a public event, so an indexer, a
-bot or a dashboard can follow them with no permission to ask.
 `IdentityRegistry` emits an event every time an address proves an identity.
 `HandleEscrow` emits one for every payment. You can read past events or watch
 for new ones.
+
+These events are public, so an indexer, a bot or a dashboard can follow them
+with no permission to ask.
 
 The examples use this setup:
 
