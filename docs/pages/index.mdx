@@ -25,30 +25,25 @@ called a binding, sits in a public registry where anyone can read it.
 - **For people:** link your accounts once. Get paid by your handle, show
   your name instead of an address, and carry the same identity into every
   app that reads libID.
-- **For builders:** read a verified account straight from the chain. Pay
-  handles, show names and admit verified accounts, with open code, no API
-  key and no permission to ask for.
+- **For builders:** read a verified account straight from the chain, with
+  open code, no API key and no permission to ask for.
 
 The [libID protocol specification](/specs/) defines it in full.
 
 ## How it works
 
-1. You sign in to your account as you always do, inside an app that uses
-   libID.
-2. Your browser turns that sign-in into a proof that you own the account.
-   Your sign-in itself never goes on chain.
-3. Your wallet sends the proof to the libID registry, which checks it and
-   records the binding.
-
-Google and Telegram sign their answer to your sign-in, and the chain checks
-that signature. X and GitHub do not, so a libID service called the notary
-watches those sign-ins and signs what it saw.
+You sign in to your account inside an app that uses libID, your browser
+turns the sign-in into a proof, and your wallet sends the proof to the
+registry, which checks it and records the binding. Your sign-in itself
+never goes on chain. [How libID works](/docs/overview/) walks through each
+step, and [How binding works](/docs/how-binding-works/) gives builders the
+detail.
 
 ```mermaid
 flowchart TD
   S["You sign in to X, GitHub,<br>Google or Telegram"] --> P["Your browser makes a proof"]
   P --> W["Your wallet records the link<br>in the libID registry"]
-  W --> U["Apps and contracts read it:<br>show names, admit verified accounts,<br>send to ENS names, pay handles"]
+  W --> U["Apps and contracts read it"]
   class W public
 ```
 
@@ -73,37 +68,27 @@ flowchart TD
   testnets.
 - **The escrow,** a contract that pays a handle, or holds the payment until
   its owner links the handle and claims it.
-- **ENS names** for most linked handles.
 - **The notary,** the service that vouches for X and GitHub sign-ins.
 - **Open code to build with:** packages that run the sign-in and make the
   proof in the browser, and libraries for the contracts in TypeScript and
-  Rust. The other services an app needs, such as its sign-in server, are
-  open code that anyone can run.
+  Rust. The other services an app needs are open code: an app runs its own
+  OAuth Bridge, the sign-in server, for the platforms it offers.
 
 ## Linking your own account
 
 You need a wallet app, which holds your address and approves transactions,
 and an app built on libID; [handles.link](https://handles.link) is one.
-[Linking your account](/docs/overview/for-users/) says what happens, what
-you pay and who can see the link.
-
-## What it costs
-
-Reading a binding is free. Linking an X or GitHub account costs a small
-fee, set per chain; Google and Telegram cost nothing extra. Every link also
-pays the network's transaction fee, and an app may add its own fee.
-[Fees](/docs/reference/fees/) gives the amounts.
+Linking pays the network's transaction fee, a small fee for GitHub and X,
+and the app's own fee if it has one.
+[Linking your account](/docs/overview/for-users/) says what happens and who
+can see the link, and [Fees](/docs/reference/fees/) gives the amounts.
 
 ## Checked by the chain
 
-The chain checks every proof, anyone can read a binding, and anyone can
-run the open services an app needs, such as the OAuth Bridge for sign-ins.
-The notary is the one service you trust; the plan is to spread it across
-independent operators, which removes that last trust point. The one
-exception is contract upgrades: today an owner key, held under AWS KMS
-policy, can upgrade the contracts and choose which proofs they accept, and
-upgrades are planned to end as the protocol matures.
-[What protects you](/docs/overview/why-safe/) shows how.
+The chain checks every proof. The notary is the one service you trust,
+with a plan to spread it across independent operators, and contract
+upgrades, held by an owner key today, are planned to end.
+[What protects you](/docs/overview/why-safe/) shows each part.
 
 ## Start here
 
@@ -116,9 +101,7 @@ To build on it:
 - [Quickstart](/docs/get-started/quickstart/): read your first binding in a
   few minutes.
 - [Link an account from your app](/docs/get-started/link-an-account/): a page
-  that links a user's account, showing the cost before they sign. Your app
-  runs its own OAuth Bridge, the open sign-in server, for the platforms it
-  offers.
+  that links a user's account, showing the cost before they sign.
 - [Test on a local chain](/docs/guides/local-chain/): run the guides on a
   fork of Sepolia.
 - Before you build: [What a binding proves](/docs/concepts/trust/),

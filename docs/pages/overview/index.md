@@ -11,11 +11,6 @@ instead of its id. A fingerprint is not a secret: anyone who knows your
 handle can compute it and find your wallet. That is the point, since it lets
 someone pay you by handle.
 
-- **For a person:** you sign in once inside an app that uses libID, and your
-  account is tied to your wallet.
-- **For an app:** read from the registry contract which wallet an account
-  bound, with no libID server to call and no account data to store.
-
 ## From your account to your wallet
 
 1. **Sign in.** The app opens a popup where you sign in to Google, X,

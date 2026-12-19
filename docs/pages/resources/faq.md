@@ -23,13 +23,10 @@ See [Addresses](/docs/reference/addresses/).
 
 ## Is it safe?
 
-The chain checks every proof, and anyone can read a binding. The notary,
-which vouches for X and GitHub sign-ins, is the one service you trust; the
-plan is to spread it across independent operators. The one exception is
-contract upgrades: today an owner key, held under AWS KMS policy, can
-upgrade the contracts, and through them change a binding (below); upgrades
-are planned to end as the protocol matures. See
-[What protects you](/docs/overview/why-safe/).
+The chain checks every proof, and the notary is the one service you
+trust. Today an owner key can also upgrade the contracts, and through them
+change a binding (below); upgrades are planned to end.
+[What protects you](/docs/overview/why-safe/) has each part.
 
 ## Where do I link my account?
 
