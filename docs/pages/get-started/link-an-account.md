@@ -10,7 +10,9 @@ can use it ([what that gives them](/docs/#why-it-is-new)). In this guide you
 build the web page that does it: the user connects a wallet, signs in to
 GitHub, X, Google or Telegram in a popup, sees what linking costs, signs
 one transaction, and then sees the chain name their address by that
-account.
+account. Your app runs its own OAuth Bridge, and for X and GitHub relies on
+a notary, whose fee each such binding pays on its chain
+([Fees](/docs/reference/fees/)).
 
 ## Before you start
 
