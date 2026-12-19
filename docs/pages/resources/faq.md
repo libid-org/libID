@@ -23,9 +23,10 @@ See [Addresses](/docs/reference/addresses/).
 
 ## Is it safe?
 
-The chain checks every proof, but you also rely on the platforms, the
-notary and the contracts' owners. No outside firm has audited the contracts
-yet, and one owner key on each network can change any binding. See
+The chain checks every proof, and anyone can read a binding. The notary,
+which vouches for X and GitHub sign-ins, is the one service you trust, and
+it can be spread across independent operators. Contract upgrades, held by
+the owners today, are planned to end as the protocol matures. See
 [What protects you](/docs/overview/why-safe/).
 
 ## Where do I link my account?

@@ -7,10 +7,9 @@ sidebar:
 
 libID links your Google, X, GitHub or Telegram account to your wallet, so
 that someone who knows your username can find your wallet and pay you. The
-rest of these docs call this link a binding. One owner key, an AWS KMS key,
-can change any binding, and no outside firm has audited the contracts yet.
-That key, whom else you rely on, and what the chain checks for you are in
-[What protects you](/docs/overview/why-safe/#what-you-rely-on).
+rest of these docs call this link a binding. The chain checks every proof
+you send; what it checks, and the one service you trust, are in
+[What protects you](/docs/overview/why-safe/).
 
 Read more: [How libID works](/docs/overview/).
 

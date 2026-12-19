@@ -32,7 +32,9 @@ it; the user agrees to it by sending the transaction.
 [`bindWithFeeCall`](/docs/reference/identity-registry/#bindwithfeecall). It
 takes exactly its `fee()`, or `WAIVED()`, one wei, for a waived fee. When
 the bind names a referring handle, `shareBps()` of the fee goes to that
-handle through `HandleEscrow`, and the rest to the treasury.
+handle through `HandleEscrow`, and the rest to the treasury. The treasury
+takes the share too when the binder holds the referring handle, or when the
+escrow refuses the deposit.
 
 ## Gas
 

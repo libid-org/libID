@@ -1,6 +1,6 @@
 ---
 title: Introduction
-description: What libID is, how it links a social account to a wallet, and what people and apps can do with it.
+description: libID gives each person one verified identity across X, GitHub, Google and Telegram, tied to their wallet and readable by any app or contract.
 tableOfContents: false
 ---
 
@@ -8,16 +8,25 @@ import { tagline } from '../../site/src/tagline.mjs';
 
 <p>{tagline}</p>
 
-libID is an open protocol that links a social account, such as an X,
-GitHub, Google or Telegram account, to a wallet address on a blockchain.
-Each link, called a binding, is kept in a public registry on the chain, so
-anyone can look up which wallet an account is linked to.
+libID gives each person one verified identity across the accounts they
+already have, on X, GitHub, Google and Telegram, tied to their wallet. Any
+app or contract can read it, on every chain libID runs on, with no company
+in between to ask or to pay.
 
-On a blockchain, people are long addresses like `0x3f5c…`. You cannot send
-money to `@alice`, and you cannot tell who is behind an address. libID
-connects the names people already use to their wallets. It is for apps and
-contracts that show names, pay handles or admit verified accounts, and for
-the people who link their accounts in them.
+## Why it is new
+
+On a blockchain, people are long addresses like `0x3f5c…`. Until now,
+tying an address to a real account meant trusting someone's database, or
+asking people to post their address. libID makes the link a public fact:
+the person proves it once, the chain checks the proof, and the link,
+called a binding, sits in a public registry where anyone can read it.
+
+- **For people:** link your accounts once. Get paid by your handle, show
+  your name instead of an address, and carry the same identity into every
+  app that reads libID.
+- **For builders:** read a verified account straight from the chain. Pay
+  handles, show names and admit verified accounts, with open code, no API
+  key and no permission to ask for.
 
 The [libID protocol specification](/specs/) defines it in full.
 
@@ -52,9 +61,9 @@ flowchart TD
   its name.
 - **Admit only verified accounts:** a contract can let in only wallets
   linked to an account.
-- **Send to a name:** every linked handle is also an ENS name, the readable
-  wallet names of the Ethereum Name Service, so any wallet that supports ENS
-  can send to it.
+- **Send to a name:** most linked handles are also ENS names, the readable
+  wallet names of the Ethereum Name Service, so a wallet that resolves ENS
+  names offchain can send to them.
 
 ## What libID provides
 
@@ -63,7 +72,7 @@ flowchart TD
   testnets.
 - **The escrow,** a contract that pays a handle, or holds the payment until
   its owner links the handle and claims it.
-- **ENS names** for every linked handle.
+- **ENS names** for most linked handles.
 - **The notary,** the service that vouches for X and GitHub sign-ins.
 - **Open code to build with:** packages that run the sign-in and make the
   proof in the browser, and libraries for the contracts in TypeScript and
@@ -84,13 +93,13 @@ fee, set per chain; Google and Telegram cost nothing extra. Every link also
 pays the network's transaction fee, and an app may add its own fee.
 [Fees](/docs/reference/fees/) gives the amounts.
 
-## Whom you trust
+## Checked by the chain
 
-You rely on the platforms, the notary and the contracts' owners. On each
-network one key owns all the contracts and can change any binding, and no
-outside firm has audited them yet.
-[What protects you](/docs/overview/why-safe/) says what the chain checks
-and whom you trust.
+The chain checks every proof, and anyone can read a binding or run the
+open services around it, such as the sign-in bridge. The notary is the one
+service you trust, and it can be spread across independent operators;
+contract upgrades, held by the owners today, are planned to end as the
+protocol matures. [What protects you](/docs/overview/why-safe/) shows how.
 
 ## Start here
 
