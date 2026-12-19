@@ -49,6 +49,18 @@ key. See [Addresses](/docs/reference/addresses/) for the other contracts.
 See [What a binding proves](/docs/concepts/trust/#whom-you-trust) for what
 the owner of a contract can do.
 
+## Watching the owners
+
+Every change the owners make is a public event on chain:
+
+- a new verifier: `VerifierConfigured`, `ProofVerifierConfigured`;
+- a notary key added or removed: `NotaryTrustChanged`;
+- a new key list, notary service or proof checker behind a verifier:
+  `JwtRootsChanged`, `NotaryServiceChanged`, `TrustRootsChanged`;
+- an upgrade: `Upgraded`.
+
+[Contracts](/docs/protocol/contracts/) lists the addresses to watch.
+
 ## Notary key
 
 The notary is the one service whose key carries power over bindings. Its key

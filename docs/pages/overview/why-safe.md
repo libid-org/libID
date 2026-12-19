@@ -7,8 +7,9 @@ sidebar:
 
 libID is built so that the chain, not a company, decides what counts. The
 chain checks every proof, anyone can read a binding, and anyone can run the
-open services around it. One service is trusted, the notary, and it can be
-spread across independent operators, which removes that last trust point.
+open services around it. One service is trusted, the notary; the plan is
+to spread it across independent operators, which removes that last trust
+point.
 Contract upgrades, held by the owners today, are planned to end as the
 protocol matures. [Who does what](/docs/overview/#who-does-what) names each
 party, and [How libID protects a binding](/docs/protocol/protections/) gives
@@ -68,10 +69,10 @@ the rule and the contract line behind each check.
   verifiers, the notary keys and the key lists, and can upgrade the
   contracts; through these it could change any binding. It is an AWS KMS
   key: its private key never leaves KMS, and AWS access policies decide who
-  can have it sign. Every change it makes is a public transaction. As the
-  protocol matures, upgrades move under governance, then end: the registry
-  becomes append-only, so new verifiers can still be added, but the
-  contracts no longer change.
+  can have it sign. Every change it makes is a public transaction.
+  Upgrades are planned to move under governance, or, once the protocol
+  matures, to end: the registry becomes append-only, so new verifiers can
+  still be added, but the contracts no longer change.
 - **Each platform, for its own accounts,** as with any sign-in on the web:
   libID takes a platform's word only for the accounts it runs.
 - **Audits:** an outside audit is planned. Frontier AI models have reviewed
@@ -80,16 +81,12 @@ the rule and the contract line behind each check.
 ## If a binding is wrong
 
 Sign in again and send a new proof from the right wallet: a newer proof
-replaces the binding. The one exception is a binding a misbehaving verifier
-wrote with a time far in the future; only the owners can undo it, by an
-upgrade. If you think the contracts or a notary key have been misused,
-every change the owners make is public on chain: a new verifier
-(`VerifierConfigured`, `ProofVerifierConfigured`), a notary key added or
-removed (`NotaryTrustChanged`), a new key list, notary service or proof
-checker behind a verifier (`JwtRootsChanged`, `NotaryServiceChanged`,
-`TrustRootsChanged`), and an upgrade (`Upgraded`).
-[Contracts](/docs/protocol/contracts/) lists the addresses to watch, and
-the registry shows which wallet each account is bound to.
+replaces the binding. The one exception is a binding that a faulty verifier
+stamped with a time far in the future: no newer proof can replace it, and
+only the owners can undo it, by an upgrade. If you think the contracts or a
+notary key have been misused, every change the owners make is a public
+event on chain; [Security](/docs/resources/security/#watching-the-owners)
+lists them, and the registry shows which wallet each account is bound to.
 
 To report a wrong binding or another problem, open an issue on
 [libID's GitHub](https://github.com/libid-org/libID/issues). Report anything
