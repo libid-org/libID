@@ -106,12 +106,13 @@ network.
 ## Deployed versions
 
 These docs describe libID-contracts v0.27.0, and `@libid/contracts` 0.27.0
-matches it. Every network enforces its rules, with one exception:
-`GoogleJwtRoots` runs the code of v0.22.0, or v0.24.1 on Avalanche C-Chain, OP
-Mainnet, Monad, Arc and Polygon PoS. There, a Google key that a new reading
-replaces stays trusted up to 30 days after the last reading that listed it,
-unless Google rotates its keys again first. v0.27.0 trusts it for two hours,
-and the deployed code has no `PREVIOUS_GRACE()`.
+matches it. Every network enforces its rules, with one exception: on
+Monad, `GoogleJwtRoots` runs the code of v0.24.1. There, a Google key that a
+new reading replaces stays trusted up to 30 days after the last reading that
+listed it, unless Google rotates its keys again first ([v0.24.1 `JwtRootsBase.sol:364-368`](https://github.com/libid-org/libid-contracts/blob/v0.24.1/solidity/contracts/ceremony/JwtRootsBase.sol#L364-L368)).
+v0.27.0, which `GoogleJwtRoots` runs on the other twelve networks, trusts it
+for two hours ([v0.27.0 `JwtRootsBase.sol:800-801`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L800-L801)), and
+Monad's code has no `PREVIOUS_GRACE()`.
 
 `NotaryService`, the GitHub verifier and, on eight networks, the Google
 verifier run earlier builds with the same functions, events, errors and checks
@@ -127,7 +128,7 @@ Each row gives the release whose build matches the deployed code:
 
 | Contract | First eight | Last five |
 | --- | --- | --- |
-| `GoogleJwtRoots` | v0.22.0 | v0.24.1 |
+| `GoogleJwtRoots` | v0.27.0 | v0.27.0; v0.24.1 on Monad |
 | Google platform verifier | v0.22.0 | v0.27.0 |
 | GitHub platform verifier | v0.22.0 | v0.26.0 |
 | `NotaryService` | v0.26.0 | v0.26.0 |

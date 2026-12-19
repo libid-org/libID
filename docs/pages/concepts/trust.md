@@ -25,9 +25,9 @@ period. See [Security](/docs/resources/security/#admin-keys) and
 [What you rely on](/docs/overview/why-safe/#what-you-rely-on).
 
 These docs describe libID-contracts v0.27.0. Every network enforces its
-rules, except that `GoogleJwtRoots` runs earlier code. When Google replaces
-a signing key, v0.27.0 stops trusting the old one two hours later; the
-deployed code can keep trusting it up to 30 days. Under either, no key
+rules, except that `GoogleJwtRoots` on Monad runs earlier code. When Google
+replaces a signing key, v0.27.0 stops trusting the old one two hours later;
+Monad's code can keep trusting it up to 30 days. Under either, no key
 stays trusted more than 30 days after the last reading that listed it. See
 [the deployed versions](/docs/reference/addresses/#deployed-versions).
 
