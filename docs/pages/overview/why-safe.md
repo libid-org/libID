@@ -76,9 +76,10 @@ the rule and the contract line behind each check.
 - **Each platform, for its own accounts,** as with any sign-in on the web:
   libID takes a platform's word only for the accounts it runs.
 - **The ceremony code your app loads,** from a CCDP Distribution, as with
-  any web page's code: it handles your sign-in in your browser, though it
-  cannot make a proof without that sign-in or change what the chain
-  accepts.
+  any web page's code: it handles your sign-in in your browser and chooses
+  what the proof authorizes, so false code there could use your sign-in to
+  link your account to another wallet, though it cannot make a proof
+  without your sign-in or change what the chain accepts.
 - **Audits:** an outside audit is planned. Frontier AI models have reviewed
   the contracts and tried to break them.
 
