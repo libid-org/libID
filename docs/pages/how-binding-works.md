@@ -16,8 +16,8 @@ Your app encodes it and asks the user's wallet to send `bind`, step 4.
 both halves. This page explains what happens, so you know what a binding
 rests on. The full rules are in the [specification](/specs/).
 
-![You sign in at the platform. For Google and Telegram the platform signs your token; for GitHub and X the notary signs the TLS sessions. Your browser proves the signed token is yours, you send the proof in a bind transaction, the verifiers check the proof and the platform's key, and IdentityRegistry stores the binding. The platform, the notary and the verifiers are trusted to behave; the binding is public on chain.](./diagrams/how-binding-works.svg)
-![You sign in at the platform. For Google and Telegram the platform signs your token; for GitHub and X the notary signs the TLS sessions. Your browser proves the signed token is yours, you send the proof in a bind transaction, the verifiers check the proof and the platform's key, and IdentityRegistry stores the binding. The platform, the notary and the verifiers are trusted to behave; the binding is public on chain.](./diagrams/how-binding-works.dark.svg)
+![Four platforms, Google, Telegram, GitHub and X, drawn as gentlemen in top hats, are trusted and know who you are. Google and Telegram hand your browser a signed token; for GitHub and X, the notary, trusted, records the sessions and hands your browser signed records. Your browser makes a zero-knowledge proof: it proves the platform signed in this account for your wallet, and keeps the token, your id and handle private; only their hashes go on chain. Your wallet sends bind to the chain, drawn as a judge: IdentityRegistry checks the proof and the platform's key, then records your wallet with this account, as hashes, in public.](./diagrams/how-binding-works.svg)
+![Four platforms, Google, Telegram, GitHub and X, drawn as gentlemen in top hats, are trusted and know who you are. Google and Telegram hand your browser a signed token; for GitHub and X, the notary, trusted, records the sessions and hands your browser signed records. Your browser makes a zero-knowledge proof: it proves the platform signed in this account for your wallet, and keeps the token, your id and handle private; only their hashes go on chain. Your wallet sends bind to the chain, drawn as a judge: IdentityRegistry checks the proof and the platform's key, then records your wallet with this account, as hashes, in public.](./diagrams/how-binding-works.dark.svg)
 
 The parties marked trusted must behave: the platform says who owns the
 account, the notary signs only true records, and the verifiers and their
@@ -36,8 +36,8 @@ submits those readings. A false notary signature
 there lets a fake key bind any account on that platform. See
 [What a binding proves](/docs/concepts/trust/#whom-you-trust).
 
-![The notary signs a reading of each platform's key list. The keeper, a program anyone can run, sends it on chain. GoogleJwtRoots and TelegramJwtRoots store the keys, and the verifiers check each signed token against them. The notary and the verifiers are trusted to behave; the stored keys are public on chain.](./diagrams/platform-keys.svg)
-![The notary signs a reading of each platform's key list. The keeper, a program anyone can run, sends it on chain. GoogleJwtRoots and TelegramJwtRoots store the keys, and the verifiers check each signed token against them. The notary and the verifiers are trusted to behave; the stored keys are public on chain.](./diagrams/platform-keys.dark.svg)
+![The notary, trusted, signs Google's and Telegram's key lists as read today. The keeper, a program anyone can run, carries the signed lists on chain, where GoogleJwtRoots and TelegramJwtRoots keep the keys, in public. The verifiers check every signed token against them.](./diagrams/platform-keys.svg)
+![The notary, trusted, signs Google's and Telegram's key lists as read today. The keeper, a program anyone can run, carries the signed lists on chain, where GoogleJwtRoots and TelegramJwtRoots keep the keys, in public. The verifiers check every signed token against them.](./diagrams/platform-keys.dark.svg)
 
 ## What it costs
 

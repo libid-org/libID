@@ -1,5 +1,6 @@
 // Writes <name>.svg and <name>.dark.svg beside each <name>.excalidraw in docs/pages/diagrams/, or with `draft
-// <skeletons.json> <name>`, a first <name>.excalidraw there from element skeletons. Chromium runs offline: the page, Excalidraw's code and
+// <draft.json> <name>`, a first <name>.excalidraw there from `{ "skeletons": [...], "elements": [...] }`: element
+// skeletons, and whole elements such as a library's figures. Chromium runs offline: the page, Excalidraw's code and
 // its fonts come from this folder, and every other request is refused.
 import { readFile, readdir, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -46,8 +47,8 @@ try {
 
   const [mode, from, name] = process.argv.slice(2);
   if (mode === "draft") {
-    const skeletons = JSON.parse(await readFile(from, "utf8"));
-    await writeFile(join(drawings, `${name}.excalidraw`), await page.evaluate(s => window.draftScene(s), skeletons));
+    const draft = JSON.parse(await readFile(from, "utf8"));
+    await writeFile(join(drawings, `${name}.excalidraw`), await page.evaluate(d => window.draftScene(d), draft));
     console.log(`wrote ${name}.excalidraw`);
   } else {
     for (const file of (await readdir(drawings)).filter(f => f.endsWith(".excalidraw")).sort()) {
