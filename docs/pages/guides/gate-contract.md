@@ -9,6 +9,9 @@ Your contract can ask `IdentityRegistry` who holds an identity, and allow a
 call only from that holder. This guide builds two small contracts: a guestbook
 that only GitHub users can sign, and an airdrop that pays each identity once.
 
+The registry checked the proof when the identity was bound, so checking the
+holder needs no oracle and no call off chain.
+
 ## The interface
 
 Declare the functions you need from `IdentityRegistry`:

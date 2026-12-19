@@ -9,6 +9,13 @@ In this guide you build a web page where a user connects a wallet, signs in to
 GitHub, X, Google or Telegram in a popup, sees what linking costs, signs one
 transaction, and then sees the chain name their address by that account.
 
+Once linked, the account works in every app and contract that reads libID on
+that chain ([what that gives your users](/docs/#why-it-is-new)).
+
+Your app runs its own OAuth Bridge. For X and GitHub it also relies on a
+notary, and each such binding pays the notary's fee
+([Fees](/docs/reference/fees/)).
+
 ## Before you start
 
 - **Your own OAuth Bridge, listing your page's origin.** The sign-in reads
