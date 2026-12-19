@@ -5,9 +5,11 @@ sidebar:
   order: 1
 ---
 
-In this guide you will find the address that holds a GitHub handle, and then
-the handle that address shows as its name. You only read from the chain, so you need no
-wallet and no tokens.
+Every libID binding is public on the chain, already checked when it was
+made, so any script can read it with no API key, no account and no libID
+server to ask. In this guide you find the address that holds a GitHub
+handle, and then the handle that address shows as its name. You only read
+from the chain, so you need no wallet and no tokens.
 
 ## Set up
 
