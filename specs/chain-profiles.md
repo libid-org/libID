@@ -184,6 +184,12 @@ policy the wallet applies to `key`, and zero when `key` is empty. For
 `libid.webwallet.link-identity`, `submitter` is `wallet`: the wallet links
 only through its own call.
 
+An entry acts on `wallet` on its own chain only, and the wallet's sessions
+on other chains stay. To remove sessions, the client submits a
+`libid.webwallet.remove-sessions` entry on every Consumer Chain where
+`wallet` exists, not only the current one. One list can carry them all
+(REQ-CHAIN-07E).
+
 - REQ-CHAIN-07C (upholds SP-BIND-01, SP-REPLAY-01):
   The WebWallet MUST pass its own immediate caller to `WalletRegistry` as
   the submitter, and `WalletRegistry` MUST reject the entry unless
