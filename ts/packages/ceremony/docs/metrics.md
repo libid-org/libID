@@ -59,6 +59,8 @@ exposes the document's navigation timing, five offsets in `instrumentation.attri
   without progress, OAuth can start with the download still running.
 - `downlink-mbps` and `rtt-ms`: Chromium's estimate of the link (`navigator.connection`),
   rounded, with the downlink capped at 10 Mbit/s. Absent in other browsers.
+- `cpu-cores`: the browser's `navigator.hardwareConcurrency`, which it may cap or round. A
+  notary runtime uses at most four threads, and so does the proof backend, whatever the count.
 - `assets-cached` and `assets-fetched`: the profile's requests served from Cache Storage,
   and those fetched or joined to a running fetch. Any fetched request marks a cold or
   partly cold start. A fetch can still be answered by the HTTP cache, so this is not a
