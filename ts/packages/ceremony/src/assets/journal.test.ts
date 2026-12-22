@@ -137,7 +137,7 @@ it('records the file and link at abandonment, then forwards the validated retry 
   const connection = { downlink: 0.55, rtt: 1100 }
   vi.stubGlobal('navigator', { connection })
   const journal = new Journal('https://ccdp.example')
-  const retry = Promise.withResolvers<{ outcome: 'received'; resumed: boolean }>()
+  const retry = Promise.withResolvers<'received'>()
   const recorded = journal.stall(
     { url: 'https://ccdp.example/dir/client.wasm?private=1#fragment' },
     new Stalled(3072, 30_725.3),
@@ -145,7 +145,7 @@ it('records the file and link at abandonment, then forwards the validated retry 
   )
   connection.downlink = 10
   connection.rtt = 20
-  retry.resolve({ outcome: 'received', resumed: true })
+  retry.resolve('received')
   await recorded
   const reader = new Journal('https://ccdp.example')
   const [mark] = await reader.drain()
@@ -159,7 +159,6 @@ it('records the file and link at abandonment, then forwards the validated retry 
         'bytes-held': 3072,
         'silent-ms': 30725,
         retry: 'succeeded',
-        resumed: true,
         'downlink-mbps': 0.55,
         'rtt-ms': 1100,
       },
@@ -175,7 +174,7 @@ it('reports failed retries without inventing unavailable link data and rejects u
   await journal.stall(
     { url: '/file.wasm' },
     new Stalled(0, 30000),
-    Promise.resolve({ outcome: 'failed', resumed: false }),
+    Promise.resolve('failed' as const),
   )
   const [mark] = await journal.drain()
   expect(mark.attributes).toEqual({
@@ -183,7 +182,6 @@ it('reports failed retries without inventing unavailable link data and rejects u
     'bytes-held': 0,
     'silent-ms': 30000,
     retry: 'failed',
-    resumed: false,
   })
   expect(isMark({ ...mark, attributes: { ...mark.attributes, url: 'https://example.test' } })).toBe(
     false,

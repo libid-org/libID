@@ -8,7 +8,6 @@ type StallAttributes = {
   'bytes-held': number
   'silent-ms': number
   retry: 'none' | 'succeeded' | 'failed' | 'stalled'
-  resumed: boolean
   'downlink-mbps'?: number
   'rtt-ms'?: number
 }
@@ -42,17 +41,12 @@ const measurement = (n: unknown): n is number =>
 
 function validStall(a: unknown): boolean {
   return (
-    hasExactKeys(
-      a,
-      ['file', 'bytes-held', 'silent-ms', 'retry', 'resumed'],
-      ['downlink-mbps', 'rtt-ms'],
-    ) &&
+    hasExactKeys(a, ['file', 'bytes-held', 'silent-ms', 'retry'], ['downlink-mbps', 'rtt-ms']) &&
     isText(a.file, MAX_ATTRIBUTE_TEXT_BYTES) &&
     /^[A-Za-z0-9._-]+$/.test(a.file) &&
     measurement(a['bytes-held']) &&
     Number.isSafeInteger(a['bytes-held']) &&
     measurement(a['silent-ms']) &&
-    typeof a.resumed === 'boolean' &&
     (a.retry === 'none' ||
       a.retry === 'succeeded' ||
       a.retry === 'failed' ||
@@ -111,8 +105,7 @@ export class Journal {
         file: file.slice(0, MAX_ATTRIBUTE_TEXT_BYTES),
         'bytes-held': error.held,
         'silent-ms': Math.round(error.silentMs),
-        retry: result?.outcome === 'received' ? 'succeeded' : (result?.outcome ?? 'none'),
-        resumed: result?.resumed ?? false,
+        retry: result === 'received' ? 'succeeded' : (result ?? 'none'),
         ...(measurement(downlink) && { 'downlink-mbps': downlink }),
         ...(measurement(rtt) && { 'rtt-ms': rtt }),
       },

@@ -248,25 +248,20 @@ test('static artifact has complete bodies, immutable policies, exact subsets and
   assert.equal(existsSync(join(out, 'public/manifest.json')), false)
 })
 
-test('X weighs both waves by wire size and pins first-wave files for resume [LIBID-BROWSER-029]', () => {
+test('X weighs its later requests by wire size [LIBID-BROWSER-029]', () => {
   const { requestsByProfile, allowedRequests } = metadata
   const x = requestsByProfile['x/1']
-  assert.ok(x.every((r) => typeof r.wire === 'number' && r.wire > 0))
-  for (const r of x) {
-    if (r.later) assert.ok(!('sha256' in r))
-    else assert.equal(r.sha256, hash(readFileSync(join(out, 'public', r.url))))
-  }
-  const tlsn = x.find((r) => r.url.endsWith('/tlsn_wasm_bg.wasm'))!
-  assert.equal(tlsn.wire, statSync(join(out, 'public', `${tlsn.url}.br`)).size)
+  for (const r of x) assert.equal(typeof r.wire, r.later ? 'number' : 'undefined', r.url)
   // Brotli shrinks the engine's WASM 9 times.
-  const engine = x.find((r) => r.url.endsWith('/barretenberg-threads.wasm'))
-  assert.ok(engine?.wire && engine.bytes && engine.wire < engine.bytes / 4)
+  const engine = x.find((r) => r.url.endsWith('/barretenberg-threads.wasm'))!
+  assert.equal(engine.wire, statSync(join(out, 'public', `${engine.url}.br`)).size)
+  assert.ok(engine.bytes && engine.wire! < engine.bytes / 4)
   for (const list of [
     requestsByProfile['google/1'],
     requestsByProfile['github/1'],
     allowedRequests,
   ])
-    assert.ok(!list.some((r) => 'wire' in r || 'sha256' in r))
+    assert.ok(!list.some((r) => 'wire' in r))
 })
 
 test('publishes one page per opener cause, painting the Callback failure before its pinned script adds the close [LIBID-BROWSER-034]', () => {

@@ -141,21 +141,18 @@ async function assetManifest(
     )
     requestsByProfile[profile] = await Promise.all(
       unique([...declared, ...[...files].map((file) => local(`/${file}`))]).map(async (r) => {
-        if (!later.size) return r
-        // Compare a decoded suffix to a compressed restart. Only a resumed first-wave
-        // file needs a digest. Later requests use the same wire estimate for pausing.
+        if (!later.has(requestKey(r))) return r
         const path = r.mirror ?? r.url
         const record = records.get(path)
         const wire = record && (await wireBytes(path, record.bytes))
-        if (later.has(requestKey(r))) return { ...r, later: true as const, wire }
-        return record ? { ...r, wire, sha256: hash(record.bytes) } : r
+        return { ...r, later: true as const, wire }
       }),
     )
   }
   const allowedRequests = unique([
     ...Object.values(requestsByProfile)
       .flat()
-      .map(({ later: _, wire: __, sha256: ___, ...request }) => request),
+      .map(({ later: _, wire: __, ...request }) => request),
     ...external.flatMap((a) => (a.fallback ?? []).map((url) => ({ ...remote(a), url }))),
   ])
   return { requestsByProfile, allowedRequests }

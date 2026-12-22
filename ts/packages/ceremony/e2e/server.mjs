@@ -178,9 +178,8 @@ for (const secure of [true, false]) {
     if (Object.hasOwn(metadata.headers, path)) {
       counts.set(path, (counts.get(path) ?? 0) + 1)
       lastRange.set(path, req.headers.range ?? null)
-      // Stall near the end of the real Brotli stream. A range request passes through
-      // to the native server, which negotiates the encoding and serves the suffix.
-      if (partial.has(path) && !req.headers.range) {
+      // Stall near the end of the real Brotli stream, the retry's too, until released.
+      if (partial.has(path)) {
         const file = readFileSync(join(artifact, 'public', `${path}.br`))
         res.writeHead(200, {
           ...metadata.headers[path],

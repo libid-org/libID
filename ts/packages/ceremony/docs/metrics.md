@@ -93,15 +93,13 @@ memory, so the next Prefetch reports what the Worker did meanwhile:
 - `asset-download-stall` records each first-wave attempt abandoned after 30
   seconds without bytes, including a retry that also stalls. It has no phase.
   Its timestamp and optional browser estimates `downlink-mbps` and `rtt-ms`
-  are captured at abandonment. The Worker records the event once the shared
-  retry settles, or immediately when there is no retry.
+  are captured at abandonment. The Worker records the event once its one retry
+  settles; the retry's own stall is recorded at once.
 
 For each stall, `file` is the asset filename alone, `bytes-held` counts decoded
 bytes already in memory and `silent-ms` measures the final quiet interval.
-`retry` is `succeeded`, `failed`, `stalled` or `none`. A successful retry sets
-`resumed` to true only if it used a verified suffix. A later independent read
-does not change `none`. If the Worker stops before it records a result, that
-observation can be lost.
+`retry` is `succeeded`, `failed`, `stalled` or, for the retry's own stall, `none`.
+If the Worker stops before it records a result, that observation can be lost.
 
 Timestamps are the Worker's, in epoch milliseconds. Marks carry no URL, client or
 ceremony; they are matched to a stalled run by time. Forwarding is bounded to one

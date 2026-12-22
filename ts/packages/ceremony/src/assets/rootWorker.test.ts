@@ -204,6 +204,7 @@ function gatedPrefetch(notary: Promise<void>, outcome = 'received') {
     return {
       dispatched: Promise.resolve('network'),
       received: after ? Promise.resolve('received') : notary.then(() => outcome),
+      retry: () => undefined,
       watch: vi.fn(),
       progress: received,
       complete: Promise.resolve(),
@@ -453,6 +454,34 @@ it.each(['cache', 'network'])(
     expect(received).not.toHaveBeenCalled()
   },
 )
+
+it('counts a stalled download as settled once its retry is [LIBID-BROWSER-029]', async () => {
+  vi.useFakeTimers()
+  try {
+    const retry = Promise.withResolvers<string>()
+    prefetch.mockReturnValue({
+      dispatched: Promise.resolve('network'),
+      received: Promise.resolve('stalled'),
+      retry: () => retry.promise,
+      complete: Promise.resolve(),
+    })
+    remaining.mockResolvedValue({ pending: 1, missing: 0 })
+    const dispatch = start()
+    message(dispatch, 'ceremony-prefetch', 'github/1')
+    await vi.advanceTimersByTimeAsync(2000)
+    retry.resolve('received')
+    await vi.advanceTimersByTimeAsync(0)
+    const report = message(dispatch, 'ceremony-downloads', 'github/1')
+    await report.waits[0]
+    expect(report.reply.postMessage).toHaveBeenCalledExactlyOnceWith({
+      pending: 1,
+      missing: 0,
+      took: 2000,
+    })
+  } finally {
+    vi.useRealTimers()
+  }
+})
 
 it('keeps progress on each dispatch port until its own first wave settles [LIBID-BROWSER-029]', async () => {
   const dispatch = start()

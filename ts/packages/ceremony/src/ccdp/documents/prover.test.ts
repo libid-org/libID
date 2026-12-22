@@ -33,7 +33,7 @@ const {
 } = vi.hoisted(() => ({
   accept: vi.fn(),
   claimRootWorker: vi.fn(),
-  drainJournal: vi.fn(),
+  drainJournal: vi.fn<typeof import('../../assets/registration.js').drainJournal>(),
   pauseDownloads: vi.fn(),
   releaseDownloads: vi.fn(),
   remainingDownloads: vi.fn(),
@@ -691,8 +691,7 @@ it('forwards a journaled stall while proving continues after a missing download 
     file: 'client.wasm',
     'bytes-held': 1024,
     'silent-ms': 30000,
-    retry: 'succeeded',
-    resumed: false,
+    retry: 'succeeded' as const,
   }
   drainJournal.mockResolvedValueOnce([
     { event: 'asset-download-stall', operationId: 'op', timestamp: 7, attributes },
