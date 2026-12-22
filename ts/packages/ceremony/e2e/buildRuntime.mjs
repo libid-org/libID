@@ -8,7 +8,7 @@ import { writeDistribution } from '../build/sws.ts'
 
 const data = await resolveAssets()
 
-const emitted = await bundle('e2e/runtime.ts', data, { groupModules: false })
+const emitted = await bundle('e2e/runtime.ts', data)
 
 const records = new Map(data.local)
 

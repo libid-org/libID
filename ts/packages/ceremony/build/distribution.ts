@@ -74,26 +74,6 @@ const page = (
 ) =>
   `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title>${styles === documentStyles ? fontPreload : ''}${modulePreloads(preloads)}<style>${styles}</style><body>${content}</body></html>`
 
-/** Static module imports reachable from `entry` (excluding lazy/dynamic platform provers). */
-function staticImports(
-  output: readonly (Rollup.OutputChunk | Rollup.OutputAsset)[],
-  entry: Rollup.OutputChunk,
-): string[] {
-  const chunks = new Map(
-    output
-      .filter((item): item is Rollup.OutputChunk => item.type === 'chunk')
-      .map((chunk) => [chunk.fileName, chunk]),
-  )
-  const seen = new Set<string>()
-  const visit = (file: string) => {
-    if (seen.has(file)) return
-    seen.add(file)
-    for (const next of chunks.get(file)?.imports ?? []) visit(next)
-  }
-  for (const file of entry.imports) visit(file)
-  return [...seen].map((file) => `/${file}`)
-}
-
 /**
  * Each profile's declared assets and its platform entry's emitted closure, then the allowlist.
  * The closure stops at other platforms' provers: the prover table reaches every one of them
@@ -263,7 +243,8 @@ async function buildDistribution({
   const primary = prover.output.find(
     (o): o is Rollup.OutputChunk => o.type === 'chunk' && o.isEntry,
   )
-  if (!primary) throw new Error('Missing Prover entry')
+  // Its static code is one chunk; the inline entry imports it from the document's own path.
+  if (primary?.imports.length !== 1) throw new Error('Missing Prover entry')
   const manifest = await assetManifest(
     data,
     prover.graph,
@@ -273,10 +254,11 @@ async function buildDistribution({
     external,
   )
   // Every published pair has an emitted prover and asset profile.
-  const proverPreloads = staticImports(prover.output, primary)
+  const chunk = `/${primary.imports[0]}`
+  const entryCode = `import ${JSON.stringify(chunk)}`
   tree.put(VERSIONS_PATH, JSON.stringify(versions), 'versions')
-  tree.document(route('prover'), primary.code, 'prover', proverPreloads)
-  tree.document(route('prover/fallback'), primary.code, 'proverFallback', proverPreloads)
+  tree.document(route('prover'), entryCode, 'prover', [chunk])
+  tree.document(route('prover/fallback'), entryCode, 'proverFallback', [chunk])
   const callbackCode = inlineScript(singleEntry(callback.output, 'Callback'))
   tree.put(
     CALLBACK_PATH,
