@@ -97,7 +97,56 @@ const load = (entries: string[]) =>
     ],
     { cwd: consumer, stdio: 'inherit' },
   )
-// viem is the relayer client's peer: without it, nothing installs viem and the rest loads.
+/// The consumer's modules, `client` one of them: typechecked by both compilers and bundled.
+const compile = (client: string) => {
+  writeFileSync(join(consumer, 'client.ts'), client)
+  writeFileSync(
+    join(consumer, 'worker.ts'),
+    "export { installPortKeeper } from '@libid/popup/worker'\n",
+  )
+  for (const [entry, lib] of [
+    ['client', 'DOM'],
+    ['worker', 'WebWorker'],
+  ]) {
+    writeFileSync(
+      join(consumer, 'tsconfig.json'),
+      JSON.stringify({
+        compilerOptions: {
+          strict: true,
+          noEmit: true,
+          skipLibCheck: false,
+          target: 'ES2022',
+          module: 'NodeNext',
+          moduleResolution: 'NodeNext',
+          lib: ['ES2022', lib],
+          types: [],
+        },
+        files: [`${entry}.ts`],
+      }),
+    )
+    for (const compiler of ['typescript', 'typescript-5'])
+      execFileSync('node', [`node_modules/${compiler}/bin/tsc`], {
+        cwd: consumer,
+        stdio: 'inherit',
+      })
+  }
+  writeFileSync(
+    join(consumer, 'vite.config.js'),
+    `export default { build: { lib: { entry: ['client.ts', 'worker.ts'], formats: ['es'] } } }\n`,
+  )
+  execFileSync('node', ['node_modules/vite/bin/vite.js', 'build'], {
+    cwd: consumer,
+    stdio: 'inherit',
+  })
+}
+const client = `export * from '@libid/ceremony'
+export * from '@libid/popup'
+export { fakeConnection } from '@libid/popup/testing'
+export type { LedgerId } from '@libid/ledger'
+export { ensName, HandleError, type NameOptions, type Platform } from '@libid/ens'
+`
+// viem is the relayer client's peer: without it, nothing installs viem, and the rest loads,
+// typechecks and bundles.
 const { '@libid/relayer-client': _, ...withoutViem } = dependencies
 install(withoutViem)
 assert(!existsSync(join(consumer, 'node_modules/viem')), 'a package installs viem')
@@ -108,6 +157,7 @@ load([
   '@libid/popup/testing',
   '@libid/ens',
 ])
+compile(client)
 install(dependencies)
 // @libid/contracts' optional viem peer does not install it.
 const viem: { dependents: { type: string; from: { name?: string } }[] }[] = JSON.parse(
@@ -120,51 +170,7 @@ assert.deepEqual(
   'only the relayer client installs viem',
 )
 load(['@libid/relayer-client'])
-writeFileSync(
-  join(consumer, 'client.ts'),
-  `export * from '@libid/ceremony'
-export * from '@libid/popup'
-export { fakeConnection } from '@libid/popup/testing'
-export type { LedgerId } from '@libid/ledger'
-export { ensName, HandleError, type NameOptions, type Platform } from '@libid/ens'
-export * as relayer from '@libid/relayer-client'
-`,
-)
-writeFileSync(
-  join(consumer, 'worker.ts'),
-  "export { installPortKeeper } from '@libid/popup/worker'\n",
-)
-for (const [entry, lib] of [
-  ['client', 'DOM'],
-  ['worker', 'WebWorker'],
-]) {
-  writeFileSync(
-    join(consumer, 'tsconfig.json'),
-    JSON.stringify({
-      compilerOptions: {
-        strict: true,
-        noEmit: true,
-        skipLibCheck: false,
-        target: 'ES2022',
-        module: 'NodeNext',
-        moduleResolution: 'NodeNext',
-        lib: ['ES2022', lib],
-        types: [],
-      },
-      files: [`${entry}.ts`],
-    }),
-  )
-  for (const compiler of ['typescript', 'typescript-5'])
-    execFileSync('node', [`node_modules/${compiler}/bin/tsc`], { cwd: consumer, stdio: 'inherit' })
-}
-writeFileSync(
-  join(consumer, 'vite.config.js'),
-  `export default { build: { lib: { entry: ['client.ts', 'worker.ts'], formats: ['es'] } } }\n`,
-)
-execFileSync('node', ['node_modules/vite/bin/vite.js', 'build'], {
-  cwd: consumer,
-  stdio: 'inherit',
-})
+compile(`${client}export * as relayer from '@libid/relayer-client'\n`)
 
 // pnpm must replace workspace ranges with registry versions, including the peer.
 for (const name of packages) {
