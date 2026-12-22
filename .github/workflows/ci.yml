@@ -179,16 +179,15 @@ jobs:
       contents: read
     uses: ./.github/workflows/ccdp-image.yml
 
-  # Publications run one at a time and a running one is never cancelled, so
-  # every main commit gets its `sha-<commit sha>` image. A third push while one
-  # runs replaces the queued one; re-run that commit's ccdp-publish before
-  # releasing it.
+  # Publications run one at a time, in order, and none is cancelled, so every
+  # main commit gets its `sha-<commit sha>` image.
   ccdp-publish:
     name: CCDP image (publish)
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     concurrency:
       group: ccdp-publish
       cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       packages: write
