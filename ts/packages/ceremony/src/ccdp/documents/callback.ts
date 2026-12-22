@@ -1,4 +1,4 @@
-import { type Message, PopupConnection, PopupError, PopupWindow } from '@libid/popup'
+import { accept, currentWindow, type Message, type PopupConnection, PopupError } from '@libid/popup'
 import { type OpenerCause, openerCausePath, route } from '../../assets/keys.js'
 import { isOrigin } from '../../primitives.js'
 import { ccdpError, endError, reportFailure } from '../failure.js'
@@ -84,7 +84,7 @@ class CallbackDocument {
     this.#oauthReturn = oauthReturn
     // Popup owns validation and matching of the Bridge's admission patterns. Callback always arrives
     // from a cross-origin OAuth provider, so no worker on the Bridge origin can hold a kept port.
-    this.connection = PopupConnection.accept(PopupWindow.current(), {
+    this.connection = accept(currentWindow(), {
       connectionId: id,
       allowedApplicationOrigins,
       claim: false,

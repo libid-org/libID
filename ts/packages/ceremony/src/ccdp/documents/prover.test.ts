@@ -47,8 +47,8 @@ const {
 
 vi.mock('@libid/popup', async (original) => ({
   ...(await original<typeof import('@libid/popup')>()),
-  PopupConnection: { accept },
-  PopupWindow: { current: vi.fn() },
+  accept,
+  currentWindow: vi.fn(),
 }))
 
 vi.mock('../../assets/registration.js', () => ({

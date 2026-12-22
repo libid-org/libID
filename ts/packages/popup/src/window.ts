@@ -223,40 +223,8 @@ export class PopupWindow {
     }
   }
 
-  /**
-   * Adopts the current popup document; creates nothing. `fragment` is the
-   * document's URL fragment as the host captured it, for a bootstrap that
-   * clears the URL before importing the package; it defaults to the current
-   * `location.hash`. The package treats it as opaque and keeps a snapshot
-   * only while an isolation fallback may still need it.
-   * `scope` pins continuity to one registration, which need not exist yet.
-   */
-  static current(fragment?: string, options: CurrentOptions = {}): PopupWindow {
-    if (window.top !== window) throw new TypeError('current requires a top-level popup document')
-    const container = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined
-    const controlling = (url: string): Promise<ServiceWorkerRegistration | undefined> =>
-      container?.getRegistration(url).catch(() => undefined) ?? Promise.resolve(undefined)
-    let registrations: (url?: string) => Promise<readonly ServiceWorkerRegistration[]>
-    if (options.scope === undefined) {
-      registrations = async (url) => {
-        if (url === undefined) return container?.getRegistrations().catch(() => []) ?? []
-        const found = await controlling(url)
-        return found ? [found] : []
-      }
-    } else {
-      const scope = new URL(options.scope, window.location.href)
-      if (scope.origin !== window.location.origin) {
-        throw new TypeError('worker scope must be same-origin')
-      }
-      // getRegistration answers with the registration controlling the scope
-      // URL; a shorter scope that merely contains it does not count.
-      registrations = async () => {
-        const found = await controlling(scope.href)
-        return found?.scope === scope.href ? [found] : []
-      }
-    }
-    return new CurrentWindow(window, registrations, fragment ?? window.location.hash)
-  }
+  /** See {@link currentWindow}. */
+  static readonly current = currentWindow
 
   /**
    * False in a browser built into another app (`embedded`), until `forget` lets the next creation
@@ -400,7 +368,7 @@ export class OpenedWindow extends PopupWindow {
 }
 
 /** @internal */
-export class CurrentWindow extends PopupWindow {
+export class CurrentWindow implements PopupWindow {
   constructor(
     readonly view: Window,
     /**
@@ -410,14 +378,13 @@ export class CurrentWindow extends PopupWindow {
     readonly registrations: (url?: string) => Promise<readonly ServiceWorkerRegistration[]>,
     fragment = '',
   ) {
-    super()
     this.fragment = fragment.startsWith('#') ? fragment.slice(1) : fragment
   }
 
   /** The captured fragment without its `#`, until `accept` takes it. */
   fragment: string
 
-  override get opened(): boolean {
+  get opened(): boolean {
     return true
   }
 
@@ -444,4 +411,39 @@ export class CurrentWindow extends PopupWindow {
     const opener = this.view.opener as WindowProxy | null
     return usable(opener) ? opener : null
   }
+}
+
+/**
+ * Adopts the current popup document; creates nothing. `fragment` is the
+ * document's URL fragment as the host captured it, for a bootstrap that
+ * clears the URL before importing the package; it defaults to the current
+ * `location.hash`. The package treats it as opaque and keeps a snapshot
+ * only while an isolation fallback may still need it.
+ * `scope` pins continuity to one registration, which need not exist yet.
+ */
+export function currentWindow(fragment?: string, options: CurrentOptions = {}): PopupWindow {
+  if (window.top !== window) throw new TypeError('current requires a top-level popup document')
+  const container = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined
+  const controlling = (url: string): Promise<ServiceWorkerRegistration | undefined> =>
+    container?.getRegistration(url).catch(() => undefined) ?? Promise.resolve(undefined)
+  let registrations: (url?: string) => Promise<readonly ServiceWorkerRegistration[]>
+  if (options.scope === undefined) {
+    registrations = async (url) => {
+      if (url === undefined) return container?.getRegistrations().catch(() => []) ?? []
+      const found = await controlling(url)
+      return found ? [found] : []
+    }
+  } else {
+    const scope = new URL(options.scope, window.location.href)
+    if (scope.origin !== window.location.origin) {
+      throw new TypeError('worker scope must be same-origin')
+    }
+    // getRegistration answers with the registration controlling the scope
+    // URL; a shorter scope that merely contains it does not count.
+    registrations = async () => {
+      const found = await controlling(scope.href)
+      return found?.scope === scope.href ? [found] : []
+    }
+  }
+  return new CurrentWindow(window, registrations, fragment ?? window.location.hash)
 }

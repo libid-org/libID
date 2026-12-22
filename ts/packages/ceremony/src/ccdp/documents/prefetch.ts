@@ -1,5 +1,5 @@
 import { rootWorkerUrl } from 'virtual:ceremony-worker'
-import { type Message, PopupConnection, PopupWindow } from '@libid/popup'
+import { accept, currentWindow, type Message, type PopupConnection } from '@libid/popup'
 import { journalEvent } from '../../assets/journal.js'
 import { profileKey } from '../../assets/keys.js'
 import { dispatchPrefetch, drainJournal, registerRootWorker } from '../../assets/registration.js'
@@ -21,7 +21,7 @@ export async function startPrefetch(fragment: string): Promise<void> {
   try {
     const input = readPrefetch(fragment)
     const profile = profileKey(input.platformId, input.platformCeremonyVersion)
-    connection = PopupConnection.accept(PopupWindow.current(fragment, { scope: '/' }), {
+    connection = accept(currentWindow(fragment, { scope: '/' }), {
       connectionId: input.ceremonyId,
       allowedApplicationOrigins: '*',
     })

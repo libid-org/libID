@@ -44,6 +44,20 @@ test('Prefetch is self-contained, pins the exact immutable Worker body, and omit
   assert.equal(Object.hasOwn(metadata.files, '/ccdp/v1/worker.js'), false)
 })
 
+test('popup documents bundle only the popup side of the connection', () => {
+  const text = (path: string) => readFileSync(join(out, 'public', metadata.files[path]), 'utf8')
+  for (const path of ['/ccdp/callback.html', '/ccdp/v1/prefetch', '/ccdp/v1/prover']) {
+    const html = text(path)
+    // The Prover's code sits in the chunks it preloads; the others inline theirs.
+    const chunks = [...html.matchAll(/<link rel="modulepreload" href="([^"]+)">/g)]
+    const code = [html, ...chunks.map(([, href]) => text(href))].join('')
+    assert.ok(code.includes('accept requires the PopupWindow'), path)
+    // The Application's side: connecting, and opening a window.
+    assert.ok(!code.includes('connect requires the PopupWindow'), path)
+    assert.ok(!code.includes('fromAnchor requires an anchor activation'), path)
+  }
+})
+
 test('Libron font is emitted as an immutable same-origin asset rather than inlined into documents', () => {
   assert.match(documentFontPath, /^\/ccdp\/assets\/fonts\/libron-[a-f0-9]{64}\.woff2$/)
   assert.equal(metadata.files[documentFontPath], documentFontPath)

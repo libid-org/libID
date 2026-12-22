@@ -9,6 +9,7 @@ import {
   DEPARTED,
   type Message,
 } from './message.js'
+import * as popupExports from './index.js'
 import { PortCarrier } from './port.js'
 import {
   APP_ORIGIN,
@@ -142,6 +143,13 @@ describe('validation [POPUP-CONNECTION-007]', () => {
       PopupConnection.accept(current, { connectionId: ID, allowedApplicationOrigins: [] }),
     ).toThrow(TypeError)
     expect(pair.popupView.listeners.size).toBe(0)
+  })
+
+  it('names the popup side as the same functions, whose window is no PopupWindow instance', () => {
+    expect(popupExports.accept).toBe(PopupConnection.accept)
+    expect(popupExports.currentWindow).toBe(PopupWindow.current)
+    const current = new CurrentWindow(fakePair().popupWindow, noRegistration)
+    expect(current).not.toBeInstanceOf(PopupWindow)
   })
 
   it('requires the matching PopupWindow kind and one connect per object', () => {
