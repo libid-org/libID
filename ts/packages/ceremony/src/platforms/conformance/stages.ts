@@ -80,11 +80,11 @@ export function thrown(run: () => unknown): unknown {
 }
 
 /**
- * Nothing past evidence acceptance ran: no `fetch`, notary session or proof. An engine started
- * before the evidence arrived is destroyed; otherwise none started.
+ * Nothing past evidence acceptance ran: no notary session or proof. An engine started before the
+ * evidence arrived is destroyed, and `fetch` may have run beside it; otherwise neither started.
  */
 export function expectNoProvingWork(fetch: unknown = globalThis.fetch, engineStarted = false) {
-  expect(fetch).not.toHaveBeenCalled()
+  if (!engineStarted) expect(fetch).not.toHaveBeenCalled()
   expect(notarization).not.toHaveBeenCalled()
   expect(prepare).not.toHaveBeenCalled()
   expect(engine).toHaveBeenCalledTimes(engineStarted ? 1 : 0)
@@ -502,7 +502,7 @@ export const oidcFailures = (platformId: OidcPlatform) => ({
 
 export type OidcOutcome = SharedOutcome | keyof ReturnType<typeof oidcFailures>
 
-/** Token rejections that must happen before any key fetch or proof engine startup. */
+/** Token rejections before any proving, and before the key fetch and engine unless both start first. */
 export const beforeProving: OidcOutcome[] = ['expired', 'audience-mismatch']
 
 export function oidcToken(idToken: string, outcome: OidcOutcome) {

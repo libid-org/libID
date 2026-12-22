@@ -7,7 +7,7 @@ import {
 import { CeremonyError } from '../../../errors.js'
 import { isAccountId, isHandle } from '../../../identity.js'
 import { isUint } from '../../../primitives.js'
-import { fetchSigningKey as fetchKey, parseRs256Jwt } from '../../oidc.js'
+import { fetchKeySet as fetchKeys, parseRs256Jwt } from '../../oidc.js'
 import { isAudience } from '../../oidcValidation.js'
 import { provider } from './provider.js'
 
@@ -65,6 +65,5 @@ export function acceptGoogleIdToken(idToken: string, clientId: string): ParsedGo
   return token
 }
 
-/** Select the one published signing key carrying the token's `kid`. */
-export const fetchSigningKey = (kid: string, signal: AbortSignal) =>
-  fetchKey(provider.jwksUrl, kid, signal)
+/** Read Google's published key set. */
+export const fetchKeySet = (signal: AbortSignal) => fetchKeys(provider.jwksUrl, signal)

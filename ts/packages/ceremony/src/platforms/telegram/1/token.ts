@@ -8,7 +8,7 @@ import { AUTHORIZATION_DIGEST_BYTES } from '../../../ccdp/limits.js'
 import { CeremonyError } from '../../../errors.js'
 import { isAccountId, isHandle } from '../../../identity.js'
 import { b64urlDecode, isUint } from '../../../primitives.js'
-import { fetchSigningKey as fetchKey, parseRs256Jwt } from '../../oidc.js'
+import { fetchKeySet as fetchKeys, parseRs256Jwt } from '../../oidc.js'
 import { provider } from './provider.js'
 
 /** The accepted token and its signing key ID. */
@@ -60,6 +60,6 @@ export function acceptTelegramIdToken(idToken: string, clientId: string): Parsed
   }
 }
 
-/** Select the one key carrying `kid` from Telegram's key set, which the Bridge caches up to 1 h. */
-export const fetchSigningKey = (redirectUri: string, kid: string, signal: AbortSignal) =>
-  fetchKey(new URL(provider.jwksPath, redirectUri).href, kid, signal, 'no-store')
+/** Read Telegram's key set, which the Bridge caches up to 1 h. */
+export const fetchKeySet = (redirectUri: string, signal: AbortSignal) =>
+  fetchKeys(new URL(provider.jwksPath, redirectUri).href, signal, 'no-store')
