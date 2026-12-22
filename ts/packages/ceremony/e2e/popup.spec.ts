@@ -154,6 +154,7 @@ test('popup branding stays readable in both system themes and a narrow window', 
     expect(appearance.text).toBe(rgb(palette[colorScheme].text))
     expect(appearance.overflow).toBe(false)
     expect(appearance.externalFonts).toBe(false)
+    await expect(page.locator('.libid-logo')).toBeVisible()
     await expect(page.getByRole('status').first()).toBeVisible()
     await expect(page.getByRole('progressbar')).toBeVisible()
   }

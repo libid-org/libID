@@ -78,7 +78,6 @@ class ProverDocument {
 
   async start(): Promise<void> {
     try {
-      this.ui.message(messages.proofPreparation)
       this.connection.on(ProveIdentity, (request) => {
         void this.prove(request).catch((error) => this.fail(error))
       })

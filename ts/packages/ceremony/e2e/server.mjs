@@ -26,6 +26,12 @@ const fixtures = new Map()
 
 const metadata = JSON.parse(readFileSync(join(artifact, 'distribution-graph.json')))
 
+// The shell the built documents carry, for the UI page to adopt.
+const [shell] = readFileSync(
+  join(artifact, 'public', metadata.files['/ccdp/v1/prover']),
+  'utf8',
+).match(/<main .*?<\/main>/)
+
 // Every platform in the e2e table, with the registration its fixtures expect.
 const registrations = Object.fromEntries(
   Object.entries(browserPlatforms).map(([id, { clientId, clientCredential }]) => [
@@ -79,7 +85,7 @@ for (const secure of [true, false]) {
     if (path === '/ui')
       return send(
         html(
-          `<style>${documentStyles}</style><main id="libid-root"></main><script type="module">import {eventView} from "/ui.js";import {EventFeed} from "/events.js";import {progressWeights} from "/google-events.js";window.testFeed=new EventFeed();window.testView=eventView(window.testFeed);window.testView.trackProof(progressWeights);window.testFeed.emit({event:"prover",phase:"started",timestamp:performance.timeOrigin+performance.now(),status:"active"})</script>`,
+          `<style>${documentStyles}</style>${shell}<script type="module">import {eventView} from "/ui.js";import {EventFeed} from "/events.js";import {progressWeights} from "/google-events.js";window.testFeed=new EventFeed();window.testView=eventView(window.testFeed);window.testView.trackProof(progressWeights);window.testFeed.emit({event:"prover",phase:"started",timestamp:performance.timeOrigin+performance.now(),status:"active"})</script>`,
         ),
       )
     if (path === '/')

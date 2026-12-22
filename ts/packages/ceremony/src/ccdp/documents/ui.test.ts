@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { EventFeed } from '../../events.js'
 import { messages } from '../uiMessages.js'
 import { jitOff } from './jit.js'
-import { adoptShell, eventView, failView, view } from './ui.js'
+import { adoptShell, eventView, failView } from './ui.js'
 
 vi.mock('./jit.js', () => ({ jitOff: vi.fn(async () => false) }))
 
@@ -99,7 +99,7 @@ it('adopts a pre-rendered shell in place without tearing down DOM or restarting 
   const close = vi.fn()
   vi.stubGlobal('window', { close })
 
-  const shell = adoptShell(messages.preparation)
+  const shell = adoptShell()
   expect(replace).not.toHaveBeenCalled()
   expect(createElement).not.toHaveBeenCalled()
   expect(shell.label).toBe(label)
@@ -107,31 +107,11 @@ it('adopts a pre-rendered shell in place without tearing down DOM or restarting 
   // Preserves the pre-rendered label text until updated.
   expect(label.textContent).toBe(messages.proofPreparation)
 
-  shell.message('Working')
-  expect(label.textContent).toBe('Working')
   expect(close).not.toHaveBeenCalled()
   shell.fail('Failed')
   expect(bar.removed).toBe(true)
   expect(label.textContent).toBe('Failed')
   expect(close).not.toHaveBeenCalled()
-})
-
-it('builds the shell when #libid-root is empty and throws when it is missing', () => {
-  const root = element('main')
-  stubDocument(root)
-  const shell = adoptShell(messages.preparation)
-  expect(root.children.map((c) => c.tag)).toEqual(['a', 'p', 'progress'])
-  // The logo opens lib.id in a new tab; the popup document itself never navigates.
-  expect(root.children[0]?.attributes).toMatchObject({
-    href: messages.brandUrl,
-    target: '_blank',
-    rel: 'noopener noreferrer',
-  })
-  expect(shell.label.textContent).toBe(messages.preparation)
-
-  stubDocument(null)
-  expect(() => adoptShell(messages.preparation)).toThrow(messages.missingRoot)
-  expect(() => view(messages.preparation)).toThrow(messages.missingRoot)
 })
 
 it('drives stage updates, progress, the JIT hint, and terminal cleanup in eventView', async () => {
@@ -179,8 +159,8 @@ const endedRun = (status: 'denied' | 'failed' | 'closed') => () => {
 }
 
 it.each([
-  ['a shell that fails', () => adoptShell('Preparing').fail('Unable to continue.')],
-  ['a failure drawn from scratch', () => failView('Invalid OAuth state')],
+  ['a shell that fails', () => adoptShell().fail('Unable to continue.')],
+  ['a failure before any shell is adopted', () => failView('Invalid OAuth state')],
   ['a denied run', endedRun('denied')],
   ['a failed run', endedRun('failed')],
   ['a closed run', endedRun('closed')],

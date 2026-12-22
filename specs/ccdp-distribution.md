@@ -206,12 +206,14 @@ The artifact contains the semantic equivalent of:
     <title>libID</title>
   </head>
   <body>
-    <main id="libid-root"></main>
+    <main id="libid-root"><!-- logo, first status line, progress bar --></main>
     <script id="libid-callback-config" type="application/json">__LIBID_CALLBACK_CONFIG__</script>
     <script type="module">/* complete bundled Callback code */</script>
   </body>
 </html>
 ```
+
+The mount point carries the document's first paint, which the script adopts.
 
 The artifact contains exactly one configuration marker, in this non-executable
 data block. The bridge substitutes serialized deployment data there, never

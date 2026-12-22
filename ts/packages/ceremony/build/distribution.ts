@@ -53,10 +53,10 @@ const body = (item: Rollup.OutputChunk | Rollup.OutputAsset) =>
 /** Inline code cannot end its script element early. */
 const inlineScript = (code: string) => code.replace(/<\/script/gi, '<\\/script')
 
-/** The wordmark; like `view` in ui.ts, it opens lib.id in a new tab, never in the popup. */
+/** The wordmark; it opens lib.id in a new tab, never in the popup. */
 const logo = `<a class="libid-logo" href="${messages.brandUrl}" target="_blank" rel="noopener noreferrer" aria-label="${messages.brandLink}">${messages.brand}</a>`
 
-/** A document's first paint, before its script runs; mirrors `view` and `eventView` in ui.ts. */
+/** A document's first paint, which its script adopts (`adoptShell` in ui.ts). */
 const shell = (label: string) =>
   `<main id="libid-root">${logo}<p role="status">${label}</p><progress aria-label="${messages.progress}"></progress></main>`
 
