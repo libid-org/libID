@@ -77,6 +77,13 @@ Prefetch operation's collapsed details. The durations identify the wait's locati
 without claiming whether it came from disk, worker startup or network activity; the
 counts say only which requests Cache Storage served.
 
+### Prover load
+
+`prover.started` carries `connection-ms`, `document-startup-ms` and the
+`navigation-*` offsets above, measured the same way in the document that emits it:
+the replacement where one was needed. The first document of such a run reports no
+timing of its own; `authorization.finished` through `prover-fallback` spans it.
+
 ### Root Worker journal
 
 The root Worker keeps the newest 64 marks in Cache Storage. Prefetch forwards
