@@ -180,7 +180,9 @@ export function scope(leaves: readonly ScopeLeaf[]) {
   const calls = (executions: readonly { target: Address; callData: Hex }[]) =>
     executions.map((e) => {
       const selector = size(e.callData) < 4 ? '0x00000000' : slice(e.callData, 0, 4).toLowerCase()
-      const leaf = leaves.find((l) => isAddressEqual(l.target, e.target) && l.selector === selector)
+      const allows = (l: ScopeLeaf) =>
+        isAddressEqual(l.target, e.target) && l.selector.toLowerCase() === selector
+      const leaf = leaves.find(allows)
       if (!leaf) throw new Error(`the scope allows no ${selector} on ${e.target}`)
       return prove(leaf)
     })
