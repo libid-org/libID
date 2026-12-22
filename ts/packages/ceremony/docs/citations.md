@@ -56,7 +56,7 @@ with `pnpm exec vitest run src/testing/traceability.test.ts -u`.
 | LIBID-ASSET-018 | [build/loaders.test.ts](../build/loaders.test.ts) |
 | LIBID-ASSET-019 | [src/assets/cache.test.ts](../src/assets/cache.test.ts) |
 | LIBID-ASSET-020 | [e2e/assets.spec.ts](../e2e/assets.spec.ts), [src/assets/registration.test.ts](../src/assets/registration.test.ts) |
-| LIBID-ASSET-021 | [e2e/assets.spec.ts](../e2e/assets.spec.ts), [src/assets/cache.test.ts](../src/assets/cache.test.ts) |
+| LIBID-ASSET-021 | [build/distribution.test.ts](../build/distribution.test.ts), [e2e/assets.spec.ts](../e2e/assets.spec.ts), [src/assets/cache.test.ts](../src/assets/cache.test.ts) |
 | LIBID-ASSET-022 | [build/assetPlugin.test.ts](../build/assetPlugin.test.ts), [build/assets.test.ts](../build/assets.test.ts) |
 | LIBID-ASSET-023 | [build/distribution.test.ts](../build/distribution.test.ts) |
 | LIBID-ASSET-024 | [build/archive.test.ts](../build/archive.test.ts), [build/assets.test.ts](../build/assets.test.ts), [build/sws.test.ts](../build/sws.test.ts) |
@@ -82,7 +82,12 @@ with `pnpm exec vitest run src/testing/traceability.test.ts -u`.
 | LIBID-BROWSER-022 | [src/ccdp/client/ceremony.test.ts](../src/ccdp/client/ceremony.test.ts), [src/ccdp/documents/callback.test.ts](../src/ccdp/documents/callback.test.ts), [src/ccdp/documents/prover.test.ts](../src/ccdp/documents/prover.test.ts) |
 | LIBID-BROWSER-024 | [e2e/popup.spec.ts](../e2e/popup.spec.ts), [src/ccdp/documents/progress.test.ts](../src/ccdp/documents/progress.test.ts), [src/ccdp/documents/prover.test.ts](../src/ccdp/documents/prover.test.ts) |
 | LIBID-BROWSER-025 | [e2e/popup.spec.ts](../e2e/popup.spec.ts) |
+| LIBID-BROWSER-029 | [build/distribution.test.ts](../build/distribution.test.ts), [e2e/assets.spec.ts](../e2e/assets.spec.ts), [e2e/platforms.spec.ts](../e2e/platforms.spec.ts), [src/assets/cache.test.ts](../src/assets/cache.test.ts), [src/assets/registration.test.ts](../src/assets/registration.test.ts), [src/assets/rootWorker.test.ts](../src/assets/rootWorker.test.ts), [src/ccdp/documents/prefetch.test.ts](../src/ccdp/documents/prefetch.test.ts), [src/ccdp/documents/prover.test.ts](../src/ccdp/documents/prover.test.ts) |
 | LIBID-BROWSER-030 | [apps/dev/src/app.spec.ts](../../../apps/dev/src/app.spec.ts), [src/ccdp/client/ceremony.test.ts](../src/ccdp/client/ceremony.test.ts), [src/ccdp/documents/prover.test.ts](../src/ccdp/documents/prover.test.ts) |
+| LIBID-BROWSER-031 | [src/ccdp/client/ceremony.test.ts](../src/ccdp/client/ceremony.test.ts) |
+| LIBID-BROWSER-032 | [e2e/platforms.spec.ts](../e2e/platforms.spec.ts), [src/ccdp/client/ceremony.test.ts](../src/ccdp/client/ceremony.test.ts), [src/ccdp/documents/prover.test.ts](../src/ccdp/documents/prover.test.ts) |
+| LIBID-BROWSER-033 | [e2e/isolation.spec.ts](../e2e/isolation.spec.ts), [src/ccdp/documents/ui.test.ts](../src/ccdp/documents/ui.test.ts) |
+| LIBID-BROWSER-034 | [build/distribution.test.ts](../build/distribution.test.ts), [build/profiles.test.ts](../build/profiles.test.ts), [build/sws.test.ts](../build/sws.test.ts), [e2e/isolation.spec.ts](../e2e/isolation.spec.ts), [src/ccdp/documents/callback.test.ts](../src/ccdp/documents/callback.test.ts), [src/ccdp/documents/openerCause.test.ts](../src/ccdp/documents/openerCause.test.ts) |
 | LIBID-MOD-002 | [e2e/assets.spec.ts](../e2e/assets.spec.ts) |
 | LIBID-MOD-003 | [build/distribution.test.ts](../build/distribution.test.ts) |
 | LIBID-MOD-011 | [src/ccdp/client/client.test.ts](../src/ccdp/client/client.test.ts), [src/ccdp/client/config.test.ts](../src/ccdp/client/config.test.ts), [src/platforms/conformance/catalog.test.ts](../src/platforms/conformance/catalog.test.ts) |
@@ -145,22 +150,31 @@ with `pnpm exec vitest run src/testing/traceability.test.ts -u`.
 | LIBID-PROVER-019 | [e2e/runtime.spec.ts](../e2e/runtime.spec.ts) |
 | LIBID-PROVER-021 | [src/ccdp/client/ceremony.test.ts](../src/ccdp/client/ceremony.test.ts), [src/notary/decode.test.ts](../src/notary/decode.test.ts), [src/platforms/conformance/stages.ts](../src/platforms/conformance/stages.ts) |
 | REQ-COMMON-39B | [src/platforms/conformance/notarized.test.ts](../src/platforms/conformance/notarized.test.ts) |
+| REQ-PLAT-08A | [src/identity.test.ts](../src/identity.test.ts) |
 | REQ-PLAT-16C | [src/platforms/conformance/fixtures.ts](../src/platforms/conformance/fixtures.ts) |
+| REQ-PLAT-32B | [src/barretenberg/circuits/bearer-link/inputs.test.ts](../src/barretenberg/circuits/bearer-link/inputs.test.ts) |
 | REQ-PLAT-56A | [src/platforms/conformance/fixtures.ts](../src/platforms/conformance/fixtures.ts) |
 | REQ-PLAT-56B | [src/platforms/conformance/fixtures.ts](../src/platforms/conformance/fixtures.ts) |
 | REQ-PLAT-56C | [src/platforms/conformance/fixtures.ts](../src/platforms/conformance/fixtures.ts) |
+| REQ-PLAT-59 | [src/platforms/conformance/notarized.test.ts](../src/platforms/conformance/notarized.test.ts) |
 | REQ-PLAT-60 | [src/platforms/conformance/fixtures.ts](../src/platforms/conformance/fixtures.ts) |
+| REQ-PLAT-77 | [src/platforms/conformance/fixtures.ts](../src/platforms/conformance/fixtures.ts) |
+| REQ-PLAT-79 | [src/platforms/conformance/fixtures.ts](../src/platforms/conformance/fixtures.ts) |
 | TEST-BRIDGE-03 | [src/ccdp/client/ceremony.test.ts](../src/ccdp/client/ceremony.test.ts), [src/ccdp/client/config.test.ts](../src/ccdp/client/config.test.ts), [src/platforms/conformance/catalog.test.ts](../src/platforms/conformance/catalog.test.ts) |
 | TEST-BRIDGE-04 | [build/distribution.test.ts](../build/distribution.test.ts) |
 | TEST-CCDP-01 | [src/ccdp/client/ceremony.test.ts](../src/ccdp/client/ceremony.test.ts) |
 | TEST-CCDP-02 | [e2e/popup.spec.ts](../e2e/popup.spec.ts) |
 | TEST-CCDP-03 | [build/fragment.test.ts](../build/fragment.test.ts), [src/ccdp/documents/callback.test.ts](../src/ccdp/documents/callback.test.ts), [src/ccdp/index.test.ts](../src/ccdp/index.test.ts), [src/ccdp/navigation.test.ts](../src/ccdp/navigation.test.ts) |
+| TEST-CCDP-03A | [e2e/isolation.spec.ts](../e2e/isolation.spec.ts), [src/ccdp/documents/callback.test.ts](../src/ccdp/documents/callback.test.ts) |
 | TEST-CCDP-04 | [e2e/isolation.spec.ts](../e2e/isolation.spec.ts), [src/ccdp/documents/callback.test.ts](../src/ccdp/documents/callback.test.ts), [src/ccdp/navigation.test.ts](../src/ccdp/navigation.test.ts) |
 | TEST-CCDP-05 | [src/ccdp/client/ceremony.test.ts](../src/ccdp/client/ceremony.test.ts), [src/ccdp/index.test.ts](../src/ccdp/index.test.ts) |
 | TEST-CCDP-06 | [src/ccdp/client/ceremony.test.ts](../src/ccdp/client/ceremony.test.ts), [src/ccdp/index.test.ts](../src/ccdp/index.test.ts), [src/events.test.ts](../src/events.test.ts) |
 | TEST-CCDP-07 | [e2e/platforms.spec.ts](../e2e/platforms.spec.ts), [src/ccdp/client/ceremony.test.ts](../src/ccdp/client/ceremony.test.ts) |
-| TEST-CCDP-08 | [e2e/isolation.spec.ts](../e2e/isolation.spec.ts), [src/ccdp/client/ceremony.test.ts](../src/ccdp/client/ceremony.test.ts), [src/ccdp/documents/callback.test.ts](../src/ccdp/documents/callback.test.ts), [src/ccdp/documents/prover.test.ts](../src/ccdp/documents/prover.test.ts), [src/errors.test.ts](../src/errors.test.ts) |
+| TEST-CCDP-08 | [e2e/isolation.spec.ts](../e2e/isolation.spec.ts), [e2e/popup.spec.ts](../e2e/popup.spec.ts), [src/ccdp/client/ceremony.test.ts](../src/ccdp/client/ceremony.test.ts), [src/ccdp/documents/callback.test.ts](../src/ccdp/documents/callback.test.ts), [src/ccdp/documents/prover.test.ts](../src/ccdp/documents/prover.test.ts), [src/errors.test.ts](../src/errors.test.ts) |
+| TEST-CCDP-08A | [e2e/isolation.spec.ts](../e2e/isolation.spec.ts), [src/ccdp/documents/callback.test.ts](../src/ccdp/documents/callback.test.ts), [src/ccdp/documents/ui.test.ts](../src/ccdp/documents/ui.test.ts) |
+| TEST-CCDP-08B | [e2e/platforms.spec.ts](../e2e/platforms.spec.ts), [src/ccdp/documents/prover.test.ts](../src/ccdp/documents/prover.test.ts) |
 | TEST-COMMON-01 | [src/platforms/authorization.test.ts](../src/platforms/authorization.test.ts) |
+| TEST-COMMON-02B | [src/platforms/authorization.test.ts](../src/platforms/authorization.test.ts) |
 | TEST-COMMON-04 | [src/platforms/authorization.test.ts](../src/platforms/authorization.test.ts) |
 | TEST-COMMON-05 | [src/platforms/authorization.test.ts](../src/platforms/authorization.test.ts), [src/platforms/conformance/notarized.test.ts](../src/platforms/conformance/notarized.test.ts) |
 | TEST-COMMON-06 | [src/notary/http.test.ts](../src/notary/http.test.ts), [src/platforms/conformance/notarized.test.ts](../src/platforms/conformance/notarized.test.ts) |
@@ -168,6 +182,7 @@ with `pnpm exec vitest run src/testing/traceability.test.ts -u`.
 | TEST-COMMON-09 | [src/platforms/conformance/catalog.test.ts](../src/platforms/conformance/catalog.test.ts) |
 | TEST-COMMON-10 | [src/platforms/conformance/notarized.test.ts](../src/platforms/conformance/notarized.test.ts) |
 | TEST-COMMON-10A | [src/platforms/conformance/notarized.test.ts](../src/platforms/conformance/notarized.test.ts) |
+| TEST-COMMON-10B | [src/notary/http.test.ts](../src/notary/http.test.ts), [src/platforms/conformance/notarized.test.ts](../src/platforms/conformance/notarized.test.ts) |
 | TEST-COMMON-11 | [src/platforms/conformance/notarized.test.ts](../src/platforms/conformance/notarized.test.ts) |
 | TEST-COMMON-12 | [src/platforms/conformance/fixtures.ts](../src/platforms/conformance/fixtures.ts) |
 | TEST-COMMON-14 | [e2e/isolation.spec.ts](../e2e/isolation.spec.ts) |
@@ -183,10 +198,10 @@ with `pnpm exec vitest run src/testing/traceability.test.ts -u`.
 | TEST-DIST-07 | [e2e/assets.spec.ts](../e2e/assets.spec.ts), [src/assets/cache.test.ts](../src/assets/cache.test.ts), [src/assets/rootWorker.test.ts](../src/assets/rootWorker.test.ts) |
 | TEST-DIST-08 | [build/distribution.test.ts](../build/distribution.test.ts), [e2e/assets.spec.ts](../e2e/assets.spec.ts), [src/assets/registration.test.ts](../src/assets/registration.test.ts) |
 | TEST-PLAT-01 | [src/platforms/authorization.test.ts](../src/platforms/authorization.test.ts) |
-| TEST-PLAT-02 | [src/platforms/conformance/fixtures.ts](../src/platforms/conformance/fixtures.ts), [src/platforms/google/1/inputs.test.ts](../src/platforms/google/1/inputs.test.ts) |
+| TEST-PLAT-02 | [src/identity.test.ts](../src/identity.test.ts), [src/platforms/conformance/fixtures.ts](../src/platforms/conformance/fixtures.ts) |
 | TEST-PLAT-03 | [src/platforms/conformance/fixtures.ts](../src/platforms/conformance/fixtures.ts) |
 | TEST-PLAT-05 | [src/platforms/conformance/fixtures.ts](../src/platforms/conformance/fixtures.ts) |
-| TEST-PLAT-06 | [src/platforms/conformance/fixtures.ts](../src/platforms/conformance/fixtures.ts), [src/platforms/google/1/inputs.test.ts](../src/platforms/google/1/inputs.test.ts) |
+| TEST-PLAT-06 | [src/platforms/conformance/fixtures.ts](../src/platforms/conformance/fixtures.ts), [src/platforms/google/1/inputs.test.ts](../src/platforms/google/1/inputs.test.ts), [src/platforms/google/1/token.test.ts](../src/platforms/google/1/token.test.ts) |
 | TEST-PLAT-09 | [src/platforms/conformance/notarized.test.ts](../src/platforms/conformance/notarized.test.ts) |
 | TEST-PLAT-09A | [src/platforms/conformance/fixtures.ts](../src/platforms/conformance/fixtures.ts) |
 | TEST-PLAT-09B | [src/platforms/conformance/fixtures.ts](../src/platforms/conformance/fixtures.ts) |
@@ -202,5 +217,7 @@ with `pnpm exec vitest run src/testing/traceability.test.ts -u`.
 | TEST-PLAT-17 | [src/ccdp/client/ceremony.test.ts](../src/ccdp/client/ceremony.test.ts) |
 | TEST-PLAT-17A | [src/platforms/conformance/fixtures.ts](../src/platforms/conformance/fixtures.ts) |
 | TEST-PLAT-18 | [src/platforms/conformance/fixtures.ts](../src/platforms/conformance/fixtures.ts) |
+| TEST-PLAT-20 | [src/identity.test.ts](../src/identity.test.ts) |
 | TEST-PLAT-21 | [src/notary/notarize.test.ts](../src/notary/notarize.test.ts), [src/platforms/conformance/fixtures.ts](../src/platforms/conformance/fixtures.ts) |
 | TEST-PLAT-22 | [src/platforms/conformance/fixtures.ts](../src/platforms/conformance/fixtures.ts) |
+| TEST-PLAT-26 | [src/platforms/conformance/fixtures.ts](../src/platforms/conformance/fixtures.ts) |

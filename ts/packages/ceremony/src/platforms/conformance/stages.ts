@@ -1,7 +1,13 @@
 import { sha256 } from '@noble/hashes/sha2.js'
+import { bytesToHex } from '@noble/hashes/utils.js'
 import { afterEach, expect, vi } from 'vitest'
-import { type Asset, assetUrl } from '../../assets/index.js'
-import { MAX_BEARER_BYTES } from '../../barretenberg/circuits/bearer-link/parameters.js'
+import { assetUrl } from '../../assets/index.js'
+import { profileKey } from '../../assets/keys.js'
+import {
+  MAX_BEARER_BYTES,
+  MAX_HANDLE_BYTES,
+  MAX_ID_BYTES,
+} from '../../barretenberg/circuits/bearer-link/parameters.js'
 import type { ProofEngineOptions, RawProof } from '../../barretenberg/engine.js'
 import { type OAuthReturn, oauthState } from '../../ccdp/navigation.js'
 import type { OperationEvent } from '../../events.js'
@@ -31,10 +37,18 @@ import {
 import type { ProverContext } from '../context.js'
 import type { PlatformId } from '../index.js'
 import type { ReturnRules } from '../oauthReturn.js'
-import { assetsByPlatform, circuits } from '../platforms.assets.js'
+import { circuits, profiles } from '../platforms.assets.js'
 import type { ProverModule } from '../provers.js'
-import type { PlatformFixture } from './fixtures.js'
-import { engine, generate, notarization, prepare } from './mocks.js'
+import type { EvidenceChange, PlatformFixture } from './fixtures.js'
+import {
+  destroy,
+  engine,
+  generate,
+  notarization,
+  pauseDownloads,
+  prepare,
+  releaseDownloads,
+} from './mocks.js'
 
 /** A PKCE value of the specification's exact 43 base64url characters (REQ-COMMON-12). */
 export const PKCE_VALUE = 'A'.repeat(43)
@@ -65,18 +79,22 @@ export function thrown(run: () => unknown): unknown {
   throw new Error('Expected a failure')
 }
 
-/** Nothing past return admission ran: no network, notary session or proof engine. */
-export function expectNoProvingWork(fetch: unknown = globalThis.fetch) {
+/**
+ * Nothing past evidence acceptance ran: no `fetch`, notary session or proof. An engine started
+ * before the evidence arrived is destroyed; otherwise none started.
+ */
+export function expectNoProvingWork(fetch: unknown = globalThis.fetch, engineStarted = false) {
   expect(fetch).not.toHaveBeenCalled()
   expect(notarization).not.toHaveBeenCalled()
   expect(prepare).not.toHaveBeenCalled()
-  expect(engine).not.toHaveBeenCalled()
+  expect(engine).toHaveBeenCalledTimes(engineStarted ? 1 : 0)
+  expect(destroy).toHaveBeenCalledTimes(engineStarted ? 1 : 0)
   expect(generate).not.toHaveBeenCalled()
 }
 
 /** Resources a prover's proof engine loaded must belong to the platform's asset set. */
 export function expectEngineAssets(platformId: PlatformId) {
-  const assets: readonly Asset[] = assetsByPlatform[platformId][1]
+  const assets = profiles[profileKey(platformId, 1)]
   const urls = assets.map(assetUrl)
   expect(engine).toHaveBeenCalledOnce()
   const [{ circuitUrl, verificationKeyUrl }] = engine.mock.calls[0] as [ProofEngineOptions]
@@ -213,6 +231,8 @@ export function runContext(
       events.push(event)
       if (outcome === 'startup-cancel') controller.abort(new Error('Closed during startup'))
     },
+    pauseDownloads: () => pauseDownloads(),
+    releaseDownloads: () => releaseDownloads(),
     ...change,
   })
   return { context, events, abort: (reason: Error) => controller.abort(reason) }
@@ -223,6 +243,9 @@ export const notarizedFailures = {
   'opening-range': 'Plaintext opening is not unique',
   'shifted-range': 'Plaintext opening does not match its commitment',
   'attestation-mismatch': 'attested authority changed',
+  'token-refused': 'Platform request failed: HTTP/1.1',
+  'token-refused-other':
+    'Platform request failed: HTTP/1.1 400 Bad Request {"error":"invalid_grant","error_description":"Bad Request"}',
 }
 
 export type NotarizedOutcome = SharedOutcome | keyof typeof notarizedFailures
@@ -245,7 +268,7 @@ export function shiftIdentitySelection(identity: IdentityRequest) {
 
 /**
  * A synthetic TLSN backend over real planning, correlation and attestation encoding. `held` sessions
- * wait on `gates` for the token response, token openings and final token attestation, and `log`
+ * wait on `gates` for the token response, token openings and each final attestation, and `log`
  * records each session call as it happens.
  */
 export function fakeNotarization(
@@ -259,7 +282,12 @@ export function fakeNotarization(
     if (!held) gate.resolve()
     return gate
   }
-  const gates = { tokenResponse: gate(), tokenOpenings: gate(), tokenAttestation: gate() }
+  const gates = {
+    tokenResponse: gate(),
+    tokenOpenings: gate(),
+    tokenAttestation: gate(),
+    identityAttestation: gate(),
+  }
   const log: string[] = []
   const session = (index: number) => (index === 0 ? 'token' : 'identity')
   const attestations: NotaryAttestation[] = []
@@ -272,6 +300,8 @@ export function fakeNotarization(
     let transcript: Transcript
     return {
       async send(request: ExactHttpRequest) {
+        // As a real session, a send after the runtime's signal aborted fails at once.
+        notarization.mock.calls.at(-1)?.[1].throwIfAborted()
         log.push(`${session(index)} send`)
         if (index === 0) await gates.tokenResponse.promise
         expect(request.url).toBe(url)
@@ -281,10 +311,22 @@ export function fakeNotarization(
             : outcome === 'identity-shape'
               ? evidence.misshapenIdentityBody
               : evidence.identityBody
+        const refusal =
+          index !== 0
+            ? undefined
+            : outcome === 'token-refused'
+              ? evidence.expiredCodeAnswer
+              : outcome === 'token-refused-other'
+                ? {
+                    statusLine: '400 Bad Request',
+                    body: '{"error":"invalid_grant","error_description":"Bad Request"}',
+                  }
+                : undefined
+        const answer = refusal?.body ?? body
         transcript = {
           sent: concat(requestHead(request), request.body),
           received: utf8(
-            `HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n${body}`,
+            `HTTP/1.1 ${refusal?.statusLine ?? '200 OK'}\r\nContent-Type: application/json\r\nContent-Length: ${answer.length}\r\n\r\n${answer}`,
           ),
         }
         transcripts[index] = transcript
@@ -325,12 +367,10 @@ export function fakeNotarization(
           signature: new Uint8Array(NOTARY_SIGNATURE_BYTES).fill(index + 1),
         }
         attestations[index] = attestation
+        const final = index === 0 ? gates.tokenAttestation : gates.identityAttestation
         return {
           openings: openings.reverse(),
-          attestation:
-            index === 0
-              ? gates.tokenAttestation.promise.then(() => attestation)
-              : Promise.resolve(attestation),
+          attestation: final.promise.then(() => attestation),
         }
       },
     }
@@ -338,25 +378,76 @@ export function fakeNotarization(
   return { attestations, transcripts, selected, gates, log }
 }
 
-/** The proof engine checks the witness it receives. */
-export function fakeBearerProof(bearer: string, outcome: NotarizedOutcome) {
-  const hashes = [1, 2].map((byte) =>
-    sha256(concat(utf8(bearer), new Uint8Array(BLINDER_BYTES).fill(byte))),
-  )
+/** A 32-byte value as the circuit's `[high, low]` 16-byte halves. */
+const halves = (value: Uint8Array) =>
+  [value.subarray(0, 16), value.subarray(16)].map((half) => `0x${bytesToHex(half)}`)
+
+/** `value` zero-padded to `length` bytes. */
+const padded = (value: string, length: number) => [
+  ...utf8(value),
+  ...new Uint8Array(length - utf8(value).length),
+]
+
+/** A tag as one field: its bytes from the top of 31, then zeros. */
+const packedTag = (tag: string) => `0x${bytesToHex(utf8(tag)).padEnd(62, '0')}`
+
+/** A field as the circuit inputs spell it: unpadded hexadecimal. */
+const hexOf = (value: bigint) => `0x${value.toString(16)}`
+
+const field = (value: string) => `0x${BigInt(value).toString(16).padStart(64, '0')}`
+
+/** The proof engine checks the witness it receives: the session openings and the identity's nodes. */
+export function fakeBearerProof(platformId: NotarizedPlatform, outcome: NotarizedOutcome) {
+  const { evidence, identity, tags } = fixtures[platformId]
+  const { bearer } = evidence
+  const commit = (value: string, byte: number) =>
+    sha256(concat(utf8(value), new Uint8Array(BLINDER_BYTES).fill(byte)))
+  const node = (tag: string, value: string) => sha256(concat(utf8(tag), utf8(value)))
+  const commitments = [
+    commit(bearer, 1),
+    commit(bearer, 2),
+    commit(identity.userId, 2),
+    commit(identity.userName, 2),
+  ]
+  // The fixture handles are lowercase, so folding leaves them unchanged.
+  const nodes = [node(tags.userId, identity.userId), node(tags.handle, identity.userName)]
+  const tagFields = [
+    packedTag(tags.userId),
+    String(tags.userId.length),
+    packedTag(tags.handle),
+    String(tags.handle.length),
+  ]
   generate.mockImplementation(async (inputs): Promise<RawProof> => {
     expect(inputs).toEqual({
-      bearer: [...utf8(bearer), ...new Uint8Array(MAX_BEARER_BYTES - bearer.length)],
+      bearer: padded(bearer, MAX_BEARER_BYTES),
       bearer_len: String(bearer.length),
       blinder_token: Array(16).fill(1),
       blinder_identity: Array(16).fill(2),
-      token_commitment: [...hashes[0]],
-      identity_commitment: [...hashes[1]],
+      id: padded(identity.userId, MAX_ID_BYTES),
+      id_len: String(identity.userId.length),
+      blinder_id: Array(16).fill(2),
+      handle: padded(identity.userName, MAX_HANDLE_BYTES),
+      handle_len: String(identity.userName.length),
+      blinder_handle: Array(16).fill(2),
+      token_commitment: halves(commitments[0]).map(BigInt).map(hexOf),
+      identity_commitment: halves(commitments[1]).map(BigInt).map(hexOf),
+      id_commitment: halves(commitments[2]).map(BigInt).map(hexOf),
+      handle_commitment: halves(commitments[3]).map(BigInt).map(hexOf),
+      id_node: halves(nodes[0]).map(BigInt).map(hexOf),
+      handle_node: halves(nodes[1]).map(BigInt).map(hexOf),
+      id_tag: hexOf(BigInt(tagFields[0])),
+      id_tag_len: tagFields[1],
+      handle_tag: hexOf(BigInt(tagFields[2])),
+      handle_tag_len: tagFields[3],
     })
-    const ordered = outcome === 'public-input-order' ? [...hashes].reverse() : hashes
+    const ordered =
+      outcome === 'public-input-order'
+        ? [commitments[1], commitments[0], ...commitments.slice(2)]
+        : commitments
     return {
       proof: new Uint8Array([1]),
       publicInputs: changedEngineInputs(
-        ordered.flatMap((hash) => [...hash].map((n) => `0x${n.toString(16).padStart(64, '0')}`)),
+        [...ordered, ...nodes].flatMap(halves).concat(tagFields).map(field),
         outcome,
       ),
     }
@@ -372,10 +463,8 @@ export function stageNotarized(
     change = {},
   }: { held?: boolean; change?: Parameters<typeof proverContext>[1] } = {},
 ) {
-  const fixture = fixtures[platformId]
-  if (outcome === 'shifted-range') shiftIdentitySelection(fixture.requests.identity)
   const notarized = fakeNotarization(platformId, outcome, held)
-  fakeBearerProof(fixture.evidence.bearer, outcome)
+  fakeBearerProof(platformId, outcome)
   return {
     ...runContext(platformId, outcome, change),
     notarized,
@@ -388,15 +477,30 @@ export function stageNotarized(
   }
 }
 
-export const oidcFailures = {
+/** What each OIDC prover says when it refuses an expired token or one for another client. */
+const tokenRefusals: Record<OidcPlatform, { expired: string; 'audience-mismatch': string }> = {
+  google: {
+    expired: 'Google token expired',
+    'audience-mismatch': 'Google token was issued for another client',
+  },
+  telegram: {
+    expired: 'Telegram token is outside its time window',
+    'audience-mismatch': 'Telegram token was issued for another client',
+  },
+}
+
+export const oidcFailures = (platformId: OidcPlatform) => ({
   'wrong-kid': { event: 'signing-key-fetch', message: expect.stringMatching(/signing key/i) },
   'duplicate-key': { event: 'signing-key-fetch', message: expect.stringMatching(/signing key/i) },
   'empty-key-set': { event: 'signing-key-fetch', message: expect.stringMatching(/signing key/i) },
-  expired: { event: 'authorization', message: expect.stringMatching(/token/i) },
-  'audience-mismatch': { event: 'authorization', message: expect.stringMatching(/token/i) },
-}
+  expired: { event: 'authorization', message: tokenRefusals[platformId].expired },
+  'audience-mismatch': {
+    event: 'authorization',
+    message: tokenRefusals[platformId]['audience-mismatch'],
+  },
+})
 
-export type OidcOutcome = SharedOutcome | keyof typeof oidcFailures
+export type OidcOutcome = SharedOutcome | keyof ReturnType<typeof oidcFailures>
 
 /** Token rejections that must happen before any key fetch or proof engine startup. */
 export const beforeProving: OidcOutcome[] = ['expired', 'audience-mismatch']
@@ -425,18 +529,22 @@ export function publishKeys(published: object[]) {
   return keys
 }
 
-/** Stage `outcome`; `change` replaces the signed token or the published fixture key. */
+/**
+ * Stage `outcome`; `change` replaces the signed token, the published fixture key or the Bridge's
+ * swap answer. A code flow's token arrives from the Bridge swap (POST), its keys by GET.
+ */
 export function stageOidc(
   platformId: OidcPlatform,
   outcome: OidcOutcome,
-  change: { idToken?: string; jwk?: Record<string, string> } = {},
+  change: { idToken?: string; jwk?: Record<string, string>; swap?: EvidenceChange['swap'] } = {},
 ) {
   const fixture = fixtures[platformId]
   const { authorizationDigest, publicInputs } = fixture.evidence
+  const bridge = 'bridge' in fixture.evidence ? fixture.evidence.bridge : undefined
   const { idToken = fixture.evidence.idToken, jwk = fixture.evidence.jwk } = change
-  const { iat, exp } = jwtPart(fixture.evidence.idToken, 1) as { iat: number; exp: number }
+  const { iat } = jwtPart(fixture.evidence.idToken, 1) as { iat: number }
   vi.useFakeTimers({ toFake: ['Date'] })
-  vi.setSystemTime((outcome === 'expired' ? exp : iat) * 1000)
+  vi.setSystemTime((outcome === 'expired' ? fixture.expiresAt : iat) * 1000)
   const keys = publishKeys(
     outcome === 'duplicate-key'
       ? [jwk, jwk]
@@ -444,9 +552,17 @@ export function stageOidc(
         ? []
         : [previousKey, jwk],
   )
+  const swap = vi.fn(async (_url: string, init?: RequestInit) => {
+    init?.signal?.throwIfAborted()
+    return change.swap?.() ?? Response.json({ id_token: oidcToken(idToken, outcome) })
+  })
+  if (bridge)
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) =>
+      (init?.method === 'POST' ? swap : keys)(url, init),
+    )
   const { config } = fixture
   const run = runContext(platformId, outcome, {
-    credential: oidcToken(idToken, outcome),
+    ...(bridge ? {} : { credential: oidcToken(idToken, outcome) }),
     request: outcome === 'audience-mismatch' ? { clientId: `other-${config.clientId}` } : {},
   })
   generate.mockImplementation(async (inputs): Promise<RawProof> => {
@@ -463,9 +579,11 @@ export function stageOidc(
   return {
     ...run,
     keys,
+    swap,
     proof: () => fixture.proof,
     untouched: () => {
       expect(keys).not.toHaveBeenCalled()
+      expect(swap).not.toHaveBeenCalled()
       expect(notarization).not.toHaveBeenCalled()
     },
   }

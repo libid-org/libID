@@ -23,21 +23,21 @@ connection failures reject `send`.
 | `session.reveal(ranges)` | Private commitment openings and a pending `attestation` promise. |
 | `await result.attestation` | Original signed bytes after final correlation. |
 
-Transcript parsing and circuit input construction can use early material while final
-attestations remain pending. That material is provisional: delivery must join
-all final attestations and the generated proof. A late failure discards the
-speculative result. See [X/GitHub scheduling](provers.md).
+The [OAuth sessions](../src/notary/oauth/sessions.ts) return both sets of private
+openings and one promise for the final token and identity attestations. The
+[prover](../src/platforms/notarized/prover.ts) uses the openings immediately and
+waits for both the proof and that promise before returning. A late failure discards
+the speculative result. See [X/GitHub scheduling](provers.md).
 
 The supplied abort signal releases the shared worker, including idle prepared
 sessions. Any session failure aborts sibling work. Successful sessions release
-their own prover/channel; the platform's `finally` abort releases the shared
-runtime. Each request has one 10-second timeout from `send()` until its final
-attestation arrives. The budget includes response receipt, disclosure selection,
-openings and finalization; it does not restart between these steps. Each session's
-setup has its own 10-second deadline, which fails as that session's fetch; together
-they keep X's token request inside X's 30-second code deadline. The deadline starts
-once the SDK runtime has loaded, so a slow download of the runtime never fails a
-ceremony. Idle bearer waiting and ZK proving are outside both. Timeout
+their own prover and channel. The OAuth sessions release the shared runtime as
+soon as both attestations arrive, even if proving continues. The platform's
+`finally` also covers failed or abandoned work. Setup, send, reveal and
+finalization take as long as the network needs, because a slow link is not a
+failed one. The Application bounds the whole ceremony: closing its connection
+closes the popup, and Prover's cleanup aborts this signal. X enforces its own
+30-second code deadline by rejecting a token request that arrives late. Abort
 rejects pending calls and terminates the shared worker without waiting for SDK
 completion. The platform retires its proof engine, and Prover reports one failure
 and stops its UI. Types and exact method constraints stay beside the implementation.
@@ -59,8 +59,8 @@ and the SDK waits on such wakes during its PRF step, where no network traffic ar
 to wake it. The timer can go once that bug is fixed in the supported engines.
 After TLSNotary finishes, it reclaims the same channel for one length-prefixed
 JSON attestation frame and requires EOF. [transport.ts](../src/notary/transport.ts)
-owns frame bounds and exact decoding. The shared request timeout also covers an
-unfinished final frame or missing EOF.
+owns frame bounds and exact decoding. An unfinished final frame or missing EOF
+waits like any other stall, until the Application closes the connection.
 
 The adapter admits at most 4 KiB sent and 32 KiB received transcript bytes before
 exposing them to parsing/reveal. These are post-receive acceptance limits: the
@@ -97,7 +97,7 @@ Each caller keeps its own field policy: [transcript.ts](../src/notary/transcript
 selects JSON fields from raw bytes, and the X/GitHub
 [token](../src/notary/oauth/token.ts) and [identity](../src/notary/oauth/identity.ts)
 requests own their checks. They consume the fixed
-layouts each platform's `provider.ts` declares, plus the platform's identity grammar and
+layouts each platform's `provider.ts` imports, plus the platform's identity grammar and
 the input and bearer rules `platforms/notarized` supplies. JSON whitespace and header
 order do not establish identity: selectors work from actual wire offsets, and numeric GitHub IDs are
 preserved losslessly. Additional headers are admitted subject to the layout's
@@ -110,7 +110,7 @@ ASM-PROV-06. Delivered IDs come from selected transcript bytes, never rounded JS
 numbers. Byte selectors still reject duplicate disclosure delimiters.
 
 Both X and GitHub obtain token and identity through browser Proxy sessions.
-GitHub's [token selector](../src/platforms/github/1/token.ts) checks the complete
+GitHub's [token selector](../src/notary/oauth/token.ts) checks the complete
 request against the frozen canonical form before using the returned bearer.
 GitHub's identity request uses a fixed, generic User-Agent without browser or OS details. Exact header values and forbidden
 names are owned by code and the specification, not copied here.
@@ -119,6 +119,25 @@ The browser bundle release is pinned in [notary.assets.ts](../src/notary/notary.
 Use a matched service/TLSN/MPZ set. Mocked concurrency cannot detect WASM runtime
 deadlocks; [runtime browser tests](../e2e/runtime.spec.ts) use real sessions, while
 [qualification](qualification.md) retains the live authenticated/device gaps.
+
+## Setup measurements
+
+`token-setup` and `identity-setup` start once the SDK runtime has loaded and
+finish when the session is prepared: the notary WebSocket is open and TLSNotary
+setup with the notary is done. Their `finished` events carry `connect-ms`, the
+worker-measured time for the WebSocket to open; the rest of the interval is
+setup, which needs many round trips to the notary. Setup's turns are timed from
+the mux frames on the socket: a turn runs from the prover's first Data frame to
+the notary's next Data frame, and WindowUpdate and Ping frames never end one.
+`commit-rtt-ms` is the first turn, the commit request and its acceptance;
+`up-turn-ms` and `up-turn-bytes` are the turn that wrote the most bytes, the
+oblivious-transfer upload; `notary-turn-ms` is the slowest turn under 1 KiB
+each way. A field with no such turn is absent. Both sessions set up at
+once, unless the authorization code expires within a minute, as X's does: each
+setup uploads a fixed ~1.25 MB, so on a slow uplink two at once would each take
+about twice as long, and the identity session sets up once the token session is
+set up. A failed setup leaves its operation unfinished and fails as the session's
+fetch.
 
 ## Attestation measurements
 

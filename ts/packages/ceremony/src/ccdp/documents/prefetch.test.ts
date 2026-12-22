@@ -6,24 +6,31 @@ import { startPrefetch } from './prefetch.js'
 
 vi.hoisted(() => vi.stubGlobal('document', {}))
 afterAll(() => vi.unstubAllGlobals())
-const { registerRootWorker, dispatchPrefetch } = vi.hoisted(() => ({
+const { registerRootWorker, dispatchPrefetch, drainJournal } = vi.hoisted(() => ({
   registerRootWorker: vi.fn(),
   dispatchPrefetch: vi.fn(),
+  drainJournal: vi.fn(),
 }))
-vi.mock('virtual:ceremony-assets', () => ({ requestsByProfile: { 'google/1': [] } }))
 vi.mock('@libid/popup', async (original) => ({
   ...(await original<typeof import('@libid/popup')>()),
   PopupConnection: { accept: () => connection },
   PopupWindow: { current: vi.fn() },
 }))
-vi.mock('../../assets/registration.js', () => ({ registerRootWorker, dispatchPrefetch }))
+vi.mock('../../assets/registration.js', () => ({
+  registerRootWorker,
+  dispatchPrefetch,
+  drainJournal,
+}))
 vi.mock('./ui.js', async () => (await import('../../testing/index.js')).documentUi(() => ui))
 let connection: FakeConnection
 let ui: FakeDocumentUi
 const fragment = (platformId = 'google') =>
   new URLSearchParams({ ceremonyId: CEREMONY_ID, platformId, ceremonyVersion: '1' }).toString()
 beforeEach(() => {
+  vi.stubGlobal('window', { close: vi.fn() })
   registerRootWorker.mockResolvedValue(undefined)
+  drainJournal.mockResolvedValue([])
+  dispatchPrefetch.mockResolvedValue({ firstWaveMs: 0 })
   connection = fakeConnection({ peerOrigin: 'https://app.test' })
   ui = fakeDocumentUi()
 })
@@ -31,7 +38,7 @@ afterEach(() => {
   vi.clearAllMocks()
   vi.restoreAllMocks()
 })
-it('permits OAuth only after authenticated worker dispatch [CSP-013]', async () => {
+it('permits OAuth only after authenticated worker dispatch, reporting cache counts [CSP-013] [LIBID-BROWSER-029]', async () => {
   let elapsed = 25
   vi.spyOn(performance, 'now').mockImplementation(() => elapsed)
   let activated!: () => void
@@ -43,8 +50,8 @@ it('permits OAuth only after authenticated worker dispatch [CSP-013]', async () 
     }),
   )
   dispatchPrefetch.mockReturnValueOnce(
-    new Promise<void>((resolve) => {
-      dispatched = resolve
+    new Promise((resolve) => {
+      dispatched = () => resolve({ assets: { cached: 3, fetched: 1 }, firstWaveMs: 0 })
     }),
   )
   const run = startPrefetch(fragment())
@@ -75,10 +82,60 @@ it('permits OAuth only after authenticated worker dispatch [CSP-013]', async () 
           'connection-ms': 2000,
           'worker-ready-ms': 75,
           'dispatch-ms': 30,
+          'first-wave-ms': 0,
+          'assets-cached': 3,
+          'assets-fetched': 1,
         },
       },
     },
   ])
+})
+
+it("holds readiness until the profile's first wave arrives, showing its progress once the wait shows [LIBID-BROWSER-029]", async () => {
+  let elapsed = 0
+  vi.spyOn(performance, 'now').mockImplementation(() => elapsed)
+  let report!: (received: number, total: number, elapsedMs: number) => void
+  let arrive!: () => void
+  dispatchPrefetch.mockImplementationOnce((_worker, profile, _signal, progress) => {
+    expect(profile).toBe('x/1')
+    report = progress
+    return new Promise((resolve) => {
+      arrive = () => resolve({ assets: { cached: 0, fetched: 22 }, firstWaveMs: elapsed })
+    })
+  })
+  vi.stubGlobal('navigator', { connection: { downlink: 1.45, rtt: 300 } })
+  const run = startPrefetch(fragment('x'))
+  await vi.waitFor(() => expect(dispatchPrefetch).toHaveBeenCalledOnce())
+  // A short wait keeps the indeterminate bar.
+  elapsed = 200
+  report(100, 1000, elapsed)
+  expect(ui.progress).toEqual([])
+  elapsed = 400
+  report(600, 1000, elapsed)
+  report(1000, 1000, elapsed)
+  expect(ui.progress).toEqual([[600, 1000]])
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(connection.sent).toEqual([])
+  elapsed = 2500
+  arrive()
+  await run
+  expect(connection.sent).toEqual([
+    expect.objectContaining({
+      event: 'prefetch-dispatch',
+      phase: 'finished',
+      timestamp: performance.timeOrigin + 2500,
+      instrumentation: {
+        attributes: expect.objectContaining({
+          'dispatch-ms': 0,
+          'first-wave-ms': 2500,
+          // Chromium's link estimate, where the browser has one.
+          'downlink-mbps': 1.45,
+          'rtt-ms': 300,
+        }),
+      },
+    }),
+  ])
+  vi.unstubAllGlobals()
 })
 it('a failed mandatory readiness send reports failure instead of silently continuing', async () => {
   vi.spyOn(connection, 'send').mockImplementationOnce(() => {
@@ -90,15 +147,100 @@ it('a failed mandatory readiness send reports failure instead of silently contin
     { type: 'ceremony-failed', event: 'prefetch-dispatch', message: 'send failed' },
   ])
 })
-it('tells the Application a profile without bundled requests is unsupported, starting no worker', async () => {
-  const stop = vi.spyOn(ui, 'stop')
+it('tells the Application when the Worker serves no requests for the profile', async () => {
+  const send = vi.spyOn(connection, 'send')
+  dispatchPrefetch.mockRejectedValue(new Error('Asset profile not served'))
   await startPrefetch(fragment('x'))
-  expect(registerRootWorker).not.toHaveBeenCalled()
   expect(connection.sent).toEqual([
-    { type: 'ceremony-failed', event: 'prefetch-dispatch', message: messages.unsupportedProfile },
+    { type: 'ceremony-failed', event: 'prefetch-dispatch', message: 'Asset profile not served' },
   ])
-  expect(ui.events).toContainEqual(
-    expect.objectContaining({ status: 'failed', message: messages.unsupportedProfile }),
+  expect(ui.failures).toEqual([messages.returnToApplication('Asset profile not served')])
+  expect(send).toHaveBeenCalledBefore(vi.mocked(window.close))
+  expect(window.close).toHaveBeenCalledOnce()
+})
+
+it('forwards the Worker journal before readiness and locates the startup wait [LIBID-BROWSER-029]', async () => {
+  vi.spyOn(performance, 'now').mockReturnValue(40)
+  vi.spyOn(performance, 'getEntriesByType').mockReturnValue([
+    {
+      workerStart: 5,
+      fetchStart: 30,
+      responseStart: 35,
+      responseEnd: 37,
+      domInteractive: 39,
+    } as PerformanceNavigationTiming,
+  ])
+  drainJournal.mockResolvedValue([
+    { event: 'root-worker-activate', phase: 'started', timestamp: 7, operationId: 'a' },
+    { event: 'root-worker-start', timestamp: 9, operationId: 'b' },
+  ])
+  await startPrefetch(fragment())
+  const sent = connection.sent
+  expect(sent.slice(0, 2)).toEqual([
+    {
+      type: 'event',
+      event: 'root-worker-activate',
+      phase: 'started',
+      timestamp: 7,
+      instrumentation: { operationId: 'a' },
+    },
+    {
+      type: 'event',
+      event: 'root-worker-start',
+      timestamp: 9,
+      instrumentation: { operationId: 'b' },
+    },
+  ])
+  expect(sent[2]).toMatchObject({
+    event: 'prefetch-dispatch',
+    phase: 'finished',
+    instrumentation: {
+      attributes: {
+        'document-startup-ms': 40,
+        'navigation-worker-ms': 5,
+        'navigation-fetch-ms': 30,
+        'navigation-response-ms': 35,
+        'navigation-response-end-ms': 37,
+        'navigation-dom-interactive-ms': 39,
+      },
+    },
+  })
+})
+
+it('aborts worker registration, prefetch dispatch and journal drain when the connection ends', async () => {
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+  let regSignal!: AbortSignal
+  registerRootWorker.mockImplementationOnce(
+    (_url: string, signal: AbortSignal) =>
+      new Promise<void>((_resolve, reject) => {
+        regSignal = signal
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      }),
   )
-  expect(stop).toHaveBeenCalledOnce()
+  const run = startPrefetch(fragment())
+  await vi.waitFor(() => expect(registerRootWorker).toHaveBeenCalledOnce())
+  expect(regSignal.aborted).toBe(false)
+  connection.end()
+  await run
+  expect(regSignal.aborted).toBe(true)
+  expect(dispatchPrefetch).not.toHaveBeenCalled()
+  expect(connection.sent).toEqual([])
+  expect(ui.failures).toEqual([messages.returnToApplication(messages.connectionEnded)])
+  expect(log).toHaveBeenCalledOnce()
+
+  // Failing dispatchPrefetch also aborts the sibling drainJournal wait immediately.
+  vi.clearAllMocks()
+  connection = fakeConnection({ peerOrigin: 'https://app.test' })
+  ui = fakeDocumentUi()
+  let journalSignal!: AbortSignal
+  dispatchPrefetch.mockRejectedValueOnce(new Error('Asset profile not served'))
+  drainJournal.mockImplementationOnce(
+    (_worker: unknown, signal: AbortSignal) =>
+      new Promise<never[]>((resolve) => {
+        journalSignal = signal
+        signal.addEventListener('abort', () => resolve([]), { once: true })
+      }),
+  )
+  await startPrefetch(fragment('x'))
+  expect(journalSignal.aborted).toBe(true)
 })

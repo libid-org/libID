@@ -1,17 +1,29 @@
-import { X } from '@libid/contracts/ceremony'
+import { PROOF_LIFETIME_SECONDS_X, X } from '@libid/contracts/ceremony'
+import { PLATFORM_X_KEY } from '@libid/contracts/platforms'
+import { defineNotarizedPlatform } from '../../notarized/provider.js'
 
-const token = X.token!
-const identity = X.identity!
-
-/** The released v1 request layout plus the browser-owned OAuth endpoint and scope. */
-export const provider = {
-  tokenUrl: `https://${token.session.authority}${token.session.path}`,
-  tokenFields: token.tokenFields,
-  identityUrl: `https://${identity.session.authority}${identity.session.path}`,
-  idField: identity.idField,
-  quotedId: identity.idShape === 'jsonString',
-  userNameField: identity.handleField,
-  authorizationEndpoint: 'https://x.com/i/oauth2/authorize',
-  authorizationScope: 'tweet.read users.read',
+export const provider = defineNotarizedPlatform({
+  platform: PLATFORM_X_KEY,
+  profile: X,
+  proofLifetimeSeconds: PROOF_LIFETIME_SECONDS_X,
+  authorization: {
+    endpoint: 'https://x.com/i/oauth2/authorize',
+    scope: 'tweet.read users.read',
+    leading: [['response_type', 'code']],
+    issuer: null,
+  },
+  loginIsolatesWindow: true,
+  requiresClientCredential: false,
   identityHeaders: { Accept: 'application/json' },
-} as const
+  selectIdentity: (body) => body.data,
+  // Measured 2026-11-20 from redirect. Accepted at 10, 15, 18, 21, 22, 23 and 24 s,
+  // refused at 25 and 40 s. Other failures also use invalid_request, so match the
+  // description too. A never-valid code gets the same answer as an expired one.
+  expiredCode: {
+    name: 'X',
+    status: 400,
+    error: 'invalid_request',
+    description: 'Value passed for the authorization code was invalid.',
+    lifetimeSeconds: 25,
+  },
+})

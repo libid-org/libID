@@ -1,73 +1,94 @@
-import { requestsByProfile } from 'virtual:ceremony-assets'
 import { rootWorkerUrl } from 'virtual:ceremony-worker'
 import { type Message, PopupConnection, PopupWindow } from '@libid/popup'
+import { journalEvent } from '../../assets/journal.js'
 import { profileKey } from '../../assets/keys.js'
-import { dispatchPrefetch, registerRootWorker } from '../../assets/registration.js'
-import { now } from '../../events.js'
+import { dispatchPrefetch, drainJournal, registerRootWorker } from '../../assets/registration.js'
+import { ccdpError, endError, reportFailure } from '../failure.js'
+import type { EventMessage } from '../index.js'
 import { readPrefetch } from '../navigation.js'
 import { messages } from '../uiMessages.js'
-import { CeremonyDocument } from './document.js'
+import { adoptShell } from './ui.js'
+
+/** A first-wave wait shorter than this keeps the bar indeterminate, so fast links see no flash. */
+const SHOW_PROGRESS_MS = 300
 
 /** Authenticate the Prefetch page and acknowledge selected fetch dispatch before OAuth navigation. */
 export async function startPrefetch(fragment: string): Promise<void> {
-  await new PrefetchDocument(performance.now()).start(fragment)
-}
-
-/** Dispatches the selected profile's asset fetches, then reports readiness to the Application. */
-class PrefetchDocument extends CeremonyDocument {
-  protected connection: PopupConnection<Message> | undefined
-
-  /** `started` is the document's entry time, before any of its own work. */
-  constructor(private readonly started: number) {
-    super('prefetch-dispatch')
-  }
-
-  async start(fragment: string): Promise<void> {
-    const started = this.started
-    try {
-      const input = readPrefetch(fragment)
-      const profile = profileKey(input.platformId, input.platformCeremonyVersion)
-      this.feed.emit({
-        event: 'prefetch-dispatch',
-        phase: 'started',
-        timestamp: now(),
-        status: 'active',
-      })
-      const connection = PopupConnection.accept(PopupWindow.current(fragment, { scope: '/' }), {
-        connectionId: input.ceremonyId,
-        allowedApplicationOrigins: '*',
-      })
-      this.connection = connection
-      await connection.ready
-      // Reported once connected, so the Application learns why instead of waiting.
-      if (!Object.hasOwn(requestsByProfile, profile)) throw new Error(messages.unsupportedProfile)
-      const connected = performance.now()
-      // Registered only now, after the connection's registration lookup: Firefox can build this
-      // document's registration from a lookup answered before the new Worker installs, and if
-      // that Worker's claim arrives first, the Worker stays redundant here though active.
-      const worker = await registerRootWorker(rootWorkerUrl)
-      const workerReady = performance.now()
-      await dispatchPrefetch(worker, profile)
-      const dispatched = performance.now()
-      const event = {
-        event: 'prefetch-dispatch',
-        phase: 'finished',
-        timestamp: performance.timeOrigin + dispatched,
-        instrumentation: {
-          attributes: {
-            // Navigation to entry execution includes document and module loading.
-            'document-startup-ms': started,
-            'connection-ms': connected - started,
-            'worker-ready-ms': workerReady - connected,
-            'dispatch-ms': dispatched - workerReady,
-          },
+  const started = performance.now()
+  const shell = adoptShell(messages.preparation)
+  const controller = new AbortController()
+  let connection: PopupConnection<Message> | undefined
+  try {
+    const input = readPrefetch(fragment)
+    const profile = profileKey(input.platformId, input.platformCeremonyVersion)
+    connection = PopupConnection.accept(PopupWindow.current(fragment, { scope: '/' }), {
+      connectionId: input.ceremonyId,
+      allowedApplicationOrigins: '*',
+    })
+    void connection.closed.then((end) => controller.abort(endError(end, messages.connectionEnded)))
+    await connection.ready
+    controller.signal.throwIfAborted()
+    const connected = performance.now()
+    // Registered only now, after the connection's registration lookup: Firefox can build this
+    // document's registration from a lookup answered before the new Worker installs, and if
+    // that Worker's claim arrives first, the Worker stays redundant here though active.
+    const worker = await registerRootWorker(rootWorkerUrl, controller.signal)
+    const workerReady = performance.now()
+    const [{ assets, firstWaveMs }, marks] = await Promise.all([
+      dispatchPrefetch(worker, profile, controller.signal, (received, total, elapsedMs) => {
+        if (received < total && elapsedMs >= SHOW_PROGRESS_MS) shell.progress(received, total)
+      }),
+      drainJournal(worker, controller.signal),
+    ])
+    controller.signal.throwIfAborted()
+    const arrived = performance.now()
+    // Before readiness: the Application may navigate away as soon as Prefetch finishes.
+    for (const mark of marks) connection.send({ type: 'event', ...journalEvent(mark) })
+    const [navigation] = performance.getEntriesByType('navigation') as PerformanceNavigationTiming[]
+    // Chromium's estimate of the link: downlink capped at 10 Mbit/s, both rounded.
+    const { downlink, rtt } =
+      (navigator as { connection?: { downlink?: number; rtt?: number } }).connection ?? {}
+    const ready: EventMessage = {
+      type: 'event',
+      event: 'prefetch-dispatch',
+      phase: 'finished',
+      timestamp: performance.timeOrigin + arrived,
+      instrumentation: {
+        attributes: {
+          // Navigation to entry execution includes document and module loading.
+          'document-startup-ms': started,
+          // Where that startup waited, on the same clock: a Service Worker (0 when none was
+          // involved), request start, first and last response bytes, and DOM interactive.
+          ...(navigation && {
+            'navigation-worker-ms': navigation.workerStart,
+            'navigation-fetch-ms': navigation.fetchStart,
+            'navigation-response-ms': navigation.responseStart,
+            ...(Number.isFinite(navigation.responseEnd) && {
+              'navigation-response-end-ms': navigation.responseEnd,
+            }),
+            ...(Number.isFinite(navigation.domInteractive) && {
+              'navigation-dom-interactive-ms': navigation.domInteractive,
+            }),
+          }),
+          'connection-ms': connected - started,
+          'worker-ready-ms': workerReady - connected,
+          'dispatch-ms': arrived - workerReady - firstWaveMs,
+          'first-wave-ms': firstWaveMs,
+          // Requests served from Cache Storage, and those fetched or joined to a fetch.
+          ...(assets && { 'assets-cached': assets.cached, 'assets-fetched': assets.fetched }),
+          ...(Number.isFinite(downlink) && { 'downlink-mbps': downlink }),
+          ...(Number.isFinite(rtt) && { 'rtt-ms': rtt }),
         },
-      } as const
-      connection.send({ type: 'event', ...event })
-      this.feed.emit({ ...event, status: 'active' })
-      this.cleanup()
-    } catch (error) {
-      this.fail(error)
+      },
     }
+    connection.send(ready)
+    return
+  } catch (error) {
+    const failure = ccdpError(error, 'prefetch-dispatch')
+    reportFailure(connection, failure)
+    shell.fail(messages.returnToApplication(failure.message))
+  } finally {
+    controller.abort()
   }
+  window.close()
 }

@@ -16,7 +16,27 @@ const anchor = document.querySelector<HTMLAnchorElement>('#launch')!
 
 let connection: PopupConnection<Message> | undefined
 
+const nextCeremony = (connection: PopupConnection<Message>) =>
+  client.new(
+    connection,
+    platform,
+    new URL(location.href).searchParams.get('ledger') === 'test:mainnet' ? mainnet : testnet,
+    new Uint8Array(32),
+    new Uint8Array([1]),
+  )
+
 Object.assign(window, {
+  async retry() {
+    const next = nextCeremony(connection!)
+    const events: string[] = []
+    next.onEvent((event) => events.push(event.status))
+    try {
+      return { status: (await next.proveUserIdentity()).status, events }
+    } catch (error) {
+      if (!(error instanceof CeremonyError)) throw error
+      return { status: error.status, event: error.event, events }
+    }
+  },
   ready: true,
   result: undefined,
   events: [],
@@ -49,13 +69,7 @@ anchor.addEventListener('click', (event) => {
     run.closed = closed
     Object.assign(window, { ceremonyClosed: closed })
   })
-  const ceremony = client.new(
-    connection,
-    platform,
-    new URL(location.href).searchParams.get('ledger') === 'test:mainnet' ? mainnet : testnet,
-    new Uint8Array(32),
-    new Uint8Array([1]),
-  )
+  const ceremony = nextCeremony(connection)
   ceremony.onEvent((event) => {
     run.events.push(event)
     window.events.push(event)

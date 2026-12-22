@@ -1,13 +1,12 @@
-import { type Message, PopupConnection, PopupWindow } from '@libid/popup'
-import { route } from '../../assets/keys.js'
-import { now } from '../../events.js'
+import { type Message, PopupConnection, PopupError, PopupWindow } from '@libid/popup'
+import { type OpenerCause, openerCausePath, route } from '../../assets/keys.js'
 import { isOrigin } from '../../primitives.js'
-import { ccdpError, reportFailure } from '../failure.js'
+import { ccdpError, endError, reportFailure } from '../failure.js'
+import type { EventMessage } from '../index.js'
 import { MAX_NAVIGATION_FRAGMENT_CHARS, MAX_OAUTH_RETURN_CHARS } from '../limits.js'
 import { type OAuthReturn, proverFragment, readOAuthState } from '../navigation.js'
 import { messages } from '../uiMessages.js'
-import { CeremonyDocument } from './document.js'
-import { view } from './ui.js'
+import { adoptShell, failView } from './ui.js'
 
 /** The complete Callback artifact owns clearing and dispatch; the Bridge inserts data only. */
 export function startCallback(): void {
@@ -26,14 +25,16 @@ export function startCallback(): void {
     if (!returnState) throw new TypeError(messages.invalidOAuthState)
     // This closed dispatch retains only implementations supported by this artifact.
     if (returnState.ccdpVersion !== '1') {
-      view(messages.unsupportedVersion)
+      failView(messages.unsupportedVersion)
+      window.close()
       return
     }
     callbackV1(oauthReturn, returnState.ceremonyId, deploymentInputs())
   } catch (error) {
     const failure = ccdpError(error, 'authorization')
-    view(messages.returnToApplication(failure.message))
     reportFailure(undefined, failure)
+    failView(messages.returnToApplication(failure.message))
+    window.close()
   }
 }
 
@@ -60,64 +61,102 @@ function callbackV1(oauthReturn: OAuthReturn, id: string, inputs: readonly unkno
     !allowedApplicationOrigins.includes(ccdpOrigin)
   )
     throw new TypeError(messages.invalidCallbackInputs)
-  // Popup owns validation and matching of the Bridge's admission patterns.
-  const connection = PopupConnection.accept(PopupWindow.current(), {
-    connectionId: id,
-    allowedApplicationOrigins,
-  })
-  void new CallbackDocument(connection, id, oauthReturn, ccdpOrigin).start()
+  void new CallbackDocument(id, oauthReturn, ccdpOrigin, allowedApplicationOrigins).start()
 }
 
 /** Forwards the one OAuth return from the Bridge to the Prover, navigating the popup there. */
-class CallbackDocument extends CeremonyDocument {
+class CallbackDocument {
   /** The return until navigation hands it to the Prover. */
   #oauthReturn: OAuthReturn | null
+  #ended = false
+  #connected = false
+  /** The connection asked an opener that never answered; failing unconnected without it, there was none. */
+  #openerTimedOut = false
+  readonly #shell = adoptShell(messages.proofPreparation)
+  private readonly connection: PopupConnection<Message>
 
   constructor(
-    protected readonly connection: PopupConnection<Message>,
     private readonly id: string,
     oauthReturn: OAuthReturn,
     private readonly ccdpOrigin: string,
+    allowedApplicationOrigins: readonly string[],
   ) {
-    super('authorization')
     this.#oauthReturn = oauthReturn
+    // Popup owns validation and matching of the Bridge's admission patterns. Callback always arrives
+    // from a cross-origin OAuth provider, so no worker on the Bridge origin can hold a kept port.
+    this.connection = PopupConnection.accept(PopupWindow.current(), {
+      connectionId: id,
+      allowedApplicationOrigins,
+      claim: false,
+      onDiagnostic: ({ code }) => {
+        if (code === 'opener-timeout') this.#openerTimedOut = true
+      },
+    })
   }
 
   async start(): Promise<void> {
     // The label the Prover continues with: this hop takes milliseconds, too fast for its own.
-    this.ui.message(messages.proofPreparation)
+    this.#shell.message(messages.proofPreparation)
     // Its own navigation ends the connection; only a failure ends it early then.
-    this.failOnEnd(
-      messages.callbackClosed,
-      (end) => this.#oauthReturn === null && end.outcome !== 'failed',
-    )
+    void this.connection.closed.then((end) => {
+      if (!(this.#oauthReturn === null && end.outcome !== 'failed'))
+        this.fail(endError(end, messages.callbackClosed))
+    })
     try {
       await this.connection.ready
-      if (this.ended || this.#oauthReturn === null) return
+      this.#connected = true
+      if (this.#ended || this.#oauthReturn === null) return
       const applicationOrigin = this.connection.peerOrigin
       if (!isOrigin(applicationOrigin)) throw new TypeError(messages.missingApplicationOrigin)
-      const event = { event: 'authorization', phase: 'finished', timestamp: now() } as const
+      const fragment = proverFragment(this.id, applicationOrigin, this.#oauthReturn)
+      // Re-encoding grows the return; validate before emitting authorization/finished or navigating.
+      if (String(fragment).length >= MAX_NAVIGATION_FRAGMENT_CHARS)
+        throw new TypeError(messages.oauthReturnTooLarge)
+      const observation: EventMessage = {
+        type: 'event',
+        event: 'authorization',
+        phase: 'finished',
+        timestamp: performance.timeOrigin + performance.now(),
+      }
       try {
-        this.connection.send({ type: 'event', ...event })
+        this.connection.send(observation)
       } catch {
         /* A lost observation does not gate navigation. */
       }
-      this.feed.emit({ ...event, status: 'active' })
-      const fragment = proverFragment(this.id, applicationOrigin, this.#oauthReturn)
-      // Re-encoding grows the return; the Prover refuses a fragment beyond its bound, `#` included.
-      if (String(fragment).length >= MAX_NAVIGATION_FRAGMENT_CHARS)
-        throw new TypeError(messages.oauthReturnTooLarge)
       this.#oauthReturn = null
       await this.connection.navigate(this.ccdpOrigin + route('prover'), fragment)
-      this.cleanup()
+      this.#ended = true
     } catch (error) {
       this.fail(error)
     }
   }
 
-  /** Drop the captured return on failures too; the composition retains its connection. */
-  protected override cleanup(): void {
+  /** Drop the captured return and report failure once, updating the shell in place. */
+  private fail(error: unknown): void {
+    if (this.#ended) return
+    this.#ended = true
     this.#oauthReturn = null
-    super.cleanup()
+    const failure = ccdpError(error, 'authorization')
+    // Without an opener the Application never hears of this run; only the CCDP origin can count it,
+    // on a page that closes the window in place of this one.
+    const moving =
+      !this.#connected && error instanceof PopupError && error.code === 'fallback-unavailable'
+    reportFailure(this.connection, failure)
+    this.#shell.fail(messages.returnToApplication(failure.message))
+    if (moving) this.showOpenerCause(this.#openerTimedOut ? 'opener-timeout' : 'no-opener')
+    else window.close()
+  }
+
+  /**
+   * Moves to the CCDP page that shows this same failure under a path naming the cause and nothing
+   * else. The OAuth return is gone by now, and this document sends no Referer.
+   */
+  private showOpenerCause(cause: OpenerCause): void {
+    try {
+      location.replace(this.ccdpOrigin + openerCausePath(cause))
+    } catch {
+      // The failure stays drawn here and closes like any other.
+      window.close()
+    }
   }
 }

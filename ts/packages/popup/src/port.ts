@@ -84,6 +84,7 @@ export function listenForPopupPorts(options: ListenOptions, handlers: ListenHand
   let source = options.source
   let pending: MessagePort | null = null
   let lapse: ReturnType<typeof setTimeout> | undefined
+  let stopped = false
 
   const dropPending = (): void => {
     clearTimeout(lapse)
@@ -107,6 +108,8 @@ export function listenForPopupPorts(options: ListenOptions, handlers: ListenHand
     if (source === null) {
       source = event.source as WindowProxy
       options.onBind(source)
+      // Binding reports a diagnostic, whose listener may close the connection, stopping this.
+      if (stopped) return
     }
     dropPending()
     const channel = new MessageChannel()
@@ -141,6 +144,7 @@ export function listenForPopupPorts(options: ListenOptions, handlers: ListenHand
 
   view.addEventListener('message', listener)
   return () => {
+    stopped = true
     view.removeEventListener('message', listener)
     dropPending()
   }
@@ -256,9 +260,16 @@ export class PortCarrier implements Carrier {
     port.start()
     // A microtask still precedes every task that dispatches the port's own values. Values leave
     // the backlog one at a time, so a handler that hands the port on hands the rest on with it.
-    queueMicrotask(() => {
-      while (this.port === port && this.backlog.length) handler(this.backlog.shift())
-    })
+    // A handler's exception is the caller's: the rest drains in a fresh microtask, still ahead
+    // of the port, while the exception propagates.
+    const drain = (): void => {
+      try {
+        while (this.port === port && this.backlog.length) handler(this.backlog.shift())
+      } finally {
+        if (this.port === port && this.backlog.length) queueMicrotask(drain)
+      }
+    }
+    queueMicrotask(drain)
     return () => {
       if (this.port === port) {
         port.onmessage = null

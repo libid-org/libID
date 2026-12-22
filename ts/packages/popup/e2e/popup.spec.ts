@@ -128,7 +128,12 @@ test('[POPUP-WINDOW-001] [POPUP-WINDOW-004] [POPUP-PORT-001] scripted open conne
   await expectPong(page, 0)
   await ping(page, 1)
   expect(await expectPong(page, 1)).toMatchObject({ path: '/p', isolated: false })
-  expect(await diag(page)).toEqual(['window-opened', 'control-direct', 'carrier-message-port'])
+  expect(await diag(page)).toEqual([
+    'window-opened',
+    'control-direct',
+    'window-committed',
+    'carrier-message-port',
+  ])
   expect(await diag(popup)).toEqual(['carrier-message-port'])
   // A separate window, not a tab: the requested size took effect. (Chromium
   // drops the BarProp flags after a cross-origin navigation; size persists.)
@@ -239,7 +244,13 @@ test('[POPUP-CONNECTION-001] an unlisted application origin is rejected by the p
   // The popup answers the refused reply on its port, so the application fails at once.
   await expect
     .poll(() => diag(page))
-    .toEqual(['window-opened', 'control-direct', 'handshake-rejected', 'connection-failed'])
+    .toEqual([
+      'window-opened',
+      'control-direct',
+      'window-committed',
+      'handshake-rejected',
+      'connection-failed',
+    ])
 })
 
 test('[POPUP-CONTROL-002] [POPUP-CONNECTION-003] [POPUP-KEEPER-003] one port survives app-driven navigation into and out of isolation', async ({
@@ -247,6 +258,11 @@ test('[POPUP-CONTROL-002] [POPUP-CONNECTION-003] [POPUP-KEEPER-003] one port sur
 }) => {
   const { id, popup } = await open(page)
   await expectPong(page, 0)
+  const canNavigateAway = () =>
+    page.evaluate(
+      () => (window as unknown as { __conn: { canNavigateAway?: boolean } }).__conn.canNavigateAway,
+    )
+  expect(await canNavigateAway()).toBe(true)
   // Let the first document's registration activate before navigating.
   await popup.evaluate(() => navigator.serviceWorker.ready)
 
@@ -267,6 +283,7 @@ test('[POPUP-CONTROL-002] [POPUP-CONNECTION-003] [POPUP-KEEPER-003] one port sur
   await ping(page, 2)
   expect(await expectPong(page, 2)).toMatchObject({ path: '/isolated', isolated: true })
   // B2 qualification: the COOP switch makes the retained handle report closed.
+  expect(await canNavigateAway()).toBe(false)
   expect(
     await page.evaluate(() => (window as unknown as { __handle: Window }).__handle.closed),
   ).toBe(true)
@@ -432,13 +449,20 @@ test('[POPUP-CONNECTION-002] [POPUP-CONNECTION-005] direct navigation into isola
   const { popup } = await open(page, { id, href: `${POPUP}/isolated#c=${id}` })
   await expect(popup.locator('#status')).toHaveText('failed: fallback-unavailable')
   expect(await diag(popup)).toEqual(['fallback-unavailable', 'connection-failed'])
+  // The application sees the severed handle only after the first navigation's grace.
   await expect
-    .poll(() => events(page))
+    .poll(() => events(page), { timeout: 10_000 })
     .toContainEqual({
       type: 'end',
       outcome: 'failed',
       code: 'popup-unavailable',
     })
+  expect((await diag(page)).slice(-4)).toEqual([
+    'handle-closed',
+    'window-uncommitted',
+    'popup-unavailable',
+    'connection-failed',
+  ])
 })
 
 test('[POPUP-CONTROL-002] malformed navigation fails before any browser operation', async ({
@@ -508,6 +532,33 @@ test('[POPUP-CONTROL-005] navigateAway leaves for a provider page directly and t
   await ping(page, 9)
   await expectPong(page, 9)
   expect((await diag(page)).filter((c) => c === 'carrier-message-port')).toHaveLength(2)
+})
+
+test('[POPUP-CONTROL-005] a navigation the engine refuses fails with a stable code', async ({
+  page,
+  browserName,
+}) => {
+  const { popup } = await open(page)
+  await expectPong(page, 0)
+  await nextDocument(popup, () => navigateAway(page, `${POPUP}/external?disown=1`))
+  // Cut from its opener, the cross-origin window may not be navigated by the application in
+  // WebKit (SecurityError "The operation is insecure.") or Chromium; Firefox still allows it.
+  const refused = browserName !== 'firefox'
+  const outcome = await navigateAway(page, `${POPUP}/external`).then(
+    () => 'navigated',
+    (error: Error) => error.message,
+  )
+  if (!refused) {
+    expect(outcome).toBe('navigated')
+    expect((await diag(page)).at(-1)).toBe('control-direct')
+    return
+  }
+  expect(outcome).toContain('popup-unavailable')
+  expect((await diag(page)).slice(-3)).toEqual([
+    'handle-unnavigable',
+    'popup-unavailable',
+    'connection-failed',
+  ])
 })
 
 test('[POPUP-CONTROL-005] popup-side navigateAway keeps no port', async ({ page }) => {

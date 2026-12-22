@@ -1,9 +1,10 @@
 import type { LedgerId } from '@libid/ledger'
 import { type Message, type MessageType, PopupError } from '@libid/popup'
 import { type FakeConnection, fakeConnection } from '@libid/popup/testing'
-import { describe, expect, it, type Mock, vi } from 'vitest'
+import { afterEach, describe, expect, it, type Mock, vi } from 'vitest'
 import { CeremonyError } from '../../errors.js'
-import type { CeremonyEvent } from '../../events.js'
+import type { CeremonyEvent, StageEvent } from '../../events.js'
+import { identityNodes } from '../../identity.js'
 import { LIBID_RS_ATTESTED_DATA } from '../../notary/fixtures/libid-rs.js'
 import { deriveAuthorizationDigest, deriveCodeChallenge } from '../../platforms/authorization.js'
 import { buildGooglePublicInputs } from '../../platforms/google/1/validation.js'
@@ -14,18 +15,18 @@ import {
   type SupportedCeremonyVersion,
   supportedPlatforms,
 } from '../../platforms/index.js'
+import { buildTelegramPublicInputs } from '../../platforms/telegram/1/validation.js'
 import { b64urlDecode, b64urlEncode } from '../../primitives.js'
 import {
   BRIDGE,
   CEREMONY_ID,
   ccdpClient,
   fixtures,
-  mainnet,
   platformConfig,
   testnet,
 } from '../../testing/index.js'
 import { CeremonyFailed, EventMessage, IdentityProof, UserDenied } from '../index.js'
-import { popupErrorMessages } from '../uiMessages.js'
+import { messages, popupErrorMessages } from '../uiMessages.js'
 import type { CCDPClient } from './client.js'
 
 type Spied = FakeConnection & Record<'send' | 'navigate' | 'navigateAway' | 'close', Mock>
@@ -35,8 +36,16 @@ function spiedConnection(): Spied {
   const connection = fakeConnection({ connectionId: CEREMONY_ID, peerOrigin: 'https://ccdp.test' })
   for (const method of ['send', 'navigate', 'navigateAway', 'close'] as const)
     vi.spyOn(connection, method)
+  opened.push(connection as Spied)
   return connection as Spied
 }
+
+const opened: Spied[] = []
+
+// A run holds its ID, for every client, until its connection ends; none outlives its test.
+afterEach(async () => {
+  for (const connection of opened.splice(0)) await connection.close()
+})
 
 const id = CEREMONY_ID
 
@@ -112,7 +121,6 @@ const expectedNonce = (
 ) =>
   b64urlEncode(
     deriveAuthorizationDigest({
-      chainId: testnet.hash(),
       operationDomain: new Uint8Array(32),
       transactionData,
       platformCeremonyVersion,
@@ -138,18 +146,32 @@ const registered = (connection: FakeConnection) =>
 const identity = {
   platformId: 'google' as const,
   oauthClientId: 'client',
-  userId: `0x${'1'.repeat(64)}`,
+  userId: '123456789012345678901',
   userName: 'a@b.c',
 }
 
-function proofFor(connection: FakeConnection, claimed: Identity<'google'> = identity) {
+/** The digest the last authorization request carried as its nonce. */
+function navigatedDigest(connection: FakeConnection) {
   const url = connection.navigations.filter((navigation) => navigation.away).at(-1)?.url
-  const digest = url ? b64urlDecode(new URL(url).searchParams.get('nonce')!)! : new Uint8Array(32)
+  return url ? b64urlDecode(new URL(url).searchParams.get('nonce')!)! : new Uint8Array(32)
+}
+
+function proofFor(connection: FakeConnection, claimed: Identity<'google'> = identity) {
+  const digest = navigatedDigest(connection)
   const fields = { tokenExpiresAt: 42, signingKeyModulus: new Uint8Array(256) }
   return {
     identityProof: new Uint8Array([1]),
     ...fields,
     publicInputs: buildGooglePublicInputs(digest, claimed, fields),
+  }
+}
+
+function telegramProofFor(connection: FakeConnection, claimed: Identity<'telegram'>) {
+  const fields = { tokenIssuedAt: 42, signingKeyModulus: new Uint8Array(256) }
+  return {
+    identityProof: new Uint8Array([1]),
+    ...fields,
+    publicInputs: buildTelegramPublicInputs(navigatedDigest(connection), claimed, fields),
   }
 }
 
@@ -180,7 +202,7 @@ describe('Client [LIBID-MOD-014] [LIBID-OAUTH-021] [LIBID-PROVER-021]', () => {
     c.receive({ type: 'identity-proof', identity, proof: proofFor(c) })
     const result = await pending
     if (result.status !== 'accepted') throw new Error('Expected accepted')
-    expect(result.identity).toBe(identity)
+    expect(result.identity).toEqual({ ...identity, ...identityNodes(identity) })
     expect(Object.keys(result.oauthProof)).toEqual([
       'platformCeremonyVersion',
       'authorizationNonce',
@@ -191,7 +213,6 @@ describe('Client [LIBID-MOD-014] [LIBID-OAUTH-021] [LIBID-PROVER-021]', () => {
     expect(result.oauthProof.expiresAt).toBe(42)
     expect(result.oauthProof.authorizationDigest).toEqual(
       deriveAuthorizationDigest({
-        chainId: testnet.hash(),
         operationDomain: new Uint8Array(32),
         transactionData: new Uint8Array([1, 2]),
         platformCeremonyVersion: 1,
@@ -240,6 +261,76 @@ describe('Client [LIBID-MOD-014] [LIBID-OAUTH-021] [LIBID-PROVER-021]', () => {
     await expect(result).rejects.toBeInstanceOf(CeremonyError)
     expect(events.at(-1)).toMatchObject({ status: 'failed', event: 'authorization' })
   })
+  it.each([
+    {
+      name: 'an expired authorization',
+      reason: 'authorization-expired',
+      expected: 'authorization-expired',
+    },
+    { name: 'another refusal', reason: undefined, expected: undefined },
+  ])('exposes the reason a platform-refusal reported for $name', async ({ reason, expected }) => {
+    const { connection, ceremony } = await setup()
+    const result = ceremony.proveUserIdentity()
+    reachProving(connection)
+    connection.receive({
+      type: 'event',
+      event: 'platform-refusal',
+      timestamp: 1,
+      instrumentation: {
+        attributes: { operation: 'token-fetch', status: 400, ...(reason && { reason }) },
+      },
+    })
+    connection.receive({
+      type: 'ceremony-failed',
+      event: 'token-fetch',
+      message: 'X did not accept the sign-in',
+    })
+    const failure = await result.catch((error: unknown) => error)
+    expect(failure).toBeInstanceOf(CeremonyError)
+    expect((failure as CeremonyError).reason).toBe(expected)
+  })
+  it('keeps the reason off a failure of another operation', async () => {
+    const { connection, ceremony } = await setup()
+    const result = ceremony.proveUserIdentity()
+    reachProving(connection)
+    connection.receive({
+      type: 'event',
+      event: 'platform-refusal',
+      timestamp: 1,
+      instrumentation: {
+        attributes: { operation: 'token-fetch', reason: 'authorization-expired' },
+      },
+    })
+    connection.receive({ type: 'ceremony-failed', event: 'identity-fetch', message: 'Failed' })
+    const failure = await result.catch((error: unknown) => error)
+    expect((failure as CeremonyError).reason).toBeUndefined()
+  })
+  it.each(['before proving', 'from the Bridge'] as const)(
+    'ignores platform-refusal authorization-expired %s',
+    async (when) => {
+      const { connection, ceremony } = await setup()
+      const result = ceremony.proveUserIdentity()
+      if (when === 'from the Bridge') {
+        reachProving(connection)
+        connection.peerOrigin = BRIDGE
+      }
+      connection.receive({
+        type: 'event',
+        event: 'platform-refusal',
+        timestamp: 1,
+        instrumentation: {
+          attributes: { operation: 'token-fetch', reason: 'authorization-expired' },
+        },
+      })
+      connection.receive({
+        type: 'ceremony-failed',
+        event: 'token-fetch',
+        message: 'Failed',
+      })
+      const failure = await result.catch((error: unknown) => error)
+      expect((failure as CeremonyError).reason).toBeUndefined()
+    },
+  )
   const prefetchReady = event('prefetch-dispatch', 'finished')
   const ready = [prefetchReady, event('prover', 'started', 3)]
   const preparing = event('zk-proof-preparation', 'started', 4)
@@ -351,26 +442,19 @@ it('rejects a duplicate live ID without coercing boxed strings [KIT-008]', async
 })
 
 it.each(supportedPlatforms)(
-  'snapshots ledger hash and routing once for %s [LIBID-MOD-014/015] [LIBID-OAUTH-003] [LIBID-OAUTH-016]',
+  'snapshots ledger routing once for %s [LIBID-MOD-014/015] [LIBID-OAUTH-003] [LIBID-OAUTH-016]',
   async (platformId) => {
-    const oidc = fixtures[platformId].proverKind === 'oidc'
-    const hash = testnet.hash()
+    const { pkce } = platforms[platformId].versions[1]
     const domain = new Uint8Array(32)
     const data = new Uint8Array([1, 2])
     const ledger = {
-      hash: vi.fn(() => hash),
       notaryAddress: vi.fn(() => 'https://local-notary.test:8443'),
     }
     const connection = spiedConnection()
     const ceremony = (await clientFor(platformId)).new(connection, platformId, ledger, domain, data)
-    expect(ledger.hash).toHaveBeenCalledOnce()
     expect(ledger.notaryAddress).toHaveBeenCalledOnce()
-    hash.fill(9)
     domain.fill(9)
     data.fill(9)
-    ledger.hash.mockImplementation(() => {
-      throw new Error('must not reread')
-    })
     ledger.notaryAddress.mockImplementation(() => {
       throw new Error('must not reread')
     })
@@ -385,7 +469,7 @@ it.each(supportedPlatforms)(
     connection.receive({ type: 'event', event: 'prover', phase: 'started', timestamp: 3 })
     const message = connection.send.mock.calls[0][0]
     expect(message.notaryAddress).toBe('https://local-notary.test:8443')
-    if (oidc) {
+    if (!pkce) {
       expect(message.codeVerifier).toBeNull()
       expect(authorization.searchParams.has('code_challenge')).toBe(false)
     } else {
@@ -396,7 +480,7 @@ it.each(supportedPlatforms)(
     }
     for (const key of ['ledgerId', 'chainId', 'isTestnet']) expect(message).not.toHaveProperty(key)
     // Every platform delivers an accepted result bound to the retained client digest.
-    const { identity: claimed } = fixtures[platformId]
+    const { identity: claimed, proverKind } = fixtures[platformId]
     const attestation = {
       attestedData: LIBID_RS_ATTESTED_DATA.slice(),
       signature: new Uint8Array(65),
@@ -407,40 +491,33 @@ it.each(supportedPlatforms)(
       proof:
         claimed.platformId === 'google'
           ? proofFor(connection, claimed)
-          : {
-              bearerLinkProof: new Uint8Array([1]),
-              tokenAttestation: attestation,
-              identityAttestation: attestation,
-            },
+          : claimed.platformId === 'telegram'
+            ? telegramProofFor(connection, claimed)
+            : {
+                bearerLinkProof: new Uint8Array([1]),
+                tokenAttestation: attestation,
+                identityAttestation: attestation,
+              },
     })
     const result = await pending
     if (result.status !== 'accepted') throw new Error('Expected proof')
     const expectedDigest = deriveAuthorizationDigest({
-      chainId: testnet.hash(),
       operationDomain: new Uint8Array(32),
       transactionData: new Uint8Array([1, 2]),
       platformCeremonyVersion: 1,
       authorizationNonce: result.oauthProof.authorizationNonce,
     })
     expect(result.oauthProof.authorizationDigest).toEqual(expectedDigest)
-    if (oidc) expect(authorization.searchParams.get('nonce')).toBe(b64urlEncode(expectedDigest))
+    expect(authorization.searchParams.get('nonce')).toBe(
+      proverKind === 'oidc' ? b64urlEncode(expectedDigest) : null,
+    )
   },
 )
 
-it('rejects missing, throwing or malformed hash methods before OAuth [LIBID-MOD-014] [LIBID-OAUTH-003]', async () => {
+it('rejects a missing ledger before OAuth [LIBID-MOD-014] [LIBID-OAUTH-003]', async () => {
   const connection = spiedConnection()
   const client = await ccdpClient(wireConfig)
-  for (const ledger of [
-    null,
-    {},
-    { hash: 1 },
-    ...[null, [], new Uint8Array(31), new Uint8Array(33)].map((hash) => ({ hash: () => hash })),
-    {
-      hash: () => {
-        throw new Error('hash failure')
-      },
-    },
-  ])
+  for (const ledger of [null, undefined, 1, {}])
     expect(() =>
       client.new(connection, 'google', ledger as LedgerId, new Uint8Array(32), new Uint8Array()),
     ).toThrow()
@@ -476,7 +553,7 @@ it.each(supportedPlatforms)(
         client.new(
           connection,
           platformId,
-          { hash: mainnet.hash, notaryAddress: method } as LedgerId,
+          { notaryAddress: method } as LedgerId,
           new Uint8Array(32),
           new Uint8Array(),
         ),
@@ -489,7 +566,7 @@ it.each(supportedPlatforms)(
 it.each([
   { ...identity, platformId: 'x' },
   { ...identity, oauthClientId: 'other-client' },
-  { ...identity, userId: '123456789012345678901' },
+  { ...identity, userId: '1'.repeat(32) },
 ])('rejects a profile or client identity mismatch [LIBID-OAUTH-022]', async (identity) => {
   const { connection, ceremony } = await setup()
   const result = ceremony.proveUserIdentity()
@@ -543,6 +620,115 @@ it('keeps the Prefetch navigation error like the authorization navigation error'
   await expect(ceremony.proveUserIdentity()).rejects.toMatchObject({
     event: 'prefetch-dispatch',
     message: popupErrorMessages['keep-failed'],
+  })
+})
+
+describe('a window lost before or during authorization [LIBID-BROWSER-031]', () => {
+  // The agreed wording, written out. X's login page isolates the window from a browser signed out
+  // of x.com.
+  const lostText = {
+    x: 'The X window closed or lost its connection. If X asked you to log in, log in to X in this browser first, then try again.',
+    google: 'The Google window closed before you finished. Try again.',
+    github: 'The GitHub window closed before you finished. Try again.',
+    telegram: 'The Telegram window closed before you finished. Try again.',
+  } satisfies Record<PlatformId, string>
+  // Before Prefetch readiness the window has not reached the platform's login.
+  const earlyText = { ...lostText, x: 'The X window closed before you finished. Try again.' }
+
+  const lost = { outcome: 'failed', code: 'popup-unavailable' } as const
+  const fromLoss = { name: 'PopupError', code: 'popup-unavailable' }
+
+  /** A run on `platformId`, started. */
+  async function started(platformId: PlatformId) {
+    const { connection, ceremony } = await setup({
+      client: await clientFor(platformId),
+      platformId,
+    })
+    const stages: StageEvent[] = []
+    ceremony.onStage((stage) => void stages.push(stage))
+    return { connection, stages, result: ceremony.proveUserIdentity() }
+  }
+
+  it.each(supportedPlatforms)('names %s, and what to do', async (platformId) => {
+    const { connection, stages, result } = await started(platformId)
+    prefetched(connection)
+    connection.end(lost)
+    const message = lostText[platformId]
+    await expect(result).rejects.toMatchObject({
+      name: 'CeremonyError',
+      status: 'failed',
+      event: 'authorization',
+      message,
+      cause: fromLoss,
+    })
+    expect(stages.at(-1)).toMatchObject({ status: 'failed', stage: 'authorization', message })
+  })
+
+  it('names the platform when the authorization navigation finds the window lost', async () => {
+    const { connection, result } = await started('x')
+    connection.navigateAway.mockRejectedValueOnce(new PopupError('popup-unavailable'))
+    prefetched(connection)
+    await expect(result).rejects.toMatchObject({
+      event: 'authorization',
+      message: lostText.x,
+      cause: fromLoss,
+    })
+  })
+
+  it.each(supportedPlatforms)(
+    'names %s, without the login advice, for a window lost before Prefetch is ready',
+    async (platformId) => {
+      const { connection, result } = await started(platformId)
+      connection.end(lost)
+      await expect(result).rejects.toMatchObject({
+        event: 'prefetch-dispatch',
+        message: earlyText[platformId],
+        cause: fromLoss,
+      })
+    },
+  )
+
+  it('names the platform when the Prefetch navigation finds the window lost', async () => {
+    const { connection, ceremony } = await setup({ client: await clientFor('x'), platformId: 'x' })
+    connection.navigate.mockRejectedValueOnce(new PopupError('popup-unavailable'))
+    await expect(ceremony.proveUserIdentity()).rejects.toMatchObject({
+      event: 'prefetch-dispatch',
+      message: earlyText.x,
+      cause: fromLoss,
+    })
+  })
+
+  it.each([
+    [
+      'once Callback forwarded the return',
+      'prover',
+      (connection: FakeConnection) => {
+        prefetched(connection)
+        connection.peerOrigin = BRIDGE
+        connection.receive(event('authorization', 'finished', 2))
+      },
+    ],
+    ['while proving', 'prover', reachProving],
+  ])('keeps the transport text for a window lost %s', async (_name, blamed, reach) => {
+    const { connection, result } = await started('x')
+    reach(connection)
+    connection.end(lost)
+    await expect(result).rejects.toMatchObject({
+      event: blamed,
+      message: popupErrorMessages['popup-unavailable'],
+      cause: fromLoss,
+    })
+  })
+
+  it('keeps the transport text for any other popup failure during authorization', async () => {
+    const { connection, result } = await started('x')
+    prefetched(connection)
+    connection.end({ outcome: 'failed', code: 'popup-unsupported' })
+    await expect(result).rejects.toMatchObject({
+      event: 'authorization',
+      message: popupErrorMessages['popup-unsupported'],
+      cause: { name: 'PopupError', code: 'popup-unsupported' },
+    })
   })
 })
 
@@ -709,6 +895,25 @@ it.each(['success', 'denied', 'failed', 'closed', 'invalid-result', 'setup'] as 
     expect(events.at(-1)?.status).not.toBe('active')
     expect(settledAtFinish).toEqual([false])
     if (outcome === 'failed') expect(events.at(-1)).toMatchObject({ event: 'zk-proof-generation' })
+  },
+)
+
+it.each(['same task', 'next task'] as const)(
+  "settles a proof completed before the Prover's departure that follows it in the %s [LIBID-BROWSER-032]",
+  async (when) => {
+    const { ceremony, connection } = await setup()
+    const events: CeremonyEvent[] = []
+    ceremony.onEvent((event) => events.push(event))
+    const result = ceremony.proveUserIdentity()
+    reachProving(connection)
+    connection.receive({ type: 'identity-proof', identity, proof: proofFor(connection) })
+    // The Prover closes itself after sending: its departure ends the connection closed.
+    if (when === 'next task') await new Promise((resolve) => setTimeout(resolve, 0))
+    connection.end({ outcome: 'closed' })
+    await expect(result).resolves.toMatchObject({ identity })
+    expect(events.filter((e) => e.status !== 'active')).toEqual([
+      expect.objectContaining({ event: 'prover', phase: 'finished', status: 'completed' }),
+    ])
   },
 )
 
@@ -898,7 +1103,7 @@ it('discovers compatible versions and honors explicit selection [LIBID-MOD-015] 
 
 it('rejects unavailable explicit versions before reading ledger or reserving the run [LIBID-MOD-015] [LIBID-ASSET-004] [LIBID-OAUTH-024]', async () => {
   const client = await ccdpClient(wireConfig)
-  const ledger = { ...testnet, hash: vi.fn(testnet.hash) }
+  const ledger = { notaryAddress: vi.fn(testnet.notaryAddress) }
   const c = spiedConnection()
   for (const version of [0, 2, 99, -1, 1.5, NaN, null, '1']) {
     expect(() =>
@@ -913,7 +1118,7 @@ it('rejects unavailable explicit versions before reading ledger or reserving the
       ),
     ).toThrow('Unsupported ceremony version')
   }
-  expect(ledger.hash).not.toHaveBeenCalled()
+  expect(ledger.notaryAddress).not.toHaveBeenCalled()
   expect(registered(c)).toEqual([])
   client.new(c, 'google', ledger, new Uint8Array(32), new Uint8Array(), 1)
   await c.close()
@@ -981,6 +1186,29 @@ it.each(['closed', 'failed'] as const)(
   },
 )
 
+it('stops a run whose signal aborts by closing its connection [LIBID-BROWSER-013]', async () => {
+  const { connection, ceremony } = await setup()
+  const abort = new AbortController()
+  const events: CeremonyEvent[] = []
+  ceremony.onEvent((event) => events.push(event))
+  // Anything else is refused before the run starts.
+  await expect(ceremony.proveUserIdentity(abort as never)).rejects.toThrow(TypeError)
+  const result = ceremony.proveUserIdentity(abort.signal)
+  abort.abort('Left the page')
+  await expect(result).rejects.toMatchObject({
+    status: 'closed',
+    message: messages.cancelled,
+    cause: 'Left the page',
+  })
+  expect([events.at(-1)?.status, connection.ended]).toEqual(['closed', true])
+  // An aborted signal starts nothing.
+  const fresh = await setup()
+  await expect(fresh.ceremony.proveUserIdentity(AbortSignal.abort())).rejects.toMatchObject({
+    status: 'closed',
+  })
+  expect([fresh.connection.navigations, fresh.connection.ended]).toEqual([[], true])
+})
+
 it('preserves closure before proving starts [LIBID-BROWSER-002]', async () => {
   const { connection, ceremony } = await setup()
   await connection.close()
@@ -1014,33 +1242,58 @@ it.each([
   },
 )
 
+it('refuses another OAuth run before Prefetch when only the live port remains', async () => {
+  const client = await ccdpClient(wireConfig)
+  const connection = spiedConnection()
+  const { ceremony: first } = await setup({ client, connection })
+  const pending = first.proveUserIdentity()
+  reachProving(connection)
+  connection.receive({ type: 'user-denied' })
+  await expect(pending).resolves.toEqual({ status: 'denied' })
+  Object.defineProperty(connection, 'canNavigateAway', { value: false })
+  const { ceremony: retry } = await setup({ client, connection })
+  const events: CeremonyEvent[] = []
+  retry.onEvent((event) => events.push(event))
+  const count = connection.navigations.length
+  await expect(retry.proveUserIdentity()).rejects.toMatchObject({
+    event: 'prefetch-dispatch',
+    message: expect.stringContaining('new popup'),
+    cause: { code: 'popup-unavailable' },
+  })
+  expect(events).toEqual([expect.objectContaining({ status: 'failed' })])
+  expect(connection.navigations).toHaveLength(count)
+  await connection.navigate(`${wireConfig.ccdpOrigin}/after`)
+  expect(connection.navigations).toHaveLength(count + 1)
+  await connection.close()
+})
+
 it('binds one active ceremony per connection and rebinds it once that run finishes', async () => {
   const client = await ccdpClient(wireConfig)
-  const { connection, ceremony: first } = await setup({ client })
-  // One client refuses the live ID at once; another client sharing the connection is refused here.
-  const second = (await ccdpClient(wireConfig)).new(
-    connection,
-    'google',
-    testnet,
-    new Uint8Array(32),
-    new Uint8Array(),
-  )
+  const connection = spiedConnection()
+  const subscribe = vi.spyOn(connection.closed, 'then')
+  const { ceremony: first } = await setup({ client, connection })
+  // The ID is live for every client: one sharing the connection is refused where it creates the run.
+  const other = await ccdpClient(wireConfig)
+  expect(() =>
+    other.new(connection, 'google', testnet, new Uint8Array(32), new Uint8Array()),
+  ).toThrow('already live')
   const pending = first.proveUserIdentity()
-  await expect(second.proveUserIdentity()).rejects.toMatchObject({
-    event: 'prefetch-dispatch',
-    message: 'Connection already has an active ceremony',
-  })
-  // That rejection was the refused run's one start.
-  await expect(second.proveUserIdentity()).rejects.toThrow('one-shot')
   expect(connection.navigations).toHaveLength(1)
   reachProving(connection)
   connection.receive({ type: 'user-denied' })
   await expect(pending).resolves.toEqual({ status: 'denied' })
-  // The finished run's handlers give way instead of failing the next run's setup.
-  const next = (await setup({ client, connection })).ceremony.proveUserIdentity()
+  // Late messages from the first run must not reach the next run before start.
+  const { ceremony: second } = await setup({ client, connection })
+  connection.receive({ type: 'user-denied' })
+  const next = second.proveUserIdentity()
   reachProving(connection)
   connection.receive({ type: 'identity-proof', identity, proof: proofFor(connection) })
   await expect(next).resolves.toMatchObject({ status: 'accepted' })
+
+  const { ceremony: third } = await setup({ client, connection })
+  expect(subscribe).toHaveBeenCalledTimes(1)
+  await connection.close()
+  await expect(third.proveUserIdentity()).rejects.toMatchObject({ status: 'closed' })
 })
 
 it.each([

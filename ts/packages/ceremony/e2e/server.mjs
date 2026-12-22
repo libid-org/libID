@@ -5,7 +5,7 @@ import { createServer } from 'node:https'
 import { join } from 'node:path'
 import { makeCertificate } from '../../popup/e2e/tls.mjs'
 import { packageDir } from '../build/sources.ts'
-import { documentStyles } from '../build/styles.ts'
+import { documentFontBytes, documentFontPath, documentStyles } from '../build/styles.ts'
 import { isolated } from '../src/assets/headers.ts'
 import { CALLBACK_PATH } from '../src/assets/keys.ts'
 import { prepareCallback } from './callback.ts'
@@ -18,7 +18,9 @@ const sws = `http://127.0.0.1:${swsPort}`
 const artifact = join(packageDir, artifactDir)
 
 const counts = new Map()
+const lastRange = new Map()
 const holds = new Map()
+const partial = new Set()
 const failures = new Set()
 const fixtures = new Map()
 
@@ -69,6 +71,11 @@ for (const secure of [true, false]) {
   // Each route returns true once it has answered; unmatched paths fall through to 404.
   const appRoute = (path, send) => {
     if (staticModule(send, path)) return true
+    if (path === documentFontPath)
+      return send(documentFontBytes, {
+        'Content-Type': 'font/woff2',
+        'Cache-Control': 'public, max-age=31536000, immutable',
+      })
     if (path === '/ui')
       return send(
         html(
@@ -141,11 +148,13 @@ for (const secure of [true, false]) {
       fixtures.set(target, body)
     }
     if (query.has('hold')) holds.set(target, [])
+    if (query.get('hold') === 'prefix') partial.add(target)
     if (query.has('release')) {
       for (const resume of holds.get(target) ?? []) resume()
       holds.delete(target)
+      partial.delete(target)
     }
-    return send(JSON.stringify({ count: counts.get(target) ?? 0 }), {
+    return send(JSON.stringify({ count: counts.get(target) ?? 0, range: lastRange.get(target) }), {
       'Content-Type': 'application/json',
     })
   }
@@ -168,6 +177,23 @@ for (const secure of [true, false]) {
     if (failures.has(path)) return send('Unavailable', {}, 503)
     if (Object.hasOwn(metadata.headers, path)) {
       counts.set(path, (counts.get(path) ?? 0) + 1)
+      lastRange.set(path, req.headers.range ?? null)
+      // Stall near the end of the real Brotli stream. A range request passes through
+      // to the native server, which negotiates the encoding and serves the suffix.
+      if (partial.has(path) && !req.headers.range) {
+        const file = readFileSync(join(artifact, 'public', `${path}.br`))
+        res.writeHead(200, {
+          ...metadata.headers[path],
+          'cache-control': 'no-store',
+          'accept-ranges': 'bytes',
+          'content-encoding': 'br',
+          'content-length': file.length,
+        })
+        res.write(file.subarray(0, -65536))
+        await new Promise((resolve) => holds.get(path).push(resolve))
+        res.end(file.subarray(-65536))
+        return true
+      }
       if (holds.has(path)) await new Promise((resolve) => holds.get(path).push(resolve))
     }
     if (fixtures.has(path)) return send(fixtures.get(path), metadata.headers[path])

@@ -1,22 +1,31 @@
-import { GITHUB } from '@libid/contracts/ceremony'
+import { GITHUB, PROOF_LIFETIME_SECONDS_GITHUB } from '@libid/contracts/ceremony'
+import { PLATFORM_GITHUB_KEY } from '@libid/contracts/platforms'
+import { defineNotarizedPlatform } from '../../notarized/provider.js'
 
-const token = GITHUB.token!
-const identity = GITHUB.identity!
-
-/** The released v1 request layout plus the browser-owned OAuth endpoint and scope. */
-export const provider = {
-  tokenUrl: `https://${token.session.authority}${token.session.path}`,
-  tokenFields: token.tokenFields,
-  identityUrl: `https://${identity.session.authority}${identity.session.path}`,
-  idField: identity.idField,
-  quotedId: identity.idShape === 'jsonString',
-  userNameField: identity.handleField,
-  authorizationEndpoint: 'https://github.com/login/oauth/authorize',
-  authorizationIssuer: 'https://github.com/login/oauth',
-  authorizationScope: 'read:user',
+export const provider = defineNotarizedPlatform({
+  platform: PLATFORM_GITHUB_KEY,
+  profile: GITHUB,
+  proofLifetimeSeconds: PROOF_LIFETIME_SECONDS_GITHUB,
+  authorization: {
+    endpoint: 'https://github.com/login/oauth/authorize',
+    scope: 'read:user',
+    issuer: 'https://github.com/login/oauth',
+  },
+  loginIsolatesWindow: false,
+  requiresClientCredential: true,
   identityHeaders: {
     Accept: 'application/vnd.github+json',
     'User-Agent': 'Mozilla/5.0',
     'X-GitHub-Api-Version': '2022-11-28',
   },
-} as const
+  selectIdentity: (body) => body,
+  // GitHub documents 10 minutes. Measured 2026-11-20 from redirect, accepted at
+  // 540 s and refused at 660 s. Incorrect and expired codes both returned HTTP 200
+  // with "The code passed is incorrect or expired." and the same error code.
+  expiredCode: {
+    name: 'GitHub',
+    status: 200,
+    error: 'bad_verification_code',
+    lifetimeSeconds: 600,
+  },
+})

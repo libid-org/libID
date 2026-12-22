@@ -1,16 +1,29 @@
 import { type Message, PopupConnection, PopupWindow } from '@libid/popup'
-import { route } from '../../assets/keys.js'
-import { claimRootWorker } from '../../assets/registration.js'
-import { isCoreEvent, now, type OperationEvent } from '../../events.js'
+import { journalEvent } from '../../assets/journal.js'
+import { profileKey, route } from '../../assets/keys.js'
+import {
+  claimRootWorker,
+  drainJournal,
+  pauseDownloads,
+  releaseDownloads,
+  remainingDownloads,
+} from '../../assets/registration.js'
+import {
+  type CeremonyEvent,
+  EventFeed,
+  failureEvent,
+  isCoreEvent,
+  now,
+  type OperationEvent,
+} from '../../events.js'
 import { ceremonyFor } from '../../platforms/index.js'
 import { acceptReturn } from '../../platforms/oauthReturn.js'
 import { type ProverResult, proverFor } from '../../platforms/provers.js'
-import { ccdpError, reportFailure } from '../failure.js'
+import { ccdpError, endError, reportFailure } from '../failure.js'
 import { EventMessage, IdentityProof, ProveIdentity } from '../index.js'
 import { readProver } from '../navigation.js'
 import { messages, popupErrorMessages } from '../uiMessages.js'
-import { CeremonyDocument } from './document.js'
-import { view } from './ui.js'
+import { eventView, failView } from './ui.js'
 
 type ProverState =
   | { phase: 'connecting' | 'ready'; input: ReturnType<typeof readProver> }
@@ -33,23 +46,34 @@ export async function startProver(fragment: string): Promise<void> {
     await new ProverDocument(connection, input, hop).start()
   } catch (error) {
     const failure = ccdpError(error, 'prover')
-    view(messages.returnToApplication(failure.message))
     reportFailure(undefined, failure)
+    failView(messages.returnToApplication(failure.message))
+    window.close()
   }
 }
 
-/** Owns readiness, the one-shot OAuth capture and its admission, and proof delivery. */
-class ProverDocument extends CeremonyDocument {
-  private state: ProverState
+/** Owns readiness, the one-shot OAuth capture and its admission, local UI/feed, and proof delivery. */
+class ProverDocument {
+  private readonly feed = new EventFeed()
+  private readonly ui = eventView(this.feed)
   private readonly controller = new AbortController()
+  private state: ProverState
 
   constructor(
-    protected readonly connection: PopupConnection<Message>,
+    private readonly connection: PopupConnection<Message>,
     input: ReturnType<typeof readProver>,
     private readonly hop: { readonly leaving: boolean },
   ) {
-    super('prover')
     this.state = { phase: 'connecting', input }
+  }
+
+  /** Aborted once the run ends, retiring the work it started. */
+  private get signal(): AbortSignal {
+    return this.controller.signal
+  }
+
+  private get ended(): boolean {
+    return this.signal.aborted
   }
 
   async start(): Promise<void> {
@@ -58,22 +82,27 @@ class ProverDocument extends CeremonyDocument {
       this.connection.on(ProveIdentity, (request) => {
         void this.prove(request).catch((error) => this.fail(error))
       })
-      // The fallback document continues this ceremony; this page is only leaving.
-      this.failOnEnd(messages.proverClosed, (end) => end.outcome === 'closed' && this.hop.leaving)
-      // Leaving still ends this run, releasing its capture.
-      void this.connection.closed.then(() => {
-        if (!this.ended) this.cleanup()
+      // The fallback document continues this ceremony; leaving still ends this run, releasing its capture.
+      void this.connection.closed.then((end) => {
+        if (end.outcome === 'closed' && this.hop.leaving) {
+          if (!this.ended) this.cleanup()
+        } else {
+          this.fail(endError(end, messages.proverClosed))
+        }
       })
+      const isolated =
+        crossOriginIsolated &&
+        typeof SharedArrayBuffer !== 'undefined' &&
+        typeof Worker !== 'undefined'
+      // When already isolated this document will not hop to fallback; claim root control while
+      // connecting, deferring any rejection until the connection is ready to report it.
+      const claiming = isolated ? claimRootWorker(this.signal) : undefined
+      claiming?.catch(() => {})
       await this.connection.ready
-      if (this.controller.signal.aborted) return
-      if (
-        !crossOriginIsolated ||
-        typeof SharedArrayBuffer === 'undefined' ||
-        typeof Worker === 'undefined'
-      )
-        throw new Error(popupErrorMessages['isolation-unavailable'])
-      await claimRootWorker()
-      if (this.controller.signal.aborted) return
+      if (this.ended) return
+      if (!isolated) throw new Error(popupErrorMessages['isolation-unavailable'])
+      await claiming
+      if (this.ended) return
       if (this.state.phase !== 'connecting') throw new Error(messages.invalidProvingRequest)
       this.state.phase = 'ready'
       if (location.pathname === route('prover/fallback'))
@@ -93,39 +122,92 @@ class ProverDocument extends CeremonyDocument {
     // Every prover starts from an admitted return, before loading it or using the network.
     const accepted = acceptReturn(prover.platformId, prover.version, request, input)
     if (accepted === null) return this.deny()
+    const profile = profileKey(prover.platformId, prover.version)
+    void this.observeDownloads(profile)
+    // Once per run, and no pause after it: a late call could act on the next run in the same Worker.
+    let released = false
+    const pause = () => {
+      if (!released) pauseDownloads(profile)
+    }
+    const release = () => {
+      if (!released) releaseDownloads(profile)
+      released = true
+    }
+    const { progressWeights, tokenFirst } = ceremonyFor(prover.platformId, prover.version)
     try {
-      this.ui.trackProof(ceremonyFor(prover.platformId, prover.version).progressWeights)
+      this.ui.trackProof(progressWeights)
     } catch {
       /* Presentation cannot prevent proof execution. */
     }
     const module = await prover.load()
-    this.controller.signal.throwIfAborted()
+    this.signal.throwIfAborted()
     const result = await module.prove({
       request,
       ...accepted,
-      signal: this.controller.signal,
+      tokenFirst,
+      signal: this.signal,
       emit: (event) => this.emit(event),
+      pauseDownloads: pause,
+      releaseDownloads: release,
     })
     await this.deliver(result)
   }
 
+  /**
+   * How long Prefetch's downloads ran on after proving began. Proving overlaps them, so this
+   * bounds, not measures, the wait they caused. Retrievals lost before proving, as with a
+   * stopped worker, are `missing`; the Prover fetches them itself, untimed. `download-ms` is how
+   * long the root worker took from Prefetch's dispatch until every download settled.
+   */
+  private async observeDownloads(profile: string): Promise<void> {
+    const started = performance.now()
+    try {
+      const { pending, missing, took, crs } = await remainingDownloads(profile, this.signal)
+      const remaining = pending ? performance.now() - started : 0
+      this.emit({
+        event: 'asset-download',
+        timestamp: now(),
+        instrumentation: {
+          // With anything missing the wait is unknown, never zero.
+          attributes: {
+            pending,
+            missing,
+            ...crs,
+            ...(missing ? {} : { 'remaining-ms': remaining }),
+            ...(!missing && took !== undefined && { 'download-ms': took }),
+          },
+        },
+      })
+      // A stall can outlive Prefetch. Forward its journal entry here if proving is still
+      // active. On early exit the next Prefetch can collect outstanding entries.
+      const worker = missing && navigator.serviceWorker?.controller
+      if (worker && !this.ended) {
+        for (const mark of await drainJournal(worker, this.signal)) this.emit(journalEvent(mark))
+      }
+    } catch {
+      /* Observation loss cannot alter proving. */
+    }
+  }
+
   private deny(): void {
     this.connection.send({ type: 'user-denied' })
-    this.feed.emit({ status: 'denied', timestamp: now() })
-    this.cleanup()
+    this.endPage({ status: 'denied', timestamp: now() })
   }
 
   private async deliver(result: ProverResult): Promise<void> {
-    if (this.controller.signal.aborted) return
+    if (this.ended) return
     const message = IdentityProof.decode({ type: 'identity-proof', ...result })
     try {
       await this.ui.finishProof()
     } catch {
       /* Presentation cannot prevent proof delivery. */
     }
-    if (this.controller.signal.aborted) return
+    if (this.ended) return
     this.connection.send(message)
     this.cleanup()
+    // Queue the proof before retiring this endpoint. The Application may only read it
+    // once visible again. Neither posting nor closing acknowledges delivery.
+    void this.connection.close().catch(() => {})
     this.ui.delivered()
   }
 
@@ -144,11 +226,25 @@ class ProverDocument extends CeremonyDocument {
     this.feed.emit({ ...event, status: 'active' })
   }
 
-  /** Ending also aborts the prover; its later observations are dropped. */
-  protected override cleanup(): void {
+  private fail(error: unknown): void {
+    if (this.ended) return
+    const failure = ccdpError(error, 'prover')
+    reportFailure(this.connection, failure)
+    this.endPage(failureEvent(failure))
+  }
+
+  /** A refused close leaves the endpoint available to the Application's next page. */
+  private endPage(event: Extract<CeremonyEvent, { status: 'denied' | 'failed' | 'closed' }>): void {
+    this.feed.emit(event)
+    this.cleanup()
+    window.close()
+  }
+
+  /** Ending also aborts the prover and stops its UI; later observations are dropped. */
+  private cleanup(): void {
     // Failure or leaving before ProveIdentity must release the OAuth capture just as execution does.
     this.state = { phase: 'ended' }
-    super.cleanup()
+    this.ui.stop()
     this.controller.abort()
   }
 }

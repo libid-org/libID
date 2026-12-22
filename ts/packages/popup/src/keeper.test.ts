@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  activeRegistration,
   CARRIER_CLAIM_TIMEOUT_MS,
   CLAIM,
   decodeKeeperRequest,
@@ -144,6 +145,54 @@ describe('worker validation [POPUP-KEEPER-002]', () => {
     )
   })
 
+  it('closes the reply port after every keep and claim answer', async () => {
+    const scope = fakeScope()
+    const replyPort = () => {
+      const channel = new MessageChannel()
+      const close = vi.spyOn(channel.port1, 'close')
+      return { channel, close }
+    }
+    const base = { connectionVersion: CONNECTION_VERSION, connectionId: ID }
+
+    // Claim miss
+    const miss = replyPort()
+    scope.postRaw({ ...base, type: CLAIM }, [miss.channel.port1])
+    await tick()
+    expect(miss.close).toHaveBeenCalledOnce()
+
+    // Keep ok
+    const keep1 = replyPort()
+    scope.postRaw({ ...base, type: KEEP, peerOrigin: APP_ORIGIN }, [
+      new MessageChannel().port1,
+      keep1.channel.port1,
+    ])
+    await tick()
+    expect(keep1.close).toHaveBeenCalledOnce()
+
+    // Duplicate keep rejection
+    const keep2 = replyPort()
+    scope.postRaw({ ...base, type: KEEP, peerOrigin: APP_ORIGIN }, [
+      new MessageChannel().port1,
+      keep2.channel.port1,
+    ])
+    await tick()
+    expect(keep2.close).toHaveBeenCalledOnce()
+
+    // Keep + claim hit
+    const keep3 = replyPort()
+    scope.postRaw({ ...base, type: KEEP, peerOrigin: APP_ORIGIN }, [
+      new MessageChannel().port1,
+      keep3.channel.port1,
+    ])
+    await tick()
+    const hit = replyPort()
+    scope.postRaw({ ...base, type: CLAIM }, [hit.channel.port1])
+    await tick()
+    expect(hit.close).toHaveBeenCalledOnce()
+
+    for (const { channel } of [miss, keep1, keep2, keep3, hit]) channel.port2.close()
+  })
+
   it('keeps ids isolated', async () => {
     const scope = fakeScope()
     const keeper = new PortKeeper(scope.worker)
@@ -203,5 +252,44 @@ describe('expiry [POPUP-KEEPER-003]', () => {
     const claim = keeper.claim(ID)
     await vi.advanceTimersByTimeAsync(10)
     expect(await claim).toBeNull()
+  })
+
+  it('cancels keep and activeRegistration waits immediately on abort and releases timers', async () => {
+    const silent = { postMessage: vi.fn() }
+    const keeper = new PortKeeper(silent)
+
+    const preAborted = new AbortController()
+    preAborted.abort()
+    await expect(
+      keeper.keep(ID, new MessageChannel().port1, APP_ORIGIN, [], preAborted.signal),
+    ).rejects.toThrow('keep-failed')
+    const lookup = vi.fn(async () => undefined)
+    expect(await activeRegistration(lookup, preAborted.signal)).toBeUndefined()
+    expect(silent.postMessage).not.toHaveBeenCalled()
+    expect(lookup).not.toHaveBeenCalled()
+
+    const keepAbort = new AbortController()
+    const keeping = keeper.keep(ID, new MessageChannel().port1, APP_ORIGIN, [], keepAbort.signal)
+    keepAbort.abort()
+    await expect(keeping).rejects.toThrow('keep-failed')
+
+    const pollAbort = new AbortController()
+    const polling = activeRegistration(async () => undefined, pollAbort.signal)
+    await vi.advanceTimersByTimeAsync(0)
+    pollAbort.abort()
+    expect(await polling).toBeUndefined()
+
+    const installing = Object.assign(new EventTarget(), {
+      state: 'installing',
+    }) as unknown as ServiceWorker
+    const activatingAbort = new AbortController()
+    const activating = activeRegistration(
+      async () => ({ active: null, waiting: null, installing }) as ServiceWorkerRegistration,
+      activatingAbort.signal,
+    )
+    await vi.advanceTimersByTimeAsync(0)
+    activatingAbort.abort()
+    expect(await activating).toBeUndefined()
+    expect(vi.getTimerCount()).toBe(0)
   })
 })

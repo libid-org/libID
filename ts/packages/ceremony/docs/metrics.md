@@ -44,7 +44,8 @@ phase-less core event.
 
 ### Prefetch breakdown
 
-`prefetch-dispatch.finished` carries four durations in `instrumentation.attributes`:
+`prefetch-dispatch.finished` carries five durations, two counts and, where the browser
+exposes the document's navigation timing, five offsets in `instrumentation.attributes`:
 
 - `document-startup-ms`: navigation start to Prefetch entry execution, including
   document/module loading and evaluation; not the browser's `load` event.
@@ -52,13 +53,88 @@ phase-less core event.
 - `worker-ready-ms`: readiness until the pinned Worker can accept dispatch, including its
   registration, which starts at readiness.
 - `dispatch-ms`: request to Worker dispatch acknowledgement, including cache lookups
-  and any cached CRS body reads currently needed before acknowledgement.
+  and cached metadata validation without reading cached bodies.
+- `first-wave-ms` measures the wait from dispatch acknowledgement until Prefetch
+  can move on. It is near zero for a cached or absent wave. After 10 seconds
+  without progress, OAuth can start with the download still running.
+- `downlink-mbps` and `rtt-ms`: Chromium's estimate of the link (`navigator.connection`),
+  rounded, with the downlink capped at 10 Mbit/s. Absent in other browsers.
+- `assets-cached` and `assets-fetched`: the profile's requests served from Cache Storage,
+  and those fetched or joined to a running fetch. Any fetched request marks a cold or
+  partly cold start. A fetch can still be answered by the HTTP cache, so this is not a
+  download count.
+- `navigation-worker-ms`, `navigation-fetch-ms`, `navigation-response-ms`,
+  `navigation-response-end-ms` and `navigation-dom-interactive-ms`: the Prefetch
+  navigation's `workerStart` (0 when no Service Worker took part), `fetchStart`,
+  `responseStart`, `responseEnd` and `domInteractive`, on the same clock as
+  `document-startup-ms`. They separate pre-request, server TTFB, response transfer,
+  HTML parse, and module evaluation waits.
 
 These consecutive intervals use the Prefetch document's monotonic clock. They
 exclude Application work before navigation, and do not measure asset download
-completion or proving initialization. The dev app displays them in the existing
-Prefetch operation's collapsed details. They identify the wait's location without
-claiming whether it came from disk, worker startup or network activity.
+completion, beyond the first wave, or proving initialization. The dev app displays them in the existing
+Prefetch operation's collapsed details. The durations identify the wait's location
+without claiming whether it came from disk, worker startup or network activity; the
+counts say only which requests Cache Storage served.
+
+### Root Worker journal
+
+The root Worker keeps the newest 64 marks in Cache Storage. Prefetch forwards
+them as extension events before its `finished` event, removing them. An active
+Prover can also forward the journal when it observes missing downloads.
+A document whose load stalls never runs, and a browser restart drops the Worker's
+memory, so the next Prefetch reports what the Worker did meanwhile:
+
+- `root-worker-start`: the browser evaluated the Worker script, once per start.
+- `root-worker-install` and `root-worker-activate`, `started` and `finished`, paired by
+  `operationId`. A start without a finish never settled.
+- `root-worker-navigation`: a page load reached the fetch handler, which declines it;
+  absent where static routing sends page loads to the network.
+- `asset-download-stall` records each first-wave attempt abandoned after 30
+  seconds without bytes, including a retry that also stalls. It has no phase.
+  Its timestamp and optional browser estimates `downlink-mbps` and `rtt-ms`
+  are captured at abandonment. The Worker records the event once the shared
+  retry settles, or immediately when there is no retry.
+
+For each stall, `file` is the asset filename alone, `bytes-held` counts decoded
+bytes already in memory and `silent-ms` measures the final quiet interval.
+`retry` is `succeeded`, `failed`, `stalled` or `none`. A successful retry sets
+`resumed` to true only if it used a verified suffix. A later independent read
+does not change `none`. If the Worker stops before it records a result, that
+observation can be lost.
+
+Timestamps are the Worker's, in epoch milliseconds. Marks carry no URL, client or
+ceremony; they are matched to a stalled run by time. Forwarding is bounded to one
+second and never fails a ceremony. Activation and page loads keep the Worker alive until
+their marks are written; installation, which Prefetch waits for, never waits on the
+journal. A stall inside Cache Storage itself goes unrecorded.
+
+### Platform refusals
+
+When a platform answers a notarized token or identity request with anything but a
+200, or with an OAuth `error` beside no bearer (GitHub answers 200), the Prover emits
+`platform-refusal` before failing that fetch:
+
+- `operation`: `token-fetch` or `identity-fetch`.
+- `status`: the HTTP status the platform sent.
+- `error`: its OAuth `error` code, when it sent one.
+- `prover-ms`: how long the Prover document had run, a lower bound on how long the
+  authorization code waited.
+- `reason`: `authorization-expired` when the token request's refusal is the platform's own
+  answer to an expired code (its status, `error` and, where declared, description, as
+  measured and declared in its `provider.ts`) and `prover-ms` is at least the code's
+  measured lifetime. Never from timing alone. Its failure text then says the sign-in
+  expired while the connection set up the proof, and the Client's `CeremonyError` carries
+  `reason: 'authorization-expired'`.
+
+The failure text keeps the platform's status line and body, with the code, code
+verifier, client credential and bearer the request carried removed. It is display
+text and stays out of telemetry; the event's attributes are what to export.
+
+The failure text also keeps what the other platform answers say: an authorization
+return's `error` and `error_description`, the HTTP status of a public fetch (Google's
+signing keys, the Bridge's configuration), and which Google ID token check failed,
+its audience or its expiry.
 
 ## Resource accounting
 
@@ -70,8 +146,52 @@ remain unavailable.
 
 A native fetch call may reuse HTTP cache, so counting calls does not establish
 network traffic or transferred bytes. Use observed transfer data where the
-browser and resource policy expose it. The current feed does not claim complete
-coverage; [traceability](traceability.md) retains those gaps.
+browser and resource policy expose it.
+
+The feed reports the Prefetch counts above and one phase-less Prover observation,
+`asset-download`. Once proving begins, the Prover asks the root worker about the
+profile's retrievals and emits it when the running ones settle:
+
+- `pending`: retrievals still running, and `remaining-ms`, how long they ran on (`0`
+  when none were). Proving overlaps them, so it bounds rather than measures the wait
+  they caused.
+- `download-ms`: how long the root worker took from Prefetch's dispatch until every
+  download of the profile settled. Absent when that dispatch fetched nothing, a
+  request is missing, or a restarted worker no longer knows.
+- `missing` counts requests neither running nor stored and observed attempts
+  that failed or stalled, even if a replacement later succeeded. WebKit can stop
+  a Worker's fetches while no CCDP document is open during OAuth. The Prover can
+  fetch lost assets itself. When any are missing, `remaining-ms` is absent.
+
+The observation is absent, meaning unavailable, when the document ends first or no
+worker answers.
+
+### G1 CRS reuse
+
+When the worker can still observe the profile's most recent Prefetch, the same
+`asset-download` event includes a G1 observation. A shared retrieval is counted
+once, on the first report that consumes it. A worker restart or an overlapping
+dispatch can lose observations. These measure Prefetch work, excluding later
+independent Prover requests.
+
+- `crs-source` is `exact` for the requested Cache Storage entry, `prefix` for
+  the verified start of a larger entry, or `suffix` for a shorter cached entry
+  extended with a range request. A cold fetch is `full`. A rejected candidate
+  or unusable suffix followed by a whole fetch is `fallback`. An unsuccessful
+  retrieval is `failed`.
+- `crs-size` is the requested G1 length. `crs-reused-bytes` counts bytes of the
+  accepted result supplied by Cache Storage. Only `prefix` and `suffix`
+  represent cross-size reuse.
+- `crs-attempts` counts fetch calls. `crs-fetch-bytes` sums decoded body bytes
+  read across attempts, including discarded data. HTTP cache hits can supply
+  these bytes too.
+- `crs-transfer-bytes` sums browser Resource Timing transfer sizes, including
+  the browser's overhead allowance. Cache Storage alone transfers zero. With
+  fetches, this field is absent unless timing entries match the attempts and
+  body bytes. Keep missing readings separate from measured zeroes.
+
+Joiner counts, transfer sizes for other assets and per-resource latency remain
+unreported. See [traceability](traceability.md).
 
 ## Export boundary
 

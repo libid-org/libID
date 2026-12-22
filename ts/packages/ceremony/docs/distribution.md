@@ -22,7 +22,9 @@ docker run --rm -p 127.0.0.1:8080:8787 libid-ccdp
 The build scripts run directly with Node's TypeScript stripping;
 `typecheck:build` checks them separately. The default output is
 `packages/ceremony/dist-artifacts` within `ts`. An optional `--out-dir` selects
-another dedicated directory inside the checkout. Release downloads are cached
+another dedicated directory inside the checkout. `--circuit-debug-symbols` keeps
+the circuits' Noir debug tables, so witness failures log a source call stack;
+the dev app builds with it, releases strip them. Release downloads are cached
 under the ceremony package's `.cache/downloads/`.
 
 ```text
@@ -59,7 +61,7 @@ change it. Its one registration remains at root scope across replacements.
 ## Version catalog
 
 `/ccdp/versions.json` publishes the bundled platform ceremony versions, for example
-`{"ccdpVersions":[1],"platforms":{"google":[1],"x":[1],"github":[1]}}`.
+`{"ccdpVersions":[1],"platforms":{"google":[1],"x":[1],"github":[1],"telegram":[1]}}`.
 CCDP versions are positive safe integers; client creation requires this package's
 CCDP version in that list. The platform lists are nonempty, duplicate-free,
 ascending and limited to unsigned 16-bit versions. The build derives the record
@@ -83,9 +85,9 @@ Declare a dependency once in its owner's `*.assets.ts`. The internal
 import * as assets from '../assets/index.js'
 
 const release = assets.archive(
-  'https://github.com/libid-org/notary/releases/download/v0.4.0/tlsn-wasm-0.4.0.tar.gz',
-  'tlsn/v0.4.0',
-  'sha256:3e1ee9cc85f7f2bfc65946d3b69a5a4064fa688cc804f181c971febaaa53a0b1',
+  'https://github.com/libid-org/notary/releases/download/v0.7.0/tlsn-wasm-0.7.0.tar.gz',
+  'tlsn/v0.7.0',
+  'sha256:4fd772f68b8648855d8c361f836300f9a8f35aac081027d2e04f38e20b74e473',
 )
 const module = release.member('tlsn_wasm.js', {
   ...assets.headers.immutable,
@@ -103,6 +105,8 @@ const acvm = assets.file(
 const crs = assets.external('https://crs.aztec-cdn.foundation/g1_compressed.dat', {
   range: 'bytes=0-8388607',
   fallback: ['https://crs.aztec-labs.com/g1_compressed.dat'],
+  // Optional: the build mirrors these exact bytes on the CCDP origin.
+  sha256: 'sha256:5107a7926d504236331b4872b7218a1ca18921b5358d894822576e1aeb684934',
 })
 
 // Execution resolves the same handle synchronously; this does not fetch.
@@ -133,16 +137,30 @@ page show each asset's digest. Developers own release URLs and immutable mounts.
 Browsers do no asset hashing.
 
 External declarations retain their URL, range, optional exact byte count and
-fallback URLs. They emit no local body or response headers. They contribute to
-the request lists, the fetch allowlist and generated CSP. Native bb.js chooses
-its fallback on failure; Prefetch does not speculatively download both mirrors.
-The [pinned browser loader limitation](proving.md#dependency-asset-resolution)
-means current CRS resources must remain external.
+fallback URLs. They contribute to the request lists, the fetch allowlist and
+generated CSP. Native bb.js chooses its fallback on failure; Prefetch does not
+speculatively download both hosts. The
+[pinned browser loader limitation](proving.md#dependency-asset-resolution)
+means current CRS resources keep their external URLs. For a declaration with a
+`sha256` pin the build verifies the exact bytes and publishes them at
+`/ccdp/assets/mirror/<sha256>/<name>`. When the build has already read a larger
+range starting at byte zero from the same URL, it can reuse a shorter prefix
+if it matches the shorter range's own pin. Otherwise it fetches the declared
+range. Each range keeps its own download cache entry and mirror. Its
+requests, and the allowlist's fallback entries, name that path as `mirror`, and
+the root worker fetches it whole in the request's place, storing the response
+under the request itself.
 
 Each platform/version composes shared handles and its circuit/key in an asset
 leaf; X and GitHub share the bearer-link leaf.
-[platforms.assets.ts](../src/platforms/platforms.assets.ts) collects those sets and
-derives the circuit list whose capacity the build checks. The compiler adds the selected execution chunks and nested-worker
+[platforms.assets.ts](../src/platforms/platforms.assets.ts) resolves each catalog
+version's `assetSet` into a profile. The build downloads from different origins
+concurrently, with one transfer per origin through body reads and retries.
+Declarations with the same source, SHA-256 pin and byte range share a read.
+The build processes results and reports errors in declaration order, so download
+timing cannot change the manifest. It checks each profile's SRS capacity against
+its circuit's measured size.
+The compiler adds the selected execution chunks and nested-worker
 edges, so their filenames are not declared again. A profile's chunks stop at other
 platforms' provers, which the prover table reaches only lazily, and the notary runtime
 has its own chunk, so Google fetches no notary runtime. Prefetch consumes the request
@@ -163,7 +181,9 @@ representation metadata and policies weakening required resource headers are
 rejected. A declared CSP value replaces the whole default one.
 
 The build normalizes gzip-packed WASM to decoded `.wasm` bodies. It emits Brotli
-and gzip sidecars only when smaller. SWS uses native precompressed serving;
+and gzip sidecars only when smaller. Brotli runs at maximum quality and a 24-bit
+window, and `.cache/` reuses each sidecar by content hash, so only changed files
+pay that cost again. SWS uses native precompressed serving;
 request-time compression is disabled. Browsers fetch the unencoded resource URL,
 and Cache Storage retains decoded bodies. Gzip also serves browsers that do not
 advertise Brotli, including WebKit on local HTTP.

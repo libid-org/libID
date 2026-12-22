@@ -9,6 +9,14 @@ export interface AssetRequest {
   range?: string
   bytes?: number
   mime?: string
+  /** Prefetched once the profile's other requests have arrived. */
+  later?: true
+  /** Bytes on the wire to a browser that accepts Brotli, for scheduling and retry cost. */
+  wire?: number
+  /** SHA-256 of the decoded first-wave file. Check it when joining two responses. */
+  sha256?: string
+  /** A same-origin copy of exactly these bytes, which the root worker fetches instead. */
+  mirror?: string
 }
 
 export type LocalAsset = {
@@ -19,7 +27,11 @@ export type LocalAsset = {
   member?: string
   headers: Readonly<Record<string, string>>
   bundledUrlModules?: readonly string[]
+  /** Resolved built path injected per module by `assetPlugin`; undefined in tests. */
+  url?: string
   isExternal?: false
+  /** A profile that declares it so prefetches its other declared assets after it. */
+  first?: true
 }
 
 export type ExternalAsset = {
@@ -28,6 +40,8 @@ export type ExternalAsset = {
   range?: string
   bytes?: number
   fallback?: readonly string[]
+  /** The response's `sha256:<hex>` digest; the build then serves a copy from the CCDP origin. */
+  sha256?: string
 }
 
 export type Asset = LocalAsset | ExternalAsset
@@ -61,7 +75,10 @@ export function file(
   return { source, mount, headers, ...(sha256 && { sha256 }) }
 }
 
-/** Retain a native external loader URL and its request shape; the build does not rehost it. */
+/**
+ * Retain a native external loader URL and its request shape. With a pin, the build serves a copy
+ * that the root worker fetches in its place; the loader still asks for the external URL.
+ */
 export function external(
   source: string,
   options: Omit<ExternalAsset, 'source' | 'isExternal'> = {},
@@ -72,7 +89,7 @@ export function external(
 /** Resolve synchronously at the CCDP origin, or retain an external URL. Never fetches. */
 export function assetUrl(asset: Asset): string {
   if (asset.isExternal) return asset.source
-  const path = urls[assetKey(asset)]
+  const path = asset.url ?? urls[assetKey(asset)]
   if (!path) throw new Error('Missing built asset')
   return new URL(path, location.origin).href
 }

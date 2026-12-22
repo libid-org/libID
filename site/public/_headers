@@ -1,2 +1,11 @@
+/
+  Link: </llms.txt>; rel="describedby", </specs/>; rel="service-doc"
+
 /_astro/*
   Cache-Control: public, max-age=31536000, immutable
+
+https://:preview.previews.lib.id/*
+  X-Robots-Tag: noindex
+
+https://:worker.:subdomain.workers.dev/*
+  X-Robots-Tag: noindex

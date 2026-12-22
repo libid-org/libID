@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { test as base, expect, type Page } from '@playwright/test'
+import { type BrowserContext, test as base, expect, type Page } from '@playwright/test'
 import type { AssetRequest } from '../src/assets/index.js'
 import type { PlatformId } from '../src/platforms/index.js'
 import { browserPlatforms } from './platforms.js'
@@ -29,6 +29,19 @@ const redirect = (url: string) => ({
 export async function expectIsolatedProver(popup: Page): Promise<void> {
   expect(await popup.evaluate(() => location.hash)).toBe('')
   expect(await popup.evaluate(() => crossOriginIsolated)).toBe(true)
+}
+
+/**
+ * Makes `window.close` refuse on every page of `context`, as a browser may, counting its calls in
+ * `window.closeCalls`: a failure page closes itself once drawn, so a test reads it only where the
+ * close is refused.
+ */
+export async function refuseClose(context: BrowserContext): Promise<void> {
+  await context.addInitScript(() => {
+    window.close = () => {
+      window.closeCalls = (window.closeCalls ?? 0) + 1
+    }
+  })
 }
 
 /** Failure diagnostics for one popup document, which may already be gone. */

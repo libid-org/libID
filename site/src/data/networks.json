@@ -1,0 +1,310 @@
+{
+  "sources": {
+    "networks": "https://github.com/libid-org/chain-configurations/tree/ba955093d836df767d62b7b12bedc5464a367557/networks",
+    "local": "https://github.com/libid-org/chain-configurations/blob/2c376cc4f5009e8cb429b4753e94c72de4c90ffa/networks/local-dev.toml",
+    "localRelease": "v0.27.0",
+    "explorers": "https://github.com/ethereum-lists/chains/tree/9208aeeacc41ec990b8f156434000c4f1ddd95e6/_data/chains",
+    "fromBlock": "The first block at which IdentityRegistry's proxy has code, found by bisecting eth_getCode on an archive RPC, 2026-12-18.",
+    "platforms": "IdentityRegistry.acceptsBindings(platformId) on every network, read 2026-12-18. A network entry may list its own platforms.",
+    "rpc": "The network file's rpc_url, unless rpc is set here: the guides read logs from FROM_BLOCK 1000 blocks at a time, and these networks' rpc_url refused that eth_getLogs on 2026-12-18 while the RPC given here answered it.",
+    "ensResolvers": "ENSRegistry.resolver(namehash(parent)) at 0x00000000000C2E074eC69A0dFb2997BA6C7d2e1e, read 2026-12-18."
+  },
+  "groups": {
+    "mainnet": {
+      "networks": [
+        "ethereum",
+        "arbitrum",
+        "base",
+        "bsc",
+        "eden",
+        "avalanche",
+        "optimism",
+        "monad",
+        "arc",
+        "polygon"
+      ],
+      "owner": "0x7e00d33b5c571ca2b2879309C4846Ddd80f4128e",
+      "splitter": "ReferralSplitterV2",
+      "contracts": {
+        "identity_registry": "0xF39343fEbdA25cAa8C3861954E33F8a0189D4FDA",
+        "handle_escrow": "0xf2731aB2c9451A9191e0Ef64D7fd5352068eB1b5",
+        "ceremony_proof_verifier": "0xcFEE504d5A290d72c52b9Ffd61D54444D727233B",
+        "notary_service": "0x4f624a90AE152e524b12258ce6aA9df6Ed70DDfB",
+        "github_platform_verifier": "0x4f6D4a3486A00B260A1dD91F9Dde6F333De6861F",
+        "x_platform_verifier": "0xE9b6D548A070FcAA5B43344C0b495d982AAA9Fc4",
+        "google_platform_verifier": "0x731F3943879cCf40a21A7B84E9B7Ec01776CB9cc",
+        "google_jwt_roots": "0xA2C959B2940bdB8f97Af52401c1603000A3aa46b",
+        "telegram_platform_verifier": "0xCCfe178d593d8Dd04920C36763Ac7Cc69999b9d4",
+        "telegram_jwt_roots": "0x0FB0995D80D91c7D529CCACEE0e8C9b68645e714",
+        "referral_splitter": "0xe424F0eD601FD7dF44bcA8C6381dE4210cA3A8Ef",
+        "factory": "0x4aB4177683b8C3f40C487f9e765f77F0c5f5A023"
+      }
+    },
+    "testnet": {
+      "networks": [
+        "sepolia",
+        "arbitrum-sepolia",
+        "eden-testnet"
+      ],
+      "owner": "0xDAEb247f5A90C53F2D7A80A81f6cb6acB0D8b907",
+      "splitter": "ReferralSplitterV2",
+      "contracts": {
+        "identity_registry": "0x58Ac0CD5eC19C850A75D6183b3C3B2DE692FB20D",
+        "handle_escrow": "0xE7eb0c675B757C12B1312dF652242b863624Bfab",
+        "ceremony_proof_verifier": "0x6E4585c4f1aC48a20f49bB61163C466DC4f35004",
+        "notary_service": "0xfCf39134654e3542B956Ee6E315cA650E6bA3b8C",
+        "github_platform_verifier": "0x13Cdf6d5666A42E0Eb586809F46ce10E469D11f7",
+        "x_platform_verifier": "0x655Be95A91A26B4ADe476A8992Ee25C98BB774a6",
+        "google_platform_verifier": "0x355143c93A645ae914b1315eB1B580072207e0f2",
+        "google_jwt_roots": "0x4D9C43D4CF161452b7F66415FA492f4fc42eA583",
+        "telegram_platform_verifier": "0x52f9E6927254f6247c81CeBCDe09Bd499490210a",
+        "telegram_jwt_roots": "0x698c698779B69C686a6Ad39Cf6CC8E96cB4866ad",
+        "referral_splitter": "0x3C4956b8647c5A7484Bb0B676430B3789D29521D",
+        "factory": "0x5294f6c0f1F086f70c9b510Ba7990085D5976281"
+      }
+    }
+  },
+  "local": {
+    "chainId": 31337,
+    "owner": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+    "splitter": "ReferralSplitterV2",
+    "contracts": {
+      "identity_registry": "0x155090A3A2dded2FbdF385bAC8cfFEb3a51A18ae",
+      "handle_escrow": "0xEd2E993A615d8D6b28000034ac58fB6389fe038e",
+      "ceremony_proof_verifier": "0x145307aAf8DC22FB850Aae44aeA19628df20E9f6",
+      "notary_service": "0x278e8BA43e16e1D757FE77590EdB759d85860483",
+      "github_platform_verifier": "0x1AaFD47fb1E7c68a1c9AFC19d06cCcCD958cC4D6",
+      "x_platform_verifier": "0x37bE0160c6E2E2e089010D178c7be3EE27602628",
+      "google_platform_verifier": "0xFCB24d6491120569c91370dd8Fa5441ADB1D94ee",
+      "google_jwt_roots": "0x6D5BC82C9a8a6A05a9319c9e9D5FC43fF80552ac",
+      "telegram_platform_verifier": "0x0E1bDBb8Cf019601a3661a537eC53bC646B1033F",
+      "telegram_jwt_roots": "0x3c2382C9e38f6808baf6630DCDC5D504bf614827",
+      "referral_splitter": "0x7A8517448A5497B3B19F5AE0377BEefE1ba04f7e",
+      "factory": "0x13089b18e7fDcdeDDe55F6B85451561a8B725825"
+    }
+  },
+  "exceptions": [
+    {
+      "contract": "handle_resolver",
+      "network": "ethereum",
+      "address": "0xc09bF842BAD6350a1600277a11D954c6891974CE",
+      "note": "ENS resolver of `handles.link`"
+    },
+    {
+      "contract": "handle_resolver",
+      "network": "sepolia",
+      "address": "0x20E9fED3075Fd19c446FaAC8Dd55e6E633629c16",
+      "note": "ENS resolver of `testnet.handles.link`"
+    }
+  ],
+  "networks": [
+    {
+      "name": "ethereum",
+      "title": "Ethereum",
+      "group": "mainnet",
+      "chainId": 1,
+      "rpc": "https://mainnet.gateway.tenderly.co",
+      "explorer": "https://etherscan.io",
+      "fromBlock": 26287671,
+      "platforms": [
+        "GitHub",
+        "X",
+        "Google",
+        "Telegram"
+      ],
+      "contracts": {}
+    },
+    {
+      "name": "arbitrum",
+      "title": "Arbitrum One",
+      "group": "mainnet",
+      "chainId": 42161,
+      "rpc": "https://arb1.arbitrum.io/rpc",
+      "explorer": "https://arbiscan.io",
+      "fromBlock": 519105428,
+      "platforms": [
+        "GitHub",
+        "X",
+        "Google",
+        "Telegram"
+      ],
+      "contracts": {}
+    },
+    {
+      "name": "base",
+      "title": "Base",
+      "group": "mainnet",
+      "chainId": 8453,
+      "rpc": "https://base.gateway.tenderly.co",
+      "explorer": "https://basescan.org",
+      "fromBlock": 53208873,
+      "platforms": [
+        "GitHub",
+        "X",
+        "Google",
+        "Telegram"
+      ],
+      "contracts": {}
+    },
+    {
+      "name": "bsc",
+      "title": "BNB Smart Chain",
+      "group": "mainnet",
+      "chainId": 56,
+      "rpc": "https://56.rpc.thirdweb.com",
+      "explorer": "https://bscscan.com",
+      "fromBlock": 130318150,
+      "platforms": [
+        "GitHub",
+        "X",
+        "Google",
+        "Telegram"
+      ],
+      "contracts": {}
+    },
+    {
+      "name": "eden",
+      "title": "Eden",
+      "group": "mainnet",
+      "chainId": 714,
+      "rpc": "https://rpc.eden.gateway.fm/",
+      "explorer": "https://eden.blockscout.com",
+      "fromBlock": 235206947,
+      "platforms": [
+        "GitHub",
+        "X",
+        "Google",
+        "Telegram"
+      ],
+      "contracts": {}
+    },
+    {
+      "name": "avalanche",
+      "title": "Avalanche C-Chain",
+      "group": "mainnet",
+      "chainId": 43114,
+      "rpc": "https://avalanche-c-chain-rpc.publicnode.com",
+      "explorer": "https://snowscan.xyz",
+      "fromBlock": 101907100,
+      "platforms": [
+        "GitHub",
+        "X",
+        "Google",
+        "Telegram"
+      ],
+      "contracts": {}
+    },
+    {
+      "name": "optimism",
+      "title": "OP Mainnet",
+      "group": "mainnet",
+      "chainId": 10,
+      "rpc": "https://mainnet.optimism.io",
+      "explorer": "https://optimistic.etherscan.io",
+      "fromBlock": 160268703,
+      "platforms": [
+        "GitHub",
+        "X",
+        "Google",
+        "Telegram"
+      ],
+      "contracts": {}
+    },
+    {
+      "name": "monad",
+      "title": "Monad",
+      "group": "mainnet",
+      "chainId": 143,
+      "rpc": "https://rpc2.monad.xyz",
+      "explorer": "https://monadvision.com",
+      "fromBlock": 127031542,
+      "platforms": [
+        "GitHub",
+        "X",
+        "Google",
+        "Telegram"
+      ],
+      "contracts": {}
+    },
+    {
+      "name": "arc",
+      "title": "Arc",
+      "group": "mainnet",
+      "chainId": 5042,
+      "rpc": "https://arc.gateway.tenderly.co",
+      "explorer": "https://explorer.arc.io",
+      "fromBlock": 34109653,
+      "platforms": [
+        "GitHub",
+        "X",
+        "Google",
+        "Telegram"
+      ],
+      "contracts": {}
+    },
+    {
+      "name": "polygon",
+      "title": "Polygon PoS",
+      "group": "mainnet",
+      "chainId": 137,
+      "rpc": "https://polygon-bor-rpc.publicnode.com",
+      "explorer": "https://polygonscan.com",
+      "fromBlock": 98286843,
+      "platforms": [
+        "GitHub",
+        "X",
+        "Google",
+        "Telegram"
+      ],
+      "contracts": {}
+    },
+    {
+      "name": "sepolia",
+      "title": "Sepolia",
+      "group": "testnet",
+      "chainId": 11155111,
+      "rpc": "https://sepolia.gateway.tenderly.co",
+      "explorer": "https://sepolia.etherscan.io",
+      "fromBlock": 11963763,
+      "platforms": [
+        "GitHub",
+        "X",
+        "Google",
+        "Telegram"
+      ],
+      "contracts": {}
+    },
+    {
+      "name": "arbitrum-sepolia",
+      "title": "Arbitrum Sepolia",
+      "group": "testnet",
+      "chainId": 421614,
+      "rpc": "https://sepolia-rollup.arbitrum.io/rpc",
+      "explorer": "https://sepolia.arbiscan.io",
+      "fromBlock": 323452844,
+      "platforms": [
+        "GitHub",
+        "X",
+        "Google",
+        "Telegram"
+      ],
+      "contracts": {}
+    },
+    {
+      "name": "eden-testnet",
+      "title": "Eden testnet",
+      "group": "testnet",
+      "chainId": 3735928814,
+      "rpc": "https://rpc.testnet.eden.gateway.fm/",
+      "explorer": null,
+      "fromBlock": 291663483,
+      "platforms": [
+        "GitHub",
+        "X",
+        "Google",
+        "Telegram"
+      ],
+      "contracts": {}
+    }
+  ]
+}

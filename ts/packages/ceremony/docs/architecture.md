@@ -1,12 +1,14 @@
 # Architecture
 
 CCDP screens use the website's `brand/palette.json` and Libron Regular font, and
-follow the system color preference. The build embeds the font and its license in
-the documents CCDP serves, so they fetch no font. Callback carries only the
-palette and layout: the policy its Bridge composes admits no fonts.
+follow the system color preference. The build emits the font as an immutable
+same-origin asset under `/ccdp/assets/` with its license as one file beside it,
+which the documents CCDP serves name (`font-src 'self'`). Callback carries only the palette and
+layout: the policy its Bridge composes admits no fonts.
 
 Ceremony obtains identity evidence for an application-owned operation. The caller
-supplies a popup connection and keeps control of its lifetime. Client can configure
+supplies a popup connection and can close it. Foreground documents also
+[request closure](client.md#closure-and-retries) on terminal outcomes. Client can configure
 that connection through `@libid/popup`, using its discovered Bridge/CCDP origins.
 Prover extracts identity and builds evidence; Client checks the result structure
 and assembles `OAuthProof`. Neither performs final cryptographic verification in the browser.
@@ -23,6 +25,7 @@ and assembles `OAuthProof`. Neither performs final cryptographic verification in
 | [notary](../src/notary/session.ts) | TLSNotary sessions, HTTP/transcript helpers, canonical decoding and evidence correlation. [notary/oauth](../src/notary/oauth/sessions.ts) holds the attested [token](../src/notary/oauth/token.ts) and [identity](../src/notary/oauth/identity.ts) requests: their exact bytes, input rules, disclosure selection, operations and two-session run. |
 | [assets](../src/assets/index.ts) | Resource declarations and resolution, root Worker registration, byte caches and pending fetches. |
 | [build](../build/distribution.ts) | Compile the dependency graph and emit static files, response policies and the bundled version set. |
+| [identity](../src/identity.ts) | The token check every platform applies to an id and a handle, and their nodes, from the platform table `@libid/contracts` generates. |
 | [events](../src/events.ts), [errors](../src/errors.ts) | Shared operation feed, stage projection and bounded failure text. |
 
 The one public entrypoint, `@libid/ceremony`, exports the client, its
@@ -62,7 +65,9 @@ composes popup's keeper with asset fetching; it adds no handshake or transport.
 Callback installs no Worker. Application, documents and Worker must use compatible
 popup transport versions, including the authenticated-origin handoff.
 
-Proving stays in the foreground popup. A shared abort signal tears down reachable
+The application must run for fresh handshakes, the transition from Prefetch to
+Authorization and the release of `ProveIdentity`. Once Prover has that request,
+proving stays in the foreground popup. A shared abort signal tears down reachable
 workers and private state after delivery, denial, failure or connection loss.
 There is no persistent proof checkpoint, application iframe prover, Job store,
 wallet operation or transaction submission inside this package.
@@ -76,7 +81,9 @@ the lightweight catalog through shared return validation; it does not import the
 registry that selects it.
 
 Shared integrations declare resources once in `*.assets.ts`; platform/version
-leaves compose those handles. Prefetch imports only the request lists the build derives from them.
+leaves compose those handles. The root Worker imports the request lists the build
+derives from them and refuses a profile it has none for; Prefetch keeps only its
+pinned Worker URL.
 The compiler adds actual chunks and nested-worker edges to each selected set.
 Execution resolves the same handles. Fetching scripts as bytes before OAuth
 never initializes WASM, proof backends or TLSNotary sessions.
@@ -96,8 +103,9 @@ Platform ceremony, CCDP, popup transport and Bridge API versions have separate
 owners. Internal UI or asset changes need no platform ceremony version when the
 proof semantics remain compatible. Only version 1 is implemented today;
 [adding another version](provers.md#adding-a-platform) registers it in the
-catalog, the [platform provers](../src/platforms/provers.ts) and the asset catalog, which the compiler
-and the build hold to one set.
+catalog and the [platform provers](../src/platforms/provers.ts). Each catalog
+version names its resource set. The build checks that the catalog, generated
+asset profiles and emitted provers cover the same versions.
 
 ## Code and documentation conventions
 
@@ -123,9 +131,11 @@ bound acceptance; [its protocol](../src/notary/protocol.ts) owns encoding widths
 Local deadlines, UI timings and instrumentation caps stay beside their consumers.
 Names distinguish bytes, characters, milliseconds, seconds and CRS points.
 
-Each platform version’s `provider.ts` owns its endpoints and request layout; its `validation.ts` owns identity constraints.
-X/GitHub import request layouts and launch lifetimes from the pinned, data-only
-`@libid/contracts/ceremony` entry point; no EVM client or on-chain lookup is used.
+For X and GitHub, each `provider.ts` supplies the browser settings to
+[defineNotarizedPlatform](../src/platforms/notarized/provider.ts). The catalog
+uses the resulting entry. Only the lazy prover loads the shared
+[request builders](../src/platforms/notarized/requests.ts). Both the layout and the proof lifetime
+come from the pinned, data-only `@libid/contracts/ceremony` entry point.
 These lifetime constants describe the released policy, not live governance state.
 [Proving parameters](proving.md#circuits) belong to the released circuit/backend,
 while asset declarations keep their own release locations and headers. None of

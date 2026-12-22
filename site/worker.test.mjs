@@ -88,15 +88,46 @@ try {
     assert.equal(response.status, 405);
     assert.equal(response.headers.get('Allow'), 'GET, HEAD');
   }
-  for (const path of ['/', '/docs/', '/specs/', '/missing/', '/p/event/other']) {
-    const request = new Request(`https://lib.id${path}`);
-    const assetResponse = new Response('asset', { status: path === '/missing/' ? 404 : 200 });
+  for (const path of ['/llms.txt', '/p/event/other']) {
+    const request = new Request(`https://lib.id${path}`, { headers: { Accept: 'text/markdown' } });
+    const assetResponse = new Response('asset');
     assert.equal(await worker.fetch(request, {
       ASSETS: { fetch: async (received) => {
         assert.equal(received, request);
         return assetResponse;
       } },
     }), assetResponse);
+  }
+  const assets = {
+    '/': '<html>home',
+    '/llms.txt': '# libID',
+    '/docs/': '<html>docs',
+    '/specs/': '<html>specs',
+    '/specs.md': '# Spec',
+    '/specs/ccdp/': '<html>ccdp',
+    '/specs/ccdp.md': '# CCDP',
+  };
+  const env = { ASSETS: { fetch: async (received) => {
+    const body = assets[new URL(received.url).pathname];
+    return new Response(body ?? 'not found', {
+      status: body ? 200 : 404,
+      headers: { 'Content-Type': 'text/html', ETag: '"asset"' },
+    });
+  } } };
+  for (const [path, accept, body, type, status = 200] of [
+    ['/', 'text/html', '<html>home', 'text/html'],
+    ['/', 'text/markdown, text/html;q=0.9', '# libID', 'text/markdown; charset=utf-8'],
+    ['/specs/', 'text/markdown', '# Spec', 'text/markdown; charset=utf-8'],
+    ['/specs/ccdp/', 'text/markdown', '# CCDP', 'text/markdown; charset=utf-8'],
+    ['/docs/', 'text/markdown', '<html>docs', 'text/html'],
+    ['/missing/', 'text/markdown', 'not found', 'text/html', 404],
+  ]) {
+    const response = await worker.fetch(new Request(`https://lib.id${path}`, { headers: { Accept: accept } }), env);
+    assert.equal(response.status, status, path);
+    assert.equal(response.headers.get('Content-Type'), type, path);
+    assert.equal(response.headers.get('Vary'), 'Accept', path);
+    assert.equal(response.headers.get('ETag'), '"asset"', path);
+    assert.equal(await response.text(), body, path);
   }
   assert.equal(upstreamCalls, callsBeforeRoutingChecks);
 

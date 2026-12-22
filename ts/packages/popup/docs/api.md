@@ -34,9 +34,26 @@ no `target`; keep a placeholder `href` so it stays focusable and opens from the
 keyboard. Unless the activation's target is an anchor without `noopener` or
 `noreferrer`, in any letter case, and `features` requests neither, it
 suppresses that navigation and throws
-`TypeError`. `PopupWindow.open(features?)`
+`TypeError`. `PopupWindow.open(features?, event?)`
 opens a named popup the same way for an activation without an anchor, with no
-fallback. Both return a wrapper even when the browser returns no handle. The popup is always requested as a separate
+fallback; `event`, the activation's, tells a modified one (Ctrl, Cmd, Shift,
+Alt or the middle button) where `window.event` can't, in a listener in a
+shadow tree. Both return a wrapper even when the browser returns no handle.
+`PopupWindow.supported` is false in an embedded browser its engine tells
+(`PopupWindow.embedded`: an Android WebView, a React Native WebView, or an iOS
+app's WebKit view, without service workers and with the app's message handlers),
+so an application can offer another path before the next activation; while it is
+false both create no window, and their connection fails `popup-unsupported`. A
+window that fails (`popup-unsupported`) fails only its own connection: nothing is
+kept, and the next creation tries again. `PopupWindow.forget()` lets this
+document's next creation try anyway. `connect`'s `keepsOpener: true` declares that
+the first destination keeps its opener (no isolating COOP), so that, before
+anything loaded, a window lost within 2 s of its creation with the page neither
+hidden nor unfocused or a blank window nobody sees 2 s after its creation
+(neither where a modifier key or button asked for the window), or the page
+visible again with the
+window still open, counts as such a failure (see
+[connection.md](connection.md)). The popup is always requested as a separate
 window; `features` may add size or position (`width=480,height=720`) and must
 not contain `noopener` or `noreferrer`. Without a caller position (`left`, `top`,
 `screenX`, or `screenY`), successful launches from that application document are
@@ -57,8 +74,11 @@ declare class PopupWindow {
   readonly opened: boolean
 
   static fromAnchor(event: MouseEvent, features?: string): PopupWindow
-  static open(features?: string): PopupWindow
+  static open(features?: string, event?: Event): PopupWindow
   static current(fragment?: string, options?: { scope?: string }): PopupWindow
+  static readonly supported: boolean
+  static readonly embedded: boolean
+  static forget(): void
 }
 ```
 
@@ -122,6 +142,7 @@ interface PopupConnection<Out extends Message, In extends Message = Out> {
   readonly ready: Promise<void>
   readonly closed: Promise<ConnectionEnd>
   readonly peerOrigin: string | null
+  readonly canNavigateAway?: boolean | undefined
   send(message: Out): void
   on<N extends In>(
     message: MessageType<N>,
@@ -159,8 +180,14 @@ keeping its port. The destination of `navigateAway` never crosses a carrier:
 it stays private to the endpoint that performs it, which is why no control
 exists for it and why an isolated popup, whose application has lost direct
 control, must initiate its own departure. `close` uses an
-available retained handle and otherwise uses popup control, then releases both
-the connection and popup.
+available retained handle and otherwise uses popup control. It releases the
+connection even if the browser refuses to close the window.
+
+On the application endpoint, `canNavigateAway` samples whether direct window
+control is available. A port can still carry `navigate` after isolation makes
+this false. The value is unknown before native anchor binding, on the popup
+endpoint and with older implementations. A positive snapshot can change.
+Handle a later rejection of `navigateAway` as usual.
 
 ## Observing closure
 
@@ -174,8 +201,12 @@ This is best-effort `pagehide` reporting, not a guaranteed window-close event.
 Mobile termination may skip it, and provider pages run no package code. During
 periods without a carrier, the application polls its retained handle every 250 ms.
 If that handle becomes unavailable while neither an authenticated handshake nor
-a fallback carrier is pending, the connection fails with `popup-unavailable`
-immediately on detection, without a grace period.
+a fallback carrier is pending, the connection fails with `popup-unavailable` on
+detection, or after a 3 s grace while the first navigation from `about:blank` has
+not committed, or with `popup-unsupported` where a connection with `keepsOpener`
+first lost it within 2 s of the window's creation, before anything loaded,
+the application page never hidden nor unfocused by the failure, and no modifier
+key or button asked for the window.
 The error covers both window closure and provider COOP severance; it cannot
 identify which happened. `PopupError.code` identifies the failure; the host owns
 user-facing wording.
@@ -191,7 +222,8 @@ may delay polling. No heartbeat currently treats silence as closure. Neither
 
 `closed` describes this endpoint's lifecycle, not the physical window or a user
 intent. On Application, `{ outcome: 'failed', code: 'popup-unavailable' }` means
-its retained handle became unavailable without a carrier or pending fallback carrier;
+its retained handle became unavailable without a carrier or pending fallback carrier
+(`popup-unsupported` where that counts as a browser that cannot keep the window);
 it cannot distinguish user closure from COOP severance. A popup-originated
 `DocumentDeparted` instead produces `{ outcome: 'closed' }` and can also mean
 Back or reload. Planned Prover isolation preserves the carrier. Inside a popup

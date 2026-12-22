@@ -4,13 +4,12 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { packages } from './packages.ts'
 
 const workspace = fileURLToPath(new URL('..', import.meta.url))
 const output = join(workspace, '.cache/npm')
 rmSync(output, { recursive: true, force: true })
 mkdirSync(output, { recursive: true })
-// Dependencies first: packing builds each package against its dependencies' declarations.
-const packages = ['ledger', 'popup', 'ceremony']
 // Every package that is not private is releasable, so each must be checked here. A directory
 // without a manifest is not a package.
 const releasable = readdirSync(join(workspace, 'packages')).filter((name) => {
@@ -89,12 +88,24 @@ execFileSync(
     ),
   },
 )
+// No package needs viem: each loads without it.
+assert(!existsSync(join(consumer, 'node_modules/viem')), 'a package installs viem')
+execFileSync(
+  'node',
+  [
+    '--input-type=module',
+    '-e',
+    "for (const entry of ['@libid/ceremony', '@libid/popup', '@libid/popup/worker', '@libid/popup/testing', '@libid/ens']) await import(entry)",
+  ],
+  { cwd: consumer, stdio: 'inherit' },
+)
 writeFileSync(
   join(consumer, 'client.ts'),
   `export * from '@libid/ceremony'
 export * from '@libid/popup'
 export { fakeConnection } from '@libid/popup/testing'
 export type { LedgerId } from '@libid/ledger'
+export { ensName, HandleError, type NameOptions, type Platform } from '@libid/ens'
 `,
 )
 writeFileSync(

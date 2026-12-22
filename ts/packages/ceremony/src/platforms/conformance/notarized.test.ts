@@ -1,4 +1,4 @@
-import { PROOF_LIFETIME_SECONDS_GITHUB, PROOF_LIFETIME_SECONDS_X } from '@libid/contracts/ceremony'
+import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import { MAX_BEARER_BYTES } from '../../barretenberg/circuits/bearer-link/parameters.js'
 import { CeremonyError } from '../../errors.js'
@@ -19,7 +19,16 @@ import {
 } from '../../testing/index.js'
 import { ceremonyFor, platforms } from '../index.js'
 import { parseOAuthReturn } from '../oauthReturn.js'
-import { destroy, engine, engineOutcome, generate, notarization, prepare } from './mocks.js'
+import {
+  destroy,
+  engine,
+  engineOutcome,
+  generate,
+  notarization,
+  pauseDownloads,
+  prepare,
+  releaseDownloads,
+} from './mocks.js'
 import {
   fieldsOf,
   notarizedFailures,
@@ -30,6 +39,7 @@ import {
   requestHead,
   returnOf,
   setField,
+  shiftIdentitySelection,
   stageNotarized,
   tagged,
 } from './stages.js'
@@ -43,6 +53,9 @@ vi.mock('../../notary/session.js', async () => (await import('./mocks.js')).sess
 /** The text of each range of `bytes`. */
 const revealed = (bytes: Uint8Array, ranges: readonly { start: number; end: number }[]) =>
   ranges.map(({ start, end }) => text(bytes.slice(start, end)))
+
+/** What every response reveals ahead of its members: the status and the head's end. */
+const responseHead = ['HTTP/1.1 200 ', '\r\n\r\n']
 
 /** JSON whitespace a selector must keep exact around member colons. */
 const jsonWhitespace = [' ', '\t', '\r', '\n', ' \t\r\n']
@@ -91,12 +104,13 @@ function formChanges(original: string, code: string) {
   return changes
 }
 
-const proofLifetime = { x: PROOF_LIFETIME_SECONDS_X, github: PROOF_LIFETIME_SECONDS_GITHUB }
-
-describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
+describe.each(notarizedPlatforms)('%s notarized prover', async (platformId) => {
   const fixture = fixtures[platformId]
-  const { requests, config, evidence, identity, longest, rejectedIdentity } = fixture
-  const tags = `${proverKinds['notarized'].tags} ${fixture.specTests.prover}`
+  const { config, evidence, identity, longest, rejectedIdentity } = fixture
+  const { requests } = await fixture.prover()
+  const tags = `${proverKinds.notarized.tags} ${fixture.specTests.prover}`
+  const { tokenSetupFirst, proofLifetime } = fixture
+  const setups = tokenSetupFirst ? 1 : 2
 
   it.each([
     ['a space', 'a+b'],
@@ -136,7 +150,7 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
     )
     const identityOf = (body: string, sent = identitySent) =>
       requests.identity.select({ sent: utf8(sent), received: httpResponse(body) }, evidence.bearer)
-    const members = (body: string) => revealed(httpResponse(body), identityOf(body).ranges.received)
+    const anchors = (body: string) => revealed(httpResponse(body), identityOf(body).ranges.received)
 
     it('selects exactly the identity its validators admit from the identity response', () => {
       const sent = requestHead(requests.identity.build(evidence.bearer))
@@ -290,13 +304,19 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
         },
       )
 
-      if (input.clientCredential !== undefined)
-        it.each(['', 'has space', 'trailing\n', '\tcredential', 'é', '\x7f'])(
+      if (input.clientCredential !== undefined) {
+        it.each([undefined, '', 'has space', 'trailing\n', '\tcredential', 'é', '\x7f'])(
           'rejects an invalid public credential %j before request construction',
           (clientCredential) => {
             expect(() => requests.token.build({ ...input, clientCredential })).toThrow()
           },
         )
+      } else {
+        it('omits an unsolicited credential from the fully disclosed form', () => {
+          const request = requests.token.build({ ...input, clientCredential: 'unsolicited' })
+          expect(request.body).toEqual(requests.token.build(input).body)
+        })
+      }
     })
 
     describe('token response', () => {
@@ -325,6 +345,7 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
             evidence.bearer,
           )
           expect(revealed(received, selected.ranges.received)).toEqual([
+            ...responseHead,
             `"access_token"${space}:${space}"`,
             '"',
           ])
@@ -432,21 +453,133 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
       )
     })
 
-    describe('identity response', () => {
+    describe('response framing [TEST-COMMON-10B]', () => {
+      // Hand-written by the verifier's tests: libID-contracts a0ec32488d09,
+      // solidity/contracts/ceremony/test/fixtures/response-framing.json. The client reads the
+      // whole body, so it gives each case's `reader` answer.
+      const framing: {
+        cases: { name: string; platform: string; segments: string[]; reader: string }[]
+      } = JSON.parse(
+        readFileSync(new URL('../x/1/response-framing.fixture.json', import.meta.url), 'utf8'),
+      )
+      it.each(framing.cases.filter((c) => c.platform === platformId))(
+        'gives the verifier fixture "$name" its whole-body answer',
+        ({ segments, reader }) => {
+          const received = segments.map((segment) => segment.slice(2)).join('')
+          const select = () =>
+            requests.identity.select(
+              { sent: utf8(identitySent), received: utf8(received) },
+              evidence.bearer,
+            )
+          if (reader === 'refuse') expect(select).toThrow(/^Invalid transcript: /)
+          else expect(select()).toMatchObject({ userId: '2244994945', userName: 'Alice_1' })
+        },
+      )
+
       it.each([
-        ['its fixture', evidence.identityBody, evidence.identityMembers],
-        ['the reordered', evidence.reorderedIdentityBody, evidence.reorderedIdentityMembers],
+        ['a string', '"5"'],
+        ['an integer', '5'],
+      ])('counts a nested id holding %s as the verifier frames the id', (_shape, value) => {
+        // The verifier frames a string id by `"id":"` and an integer id by `"id":`.
+        const quoted = evidence.identityBody.includes(JSON.stringify(identity.userId))
+        const counted = quoted ? value.startsWith('"') : true
+        const body = evidence.identityBody.replace('{', `{"extra":{"id":${value}},`)
+        const select = () => identityOf(body)
+        if (counted) expect(select).toThrow(/^Invalid transcript: id is duplicated$/)
+        else expect(select()).toMatchObject({ userId: identity.userId })
+      })
+
+      const responses = {
+        token: {
+          body: evidence.tokenBody,
+          select: (received: Uint8Array) =>
+            requests.token.select({ sent: utf8(tokenSent()), received }, input),
+        },
+        identity: {
+          body: evidence.identityBody,
+          select: (received: Uint8Array) =>
+            requests.identity.select({ sent: utf8(identitySent), received }, evidence.bearer),
+        },
+      }
+      const each = Object.entries(responses)
+
+      describe.each(each)('%s response', (_name, { body, select }) => {
+        it.each([
+          ['a notarized 404', httpResponse(body, '', '404 Not Found')],
+          ['an HTTP/1.0 status line', utf8(`HTTP/1.0 200 OK\r\n\r\n${body}`)],
+          [
+            'an interim 100 ahead of the 200',
+            utf8(`HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\n\r\n${body}`),
+          ],
+          ['a 200 with no space after its code', utf8(`HTTP/1.1 200\r\n\r\n${body}`)],
+          ['its members only in a header', httpResponse('{}', `X-Echo: ${body}\r\n`)],
+          ['no head terminator', utf8(`HTTP/1.1 200 OK\r\n${body}`)],
+        ])('refuses %s', (_case, received) => {
+          expect(() => select(received)).toThrow(/^Invalid transcript: /)
+        })
+
+        it('reveals the status and the head end, and no header line', () => {
+          const head = 'Date: Mon, 14 Dec 2026 00:00:00 GMT\r\nSet-Cookie: session=hidden\r\n'
+          const received = httpResponse(body, head)
+          const ranges = select(received).ranges.received
+          const headEnd = 'HTTP/1.1 200 OK\r\n'.length + head.length - 2
+          expect(ranges.slice(0, 2)).toEqual([
+            { start: 0, end: 13 },
+            { start: headEnd, end: headEnd + 4 },
+          ])
+          const shown = revealed(received, ranges).join('')
+          for (const value of ['OK', 'Date', 'Mon', 'Set-Cookie', 'session', 'hidden'])
+            expect(shown).not.toContain(value)
+        })
+
+        it('reads a 200 with no reason phrase', () => {
+          const received = utf8(`HTTP/1.1 200 \r\n\r\n${body}`)
+          expect(revealed(received, select(received).ranges.received).slice(0, 2)).toEqual(
+            responseHead,
+          )
+        })
+
+        it('reads its members from the body only', () => {
+          expect(() => select(httpResponse(body, `X-Echo: ${body}\r\n`))).not.toThrow()
+        })
+      })
+    })
+
+    describe('identity response', () => {
+      it('checks the selected ID at the expected JSON location and with its original type', () => {
+        const selected = identityOf(evidence.identityBody)
+        const matches = (body: string) => requests.identity.isResponse(JSON.parse(body), selected)
+        expect(matches(evidence.identityBody)).toBe(true)
+        expect(matches(`{"other":${evidence.identityBody}}`)).toBe(false)
+        const quoted = JSON.stringify(identity.userId)
+        const changed = evidence.identityBody.includes(quoted)
+          ? evidence.identityBody.replace(quoted, identity.userId)
+          : evidence.identityBody.replace(identity.userId, quoted)
+        expect(matches(changed)).toBe(false)
+      })
+
+      it.each([
+        ['its fixture', evidence.identityBody, evidence.identityAnchors],
+        ['the reordered', evidence.reorderedIdentityBody, evidence.reorderedIdentityAnchors],
       ])(
-        tagged('discloses exactly the two identity members of %s response', identityTags),
+        tagged(
+          'reveals only the identity anchors of %s response and commits each value whole [REQ-PLAT-59]',
+          identityTags,
+        ),
         (_name, body, expected) => {
           const selected = identityOf(body)
           expect(selected).toMatchObject({ userId: identity.userId, userName: identity.userName })
-          expect(members(body)).toEqual(expected)
-          const plan = planNotarization(
-            { sent: utf8(identitySent), received: httpResponse(body) },
-            selected.ranges,
-          )
+          expect(anchors(body)).toEqual([...responseHead, ...expected])
+          const received = httpResponse(body)
+          const plan = planNotarization({ sent: utf8(identitySent), received }, selected.ranges)
           expect(plan.commit.sent).toEqual([{ ...selected.bearerRange, algorithm: 'SHA256' }])
+          for (const [range, value] of [
+            [selected.idRange, identity.userId],
+            [selected.handleRange, identity.userName],
+          ] as const) {
+            expect(plan.commit.received).toContainEqual({ ...range, algorithm: 'SHA256' })
+            expect(text(received.slice(range.start, range.end))).toBe(value)
+          }
         },
       )
 
@@ -461,9 +594,10 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
             userId: identity.userId,
             userName: identity.userName,
           })
-          expect(members(body)).toEqual(
-            evidence.identityMembers.map((member) => spaced(member, space)),
-          )
+          expect(anchors(body)).toEqual([
+            ...responseHead,
+            ...evidence.identityAnchors.map((anchor) => spaced(anchor, space)),
+          ])
         },
       )
 
@@ -488,15 +622,18 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
         ),
         () => {
           const body = evidence.identityBody
-          for (const member of evidence.identityMembers) {
-            const name = member.match(/^"(\w+)"/)![1]
+          const names = evidence.identityAnchors.flatMap(
+            (anchor) => anchor.match(/^"(\w+)"/)?.[1] ?? [],
+          )
+          expect(names).toHaveLength(2)
+          for (const name of names) {
             expect(
               () => identityOf(body.replace(`"${name}"`, `"${name}" : "other", "${name}"`)),
               name,
             ).toThrow(/duplicated/)
-            // Cut inside the member's value, and right after its colon.
-            const at = body.indexOf(member)
-            for (const end of [at + member.length - 2, at + member.indexOf(':') + 1])
+            // Cut right after the member's colon, and inside its value.
+            const colon = body.indexOf(':', body.indexOf(`"${name}"`))
+            for (const end of [colon + 1, colon + 4])
               expect(() => identityOf(body.slice(0, end)), name).toThrow()
           }
         },
@@ -522,7 +659,7 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
       )
 
     it('expiry uses only token attestation time and the launch lifetime [LIBID-OAUTH-012]', () => {
-      const lifetime = proofLifetime[platformId]
+      const lifetime = proofLifetime
       for (const [tokenTime, identityTime, expiresAt] of [
         [1_770_000_000, 1_770_000_100, 1_770_000_000 + lifetime],
         [1_770_000_000, 1_769_999_900, 1_770_000_000 + lifetime],
@@ -537,7 +674,7 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
     it('rejects malformed token attestation bytes or unrepresentable expiry [LIBID-OAUTH-012]', () => {
       for (const tokenAttestation of [
         { attestedData: new Uint8Array([1]), signature: new Uint8Array(NOTARY_SIGNATURE_BYTES) },
-        createdAt(BigInt(Number.MAX_SAFE_INTEGER - proofLifetime[platformId] + 1)),
+        createdAt(BigInt(Number.MAX_SAFE_INTEGER - proofLifetime + 1)),
         createdAt(0xffffffffffffffffn),
       ])
         expect(() => accept(tokenAttestation)).toThrow(
@@ -549,7 +686,7 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
   describe('composition', () => {
     it(
       tagged(
-        'sends the code and the bearer only in notarized requests and never discloses the bearer [LIBID-MOD-013] [LIBID-OAUTH-015]',
+        'sends the code and the bearer only in notarized requests and never discloses the bearer, id or handle [LIBID-MOD-013] [LIBID-OAUTH-015] [REQ-PLAT-59]',
         tags,
       ),
       async () => {
@@ -575,7 +712,13 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
             ...ranges.sent.map((r) => transcripts[index].sent.slice(r.start, r.end)),
             ...ranges.received.map((r) => transcripts[index].received.slice(r.start, r.end)),
           ]
-          expect(disclosed.map(text).join('')).not.toContain(evidence.bearer)
+          // Neither the bearer nor the id or handle reaches an attestation (REQ-PLAT-59).
+          for (const secret of [
+            evidence.bearer,
+            fixture.identity.userId,
+            fixture.identity.userName,
+          ])
+            expect(disclosed.map(text).join('')).not.toContain(secret)
         }
       },
     )
@@ -604,13 +747,27 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
         await vi.waitFor(() => expect(log).toEqual(['token send']))
         // Both sessions and the proof engine start before any HTTP; the engine first.
         expect(prepare.mock.calls).toEqual([
-          [fixture.tokenRequest.url, { fetch: 'token-fetch', attestation: 'token-attestation' }],
+          [
+            fixture.tokenRequest.url,
+            { setup: 'token-setup', fetch: 'token-fetch', attestation: 'token-attestation' },
+          ],
           [
             fixture.identityRequest.url,
-            { fetch: 'identity-fetch', attestation: 'identity-attestation' },
+            {
+              setup: 'identity-setup',
+              fetch: 'identity-fetch',
+              attestation: 'identity-attestation',
+            },
           ],
         ])
         expect(engine.mock.invocationCallOrder[0]).toBeLessThan(prepare.mock.invocationCallOrder[0])
+        // A short-lived code's downloads pause before the token session's first byte.
+        expect(pauseDownloads).toHaveBeenCalledTimes(tokenSetupFirst ? 1 : 0)
+        if (tokenSetupFirst)
+          expect(pauseDownloads.mock.invocationCallOrder[0]).toBeLessThan(
+            prepare.mock.invocationCallOrder[0],
+          )
+        expect(releaseDownloads).not.toHaveBeenCalled()
         expect(notarization).toHaveBeenCalledWith(
           staged.context.request.notaryAddress,
           expect.any(AbortSignal),
@@ -619,7 +776,10 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
         // The identity request waits for the bearer, then overlaps the token openings.
         gates.tokenResponse.resolve()
         await vi.waitFor(() => expect(log).toContain('identity reveal'))
+        // The token answer continues the downloads.
+        expect(releaseDownloads).toHaveBeenCalledOnce()
         expect(generate).not.toHaveBeenCalled()
+        gates.identityAttestation.resolve()
         gates.tokenOpenings.resolve()
         await vi.waitFor(() => expect(generate).toHaveBeenCalledOnce())
         expect(settled).toBe(false)
@@ -629,6 +789,87 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
         // Settling retires both notary sessions and the proof engine.
         expect(notarization.mock.calls[0][1].aborted).toBe(true)
         expect(destroy).toHaveBeenCalledOnce()
+      },
+    )
+
+    it.each(['token', 'identity'] as const)(
+      tagged(
+        'discards a finished proof if %s attestation fails while the other is pending [LIBID-PROVER-014]',
+        tags,
+      ),
+      async (session) => {
+        const staged = stageNotarized(platformId, 'accepted', { held: true })
+        const { gates } = staged.notarized
+        const pending = (await proverOf(platformId)).prove(staged.context)
+        gates.tokenResponse.resolve()
+        gates.tokenOpenings.resolve()
+        await vi.waitFor(() => expect(generate).toHaveBeenCalledOnce())
+        await generate.mock.results[0].value
+        expect(destroy).not.toHaveBeenCalled()
+        gates[`${session}Attestation`].reject(new Error('Final attestation failed'))
+        await expect(pending).rejects.toMatchObject({
+          event: `${session}-attestation`,
+          message: 'Final attestation failed',
+        })
+        expect(notarization.mock.calls[0][1].aborted).toBe(true)
+        expect(destroy).toHaveBeenCalledOnce()
+      },
+    )
+
+    it(
+      tagged(
+        'terminates the notary runtime as soon as final attestations land while proving continues',
+        tags,
+      ),
+      async () => {
+        const staged = stageNotarized(platformId, 'accepted', { held: true })
+        const { gates } = staged.notarized
+        const proof = Promise.withResolvers<Awaited<ReturnType<typeof generate>>>()
+        const resolved = generate.getMockImplementation()!
+        let callArgs: Parameters<typeof resolved> | undefined
+        generate.mockImplementationOnce((...args) => {
+          callArgs = args
+          return proof.promise
+        })
+        const pending = (await proverOf(platformId)).prove(staged.context)
+        gates.tokenResponse.resolve()
+        gates.tokenOpenings.resolve()
+        gates.tokenAttestation.resolve()
+        await vi.waitFor(() => expect(generate).toHaveBeenCalledOnce())
+        expect(notarization.mock.calls[0][1].aborted).toBe(false)
+        gates.identityAttestation.resolve()
+        await vi.waitFor(() => expect(notarization.mock.calls[0][1].aborted).toBe(true))
+        // The proof engine is still running while the TLSN worker is already freed.
+        expect(destroy).not.toHaveBeenCalled()
+        proof.resolve(await resolved(...callArgs!))
+        await expect(pending).resolves.toMatchObject({ identity })
+        expect(destroy).toHaveBeenCalledOnce()
+      },
+    )
+
+    it(
+      tagged(
+        'sets up the identity session beside the token session, or after it for a short-lived code',
+        tags,
+      ),
+      async () => {
+        const staged = stageNotarized(platformId, 'accepted')
+        const session = prepare.getMockImplementation()!
+        const tokenSetup = Promise.withResolvers<void>()
+        prepare.mockImplementationOnce((...args) => {
+          const prepared = session(...args)
+          return tokenSetup.promise.then(() => prepared)
+        })
+        const result = (await proverOf(platformId)).prove(staged.context)
+        await vi.waitFor(() => expect(prepare).toHaveBeenCalled())
+        await new Promise((resolve) => setTimeout(resolve))
+        expect(prepare).toHaveBeenCalledTimes(setups)
+        tokenSetup.resolve()
+        await expect(result).resolves.toMatchObject({ identity })
+        expect(prepare.mock.calls.map(([url]) => url)).toEqual([
+          fixture.tokenRequest.url,
+          fixture.identityRequest.url,
+        ])
       },
     )
 
@@ -643,19 +884,42 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
             signal.addEventListener('abort', () => reject(signal.reason), { once: true })
           })
         const identitySetup = Promise.withResolvers<never>()
-        prepare.mockImplementationOnce(pending).mockReturnValueOnce(identitySetup.promise)
+        // An identity setup that follows the token's needs the token session set up to fail.
+        const closed = failure === 'closed'
+        const heldInSetup = closed || !tokenSetupFirst
+        prepare
+          .mockImplementationOnce(heldInSetup ? pending : prepare.getMockImplementation()!)
+          .mockImplementationOnce(closed ? pending : () => identitySetup.promise)
         const result = (await proverOf(platformId)).prove(staged.context)
         const checked = expect(result).rejects.toMatchObject({
-          event: failure === 'closed' ? 'token-fetch' : 'identity-fetch',
+          event: closed ? 'token-fetch' : 'identity-fetch',
           message: failure,
         })
-        await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(2))
-        if (failure === 'closed') staged.abort(new Error(failure))
-        identitySetup.reject(new Error(failure))
+        await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(closed ? setups : 2))
+        if (closed) staged.abort(new Error(failure))
+        else identitySetup.reject(new Error(failure))
         await checked
         expect(notarization.mock.calls[0][1].aborted).toBe(true)
         expect(generate).not.toHaveBeenCalled()
         expect(destroy).toHaveBeenCalledOnce()
+        expect(releaseDownloads).toHaveBeenCalled()
+      },
+    )
+
+    it.runIf(tokenSetupFirst)(
+      tagged('continues its paused downloads when the token session fails', tags),
+      async () => {
+        const staged = stageNotarized(platformId, 'accepted')
+        prepare.mockImplementationOnce(() => Promise.reject(new Error('token setup failed')))
+        const result = (await proverOf(platformId)).prove(staged.context)
+        await expect(result).rejects.toMatchObject({ message: 'token setup failed' })
+        expect(engine).toHaveBeenCalledOnce()
+        expect(destroy).toHaveBeenCalledOnce()
+        // The engine's loads of paused assets finish once the downloads continue.
+        expect(pauseDownloads).toHaveBeenCalledOnce()
+        expect(releaseDownloads.mock.invocationCallOrder.at(-1)).toBeGreaterThan(
+          pauseDownloads.mock.invocationCallOrder[0],
+        )
       },
     )
 
@@ -665,7 +929,7 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
         const staged = stageNotarized(platformId, 'accepted')
         const backend = Promise.withResolvers<void>()
         engineOutcome.mockReturnValueOnce(backend.promise)
-        // Both sessions stay in setup until the notary signal aborts.
+        // Sessions stay in setup until the notary signal aborts.
         prepare.mockImplementation(
           () =>
             new Promise<never>((_, reject) => {
@@ -679,7 +943,7 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
           'Multithreaded backend unavailable',
         )
         const checked = expect(result).rejects.toBe(failure)
-        await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(2))
+        await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(setups))
         backend.reject(failure)
         await checked
         expect(notarization.mock.calls[0][1].aborted).toBe(true)
@@ -703,9 +967,84 @@ describe.each(notarizedPlatforms)('%s notarized prover', (platformId) => {
       },
     )
 
+    describe('a refused token request', () => {
+      const answer = evidence.expiredCodeAnswer
+      const expiredCode = requests.token.expiredCode!
+      const platformSaid = `Platform request failed: HTTP/1.1 ${answer.statusLine} ${answer.body}`
+      /** Prove with the Prover document `proverMs` old; restore the clock afterwards. */
+      async function refusedAt(
+        outcome: 'token-refused' | 'token-refused-other',
+        proverMs?: number,
+      ) {
+        const clock =
+          proverMs === undefined
+            ? undefined
+            : vi.spyOn(performance, 'now').mockReturnValue(proverMs)
+        try {
+          const staged = stageNotarized(platformId, outcome)
+          const failure = await (await proverOf(platformId)).prove(staged.context).catch((e) => e)
+          return { failure, events: staged.events }
+        } finally {
+          clock?.mockRestore()
+        }
+      }
+      const refusalEvent = (attributes: Record<string, unknown>) => ({
+        event: 'platform-refusal',
+        timestamp: expect.any(Number),
+        instrumentation: { attributes: { operation: 'token-fetch', ...attributes } },
+      })
+
+      it(
+        tagged("reports the platform's expired-code answer within the lifetime as a refusal", tags),
+        async () => {
+          const { failure, events } = await refusedAt('token-refused')
+          expect(failure).toMatchObject({ event: 'token-fetch', message: platformSaid })
+          expect(failure.reason).toBeUndefined()
+          const status = Number(answer.statusLine.slice(0, 3))
+          const error = JSON.parse(answer.body).error
+          expect(events).toContainEqual(
+            refusalEvent({ status, error, 'prover-ms': expect.any(Number) }),
+          )
+        },
+      )
+
+      it(
+        tagged('reports that answer past the lifetime as an expired authorization', tags),
+        async () => {
+          const proverMs = expiredCode.lifetimeSeconds * 1000 + 1500
+          const { failure, events } = await refusedAt('token-refused', proverMs)
+          expect(failure).toMatchObject({
+            event: 'token-fetch',
+            message: `${expiredCode.name} did not accept the sign-in: it expired after ${expiredCode.lifetimeSeconds + 1} s, while this connection set up the proof. Check your connection and try again. ${platformSaid}`,
+          })
+          expect(events).toContainEqual(
+            refusalEvent({
+              status: Number(answer.statusLine.slice(0, 3)),
+              error: JSON.parse(answer.body).error,
+              'prover-ms': proverMs,
+              reason: 'authorization-expired',
+            }),
+          )
+        },
+      )
+
+      it(tagged('never calls another answer expired, however late', tags), async () => {
+        const proverMs = expiredCode.lifetimeSeconds * 1000 + 1500
+        const { failure, events } = await refusedAt('token-refused-other', proverMs)
+        expect(failure).toMatchObject({
+          event: 'token-fetch',
+          message: notarizedFailures['token-refused-other'],
+        })
+        expect(events).toContainEqual(
+          refusalEvent({ status: 400, error: 'invalid_grant', 'prover-ms': proverMs }),
+        )
+      })
+    })
+
     it.each(Object.keys(notarizedFailures) as (keyof typeof notarizedFailures)[])(
       tagged('rejects %s and destroys its engine', tags),
       async (outcome) => {
+        if (outcome === 'shifted-range') shiftIdentitySelection(requests.identity)
         const staged = stageNotarized(platformId, outcome)
         const pending = (await proverOf(platformId)).prove(staged.context)
         await expect(pending).rejects.toThrow(notarizedFailures[outcome])

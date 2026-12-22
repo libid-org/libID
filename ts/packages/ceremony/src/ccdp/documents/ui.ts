@@ -1,9 +1,9 @@
 import { FAILED_TEXT } from '../../errors.js'
 import type { EventFeed, StageEvent } from '../../events.js'
 import { CeremonyStage, messages } from '../uiMessages.js'
+import { jitOff } from './jit.js'
 import { proofProgress } from './progress.js'
 
-const SLOW_PROVING_HINT_MS = 15000
 const PAINT_FALLBACK_MS = 100
 
 /** Package-owned DOM: no remote resources, application markup, or styling inputs. */
@@ -11,9 +11,12 @@ export function view(title: string) {
   const root = document.getElementById('libid-root')
   if (!root) throw new Error(messages.missingRoot)
   root.replaceChildren()
-  const logo = document.createElement('div')
+  const logo = document.createElement('a')
   logo.textContent = messages.brand
-  logo.setAttribute('aria-label', messages.brand)
+  logo.setAttribute('href', messages.brandUrl)
+  logo.setAttribute('target', '_blank')
+  logo.setAttribute('rel', 'noopener noreferrer')
+  logo.setAttribute('aria-label', messages.brandLink)
   logo.className = 'libid-logo'
   const label = document.createElement('p')
   label.textContent = title
@@ -21,6 +24,61 @@ export function view(title: string) {
   root.append(logo, label)
   return { root, label }
 }
+
+/** The button that closes a failure page's window on a tap. */
+function closeButton(root: HTMLElement): void {
+  const button = document.createElement('button')
+  button.setAttribute('type', 'button')
+  button.className = 'libid-close'
+  button.textContent = messages.closeTab
+  button.addEventListener('click', () => window.close())
+  root.append(button)
+}
+
+/** A failure page drawn from scratch, before any shell is adopted. */
+export function failView(text: string) {
+  closeButton(view(text).root)
+}
+
+/**
+ * Adopt the pre-rendered `#libid-root` shell in place when present so first-paint layout and the
+ * indeterminate progress animation continue uninterrupted; build it when `#libid-root` is empty.
+ */
+export function adoptShell(fallbackTitle: string) {
+  const root = document.getElementById('libid-root')
+  if (!root) throw new Error(messages.missingRoot)
+  let label = root.querySelector<HTMLParagraphElement>('p[role="status"]')
+  let bar = root.querySelector<HTMLProgressElement>('progress')
+  if (!label || !bar) {
+    const created = view(fallbackTitle)
+    label = created.label
+    bar = document.createElement('progress')
+    bar.setAttribute('aria-label', messages.progress)
+    root.append(bar)
+  }
+  return {
+    root,
+    label,
+    bar,
+    message(text: string) {
+      label.textContent = text
+    },
+    /** Show determinate progress, as the proof's bar does. */
+    progress(value: number, max: number) {
+      bar.max = max
+      bar.value = value
+    },
+    /** Leave a manual close button if the browser refuses the document's close request. */
+    fail(text: string) {
+      bar.remove()
+      label.textContent = text
+      closeButton(root)
+    },
+  }
+}
+
+/** The lightweight shell handle used by documents without an EventFeed or progress tracker. */
+export type ShellView = ReturnType<typeof adoptShell>
 
 /** Documents never project the authorization stage, so no platform name is needed. */
 function stageLabel(event: StageEvent): string {
@@ -36,30 +94,49 @@ export type DocumentView = ReturnType<typeof eventView>
 
 /** The same local projection as the Application; subscriptions never mediate wire delivery. */
 export function eventView(feed: EventFeed) {
-  const { root, label } = view(messages.preparation)
-  const bar = document.createElement('progress')
-  bar.setAttribute('aria-label', messages.progress)
-  root.append(bar)
+  const { root, label, bar } = adoptShell(messages.preparation)
   const hint = document.createElement('p')
   hint.className = 'libid-hint'
   hint.setAttribute('role', 'status')
-  let timer: ReturnType<typeof setTimeout> | undefined
+  hint.textContent = messages.slowProving
+  // Decoration: the stage label stays the status assistive technology follows.
+  const quip = document.createElement('p')
+  quip.className = 'libid-quip'
+  quip.setAttribute('aria-hidden', 'true')
+  const stay = document.createElement('p')
+  stay.className = 'libid-stay'
+  stay.textContent = messages.keepOpen
+  const foot = document.createElement('div')
+  foot.className = 'libid-foot'
+  foot.append(quip, stay)
+  let proving = false
+  let ended = false
   let offProgress = () => {}
-  const teardown = () => {
-    clearTimeout(timer)
-    hint.remove()
-  }
   const off = feed.onStage((event) => {
-    // Documents project no authorization stage: past preparation is proving work.
-    if (event.status === 'active' && event.stage !== 'preparation' && timer === undefined)
-      timer = setTimeout(() => {
-        hint.textContent = messages.slowProving
-        root.append(hint)
-      }, SLOW_PROVING_HINT_MS)
     label.textContent = stageLabel(event)
+    // Documents project no authorization stage: past preparation is proving work, which the hint
+    // explains only when it runs without a JIT. The probe runs alongside it, never ahead of it.
+    if (event.status === 'active' && event.stage !== 'preparation' && !proving) {
+      proving = true
+      void jitOff().then((jitless) => {
+        if (jitless && !ended) root.append(hint)
+      })
+      // Its CSS animation fades each phrase in and out; a new one takes over at each fade-out.
+      let next = 0
+      const rotate = () => {
+        quip.textContent = messages.provingQuips[next++ % messages.provingQuips.length]!
+      }
+      rotate()
+      quip.addEventListener('animationiteration', rotate)
+      bar.after(foot)
+    }
     if (event.status !== 'active') {
-      teardown()
+      ended = true
+      hint.remove()
+      foot.remove()
       bar.remove()
+      // A completed run is no failure: delivery decides what its window shows.
+      if (event.status !== 'completed') closeButton(root)
     }
   })
   return {
@@ -95,12 +172,14 @@ export function eventView(feed: EventFeed) {
     /** Local delivery updates the label, without emitting or claiming Application acceptance. */
     delivered() {
       bar.value = 1
-      label.textContent = messages.returnToApplication(messages.proofDelivered)
+      label.textContent = messages.backToPreviousTab(messages.proofDelivered)
     },
     stop() {
+      ended = true
       off()
       offProgress()
-      teardown()
+      hint.remove()
+      foot.remove()
     },
     message(text: string) {
       label.textContent = text

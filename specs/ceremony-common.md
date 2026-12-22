@@ -1,5 +1,6 @@
 ---
 title: Common ceremony rules
+description: Shared libID identity ceremony constructions and invariants, including authorization digests, proof bindings, serialization, and consumer acceptance.
 sidebar:
   order: 2
 ---
@@ -20,13 +21,23 @@ persistence, continuation, and application control flow and code composition.
 
 ## 2. Terminology
 
-Authorization Digest: The 32-byte value binding one authorization to the
-   Authorized Transaction Data that will consume it, constructed as specified
-   in §5.
+Authorization Digest: The 32-byte value binding one authorization to its
+   Authorized Transaction Data, which one Consumer applies, or under an
+   Operation List one Consumer per entry, constructed as specified in §5.
 
 Authorized Transaction Data: Opaque canonical bytes carried in the
    Authorization Digest and decoded by the Consumer into one
-   transaction's expected arguments.
+   transaction's expected arguments, or into an Operation List whose entry
+   for that Consumer carries them.
+
+Operation List: Authorized Transaction Data under the operation domain
+   `keccak256(UTF8("libid.operations"))`: an ordered sequence of entries,
+   each a 32-byte operation domain and that domain's own Authorized
+   Transaction Data, encoded as the Chain Profile fixes (§5).
+
+Own entry: The one entry of an Operation List that a Consumer applies,
+   selected by the operation domain of the transaction kind it applies
+   (REQ-COMMON-01I).
 
 Authorization Nonce: Fresh 32-byte randomness that makes each Authorization
    Digest unique.
@@ -35,7 +46,9 @@ Proof Verifier: The component on the Consumer Chain that every Consumer calls
    to verify a libID proof. Its caller names the identity platform and the
    Verifier Version; it selects the Platform Verifier registered for that
    pair, forwards the Submission Payload and native value to it unread, and
-   returns the result unchanged. It is not the party that produces proofs.
+   returns the result unchanged, or returns unchanged the result of the
+   payload the same transaction verified last (REQ-COMMON-06F). It is not the
+   party that produces proofs.
 
 Platform Verifier: The component on the Consumer Chain registered under one
    identity platform and one Verifier Version. It implements exactly one
@@ -52,7 +65,10 @@ Platform Ceremony Version: The unsigned 16-bit `platformCeremonyVersion`
    construction, OAuth construction, platform-specific proof statement, and
    protocol parameter values. The digest binds it, so it is the same number on
    every Consumer Chain. It identifies no Platform Verifier implementation and
-   is not a routing key.
+   is not a routing key. It identifies its statement within one set of
+   canonical Platform Verifier addresses. A new set of canonical addresses
+   may restate a version; the previous set is then retired (platform
+   REQ-PLAT-01A).
 
 Verifier Version: The unsigned 16-bit key under which a Consumer Chain's
    Verifier Governance Process registers one Platform Verifier for one
@@ -70,15 +86,17 @@ Submission Payload: The opaque byte string a Consumer passes through the Proof
    Ceremony Version it was built for, the operation domain, the Authorization
    Nonce, the Authorized Transaction Data, the proof, the platform's
    attestations in the notary's own format, and any further value the
-   Platform Profile requires the caller to supply. It carries no Chain ID and
-   no Verifier Version.
+   Platform Profile requires the caller to supply. It carries no Verifier
+   Version, no handle, and no account identifier; a handle to
+   disclose travels beside it in the Consumer's bind call (platform §2.1b).
 
 Consumer Chain: The chain whose canonical state transition consumes a libID
    proof.
 
 Consumer: The deterministic contract, program, module, or native transition
    handler on the Consumer Chain that submits a libID proof for verification
-   and applies the Authorized Transaction Data it gets back.
+   and applies the Authorized Transaction Data it gets back, or under an
+   Operation List its own entry.
 
 Transaction Author: The Consumer Chain principal whose authenticated authority
    permits the transaction. It can be an account, multisignature contract,
@@ -91,26 +109,22 @@ Transaction Submitter: The principal that delivers a transaction to the
    Consumer Chain. Delivering a transaction alone grants no transaction
    authority.
 
-Chain ID: The 32-byte keccak256 of a Consumer Chain's canonical chain
-   identifier. That identifier takes whatever form the chain gives it — a
-   number, a string, or a hash — and the Chain Profile fixes the exact bytes
-   hashed.
-
 Block Time: The Consumer Chain's consensus-provided integer Unix time in
    seconds, bounded by an unsigned 64-bit integer.
 
-Chain Profile: The normative mapping from one Consumer Chain to its Chain ID,
+Chain Profile: The normative mapping from one Consumer Chain to its
    Transaction Author authentication, Block Time, and Authorized Transaction
    Data encoding.
 
 Submission: The complete input a Consumer passes to the Proof Verifier for
    one verification: the identity platform, the Verifier Version, the native
-   value the quotation returns, and the Submission Payload.
+   value the Consumer forwards (REQ-COMMON-05), and the Submission Payload.
 
 Ceremony: The complete off-chain process that authenticates a user's selected
    identity-platform account through its platform-specific OAuth flow, derives
    its canonical user ID and handle, and locally generates the exact Submission
-   for a Consumer. Consumer verification and the resulting state transition
+   for one Consumer, or under an Operation List for each Consumer with an
+   entry. Consumer verification and the resulting state transition
    are outside the Ceremony.
 
 Platform Profile: The immutable, independently versioned definition of one
@@ -121,10 +135,18 @@ Platform Profile: The immutable, independently versioned definition of one
    profile whose Attestation Count is zero defines neither of those two. Every
    Platform Verifier registered for that platform and version MUST enforce the
    same profile, but its implementation and deployment are ledger-specific.
-   The Consumer holds none of the profile constants.
+   Of the profile constants, the Consumer holds only the set of platforms
+   the profiles name, each platform's handle tag and the fold of platform
+   REQ-PLAT-05B, with which it refuses an unknown platform and hashes handle
+   text for disclosure and name reads.
+
+Account identifier: The authenticated value a Platform Profile derives an
+   identity's id node from: Google's signed `sub`, Telegram's signed `id`,
+   and the X and GitHub identifiers (platform §2.1).
 
 Proving Circuit: The zero-knowledge circuit whose proof a Platform Verifier
-   checks. It proves only what cannot be read from authenticated evidence.
+   checks. It proves only what cannot be read from authenticated evidence,
+   which includes every identity value the evidence keeps hidden.
 
 Redirect Runtime: The immutable browser component served at a registered
    redirect URI, which receives an authorization response, authenticates the
@@ -136,7 +158,7 @@ Verifier Governance Process: The authority over the verification path: the
    is registered under, and each Platform Verifier's verifier artifact, Notary
    Service, and trust roots. It is not the Consumer's governance.
 
-Identity Platform: Google, X, GitHub, or a future source of authenticated
+Identity Platform: Google, X, GitHub, Telegram, or a future source of authenticated
    identity evidence. "Provider" is reserved for the formal OIDC term and for
    the EIP-1193 wallet provider.
 
@@ -179,10 +201,6 @@ Attestation Count: The number of entries in the closed attestation list a
 - ASM-CHAIN-01:
   The Consumer Chain authenticates the Transaction Author and supplies Block
   Time within tolerance of real time.
-- ASM-CHAIN-02:
-  The Proof Verifier obtains exactly one canonical Chain ID: from its
-  execution environment where the Consumer Chain exposes one, and from
-  immutable deployment configuration where it does not.
 - ASM-PROV-01:
   An Identity Platform delivers an authorization response only to a redirect
   URI registered against the requesting client.
@@ -193,8 +211,8 @@ Attestation Count: The number of entries in the closed attestation list a
   An Identity Platform binds an authorization code to the account that approved
   it, and accepts that code exactly once.
 - ASM-PROV-05:
-  Google signs ID Tokens with a key published at its JWKS endpoint, and
-  includes the requested `nonce` verbatim.
+  Google and Telegram each sign ID Tokens with a key published at the
+  platform's JWKS endpoint, and include the requested `nonce` verbatim.
 - ASM-PROV-06:
   An Identity Platform emits a well-formed authenticated response in which
   each authoritative field appears exactly once at the JSON location fixed by
@@ -217,18 +235,31 @@ Attestation Count: The number of entries in the closed attestation list a
 - ASM-NOTARY-01:
   The configured notary key is unforgeable, signs only transcripts it
   observed, and stamps their creation time from a clock within ordinary skew
-  of real time. The enforced numeric bound on future skew is REQ-PLAT-09's
-  comparison against the Platform Profile's `maxFutureAttestationSkew`, not
-  part of this assumption.
+  of real time. The enforced numeric bounds on future skew are REQ-PLAT-09's
+  comparison against the Platform Profile's `maxFutureAttestationSkew` and,
+  for Google Key List readings, platform REQ-PLAT-71's maximum reading lead;
+  neither is part of this assumption.
 - ASM-PROOF-01:
   A proof accepted under the verifier artifact selected for its platform and
   version pair satisfies that Platform Profile's complete proof statement.
   Verifier governance MAY replace an artifact only with one that enforces the
-  same statement; changing the statement requires a new Platform Ceremony
-  Version.
+  same statement. Within one set of canonical Platform Verifier addresses,
+  changing the statement requires a new Platform Ceremony Version.
 - ASM-BROWSER-01:
   The Canonical Runtime executes unmodified, and the user agent enforces the
   same-origin policy over authorization responses.
+- ASM-HASH-01:
+  SHA-256 is preimage resistant: given a node, no party recovers its value
+  except by hashing candidates under the public tag and comparing. A node
+  is not a secret: a low-entropy value, such as a handle, an email
+  address, or a sequential id, is recovered by hashing guesses, and this
+  assumption gives no protection against that.
+- ASM-ZK-01:
+  The proof system is zero-knowledge in its zero-knowledge proving mode: a
+  proof made in that mode with fresh prover randomness reveals nothing of
+  the witness beyond its public inputs. No verifier can tell what
+  randomness a proof was made with, so this holds only for proofs the
+  Canonical Runtime makes as REQ-COMMON-45A requires.
 
 ## 4. Security properties
 
@@ -253,7 +284,8 @@ notary-signature check before an authoritative effect.
 
 - SP-BIND-01:
   Evidence produced by a ceremony discharges only for the Authorized
-  Transaction Data committed in its Authorization Digest. Depends on
+  Transaction Data committed in its Authorization Digest, on whichever
+  Consumer Chain it is presented. Depends on
   ASM-PROV-02, ASM-PROV-05, ASM-PROV-06,
   ASM-PROV-07 for a profile that cites it, ASM-NOTARY-01, ASM-PROOF-01,
   ASM-CHAIN-01. Evidence:
@@ -289,14 +321,35 @@ notary-signature check before an authoritative effect.
   ASM-CHAIN-01, ASM-NOTARY-01, ASM-PROV-05, ASM-PROOF-01. Evidence: checked
   invariant in the Platform Verifier.
 - SP-REPLAY-01:
-  Within one Consumer deployment, one ceremony authorizes at most
-  one authoritative effect. Depends on ASM-CHAIN-01, ASM-CHAIN-02. Evidence:
-  checked invariant in the Consumer.
+  Within one Consumer on one Consumer Chain, one ceremony authorizes at most
+  one authoritative effect. Depends on ASM-CHAIN-01. Evidence: checked invariant in the
+  Consumer.
+- SP-PRIV-01:
+  The Consumer, the Proof Verifier, and the Platform Verifier emit or store
+  an identity's handle in plaintext on the Consumer Chain only from an
+  accepted bind call or disclosure call that carried it, and its id and
+  account identifier never. No chain artifact, whether calldata, proof
+  bytes, attestation bytes, event, or storage, yields a handle or id that
+  no transaction carried, except by hashing a candidate under the public
+  tag and comparing it with the identity's nodes. A binding whose handle no
+  transaction carried is therefore unlisted: not disclosed, but guessable.
+  Depends on ASM-HASH-01, ASM-PROOF-01,
+  ASM-ZK-01, ASM-BROWSER-01. Evidence: conformance tests
+  (supporting, not proving) plus the preimage resistance of SHA-256.
+
+SP-PRIV-01 bounds what the chain's artifacts yield, not who learns the
+identity. The Prover documents the CCDP Distribution supplies hold the
+evidence, and the Application receives the id and the handle in the ceremony result;
+each can send it anywhere, and a transaction that carries it is one the
+property permits. A modified Prover could also leak the witness through the
+proof bytes, so the property rests on the unmodified Canonical Runtime
+(ASM-BROWSER-01, ASM-ZK-01).
 
 ## 5. Authorization digest
 
 The Authorization Digest is the single value binding one authorization to the
-transaction that will consume it. `U16BE`, `U32BE`, and `U64BE` are
+Authorized Transaction Data it authorizes: one transaction's arguments, or an
+Operation List of several Consumers' entries. `U16BE`, `U32BE`, and `U64BE` are
 fixed-width unsigned big-endian encodings. `UTF8` emits the exact UTF-8 bytes
 of a string.
 
@@ -304,7 +357,6 @@ of a string.
 authorizationPreimage =
     operationDomain                          // 32 bytes
     || U16BE(platformCeremonyVersion)        //  2 bytes
-    || chainId                               // 32 bytes
     || authorizationNonce                    // 32 bytes
     || U32BE(BYTE_LENGTH(transactionData))   //  4 bytes
     || transactionData                       // variable
@@ -312,7 +364,7 @@ authorizationPreimage =
 authorizationDigest = keccak256(authorizationPreimage)
 ```
 
-Every field but `transactionData` is fixed width, so the preimage is 102
+Every field but `transactionData` is fixed width, so the preimage is 70
 bytes plus the Authorized Transaction Data.
 
 - REQ-COMMON-01 (upholds SP-BIND-01):
@@ -321,7 +373,7 @@ bytes plus the Authorized Transaction Data.
   MUST encode `platformCeremonyVersion` in exactly two bytes and the
   Authorized Transaction Data byte length in exactly four bytes, rejecting a
   value which does not fit its field. The Canonical Runtime MUST encode
-  `operationDomain`, `chainId`, and `authorizationNonce` as exactly 32 bytes
+  `operationDomain` and `authorizationNonce` as exactly 32 bytes
   each, with no length prefix. Necessity: only `transactionData` varies in
   length, so every other field is at a fixed offset and the preimage cannot
   be reinterpreted by shifting a boundary.
@@ -333,9 +385,32 @@ bytes plus the Authorized Transaction Data.
   each transaction kind and derive
   `operationDomain = keccak256(UTF8(domainString))`. The Consumer MUST NOT assign the same
   operation domain to transaction kinds that can produce different
-  authoritative effects. A new operation or a change to one operation's
+  authoritative effects. A domain string names one Consumer protocol. The
+  Consumers of two different protocols MUST NOT fix the same domain string,
+  apart from `libid.operations`;
+  deployments of one protocol on several Consumer Chains share it. The
+  Consumer MUST NOT fix an operation-domain string starting with `libid.`
+  unless the operation domain table below lists it for the Consumer's
+  protocol. A new operation or a change to one operation's
   transaction-data semantics uses a new domain string, not another digest
-  field.
+  field. Under an Operation List these rules apply to the domain of the
+  Consumer's own entry (REQ-COMMON-01G). `libid.operations` itself selects
+  no effect (REQ-COMMON-01K). The Consumer MUST NOT assign it to any
+  transaction kind but applying its own entry of a list.
+
+The operation domain table lists every operation-domain string starting
+with `libid.`. Each row names the protocol that owns the domain and where
+its Authorized Transaction Data encoding is fixed. A new `libid.` domain
+is added here first. Its entry's `data` becomes public once any entry of
+its list is submitted (REQ-COMMON-01L), so a new domain either binds its
+Transaction Submitter or is harmless when anyone applies it first.
+
+| Domain string | Owner protocol | Data encoding |
+|---|---|---|
+| `libid.operations` | Operation List; every Consumer (REQ-COMMON-01K) | [chain profiles](chain-profiles.md) §3.3 |
+| `libid.bind-identity` | libID identity binding | [platform ceremonies](platform-ceremonies.md) §2.1c; EVM: [chain profiles](chain-profiles.md) §3.3 |
+| `libid.claim-identity` | conformance tests: the §5 digest vector | the §5 vector |
+| `libid.test.a`, `libid.test.b` | conformance tests: the Operation List vectors | [chain profiles](chain-profiles.md) §3.3 |
 
 `platformCeremonyVersion` identifies the complete platform ceremony boundary:
 this Authorization Digest layout, the platform's OAuth construction, its
@@ -343,7 +418,7 @@ platform-specific proof statement, and its protocol parameter values. It is
 the only version the digest binds.
 The Verifier Version a Consumer Chain routes on is not in the digest, so a
 proof made for one ceremony version is acceptable at every Platform Verifier
-implementing it.
+implementing it under the same canonical addresses.
 
 - REQ-COMMON-01B (upholds SP-BIND-01):
   The Proof Verifier MUST reject a Submission whose identity platform and
@@ -355,36 +430,28 @@ implementing it.
   `platformCeremonyVersion`. A verifier implementation or deployment change
   which preserves the complete boundary does not bump it; which Verifier
   Version it is registered under is the Verifier Governance Process's
-  decision.
-
-`chainId` identifies the Consumer Chain.
+  decision. A new operation domain or Authorized Transaction Data encoding,
+  the Operation List included, does not bump it either: the Platform
+  Verifier recomputes the digest over both as opaque bytes, so the layout,
+  the OAuth construction, the proof statement, and the parameters are
+  unchanged.
 
 - REQ-COMMON-01C (upholds SP-BIND-01, SP-REPLAY-01):
-  The Chain Profile MUST fix the exact canonical identifier of its Consumer Chain and the exact bytes that identifier contributes. The Chain Profile
-  MUST derive `chainId` as the keccak256 of those bytes, which is 32 bytes
-  wide whatever form the identifier took. Necessity: chains identify themselves
-  incompatibly — a number here, a string there, a genesis hash elsewhere, and
-  some too wide for 64 bits — so the digest commits a hash of the identifier
-  rather than the identifier itself. The Chain Profile author MUST ensure
-  those canonical bytes differ from every other Consumer Chain on which the
-  same operation domains may accept libID Submissions. This specification
-  supplies no global chain-identifier registry; reusing the bytes forfeits
-  cross-chain replay separation. The application composition MUST select the
-  Consumer Chain's Chain Profile and supply its canonical Chain ID to the
-  Canonical Runtime for each ceremony. The Canonical Runtime MUST validate and
-  commit that exact 32-byte value. Selecting a Chain Profile is destination
-  selection, not proof authority: the Platform Verifier MUST independently
-  take the Chain ID of its digest recomputation from its own Consumer Chain
-  environment or immutable deployment configuration. The Platform Verifier
-  MUST NOT take the Chain ID from the Submission Payload, Authorized
-  Transaction Data, or any other caller-controlled input. The Chain Profile
-  MUST expose the digest recomputation as one construction that reads the
-  Chain ID itself and accepts none as an argument. Necessity: an Application can select a
-  destination chain just as it selects the operation and its transaction data,
-  while independent Consumer Chain recomputation makes a proof constructed for
-  any other chain unusable there. Several Consumer Chains expose no
-  intrinsic chain identifier at execution time, so environment-sourcing
-  cannot be required of the browser universally.
+  The Canonical Runtime MUST NOT take a Consumer Chain identity as a ceremony
+  input or commit one in the Authorization Digest. The Platform Verifier MUST
+  recompute the digest without one. Where its authoritative effect must not
+  be reusable on another Consumer Chain, the Consumer MUST commit a chain
+  identifier in its Authorized Transaction Data. The Consumer MUST then
+  reject Authorized Transaction Data whose chain identifier differs from the
+  one it reads from its own execution environment or immutable deployment
+  configuration. The Consumer MUST NOT take that comparison value from the
+  Submission, the Authorized Transaction Data, or any other caller-controlled
+  input. Necessity: a Consumer that requires the Transaction Author to be the
+  subject of its Authorized Transaction Data gives the holder of a proof
+  nothing on a second Consumer Chain that a second ceremony would not, so the
+  common digest stays chain-free and one ceremony serves every chain. An
+  effect that is chain-specific needs the chain in the data the ceremony
+  authorized, compared against a value no caller chooses.
 - REQ-COMMON-01D (upholds SP-BIND-01, SP-FRESH-01):
   The Chain Profile MUST define how the Consumer Chain authenticates the
   Transaction Author and supplies Block Time. The Consumer MUST obtain both
@@ -399,34 +466,162 @@ its own replay nullifier.
   The Canonical Runtime MUST draw the 32-byte `authorizationNonce` freshly for
   each ceremony from a cryptographically secure random source.
 
-`transactionData` carries one transaction's arguments as opaque canonical
-bytes.
+`transactionData` carries one transaction's arguments, or an Operation List,
+as opaque canonical bytes.
 
 - REQ-COMMON-01F (upholds SP-BIND-01):
   The Chain Profile and the Consumer's protocol MUST fix one exact Authorized
   Transaction Data encoding for each transaction kind. The Consumer MUST
   decode `transactionData` into that format and reject trailing bytes,
-  noncanonical encodings, and any other argument shape.
+  noncanonical encodings, and any other argument shape. Under
+  `libid.operations`, the Consumer applies this to the list under
+  REQ-COMMON-01H and to its own entry's `data` under the encoding that
+  entry's domain fixes.
+
+One ceremony can authorize operations at several Consumers by committing an
+Operation List under `operationDomain =
+keccak256(UTF8("libid.operations"))`. The list is an ordered sequence of
+entries. Each entry is a 32-byte operation domain and the `data` that
+domain fixes as its Authorized Transaction Data. The list is the
+Authorized Transaction Data, so the digest commits every entry's domain
+and `data`. A Consumer reads its own entry's
+`data` from the list.
+
+The Chain Profile fixes the list's encoding; the EVM encoding and its
+vectors are [chain profiles](chain-profiles.md) §3.3. A Consumer decodes a
+list under its own Chain Profile, so one list serves only Consumers whose
+profiles share that encoding. Entries for Consumers of a family that encodes
+lists differently go in a separate ceremony.
+
+- REQ-COMMON-01G (upholds SP-BIND-01):
+  Where the returned operation domain is `libid.operations`, the Consumer
+  MUST apply every per-Consumer rule of this specification and of the
+  platform and chain profiles with the domain of its own entry as the
+  operation domain and that entry's `data` as the Authorized Transaction
+  Data. Necessity: each effect is decided by its own domain, carried in its
+  entry, and the digest commits that entry and its `data` with the rest of
+  the list.
+- REQ-COMMON-01H (upholds SP-BIND-01):
+  The Consumer MUST decode an Operation List under the Chain Profile's list
+  encoding and reject any bytes other than the one canonical encoding of
+  the entries they decode to (EVM: chain profiles REQ-CHAIN-07B).
+  Necessity: the Application and every Consumer must read the same entries
+  from the same bytes.
+- REQ-COMMON-01I (upholds SP-BIND-01, SP-REPLAY-01):
+  The Consumer's candidates are the list's entries under the operation
+  domain of the transaction kind it applies. An entry under
+  `libid.operations` is no Consumer's own entry. The Consumer MUST reject
+  the list unless it holds exactly one candidate; that candidate is its own
+  entry.
+  Necessity: the Consumer accepts a digest once (REQ-COMMON-03A), so a
+  second entry it would apply would never be applied though the user
+  approved it; with no entry of its own the list authorizes nothing at that
+  Consumer; and an entry under `libid.operations` selects no effect
+  (REQ-COMMON-01A).
+- REQ-COMMON-01J (upholds SP-BIND-01):
+  The Consumer MUST apply only its own entry. The Consumer decodes the
+  whole list only to check its encoding under REQ-COMMON-01H and to read
+  the domains that REQ-COMMON-01I needs. The
+  Consumer MUST NOT interpret or act on any other entry. Necessity: an entry's `data` and its meaning belong to the
+  Consumer that owns its domain.
+- REQ-COMMON-01K (upholds SP-BIND-01):
+  The Consumer MUST accept both its own domain with its data and an
+  Operation List. Every Consumer fixes `libid.operations`. The Consumer
+  MUST apply REQ-COMMON-01G through REQ-COMMON-01J and REQ-COMMON-01N.
+  Necessity: an Application that had to know which Consumers take lists
+  could compose a
+  list one of them never applies, and two implementations could read one
+  proof two ways.
+- REQ-COMMON-01L (upholds SP-BIND-01):
+  The Application that composes an Operation List MUST place at most one
+  entry under the domains one Consumer deployment owns. The Application
+  MUST NOT place an entry under `libid.operations`. The Application MUST
+  NOT place in an entry `data` it needs kept private, or `data` whose
+  application by another party first would harm the user. The rule binds the Application
+  operator, as platform REQ-PLAT-03A does. Necessity: an entry under
+  `libid.operations` is never applied; a second entry one Consumer would
+  apply under the same domain makes it reject the list, and one under
+  another of its domains never runs once the first spends the digest; and
+  every entry's `data` becomes public, and appliable by others, wherever
+  any entry is submitted.
+- REQ-COMMON-01M (upholds SP-BIND-01):
+  The Application that composes an Operation List MUST show the user every
+  entry, naming the Consumer it is for and the effect its `data`
+  authorizes, and that every entry becomes public once any one is
+  submitted, before the ceremony starts. The Application MUST NOT start a
+  ceremony for a list it has not shown in full. The rule binds the
+  Application operator, as platform REQ-PLAT-03A does. Necessity: the digest makes consent exact
+  only over what the user saw, and no Consumer can tell an entry the user
+  saw from one an operator added.
+- REQ-COMMON-01N (upholds SP-REPLAY-01):
+  The Consumer MUST let anyone read whether
+  it has recorded a given Authorization Digest. Necessity: entries are
+  applied independently, so the Application learns which remain only from
+  each Consumer.
+- REQ-COMMON-01O:
+  The Application that applies several entries of one Operation List
+  MUST submit them so that an entry another party already spent counts
+  as done and does not stop the others. A read of REQ-COMMON-01N made
+  off-chain before the submission does not meet this rule. Where the
+  entries share one verification under REQ-COMMON-06F, the Application
+  MUST pay it in a call no spent entry can reject. The Chain Profile names
+  the mechanisms (EVM: chain profiles §3.3). The rule binds
+  the Application operator, as platform REQ-PLAT-03A does. Necessity: an
+  entry whose `data` is public can be spent by anyone first, for example
+  from a copy of the Application's pending transaction, and a batch that
+  requires every call to succeed then fails on that entry's
+  already-spent digest.
+
+Each entry is applied on its own, not atomically with the others. Whoever
+holds the Submission can present it to each entry's Consumer. Each Consumer spends the digest in its own set
+under REQ-COMMON-03 and REQ-COMMON-03A and applies its entry under its own
+authorization predicate (REQ-COMMON-04). One transaction that calls several
+Consumers is all-or-none only among its own calls; it cannot stop a third
+party from spending an entry first. An entry not yet applied stays bound by
+the proof's validity: once Block Time reaches `proofValidUntil`
+(REQ-COMMON-26) no Consumer accepts it, and its metadata write follows the
+watermark rule of REQ-COMMON-25A. So no list is guaranteed to be applied in
+full, and an Application applying several entries submits them under
+REQ-COMMON-01O. No Consumer may rely on another entry having been applied.
+
+Every Consumer that receives the Submission receives the whole list, so
+every entry's domain and `data` is public wherever any entry is submitted,
+on every Consumer Chain. Nothing in the list is hidden; REQ-COMMON-01L
+keeps out of it what must stay private. Once the Submission is public,
+anyone may apply any entry first at a Consumer that accepts any
+Transaction Submitter (REQ-COMMON-01L).
+
+Each Consumer that applies an entry verifies the proof through the Proof
+Verifier; Consumers called in one transaction share one verification only
+under REQ-COMMON-06F. Every Consumer checks the encoding of the whole
+list, so its cost grows with the number and size of the entries. This specification sets no limit on that
+number; the Application bounds what it composes and shows.
+
+The ceremony layer does not interpret the list; the Canonical Runtime
+carries it as opaque bytes.
 
 Each Platform Profile binds that recomputed digest to its evidence by one of
-two methods, chosen by what the platform's authorization can carry:
+two methods, chosen by what the platform's authorization can carry. The
+binding method is what the Platform Verifier compares:
 
 | Identity platform | Where the Authorization Digest is bound | Who compares it |
 |---|---|---|
 | Google | Authorization Digest public proof input, carried by the signed OIDC `nonce` | the Platform Verifier, against the digest recomputed under REQ-COMMON-02 |
 | X | revealed `code_verifier` of the notarized token request | the Platform Verifier, by recomputing that verifier under REQ-COMMON-15A |
 | GitHub | revealed `code_verifier` of the notarized token exchange | the Platform Verifier, by recomputing that verifier under REQ-COMMON-15A |
+| Telegram | Authorization Digest public proof input, carried by the signed OIDC `nonce` | the Platform Verifier, against the digest recomputed under REQ-COMMON-02 |
 
 The X and GitHub circuits expose no Authorization Digest public input, so a
 requirement to compare one is unsatisfiable on those paths; Google carries no
-`code_verifier`, so the recomputation of REQ-COMMON-15A has nothing to
-compare there. Neither method is optional, and no profile uses both.
+`code_verifier`, and Telegram's is never revealed to a verifier, so the
+recomputation of REQ-COMMON-15A has nothing to compare there. Neither method
+is optional, and no profile uses both.
 
 - REQ-COMMON-02 (upholds SP-BIND-01):
   The Platform Verifier MUST recompute the Authorization Digest from the
   operation domain, `authorizationNonce`, and Authorized Transaction Data it
   decoded from the Submission Payload, the Platform Ceremony Version it
-  implements, and its observed Chain ID. Necessity: only the Platform
+  implements. Necessity: only the Platform
   Verifier can read the payload. The recomputed digest is a commitment the
   evidence has to match under REQ-COMMON-02A or REQ-COMMON-02B, so a caller
   who changes any input produces a digest no proof opens against.
@@ -435,13 +630,15 @@ compare there. Neither method is optional, and no profile uses both.
   input, the Platform Verifier MUST reject a proof whose Authorization Digest
   public input differs from the digest recomputed under REQ-COMMON-02.
 - REQ-COMMON-02B (upholds SP-BIND-01):
-  Where a Platform Profile carries the Authorization Digest through the PKCE
-  construction of §7 instead, the Platform Verifier MUST bind that digest by
+  Where a Platform Profile binds the Authorization Digest by the revealed
+  `code_verifier` of §7 instead, the Platform Verifier MUST bind that digest by
   the verifier recomputation of REQ-COMMON-15A. The Proving Circuit of such a
   profile MUST NOT expose an Authorization Digest public input.
 - REQ-COMMON-02C (upholds SP-BIND-01):
   The Platform Profile MUST bind the Authorization Digest by exactly one of
   the two methods of the table above, never by both and never by neither.
+  A PKCE exchange whose `code_verifier` no verifier compares is not a binding
+  method.
   Necessity: the two methods are complete alternatives, so a profile using
   neither carries evidence nothing has tied to the transaction it was
   authorized for.
@@ -455,8 +652,9 @@ compare there. Neither method is optional, and no profile uses both.
   Submission call the Proof Verifier first, consume the digest, and leave the
   Consumer nothing to apply — a denial of service costing the attacker only a
   fee. A digest is spendable once at each Consumer that accepts its operation
-  domain, and REQ-COMMON-01A leaves domain choice with the Consumer that
-  lives with that consequence.
+  domain, or under an Operation List the domain of its own entry
+  (REQ-COMMON-01G), and REQ-COMMON-01A leaves domain choice with the
+  Consumer that lives with that consequence.
 - REQ-COMMON-04 (upholds SP-BIND-01):
   The Consumer MUST authenticate the Transaction Author under its Chain Profile
   and enforce the invoked transaction kind's authorization predicate before
@@ -472,34 +670,33 @@ appears in the digest.
 
 Conformance vector, for `operationDomain =
 keccak256(UTF8("libid.claim-identity"))`, `platformCeremonyVersion = 1`,
-`chainId = keccak256(UTF8("example:1"))`, `authorizationNonce = 0x5555…5555`,
-and `transactionData = 0x00010203`:
+`authorizationNonce = 0x5555…5555`, and `transactionData = 0x00010203`:
 
 ```text
 operationDomain       = 0xcb29bed0428519ef88a3d670e8203db76e06f41aca3e684e2c63b516c9b93e1b
-chainId               = 0x38064d82f31db40935cc75f2a0d07dcfb448d7c08e7484fc30f5de95484a4066
-authorizationPreimage = 0xcb29bed0428519ef88a3d670e8203db76e06f41aca3e684e2c63b516c9b93e1b000138064d82f31db40935cc75f2a0d07dcfb448d7c08e7484fc30f5de95484a406655555555555555555555555555555555555555555555555555555555555555550000000400010203
-authorizationDigest   = 0xb318fb559e16a179b853ed2853576cda16032d93b0839bb81a55135d334c0af5
+authorizationPreimage = 0xcb29bed0428519ef88a3d670e8203db76e06f41aca3e684e2c63b516c9b93e1b000155555555555555555555555555555555555555555555555555555555555555550000000400010203
+authorizationDigest   = 0x24083f6c849372d1fa0a95615a7b2b6a888edef92e9fa2bebd520b2f536e9350
 ```
 
 Each platform carries the Authorization Digest in the form its authorization
-allows: Google as the OIDC `nonce`, X and GitHub through the PKCE construction
-in §7.
+allows: Google and Telegram as the OIDC `nonce`, X and GitHub through the
+PKCE construction in §7.
 
 ### 5.1 Verification path
 
-An Consumer never verifies a libID proof itself. Verification is four roles
+A Consumer never verifies a libID proof itself. Verification is four roles
 on the Consumer Chain, each answering to the one above it:
 
 ```text
-Consumer          names the platform and the Verifier Version, pays the
-                  quoted fees, records the digest, authorizes the
-                  transaction it decodes
+Consumer          names the platform and the Verifier Version, forwards
+                  the verification value, records the digest, authorizes
+                  the transaction it decodes
    |
    v
 Proof Verifier    selects the Platform Verifier for that pair, forwards the
                   Submission Payload and the value unread, returns the
-                  result unchanged
+                  result unchanged; returns the result of the payload
+                  this transaction verified last, for no value
    |
    v
 Platform Verifier decodes the payload, recomputes the Authorization Digest,
@@ -523,7 +720,10 @@ and each Consumer Chain's Platform Verifier enforces that profile and fixes
 the encoding of its own Submission Payload. Verifier governance owns the
 mutable verifier artifact, Notary Service, trust roots, fees, and the
 Verifier Version each verifier is registered under. The Consumer holds none
-of those constants.
+of those constants, except the set of platforms the profiles name, each
+platform's handle tag and the fold of platform REQ-PLAT-05B, with which it
+refuses an unknown platform and hashes a disclosed handle (platform
+REQ-PLAT-08B, REQ-PLAT-08D, REQ-PLAT-08E).
 
 Two versions travel this path, deliberately unrelated. The Platform Ceremony
 Version is inside the payload and the digest, fixed by the Canonical Runtime
@@ -534,19 +734,26 @@ upgrade cadence and end a proof's validity at a verifier upgrade instead of at
 the Consumer's nullifier.
 
 The last hop is conditional. A Platform Profile whose evidence is a signed
-platform token reaches no Notary Service at all: Google's Attestation Count
-is zero, so its path stops at the Platform Verifier and costs nothing. X and
-GitHub each verify two attestations — a token or token-exchange session and
-an identity session — so one Submission on either path pays two fees.
+platform token reaches no Notary Service at all: Google's and Telegram's
+Attestation Counts are zero, so each path stops at the Platform Verifier and
+costs nothing. X and GitHub each verify two attestations — a token or
+token-exchange session and an identity session — so each verification of one
+Submission on either path pays two fees.
 
 - REQ-COMMON-05:
   The Consumer MUST call the Proof Verifier with the identity platform, the
-  Verifier Version, the Submission Payload, and the native value the
-  quotation of REQ-COMMON-06E returns. The Consumer MUST NOT decode the
-  Submission Payload. That value covers one Notary Fee of
-  §9.1 for each attestation the selected profile requires, and is zero where
-  its Attestation Count is zero. Necessity: cross-component interoperability
-  of one verification entry point serving every Consumer.
+  Verifier Version, the Submission Payload, and the payload quotation of
+  REQ-COMMON-06F as native value: either the value its caller attached for
+  verification, forwarded unchanged, or the value the Proof Verifier quotes
+  for the payload in the same call. The Consumer MUST NOT compute the
+  price itself. The Consumer MUST NOT decode the Submission Payload. The
+  payload quotation is the quotation of REQ-COMMON-06E, which covers one
+  Notary Fee of §9.1 for each attestation the selected profile requires
+  and is zero where its Attestation Count is zero, or zero for the payload
+  the transaction verified last. Necessity: cross-component
+  interoperability of one verification entry point serving every Consumer;
+  only the Proof Verifier knows which payload the transaction verified
+  last.
 - REQ-COMMON-05A:
   The Proof Verifier MUST select the Platform Verifier its Supported Version
   Set registers for that pair. The Proof Verifier MUST NOT accept a
@@ -580,9 +787,11 @@ an identity session — so one Submission on either path pays two fees.
   The Platform Verifier MUST return its verified fields: the Authorization
   Digest it recomputed, the operation domain and Authorized Transaction Data
   it decoded, the Platform Ceremony Version it implements, the client
-  identifier, the canonical `userId`, the raw handle bytes, and
-  `metadataObservedAt`. Necessity: an authenticated `userId`, handle, and
-  observation time are what the ceremony exists to produce; the digest is the
+  identifier, the id node and handle node of platform REQ-PLAT-05A and
+  REQ-PLAT-05B, and `metadataObservedAt`. It returns no handle; the
+  Consumer checks a disclosed handle against the handle node under platform
+  REQ-PLAT-08D. Necessity: an authenticated
+  identity and metadata watermark are what the ceremony exists to produce; the digest is the
   Consumer's replay nullifier, which it cannot recompute without reading the
   payload. The Consumer trusts these fields as it trusts the Platform Verifier
   the Verifier Governance Process installed.
@@ -600,9 +809,19 @@ an identity session — so one Submission on either path pays two fees.
   role performed the acceptance; with no rule placing that work anywhere, no
   role is obliged to run it, and every public input the surrounding rules
   compare is then a number the caller wrote down.
+- REQ-COMMON-45A (upholds SP-PRIV-01):
+  The Canonical Runtime (its Prover) MUST make every proof in the proof
+  system's zero-knowledge proving mode, drawing that proof's prover
+  randomness freshly from a cryptographically secure random source. The
+  Verifier Governance Process MUST select only verifier artifacts that
+  accept only proofs made in that mode. Necessity: the proof bytes sit in
+  calldata beside the public inputs, and whether they reveal the hidden
+  identity values is decided when they are made; the verifier accepts a
+  proof whatever randomness it was made with.
 - REQ-COMMON-46 (upholds SP-BIND-01):
-  The Proof Verifier MUST pass the Submission Payload and the native value to
-  the Platform Verifier it selected without decoding either. The Platform
+  Where it calls the Platform Verifier it selected, the Proof Verifier MUST
+  pass it the Submission Payload and the native value without decoding
+  either. The Platform
   Verifier MUST take the digest that REQ-COMMON-02A and REQ-COMMON-15A
   compare against from its own recomputation under REQ-COMMON-02 and from
   nothing else. Necessity: a digest received from the caller is a digest the
@@ -619,27 +838,29 @@ whether that domain is its own.
 
 - REQ-COMMON-06 (upholds SP-BIND-01):
   The Proof Verifier MUST return the Platform Verifier's result to the
-  Consumer unchanged on acceptance: every field REQ-COMMON-05E lists. The
-  Proof Verifier MUST return nothing but the rejection on rejection.
+  Consumer unchanged on acceptance: every field REQ-COMMON-05E lists, also
+  when it returns a result under REQ-COMMON-06F. The Proof Verifier MUST
+  return nothing but the rejection on rejection.
 - REQ-COMMON-06A (upholds SP-BIND-01):
   The Consumer MUST reject a returned operation domain it does not own. The
   Consumer MUST select its transaction handler by that domain before decoding
-  the Authorized Transaction Data under REQ-COMMON-01F.
+  the Authorized Transaction Data under REQ-COMMON-01F. Under
+  `libid.operations`, the Consumer MUST select it by the domain of its own
+  entry, after decoding the list under REQ-COMMON-01H (EVM: chain profiles
+  REQ-CHAIN-07B) and selecting its own entry under REQ-COMMON-01I, and
+  before decoding its own `data`.
 - REQ-COMMON-06B:
   The Proof Verifier MUST NOT decode, interpret, or apply the Authorized
   Transaction Data, nor any other part of the Submission Payload. Necessity:
   transaction semantics belong to the Consumer; the payload's shape belongs to
   the Platform Verifier.
 - REQ-COMMON-06C (upholds SP-BIND-01):
-  The Platform Verifier MUST take the Chain ID of the digest recomputation of
-  REQ-COMMON-02 from the Chain ID it observes under ASM-CHAIN-02. Neither the
-  Proof Verifier nor the Platform Verifier MAY read a Chain ID from the
-  Submission or its payload. The Proof Verifier MUST dispatch on the Verifier
+  The Proof Verifier MUST dispatch on the Verifier
   Version the Submission names. The Platform Verifier MUST reject a payload
   whose Platform Ceremony Version is not the one it implements, before any
-  Notary Fee is delivered. Necessity: the Consumer Chain the evidence was
-  authorized for and the proof statement that verifies it are both bound in
-  the digest, and recomputing that digest is the whole check on either. The
+  Notary Fee is delivered. Necessity: the proof statement that verifies the
+  evidence is bound in the digest, and recomputing that digest is the whole
+  check on it. The
   Verifier Version is not in the digest and is checked against nothing: it
   only selects which registered Platform Verifier answers. Refusing the wrong
   ceremony version by name, first, keeps that refusal from surfacing as a
@@ -651,8 +872,10 @@ attestation to verify carries no value at all.
 
 - REQ-COMMON-06D:
   The Proof Verifier and the Platform Verifier MUST each reject a call whose
-  native value differs from the value that role currently requires, read from
-  the quotation of REQ-COMMON-06E before forwarding. The Proof Verifier MUST
+  native value differs from the value that role currently requires, read
+  before forwarding: the payload quotation of REQ-COMMON-06F at the Proof
+  Verifier, and the quotation of REQ-COMMON-06E at the Platform Verifier.
+  The Proof Verifier MUST
   forward exactly the value the Platform Verifier requires. The Platform Verifier MUST deliver exactly
   one Notary Fee with each attestation
   verification its Platform Profile requires, and no value at all where that
@@ -663,13 +886,40 @@ attestation to verify carries no value at all.
   The Proof Verifier MUST expose a fee quotation for an identity platform and
   Verifier Version covering the whole verification path, quoting one Notary
   Fee for each attestation the registered Platform Verifier's profile
-  requires and zero where it requires none. The Proof Verifier MUST NOT
-  derive the quotation from the Submission Payload. Necessity: a price read
+  requires and zero where it requires none. It is the full price, for a
+  caller that holds no payload yet. The Proof Verifier MUST NOT derive the
+  quotation from the Submission Payload. Necessity: a price read
   from the payload would let a caller deliver less than the path forwards,
   and there is no refund path. Necessity: a Consumer cannot attach a correct
   fee if quoting requires knowing the path's internal topology, and a profile
   verifying two attestations costs two fees while one verifying none costs
   nothing.
+- REQ-COMMON-06F (upholds SP-BIND-01):
+  The Proof Verifier MUST expose a payload quotation for an identity
+  platform, a Verifier Version, and a Submission Payload. It is zero when
+  that payload, under the Platform Verifier the pair selects, is the last
+  one the Proof Verifier verified in the current transaction through any
+  Platform Verifier, and the quotation of REQ-COMMON-06E otherwise. The
+  Proof Verifier MUST reject a call whose native value differs from the
+  payload quotation. At zero for that last payload, the Proof Verifier
+  MUST return that verification's result unchanged without calling the
+  Platform Verifier;
+  such a return is not a verification, reaches no Notary Service, and
+  delivers no Notary Fee. Otherwise the Proof Verifier MUST verify through
+  the Platform Verifier and keep the payload and its result as the last one verified,
+  replacing any earlier one. The Proof Verifier MUST NOT keep a result past
+  the end of its transaction, nor a result from a call that was rejected.
+  Necessity: the Consumers of one Operation List each verify the same
+  proof, and within one transaction a second verification proves nothing
+  the first did not; a result kept longer would outlive the trust roots it
+  was checked against.
+
+A value fixed before the transaction, such as one signed into a batch, is
+rejected when the same payload was verified last earlier in that
+transaction. A third party in the same transaction, such as another
+operation in a shared bundle, can cause this by paying for a verification
+it gains nothing from. Only the last payload is kept, so a payload used
+again after another one was verified pays again.
 
 ## 6. Canonical OAuth serialization
 
@@ -758,6 +1008,9 @@ label=A+B&redirect_uri=https%3A%2F%2Fredirect.example%2Foauth%2Fredirect&state=_
 ## 7. PKCE construction
 
 X and GitHub bind the Authorization Digest through S256 PKCE.
+Telegram uses the same construction only to protect its code at the Bridge
+swap. Its verifier is never revealed, so REQ-COMMON-15 and REQ-COMMON-15A do
+not apply to it.
 
 ```text
 verifierHash   = SHA256(authorizationDigest || authorizationNonce)
@@ -801,9 +1054,9 @@ Conformance vector, using the Authorization Digest of §5 and
 `authorizationNonce = 0x5555555555555555555555555555555555555555555555555555555555555555`:
 
 ```text
-verifierHash   = 0xe6d7810e5e9ccf853beda170795e4f6cc84127f94416fe8b2cd2b3aa70c8e65a
-code_verifier  = 5teBDl6cz4U77aFweV5PbMhBJ_lEFv6LLNKzqnDI5lo
-code_challenge = c8HLMaJOzc8OUoRYc7AocL5ioAkXVtAOmoGxoSY60IQ
+verifierHash   = 0xaf1d944593a36af91bca1c3c0574982dc2518e27db75515ca25a892bb1c15464
+code_verifier  = rx2URZOjavkbyhw8BXSYLcJRjifbdVFcolqJK7HBVGQ
+code_challenge = L6b8OlTpVUwPgkYcOYwl-iZdsMj1AN4bN_-DTAPNsX0
 ```
 
 ## 8. Client binding
@@ -824,6 +1077,7 @@ evidence differs.
 | Google | signed ID-Token `aud` | the Submission carries the bytes; the Platform Verifier hashes them and requires the digest to equal the proof's audience public input |
 | X | `client_id` in the notarized token request | the bytes are a revealed range of an attestation the Notary Service accepted |
 | GitHub | `client_id` in the notarized token exchange | the bytes are a revealed range of an attestation the Notary Service accepted |
+| Telegram | signed ID-Token `aud` (the bot id) | as Google |
 
 The client identifier is not secret: it appears in every authorization URL the
 user's browser follows. The protocol therefore spends nothing to conceal it,
@@ -849,7 +1103,7 @@ and returns the readable value rather than a digest of it.
   client-identifier representation; accepting percent-encoded bytes would
   return the serialization rather than the identifier.
 
-An Consumer that wants a fixed-size key derives one itself, as the keccak256 of
+A Consumer that wants a fixed-size key derives one itself, as the keccak256 of
 the returned bytes. Deriving is cheap and lossless; returning only a digest is
 not, because the readable value cannot be recovered from it.
 - REQ-COMMON-17 (upholds SP-CLIENT-01):
@@ -907,7 +1161,9 @@ anchored by the delimiters its Platform Profile fixes (REQ-COMMON-18A).
 Uniqueness of a field inside an authenticated response is ASM-PROV-06 rather
 than a scan the Proving Circuit performs; the only duplicate scan in the
 protocol is the one REQ-COMMON-19A gives the Platform Verifier over bytes it
-can read.
+can read. A copy of a delimiter inside a committed range is not among those
+bytes, so where a profile frames a committed value by revealed anchors, its
+uniqueness rests on ASM-PROV-06 alone.
 
 Disclosure and verification are two separate layers. The Platform Profile
 fixes a minimal set of revealed ranges; every other byte stays behind a range
@@ -917,10 +1173,11 @@ profile's public-input table explicitly lists one. Separately, the proof
 exposes a minimal set of public inputs, which never includes a credential.
 
 - REQ-COMMON-17A (upholds SP-CLIENT-01):
-  The Platform Profile MUST list the exact ranges a notarized session reveals.
+  The Platform Profile MUST list the exact ranges a notarized session reveals
+  beside the response framing of REQ-COMMON-19G.
 - REQ-COMMON-17B (upholds SP-CLIENT-01):
   The Implementation MUST redact every byte outside the ranges its profile
-  lists.
+  lists and the response framing of REQ-COMMON-19G.
 - REQ-COMMON-18 (upholds SP-EXCHANGE-01):
   The Platform Profile whose Attestation Count is nonzero MUST fix the
   attestation protocol, format, and required security properties. The Verifier
@@ -960,7 +1217,8 @@ exposes a minimal set of public inputs, which never includes a credential.
   revealed byte on one side and the signed length is what closes it.
 
 Tiling accounts for the ranges a layout lists; it cannot see bytes the
-layout never mentions. The three rules that follow govern one case only: a
+layout never mentions. The rules that follow, through REQ-COMMON-39D, govern
+one case only: a
 notarized request that commits a credential carried in an HTTP
 `Authorization` header. At launch that is the identity session of each
 TLSNotary profile, and nothing else — X's `/2/users/me` request and GitHub's
@@ -1041,28 +1299,61 @@ which the following identity-header rules could apply.
   header's value, and a request with one honest `authorization` header
   cannot commit a range positioned somewhere else. Two fixed comparisons
   at known offsets replace a derived one.
+- REQ-COMMON-39C (upholds SP-EXCHANGE-01):
+  For that same identity-session request, the Platform Verifier MUST
+  require the request direction to carry exactly one HTTP request with no
+  body: exactly one head end (`\r\n\r\n`) across the concatenation of its
+  revealed ranges, no revealed byte after it, and the last revealed range
+  ending at the signed transcript length of REQ-COMMON-36. Necessity: the
+  header rules above read the revealed bytes as one request's head; a second
+  request after the first, or a body, would be bytes the platform parses
+  that no rule here reads, and a header in it could carry the credential the
+  platform honours instead of the committed one.
+- REQ-COMMON-39D (upholds SP-EXCHANGE-01):
+  For that same identity-session request, the Platform Verifier MUST require
+  exactly one header line whose name, normalized as REQ-COMMON-39B
+  normalizes, is `host`, and whose value, once the optional whitespace
+  around it is removed, is exactly the authority the Platform Profile pins
+  for that session. The Platform Verifier MUST compare that value over the
+  raw revealed bytes, not the bytes REQ-COMMON-39 normalizes, so a value in
+  another letter case is rejected. Necessity: the authority reaches the
+  Platform Verifier as the TLS server identity the notary authenticated (REQ-COMMON-21); a
+  `host` naming another authority asks a shared front end for a different
+  backend than the one the profile pins, and a second `host` is a second
+  answer to which one. The Canonical Runtime sends the authority as pinned,
+  so comparing that one spelling refuses no request it makes.
 - REQ-COMMON-19 (upholds SP-EXCHANGE-01):
-  The Proving Circuit extracting a JSON string field MUST receive the field's
-  offset as a private input supplied by the prover; the circuit performs no
-  search. The Proving Circuit MUST assert the full `"field":"` delimiter at
-  that offset, the value bytes, the closing quote, and the following structural
-  byte fixed by the profile.
+  The Proving Circuit extracting a JSON string field from a document it
+  holds whole, such as Google's signed ID Token payload, MUST receive the
+  field's offset as a private input supplied by the prover; the circuit
+  performs no search. The Proving Circuit MUST assert the full `"field":"`
+  delimiter at that offset, the value bytes, the closing quote, and the
+  following structural byte fixed by the profile. A Proving Circuit that
+  opens a committed value instead, as the bearer-link circuit opens the X
+  and GitHub id and handle (platform REQ-PLAT-32D, REQ-PLAT-52C), asserts no
+  delimiter: the Platform Verifier frames that commitment by its revealed
+  anchors, and the circuit checks the opened value under platform §2.1a.
 - REQ-COMMON-19B (upholds SP-EXCHANGE-01):
-  The Proving Circuit MUST constrain the extracted value's charset to exclude
-  the closing delimiter. The Proving Circuit MUST assert the whole match lies
-  inside the authenticated payload length, not in prover-controlled padding.
+  The Proving Circuit extracting a field under REQ-COMMON-19 MUST constrain
+  the extracted value's charset to exclude the closing delimiter. The
+  Proving Circuit MUST assert the whole match lies inside the authenticated
+  payload length, not in prover-controlled padding.
   Necessity: without the charset bound a longer witnessed value extends the
   match into the neighboring field; without the bounds check a pattern can be
   planted in zero-padding.
 - REQ-COMMON-19D (upholds SP-BIND-01, SP-FRESH-01):
-  The Proving Circuit extracting an unsigned JSON integer MUST assert the exact
+  The Proving Circuit extracting an unsigned JSON integer from a document it
+  holds whole, such as Google's `exp`, MUST assert the exact
   `"field":` delimiter, a canonical `0|[1-9][0-9]*` decimal value bounded by
   the profile's integer type, and the following structural byte fixed by the
   profile. The Proving Circuit checking a JSON boolean MUST assert the exact
   `"field":true` or `"field":false` literal required by the profile and its
   following structural byte. The Proving Circuit MUST keep both matches inside
   the authenticated payload length and reject quoted, signed, fractional,
-  exponent, leading-zero, padded, or wrong-type alternatives.
+  exponent, leading-zero, padded, or wrong-type alternatives. A committed X
+  or GitHub id is not extracted under this rule: the bearer-link circuit
+  checks it as the digits the platform sent under platform REQ-PLAT-06, so
+  `0123` proves.
 - REQ-COMMON-19E (upholds SP-BIND-01):
   The Platform Profile MUST fix, for each field it requires, the authenticated
   bytes that field is read from and the one algorithm that reads them. The
@@ -1114,12 +1405,19 @@ which the following identity-header rules could apply.
   MUST first remove each maximal run of JSON whitespace bytes (`0x20`,
   `0x09`, `0x0a`, `0x0d`) whose immediately preceding or immediately
   following byte is a structural byte (`:`, `,`, `{`, `}`, `[`, `]`), and no
-  other byte. The Platform Verifier MUST match the field's delimiter, read
-  its value, and judge its terminator inside one revealed range, over the
-  bytes that removal leaves of that range. The Platform Verifier MUST count
-  the delimiter's positions under REQ-COMMON-19A over the concatenation of
-  every revealed range of that direction, in transcript order, after the same
-  removal, so that a delimiter a range boundary splits is still counted. The
+  other byte. For a value it reads from revealed bytes, the Platform
+  Verifier MUST match the field's delimiter, read the value, and judge its
+  terminator inside one revealed range, over the bytes that removal leaves
+  of that range. A committed value is not read: the Platform Verifier
+  locates its commitment by the anchors and terminator the Platform Profile
+  names (platform REQ-PLAT-31, REQ-PLAT-51), the delimiter ending the
+  revealed range before the commitment and the terminator in the revealed
+  range after it, each judged over the bytes the removal leaves of its own
+  range; GitHub's `,` or `}` after the `id` digits is one such terminator.
+  The Platform Verifier MUST count the delimiter's positions under REQ-COMMON-19A over the concatenation of
+  the revealed bytes of that direction after its REQ-COMMON-19G head end, in
+  transcript order, after the same removal, so that a delimiter a range
+  boundary splits is still counted. The
   Platform Verifier MUST NOT read a value from that concatenation. The
   Implementation MUST reveal a member as the transcript carries it, its JSON
   whitespace inside the revealed range at its offsets. The Implementation
@@ -1127,7 +1425,8 @@ which the following identity-header rules could apply.
   specification spells, such as `"login":"` or `"access_token":"`, names the
   member that removal leaves, not the bytes a platform must serve. The
   Proving Circuit is outside this rule: REQ-COMMON-19 and REQ-COMMON-19D fix
-  what it asserts at the offset the prover supplies. Necessity: a platform
+  what it asserts in a document it holds whole, and platform §2.1a what it
+  checks in a value it opens. Necessity: a platform
   may pretty-print the response it serves for the media type a profile pins,
   and GitHub does for `/user`. Removing a run only where a structural byte
   bounds it leaves every reader one exact template and makes a member in any
@@ -1139,6 +1438,40 @@ which the following identity-header rules could apply.
   count that stopped at one range would miss a second delimiter the prover
   cut a boundary through. The concatenation can only over-count, which fails
   closed.
+- REQ-COMMON-19G (upholds SP-BIND-01, SP-EXCHANGE-01):
+  In every notarized response direction, the Implementation MUST reveal the
+  13 bytes `HTTP/1.1 200 ` at offset zero as one range and the response's
+  first `\r\n\r\n` as another. The Implementation MUST NOT reveal any other
+  byte of the status line or header fields. The Platform Verifier MUST reject a response
+  direction that reveals no range starting at offset zero, or whose range
+  there does not begin with `HTTP/1.1 200 `. The Platform Verifier MUST take as the head end the
+  earliest `\r\n\r\n` inside one revealed range, or inside revealed ranges
+  that adjoin with no byte between them, at its transcript offset. The
+  Platform Verifier MUST reject a response direction that reveals no head
+  end. The Platform Verifier MUST
+  reject a response whose anchor ranges of REQ-COMMON-18A start before that
+  head end's last byte. The Platform Verifier MUST apply the count of
+  REQ-COMMON-19A to the revealed bytes after that head end only. The Implementation MUST refuse to prove a response
+  whose body, the bytes after the head end with the removal of REQ-COMMON-19F
+  applied, holds a member's delimiter at other than one position, and a
+  response whose `Transfer-Encoding` fields, read together and
+  case-insensitively, name anything other than one `chunked`. Necessity: a
+  status other than 200, an HTTP/1.0 status line or an interim `1xx` answer
+  ahead of the 200 is not the response the profile names; a header field can
+  carry bytes the account holder chose, so an anchor counts only in the body;
+  a hidden byte before a revealed head end can only move the real head end
+  earlier, so an anchor past the revealed one is in the body. The reason
+  phrase is optional (RFC 9112) and header fields such as cookies and request
+  identifiers stay committed, since every revealed byte is public on the
+  Consumer Chain.
+- REQ-COMMON-19H (upholds SP-EXCHANGE-01):
+  The Verifier Governance Process MUST NOT register a Platform Verifier for a
+  new Platform Profile, or for a change to a pinned request line, without a
+  recorded review that the Identity Platform's response to that request holds
+  no member under the profile's id or handle key other than the one the
+  profile reads. Necessity: a nested member's delimiter inside a committed
+  range is invisible to the count of REQ-COMMON-19A, so its absence rests on
+  ASM-PROV-06, and this review is that assumption's evidence.
 - REQ-COMMON-20 (upholds SP-EXCHANGE-01):
   The Proving Circuit MUST constrain every variable value it opens or
   extracts to the charset the profile states, including values that are never
@@ -1228,8 +1561,8 @@ below governs one attestation a profile does require.
   whose fee was not delivered. Necessity: verification is a metered service,
   and an unpaid verification is unmetered.
 - REQ-COMMON-34A:
-  The Consumer MUST deliver every fee the quotation of REQ-COMMON-06E returns
-  in the Consumer Chain's native asset
+  The Consumer MUST forward the verification value of REQ-COMMON-05 in the
+  Consumer Chain's native asset
   over the native value-transfer path its Chain Profile fixes. Necessity:
   cross-component interoperability without naming one execution environment's
   transfer mechanism.
@@ -1275,9 +1608,9 @@ Service.
   The Implementation MUST reject a fractional, negative, overflowing, or
   textual timestamp.
 - REQ-COMMON-25 (upholds SP-FRESH-01):
-  The Implementation MUST take `metadataObservedAt` from the platform-profile
-  value. The Implementation MUST NOT infer it from an HTTP `Date` header or a
-  local clock.
+  The Implementation MUST take `metadataObservedAt` from the value the
+  Platform Profile derives from its signed evidence time. The Implementation
+  MUST NOT infer it from an HTTP `Date` header or a local clock.
 - REQ-COMMON-25A (upholds SP-FRESH-01):
   The Consumer MUST update mutable metadata and its watermark only when
   `metadataObservedAt` is strictly newer than the stored watermark. The
@@ -1307,20 +1640,48 @@ the constructions that role implements.
 
 - TEST-COMMON-01 (exercises REQ-COMMON-01, REQ-COMMON-01A, REQ-COMMON-01B, REQ-COMMON-01C, REQ-COMMON-01D, REQ-COMMON-01E, REQ-COMMON-01F, REQ-COMMON-02, REQ-COMMON-02A):
   The §5 digest vector reproduces `authorizationDigest` exactly.
-- TEST-COMMON-02 (exercises REQ-COMMON-01A, REQ-COMMON-01F):
-  An Submission carrying a foreign operation domain, or Authorized Transaction
-  Data with trailing bytes, a noncanonical encoding, or an argument shape
-  other than the transaction kind's exact format, is rejected.
+- TEST-COMMON-02 (exercises REQ-COMMON-01A, REQ-COMMON-01F, REQ-COMMON-06A):
+  A Submission carrying a foreign operation domain, or Authorized Transaction Data with trailing bytes, a noncanonical encoding,
+  or an argument shape other than the transaction kind's exact format, is
+  rejected.
 - TEST-COMMON-02A (exercises REQ-COMMON-01C, REQ-COMMON-01D, REQ-COMMON-04):
-  A Canonical Runtime accepts the canonical Chain ID selected from either of two
-  Chain Profiles and produces distinct digests; the Proof Verifier accepts the
-  proof for its own Chain Profile and rejects the proof constructed for the
-  other, and neither the Submission nor Authorized Transaction Data can
-  override its Chain ID. Two Chain Profiles which accept the same operation
-  domains are ineligible when they reuse the same canonical identifier bytes;
+  The Canonical Runtime takes no Consumer Chain input, and one Submission
+  recomputes to the same digest on two Consumer Chains. A Consumer that
+  commits a chain identifier in its Authorized Transaction Data accepts data
+  naming its own chain and rejects data naming another, and no value in the
+  Submission or the Authorized Transaction Data changes the identifier it
+  compares against;
   the Consumer rejects a
   caller-substituted Block Time; and a Transaction Submitter that cannot satisfy
   the transaction kind's Transaction Author predicate.
+- TEST-COMMON-02B (exercises REQ-COMMON-01B, REQ-COMMON-01F, REQ-COMMON-01G, REQ-COMMON-01I, REQ-COMMON-01J, REQ-COMMON-01K, REQ-COMMON-06A):
+  The Chain Profile's Operation List vector (EVM: chain profiles §3.3) reproduces `transactionData` and
+  `authorizationDigest` exactly. A Consumer owning `libid.bind-identity`,
+  called by the vector's target, accepts the vector's Submission and binds
+  the target. A second Consumer owning `libid.test.a` accepts the same
+  Submission once after the first did and reads `data = 0xff`, and
+  resubmitting it to either is rejected. The Submission verifies at the Platform
+  Verifier of an existing `platformCeremonyVersion`; that claim of
+  REQ-COMMON-01B is exercised only against a real Platform Verifier.
+- TEST-COMMON-02C (exercises REQ-COMMON-01A, REQ-COMMON-01F, REQ-COMMON-01H, REQ-COMMON-01I, REQ-COMMON-01K):
+  Each derived list of the Chain Profile's vector set (EVM: chain profiles §3.3) is rejected by the
+  Consumer named with it. A Consumer owning `libid.test.b`, which has no
+  entry in the vector, rejects the vector's Submission.
+- TEST-COMMON-02E (exercises REQ-COMMON-01A, REQ-COMMON-01L, REQ-COMMON-01M, REQ-COMMON-01O):
+  An Application composing an Operation List shows every entry, with its
+  Consumer and effect, before the ceremony starts, and starts no ceremony
+  for a list it has not shown, and composes no two entries one Consumer
+  deployment would apply.
+  An Application applying three entries, one of which another party spent
+  first, applies the other two.
+  Every `libid.` operation-domain string a Consumer fixes is in the §5
+  operation domain table under that Consumer's protocol, and no string is
+  listed twice. Verification: Application tests and inspection of the
+  table.
+- TEST-COMMON-02F (exercises REQ-COMMON-01N):
+  A Consumer reports a digest as not recorded
+  before it accepts the digest's Submission and as recorded after, to any
+  reader.
 - TEST-COMMON-03 (exercises REQ-COMMON-03, REQ-COMMON-03A):
   Resubmitting a recorded Authorization Digest is rejected.
 - TEST-COMMON-04 (exercises REQ-COMMON-01B, REQ-COMMON-01E):
@@ -1380,13 +1741,30 @@ the constructions that role implements.
   field spelled with whitespace is rejected as a duplicate; a byte JSON does
   not call whitespace, such as `0x0b`, in any of those positions is rejected;
   an integer with whitespace between its digits is rejected; a member whose
-  whitespace an HTTP chunk boundary splits is not built as a layout; a field
+  whitespace an HTTP chunk boundary splits is not built as a layout; a
+  committed GitHub `id` whose `,` or `}` sits in the revealed range after
+  its commitment is located; a revealed field
   assembled from two revealed ranges, the member's opening in one and its
   value's tail in another, is rejected as absent, however the ranges are
   ordered; a second copy of the delimiter cut in two by a range boundary is
   rejected as a duplicate; and a bearer prefix whose whitespace is pushed
   into the committed range, so that the revealed prefix ends before the
   value's opening quote, is rejected.
+- TEST-COMMON-10B (exercises REQ-COMMON-19G):
+  A response revealing a 404 status, an HTTP/1.0 status line, an interim
+  `100` ahead of the 200, or `HTTP/1.1 200` with no space after the code is
+  rejected, and so is one whose status line is committed rather than revealed; a response with no head end is rejected; a member whose delimiter
+  sits only in a header field is rejected as absent, and a copy in a header
+  field beside one in the body is not a duplicate; a `\r\n\r\n` joined
+  across a hidden gap is not a head end; a 200 with no reason phrase is
+  accepted; the joined revealed bytes of an accepted response hold no byte of
+  any header line or reason phrase; a `Transfer-Encoding` naming a coding
+  ahead of `chunked`, or split across two fields, is rejected; a delimiter
+  revealed only in a header field is not counted by the Platform Verifier.
+- TEST-COMMON-10C (exercises REQ-COMMON-19H):
+  Each registered Platform Verifier's profile and pinned request line has a
+  recorded review finding no second member under its id or handle key in the
+  platform's response. Verification: inspection of the governance record.
 - TEST-COMMON-11 (exercises REQ-COMMON-21, REQ-COMMON-21A, REQ-COMMON-21B, REQ-COMMON-21C):
   The Platform Verifier rejects an authenticated foreign authority, method,
   or path. The request constructor refuses a media type or `redirect_uri`
@@ -1424,17 +1802,27 @@ the constructions that role implements.
   Ceremony Version other than the one the selected verifier implements is
   rejected before any fee moves; a payload naming an operation domain other
   than the one the ceremony committed fails digest recomputation; a Consumer
-  receiving a domain it does not own rejects the result; the recomputation
-  takes its Chain ID from the Platform Verifier's observed environment, so the
-  same Submission presented on another chain fails it and no caller-supplied
-  Chain ID reaches it; the Proof Verifier forwards the payload byte for byte
-  and returns the result unchanged; a rejected verification returns no
+  receiving a domain it does not own rejects the result; the Proof Verifier
+  forwards the payload byte for byte and returns the result unchanged; a rejected verification returns no
   transaction data;
   an accepted verification returns the client identifier; the quotation covers the whole path and quotes one
   Notary Fee for each attestation the selected profile requires; a profile
   whose Attestation Count is zero quotes zero, reaches no Notary Service, and
   moves no value; and a call whose native value differs from the quoted value
-  is rejected at every hop.
+  is rejected at every hop; the Proof Verifier's quoted value is the
+  payload quotation of REQ-COMMON-06F.
+- TEST-COMMON-16A (exercises REQ-COMMON-05, REQ-COMMON-06, REQ-COMMON-06D, REQ-COMMON-06E, REQ-COMMON-06F, REQ-COMMON-34A):
+  A Consumer passes the payload quotation as the verification value.
+  Within one transaction, once a payload is verified its payload quotation
+  is zero, a call with zero value returns the first result without
+  reaching the Platform Verifier, and a call with the full quotation is
+  rejected. After another payload is verified, the first one's payload
+  quotation is the full price again. At a zero quotation a first call
+  verifies and a repeat returns the first result. Any value other than the
+  payload quotation is rejected. The same payload behind another Platform
+  Verifier quotes the full price. The quotation of REQ-COMMON-06E stays the
+  full price throughout. A rejected verification is not kept, and a later
+  transaction pays again.
 - TEST-COMMON-17 (exercises REQ-COMMON-33, REQ-COMMON-34B, REQ-COMMON-33A, REQ-COMMON-34, REQ-COMMON-34A, REQ-COMMON-34C, REQ-COMMON-34D, REQ-COMMON-34E):
   At ledger verification, the trusted Notary Service rejects an attestation
   carrying a foreign notary signature; a
@@ -1443,7 +1831,7 @@ the constructions that role implements.
   submitters; the current fee is readable before the Submission is submitted; and a
   verification whose native value differs from the current fee is
   rejected.
-- TEST-COMMON-18 (exercises REQ-COMMON-35, REQ-COMMON-36, REQ-COMMON-39, REQ-COMMON-39A, REQ-COMMON-39B, REQ-COMMON-40):
+- TEST-COMMON-18 (exercises REQ-COMMON-35, REQ-COMMON-36, REQ-COMMON-39, REQ-COMMON-39A, REQ-COMMON-39B, REQ-COMMON-39C, REQ-COMMON-39D, REQ-COMMON-40):
   An identity attestation whose ranges do not sum to the signed request
   transcript length, or whose ranges leave a gap or an overlap, is
   rejected; an attestation carrying no signed total transcript length for
@@ -1463,7 +1851,14 @@ the constructions that role implements.
   another letter case, with `_` for `-`, or padded before the colon -- is
   rejected; and revealed request bytes carrying a bare line feed, a bare
   carriage return, or a line beginning with a space or a horizontal tab are
-  rejected. Every case above runs on
+  rejected. A request direction carrying a second head end, a body, or a
+  revealed byte after its head, or whose last revealed range ends before the
+  signed length, is rejected; a request with no `host`, two, or one naming
+  another authority, in any letter case, is rejected; and a `host` whose
+  name differs only in letter case or padding before the colon, or whose
+  value has spaces around it, passes, while one whose value differs from the
+  pinned authority only in letter case, such as `API.X.COM`, is rejected.
+  Every case above runs on
   an identity-session attestation. GitHub token requests instead pass the
   complete-disclosure and form checks in TEST-PLAT-12 and TEST-PLAT-14;
   the identity-header needle and bearer framing rules do not apply to them.
@@ -1483,8 +1878,8 @@ the constructions that role implements.
 - TEST-COMMON-21 (exercises REQ-COMMON-41, REQ-COMMON-42):
   A profile publishing no attestation list is ineligible; a Submission on a
   zero-count profile is quoted nothing, charged nothing, and reaches no
-  Notary Service; a Submission on a two-count profile is quoted and charged
-  exactly two fees; and a Submission whose second attestation verification
+  Notary Service; a Submission on a two-count profile is quoted two fees,
+  and each verification of it is charged exactly two fees; and a Submission whose second attestation verification
   rejects leaves no fee delivered for the first.
 - TEST-COMMON-22 (exercises REQ-COMMON-45):
   A Submission whose proof does not verify under the artifact selected for
@@ -1492,10 +1887,14 @@ the constructions that role implements.
   Version is rejected; a proof verifying only under another platform's or
   another ceremony version's artifact is rejected; and a caller-supplied artifact, verifying key, or precomputed
   verification result changes no decision.
+- TEST-COMMON-22A (exercises REQ-COMMON-45A):
+  The Canonical Runtime makes every proof in the zero-knowledge proving
+  mode, two proofs it makes of one witness differ, and a proof of the right
+  statement made outside that mode is rejected.
 - TEST-COMMON-23 (exercises REQ-COMMON-02, REQ-COMMON-46):
   The Platform Verifier recomputes the digest from the operation domain,
-  nonce and transaction data it decoded, the ceremony version it implements,
-  and its observed Chain ID, and the comparisons of REQ-COMMON-02A and
+  nonce and transaction data it decoded and the ceremony version it
+  implements, and the comparisons of REQ-COMMON-02A and
   REQ-COMMON-15A run against that value; changing any decoded digest input
   in the payload fails the binding check; a digest supplied in or beside the
   payload changes no decision; the Proof Verifier decodes nothing.
@@ -1503,19 +1902,54 @@ the constructions that role implements.
 ## 12. Security Considerations
 
 This document enforces SP-BIND-01, SP-CLIENT-01, SP-EXCHANGE-01,
-SP-FRESH-01, and SP-REPLAY-01 under the assumptions of §3.
+SP-FRESH-01, SP-REPLAY-01, and SP-PRIV-01 under the assumptions of §3.
 
 Replay within one Consumer deployment is prevented by `authorizationNonce`
-and REQ-COMMON-03. Replay across Consumer Chains whose Chain Profiles use
-distinct canonical identifier bytes is prevented by the Chain ID in the
-digest; a profile collision forfeits that separation. Replay across Platform Ceremony Versions is prevented by
-`platformCeremonyVersion`. The digest does not bind the Verifier Version, so
+and REQ-COMMON-03. The digest binds no Consumer Chain, so each Consumer that
+accepts its operation domain, or under an Operation List the domain of its
+own entry (REQ-COMMON-01G), on any Consumer Chain, spends it once. A
+Consumer whose effect is chain-specific commits and checks its chain under
+REQ-COMMON-01C; under an Operation List, it commits the chain in its own
+entry's `data`, since the list carries none. Replay across Platform Ceremony Versions is prevented by
+`platformCeremonyVersion`. A version restated under new canonical Platform
+Verifier addresses (platform REQ-PLAT-01A) has the same number, and the
+digest binds no Platform Verifier address, so neither separates the two.
+Platform REQ-PLAT-01A does: the restated statement must not accept a proof or
+Submission Payload made for the previous one. The current restatement meets
+that with different verification keys, so a proof made for one does not
+verify under the other's. A payload may still decode under the other's
+encoding; the proof check refuses it. A restatement that changed only
+Platform Verifier rules would keep the circuit and its verification key,
+and would have to meet REQ-PLAT-01A another way. The digest does not bind the Verifier Version, so
 a proof is acceptable at every Verifier Version implementing its ceremony
 version; REQ-COMMON-03 prevents replay among them. The digest does not prevent cross-deployment replay
 because it binds no Consumer identifier. Every Consumer transaction
 kind therefore defines an authorization predicate over the authenticated
 Transaction Author and the proof-bound Authorized Transaction Data. A copied
 proof creates no authority for a submitter that cannot satisfy that predicate.
+
+An Operation List keeps these properties. Consent is exact: the digest
+commits every entry's domain and `data`, so no entry can be added,
+dropped, or changed without breaking the proof, and a Consumer applies only
+the `data` its own entry carries. A list adds no replay beyond what
+each entry's own domain already allows: a Consumer with no entry of its own
+rejects the list (REQ-COMMON-01I), a Consumer with one spends the digest
+once in its own set, and a chain-free entry, such as the bind entry that
+platform TEST-PLAT-20E requires to carry no chain, is spendable on every
+Consumer Chain as it would be alone. One entry cannot be read as another: a
+Consumer selects exactly one entry, by its transaction kind's domain, from
+bytes with one decoding, and an entry under `libid.operations` is no Consumer's
+own (REQ-COMMON-01H, REQ-COMMON-01I, REQ-COMMON-01J). There is no downgrade: a list's digest
+commits `libid.operations`, so no single-operation digest equals it, and
+no Consumer assigns `libid.operations` to any transaction kind but applying
+its own entry of a list (REQ-COMMON-01A, REQ-COMMON-06A). The entries are
+not atomic, so each must stand on its own Consumer's authorization
+predicate.
+
+A list does not hide its entries. Every entry's domain and `data` is
+public wherever any entry is submitted. The Application keeps out of a list
+what must stay private or must not be applied first by someone else
+(REQ-COMMON-01L).
 
 Client binding rejects evidence issued to a client other than the one whose
 ceremony the Canonical Runtime opened. The check is local: the Application
@@ -1533,28 +1967,61 @@ a shared deployment or `*` may deliberately admit an unrelated Application.
 Such an Application, or one using its own client and redirect, can obtain
 evidence from a ceremony the user approves; the proof-bound operation,
 Transaction Author authentication, and any composition-owned transaction authorization
-contain that case. The ceremony layer defines no extra confirmation page. The
+contain that case. The ceremony layer defines no extra confirmation page and
+does not describe an Operation List's entries; the Application that
+composes a list shows them (REQ-COMMON-01M). The
 registered redirect URI list and the origins on it are therefore trust-bearing
 configuration.
 
-The verification path of §5.1 concentrates authority. An Consumer accepts the
+The verification path of §5.1 concentrates authority. A Consumer accepts the
 Proof Verifier's decision, operation domain, and Authorized Transaction Data
 without rechecking them, so a compromised Proof Verifier authorizes arbitrary
 transactions at every Consumer at once; a compromised Platform Verifier does
 the same for one platform and version; a compromised Notary Service accepts
-attestations no notary signed. Their selection is verifier governance, which
+attestations no notary signed, including readings that admit Google and
+Telegram signing keys. Their selection is verifier governance, which
 is therefore a trust root rather than configuration. The Notary Fees are a
 liveness dependency only: they cannot forge evidence, but an unbounded fee
-stops every ceremony for the platforms whose profiles carry attestations, and
-leaves a profile with no attestation unaffected.
+stops every ceremony for the platforms whose profiles carry attestations.
+Google's and Telegram's profiles carry none, yet each reading that renews
+their signing keys pays one Notary Fee
+([platform profiles §3.4](platform-ceremonies.md#34-signing-key-lifecycle),
+[§6a.3](platform-ceremonies.md#6a3-signing-keys)). An unpayable fee, like a
+gap with no reading, therefore stops every Google or Telegram ceremony at most
+30 days after the last reading of that platform's keys, and sooner once the
+platform signs with a key the Google Key List or `TelegramJwtRoots` does not
+trust.
 
-The handle, the platform user identifier, and the client identifier are
-published deliberately. A binding exists to be read, and each of these values
-is already discoverable from the identity platform, so the protocol treats
-none of them as confidential. Google's `sub` is the exception: Google shows it
-only to the applications a user signs in to, so its Platform Profile publishes
-a digest of it as the user identifier
-([platform profiles §2.1](platform-ceremonies.md#21-canonical-platform-user-identifiers)).
+The client identifier is published deliberately: a binding exists to be
+read, and the client is discoverable from the identity platform. The id and
+the handle are not published. A binding puts their nodes on the Consumer
+Chain ([platform profiles §2.1](platform-ceremonies.md#21-canonical-platform-user-identifiers)),
+and the handle appears in plaintext only once a transaction discloses it
+(SP-PRIV-01). That is privacy by not disclosing, not secrecy:
+
+- The tags are public, so anyone can hash a guessed handle, email address,
+  or id and look it up (ASM-HASH-01). Whoever already knows an account can
+  resolve it; that is what a node is for.
+- GitHub ids are sequential, so a GitHub id node is in effect public:
+  hashing every id up to the current maximum takes about a minute. X ids
+  and Google `sub` values are larger but not secret, and every application
+  a user signs in to with Google knows that user's `sub`.
+- The X and GitHub attestations carry the length of every committed range,
+  so the lengths of the id and the handle are public.
+- A disclosure is permanent. Withdrawing a name clears the Consumer's
+  state, but the transaction that carried the handle stays in history, and
+  a refused transaction's calldata is public too.
+- A duplicate identity field hidden behind a commitment cannot be detected,
+  so which account a binding names rests on ASM-PROV-06. That is a limit
+  on soundness, not on privacy.
+- A binding's existence, platform, Transaction Author, and
+  `metadataObservedAt` watermark are public; only the values are not.
+- Any other transaction that names a handle as text, such as a payment
+  addressed by handle rather than by node, discloses it as surely as a
+  disclosure call, whoever sends it: the holder or a payer.
+- Off-chain readers see what they are asked: a resolver, an RPC provider,
+  or an ENS gateway given a handle in plaintext learns it.
+
 GitHub's application credential is also public,
 including in its revealed token request; knowing it does not authenticate the
 presenter. The bearer, commitment openings, and transcript bytes outside a

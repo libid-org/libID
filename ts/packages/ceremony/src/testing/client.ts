@@ -13,6 +13,7 @@ export const BRIDGE = 'https://bridge.test'
 export async function ccdpClient(
   config: unknown,
   versions: unknown = bundledVersions,
+  options: Omit<Parameters<typeof createCCDPClient>[0], 'oauthBridge'> = {},
 ): Promise<CCDPClient> {
   const fetch = vi
     .spyOn(globalThis, 'fetch')
@@ -24,7 +25,7 @@ export async function ccdpClient(
       ),
     )
   try {
-    return await createCCDPClient({ oauthBridge: BRIDGE })
+    return await createCCDPClient({ oauthBridge: BRIDGE, ...options })
   } finally {
     fetch.mockRestore()
   }

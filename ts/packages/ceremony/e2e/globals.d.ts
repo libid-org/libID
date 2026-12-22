@@ -22,8 +22,11 @@ declare global {
     result: IdentityResult | { status: 'failed' } | undefined
     events: CeremonyEvent[]
     ceremonyClosed: unknown
+    /** Calls of a `window.close` the test made refuse, as a browser may. */
+    closeCalls?: number
     afterReady: boolean
     after(): Promise<void>
+    retry(): Promise<{ status: string; event?: string; events: string[] }>
     proveBearerFixture(): Promise<{
       proof: number[]
       publicInputs: string[]

@@ -46,9 +46,145 @@
 .social-icons a:hover,
 .social-icons a:focus-visible { color: var(--accent); }
 
+/* Keep keyboard focus clear across navigation, search, and code controls. */
+:focus-visible { outline: 2px solid var(--text); outline-offset: 3px; }
+
 @media (min-width: 50rem) {
   .site-title {
     width: calc(var(--sl-sidebar-width) - 2 * var(--sl-nav-pad-x));
     justify-content: center;
   }
+}
+
+/* Tables */
+.sl-markdown-content table {
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: var(--sl-text-sm);
+}
+/* A wide table or diagram scrolls sideways; a shade on the edge with more to see says so.
+   The covers scroll with the content and hide the shade once that edge is reached. */
+.sl-markdown-content :is(table, pre.mermaid[data-processed]) {
+  --scroll-cover: var(--sl-color-bg);
+  /* The text colour, so the shade shows on the dark theme as on the light one. */
+  --scroll-shade: color-mix(in srgb, var(--sl-color-white) 45%, transparent);
+  background:
+    linear-gradient(to right, var(--scroll-cover) 40%, transparent) left / 2.5rem 100% no-repeat local,
+    linear-gradient(to left, var(--scroll-cover) 40%, transparent) right / 2.5rem 100% no-repeat local,
+    radial-gradient(farthest-side at 0 50%, var(--scroll-shade), transparent) left / 1.1rem 100% no-repeat scroll,
+    radial-gradient(farthest-side at 100% 50%, var(--scroll-shade), transparent) right / 1.1rem 100% no-repeat scroll;
+  /* The diagram script paints its own background after load; the covers only hide the shade
+     while the box shows their colour. */
+  background-color: var(--scroll-cover) !important;
+}
+.sl-markdown-content :is(th, td) {
+  padding: 0.55rem 0.9rem;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+  text-align: left;
+}
+.sl-markdown-content th {
+  background: var(--surface);
+  color: var(--muted);
+  font-weight: 400;
+  white-space: nowrap;
+}
+.sl-markdown-content tr:last-child td {
+  border-bottom: 0;
+}
+.sl-markdown-content :is(th, td) code {
+  background: none;
+  padding: 0;
+  font-size: inherit;
+  white-space: nowrap;
+}
+
+/* Diagrams: colours come from the palette, so they follow the theme. */
+.sl-markdown-content pre.mermaid[data-processed] {
+  --scroll-cover: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  padding: 1.25rem;
+  overflow-x: auto;
+  justify-content: flex-start;
+}
+/* A diagram keeps its drawn size, so its labels stay legible, and scrolls when wider than the page. */
+.sl-markdown-content pre.mermaid svg {
+  display: block;
+  flex-shrink: 0;
+  max-width: none !important;
+  margin-inline: auto;
+}
+/* On a wide screen a diagram scales down to fit the column; on a phone it keeps its size and scrolls. */
+@media (min-width: 50rem) {
+  .sl-markdown-content pre.mermaid svg {
+    max-width: 100% !important;
+    height: auto;
+  }
+}
+/* Until the script draws it, a diagram is an empty box rather than its source text. */
+@media (scripting: enabled) {
+  pre.mermaid:not([data-processed]) {
+    color: transparent;
+  }
+}
+pre.mermaid svg text,
+pre.mermaid svg .nodeLabel,
+pre.mermaid svg .edgeLabel,
+pre.mermaid svg .cluster-label {
+  font-family: var(--sl-font) !important;
+  color: var(--text) !important;
+  fill: var(--text) !important;
+}
+pre.mermaid svg :is(.node rect, .node polygon, .node path, .node circle, rect.actor) {
+  fill: var(--background) !important;
+  stroke: var(--border) !important;
+  stroke-width: 1px !important;
+}
+pre.mermaid svg .note {
+  fill: var(--surface) !important;
+  stroke: var(--border) !important;
+}
+pre.mermaid svg :is(.noteText, .noteText tspan) {
+  fill: var(--text) !important;
+}
+pre.mermaid svg .cluster rect {
+  fill: transparent !important;
+  stroke: var(--border) !important;
+  stroke-dasharray: 4 4;
+}
+pre.mermaid svg :is(.flowchart-link, .edgePath path, .messageLine0, .messageLine1) {
+  stroke: var(--muted) !important;
+  stroke-width: 1px !important;
+}
+pre.mermaid svg :is(.actor-line) {
+  stroke: var(--border) !important;
+}
+pre.mermaid svg :is(marker path, .arrowheadPath, #arrowhead path) {
+  fill: var(--muted) !important;
+  stroke: var(--muted) !important;
+}
+pre.mermaid svg :is(.edgeLabel, .edgeLabel p, .edgeLabel span, .labelBkg) {
+  background: var(--surface) !important;
+  background-color: var(--surface) !important;
+  color: var(--muted) !important;
+}
+pre.mermaid svg .edgeLabel rect {
+  fill: var(--surface) !important;
+  opacity: 1 !important;
+}
+pre.mermaid svg .node.trusted rect {
+  stroke: var(--accent) !important;
+}
+pre.mermaid svg .node.public rect {
+  stroke: var(--logo) !important;
+}
+pre.mermaid svg .messageText {
+  fill: var(--muted) !important;
+}
+pre.mermaid svg text.actor > tspan {
+  fill: var(--text) !important;
 }

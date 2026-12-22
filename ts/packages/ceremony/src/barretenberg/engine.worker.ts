@@ -1,16 +1,14 @@
-import { BackendType, Barretenberg } from '@aztec-foundation/bb.js'
+import { BackendType, Barretenberg, Crs } from '@aztec-foundation/bb.js'
 import { bytesToHex } from '@noble/hashes/utils.js'
 import initACVM from '@noir-lang/acvm_js'
 import { Noir } from '@noir-lang/noir_js'
 import initAbi from '@noir-lang/noirc_abi'
 import { errorMessage, toCeremonyError } from '../errors.js'
 import { now, type OperationEvent, operation } from '../events.js'
-import { workerThreads } from '../threads.js'
-import { FIELD_BYTES, PROVING_SETTINGS, SRS_POINTS } from './parameters.js'
+import { loading } from '../response.js'
+import { MIN_PROOF_THREADS, workerThreads } from '../threads.js'
+import { FIELD_BYTES, PROVING_SETTINGS } from './parameters.js'
 import type { FromWorker, Preload, RawProof, ToWorker } from './protocol.js'
-
-/** Refuse single-threaded proving after applying the worker CPU cap. */
-const MIN_PROOF_THREADS = 2
 
 type Circuit = ConstructorParameters<typeof Noir>[0]
 
@@ -24,10 +22,83 @@ const emit = (event: OperationEvent) => send({ type: 'event', event })
 
 const span = <T>(event: string, work: () => Promise<T>) => operation(emit, event, work)
 
-async function inflate(bytes: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
-  const stream = new Response(Uint8Array.from(bytes)).body!.pipeThrough(
-    new DecompressionStream('gzip'),
+/** bb.js's iOS maximum: 2^14 WebAssembly pages, 1 GiB. */
+const IOS_MAX_MEMORY_PAGES = 2 ** 14
+
+/** The write has already had the duration of proving. Give it one last second after delivery. */
+const CACHE_GRACE_MS = 1000
+
+/**
+ * A backend holding only the BN254 SRS. bb.js's own setup also fetches 4 MiB of Grumpkin points,
+ * which ZK-Honk/Keccak proofs never read; this mirrors the rest of that setup, overlapping WASM
+ * thread-pool startup with CRS loading and keeping decompressed-point caching off the proving
+ * critical path. A failed setup releases the backend, including one that resolves afterwards.
+ */
+async function bn254Backend(
+  threads: number,
+  { wasmPath, crsPath, srsPoints }: Preload,
+): Promise<{ api: Api; caching: Promise<void> }> {
+  const options = { backend: BackendType.Wasm, threads, wasmPath, crsPath, skipSrsInit: true }
+  // bb.js reserves 4 GiB of shared memory unless the user agent names an iPhone or iPad. Safari on
+  // an iPad asking for desktop sites names a Mac, and WebKit throws RangeError "Out of memory" at
+  // that reservation. Retry with the 1 GiB bb.js gives iOS, where every circuit proves.
+  const creating = loading(wasmPath, () =>
+    Barretenberg.new(options).catch((error: unknown) => {
+      if (!(error instanceof RangeError)) throw error
+      return Barretenberg.new({ ...options, memory: { maximum: IOS_MAX_MEMORY_PAGES } })
+    }),
   )
+  const points = loading(new URL('g1_compressed.dat', crsPath).href, () =>
+    Crs.new(srsPoints, crsPath),
+  )
+  let api: Api
+  let crs: Crs
+  try {
+    ;[api, crs] = await Promise.all([creating, points])
+  } catch (error) {
+    void creating.then(
+      (late) => late.destroy().catch(() => {}),
+      () => {},
+    )
+    throw error
+  }
+  try {
+    const { pointsBuf } = await api.srsInitSrs({
+      pointsBuf: crs.getG1Data(),
+      numPoints: crs.numPoints,
+      g2Point: crs.getG2Data(),
+    })
+    // Writing decompressed points to IndexedDB only warms future ceremonies; do not hold proving.
+    const caching =
+      pointsBuf.length > 0
+        ? Promise.resolve()
+            .then(() => crs.cacheUncompressed(pointsBuf))
+            .catch(() => {})
+        : Promise.resolve()
+    return { api, caching }
+  } catch (error) {
+    await api.destroy().catch(() => {})
+    throw error
+  }
+}
+
+/** Decode the circuit in one allocation where supported, without iterating a large string. */
+function decodeBytecode(encoded: string): Uint8Array {
+  const bytes = Uint8Array as typeof Uint8Array & { fromBase64?(text: string): Uint8Array }
+  if (bytes.fromBase64) return bytes.fromBase64(encoded)
+  const binary = atob(encoded)
+  const result = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i++) result[i] = binary.charCodeAt(i)
+  return result
+}
+
+async function inflate(bytes: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
+  // Response rejects SharedArrayBuffer views; copy only when backed by shared memory.
+  const input =
+    bytes.buffer instanceof ArrayBuffer
+      ? (bytes as Uint8Array<ArrayBuffer>)
+      : Uint8Array.from(bytes)
+  const stream = new Response(input).body!.pipeThrough(new DecompressionStream('gzip'))
   return new Uint8Array(await new Response(stream).arrayBuffer())
 }
 
@@ -35,7 +106,7 @@ async function inflate(bytes: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
 class EngineWorker {
   #state: 'new' | 'loading' | 'ready' | 'proving' | 'done' = 'new'
   #ready: { noir: Noir; circuit: ProvingCircuit } | null = null
-  #backend: Promise<Api> | null = null
+  #backend: Promise<{ api: Api; caching: Promise<void> }> | null = null
 
   receive(message: ToWorker): void {
     const work = message.type === 'preload' ? this.#preload(message) : this.#prove(message)
@@ -45,7 +116,7 @@ class EngineWorker {
   #destroyBackend(): Promise<void> {
     const pending = this.#backend
     this.#backend = null
-    return pending ? pending.then((api) => api.destroy()) : Promise.resolve()
+    return pending ? pending.then(({ api }) => api.destroy()) : Promise.resolve()
   }
 
   #fail(error: unknown): void {
@@ -70,15 +141,7 @@ class EngineWorker {
     const threads = workerThreads(message.threads)
     if (!Number.isInteger(threads) || threads < MIN_PROOF_THREADS)
       throw new Error('Multithreaded backend unavailable')
-    const backend = span('proof-backend-initialization', () =>
-      Barretenberg.new({
-        backend: BackendType.Wasm,
-        threads,
-        srsSize: SRS_POINTS,
-        wasmPath: message.wasmPath,
-        crsPath: message.crsPath,
-      }),
-    )
+    const backend = span('proof-backend-initialization', () => bn254Backend(threads, message))
     this.#backend = backend
     void backend.catch((error) => this.#fail(error))
     const [{ compiled, circuit }] = await Promise.all([
@@ -99,9 +162,7 @@ class EngineWorker {
           compiled,
           circuit: {
             name: 'circuit',
-            bytecode: await inflate(
-              Uint8Array.from(atob(compiled.bytecode), (c) => c.charCodeAt(0)),
-            ),
+            bytecode: await inflate(decodeBytecode(compiled.bytecode)),
             verificationKey: new Uint8Array(key),
           },
         }
@@ -133,9 +194,15 @@ class EngineWorker {
     this.#state = 'proving'
     emit({ event: 'zk-proof-generation', phase: 'started', timestamp: now() })
     const { noir, circuit } = ready
-    const [api, { witness }] = await Promise.all([
+    const [{ api, caching }, { witness }] = await Promise.all([
       backend,
-      span('witness', () => noir.execute(message.inputs as Parameters<typeof noir.execute>[0])),
+      span('witness', () =>
+        noir.execute(message.inputs as Parameters<typeof noir.execute>[0]).catch((error) => {
+          // Only circuits built with --circuit-debug-symbols carry a source call stack.
+          if (error?.noirCallStack) console.error('[ceremony] Noir call stack', error.noirCallStack)
+          throw error
+        }),
+      ),
     ])
     if (this.#state !== 'proving') return
     const generated = await span('proof', async () =>
@@ -161,6 +228,12 @@ class EngineWorker {
     this.#ready = null
     this.#state = 'done'
     send({ type: 'result', result })
+    // Only the best-effort IndexedDB write can still need this worker.
+    const timer = setTimeout(() => self.close(), CACHE_GRACE_MS)
+    void caching.then(() => {
+      clearTimeout(timer)
+      self.close()
+    })
   }
 }
 

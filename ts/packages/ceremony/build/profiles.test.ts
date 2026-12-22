@@ -20,6 +20,18 @@ test('fixed response policies admit runtime notaries without remote code permiss
     assert.ok(!responseHeaders(profile)['Content-Security-Policy'].includes('wss:'))
 })
 
+test('an opener-cause page is a document that runs only its pinned code and fetches nothing [LIBID-BROWSER-034]', () => {
+  assert.deepEqual(responseHeaders('openerCause', { inline: ['void 0'] }), {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'no-cache',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+    'Cross-Origin-Opener-Policy': 'unsafe-none',
+    'Cross-Origin-Resource-Policy': 'same-origin',
+    'Content-Security-Policy': `default-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; script-src 'sha256-yyjq/GGlTvm0YhdkNx72uPxcwaIXqWZBYZftmpA6pYU='; style-src ${cspHash(documentStyles)}; font-src 'self'`,
+  })
+})
+
 test('all asset-fetching contexts explicitly admit their own origin [CSP-003]', () => {
   const policies = [
     ...(
@@ -71,8 +83,8 @@ test('pins every response profile security policy [CSP-001/002/003/009/015]', ()
   for (const profile of ['prover', 'proverFallback', 'prefetch', 'callback'] as const) {
     assert.equal(headers(profile).get('referrer-policy'), 'no-referrer', profile)
     assert.equal(headers(profile).get('cache-control'), 'no-cache', profile)
-    // CCDP embeds the Libron face, so fonts make no requests; Bridges admit none on Callback.
-    const fonts = profile === 'callback' ? undefined : ['data:']
+    // CCDP serves the Libron face from its own origin; Bridges admit no fonts on Callback.
+    const fonts = profile === 'callback' ? undefined : ["'self'"]
     assert.deepEqual(csp(profile).get('font-src'), fonts, profile)
     // CCDP pins its own documents' stylesheet; Bridges compose Callback's policy.
     const styles = profile === 'callback' ? "'unsafe-inline'" : cspHash(documentStyles)
@@ -91,7 +103,7 @@ test('pins every response profile security policy [CSP-001/002/003/009/015]', ()
   // Prefetch and Callback keep the opener: they must not sever the application's handle.
   assert.deepEqual(isolation('prefetch'), [null, 'unsafe-none', null])
   assert.deepEqual(isolation('callback'), [null, 'unsafe-none', null])
-  // WASM only where it compiles; no spawning from leaves.
+  // WASM only where it compiles; no spawning from leaves or the root Service Worker.
   for (const profile of [
     'prover',
     'proverFallback',
@@ -102,7 +114,10 @@ test('pins every response profile security policy [CSP-001/002/003/009/015]', ()
     assert.ok(csp(profile).get('script-src')!.includes("'wasm-unsafe-eval'"), profile)
   for (const profile of ['prefetch', 'callback', 'worker'] as const)
     assert.ok(!csp(profile).get('script-src')!.includes("'wasm-unsafe-eval'"), profile)
-  assert.deepEqual(csp('leafWorker').get('worker-src'), ["'none'"])
+  for (const profile of ['worker', 'leafWorker'] as const)
+    assert.deepEqual(csp(profile).get('worker-src'), ["'none'"], profile)
+  // Prefetch registers the root Service Worker.
+  assert.deepEqual(csp('prefetch').get('worker-src'), ["'self'"])
   for (const profile of ['notaryWorker', 'proofWorker'] as const) {
     assert.deepEqual(csp(profile).get('worker-src'), ["'self'", 'blob:'], profile)
     assert.equal(headers(profile).get('cross-origin-embedder-policy'), 'require-corp', profile)

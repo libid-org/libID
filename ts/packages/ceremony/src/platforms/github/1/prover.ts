@@ -1,7 +1,4 @@
-import type { ProverContext } from '../../context.js'
-import { proveNotarized } from '../../notarized/prover.js'
-import { identity } from './identity.js'
-import { token } from './token.js'
+import { notarizedProver } from '../../notarized/prover.js'
+import { provider } from './provider.js'
 
-export const prove = (context: ProverContext<'github'>) =>
-  proveNotarized(context, 'github', { token, identity })
+export const { prove, requests } = notarizedProver(provider)

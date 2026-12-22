@@ -9,19 +9,20 @@ export type ResponseProfile =
   | 'leafWorker'
   | 'asset'
   | 'versions'
+  | 'openerCause'
 
 import { createHash } from 'node:crypto'
 import * as shared from '../src/assets/headers.ts'
 import { documentStyles } from './styles.ts'
 
-/** Hex characters of the policy directory under `/ccdp/assets/` that bundled code lives in. */
+/** Hex characters of the policy directory under `/ccdp/assets/` that worker entries live in. */
 const POLICY_HASH_HEX_CHARS = 12
 
 export const cspHash = (code: string) =>
   `'sha256-${createHash('sha256').update(code).digest('base64')}'`
 
 /** CCDP serves its own documents with their artifact, so their stylesheet is pinned by hash. */
-export const documentStyleSources = `style-src ${cspHash(documentStyles)}; font-src data:`
+export const documentStyleSources = `style-src ${cspHash(documentStyles)}; font-src 'self'`
 
 /** Directive name (lowercase) to its sources; a repeated directive is rejected, not ignored. */
 export function parseCsp(policy: string): Map<string, string[]> {
@@ -37,7 +38,13 @@ export function parseCsp(policy: string): Map<string, string[]> {
 
 const base = shared.csp.base
 
-const documents: readonly ResponseProfile[] = ['callback', 'prefetch', 'prover', 'proverFallback']
+const documents: readonly ResponseProfile[] = [
+  'callback',
+  'prefetch',
+  'prover',
+  'proverFallback',
+  'openerCause',
+]
 
 /** Revalidated scripts; documents already declare both in `shared.documentHeaders`. */
 const revalidated = { 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-cache' }
@@ -68,16 +75,24 @@ export function responseHeaders(
       ...headers,
       'Content-Security-Policy': `${base}; script-src ${inline.map(cspHash).join(' ')}; style-src 'unsafe-inline'`,
     }
-  // The Application reads the version list cross-origin; the wildcard needs no Vary.
+  // The Application reads the version list cross-origin; the wildcard needs no Vary. It may also
+  // time the read: DNS, connection and TLS to this host, which a slow setup can then tell apart.
   if (profile === 'versions')
     return {
       ...headers,
       'Content-Type': 'application/json; charset=utf-8',
       'Access-Control-Allow-Origin': '*',
       'Cross-Origin-Resource-Policy': 'cross-origin',
+      'Timing-Allow-Origin': '*',
     }
   headers['Cross-Origin-Resource-Policy'] = 'same-origin'
   if (profile === 'asset') return headers
+  // A failure page: its own inline code and stylesheet, nothing to fetch, spawn or frame.
+  if (profile === 'openerCause') {
+    headers['Content-Security-Policy'] =
+      `${base}; script-src ${inline.map(cspHash).join(' ')}; ${documentStyleSources}`
+    return headers
+  }
   headers['Content-Security-Policy'] = executableCsp(profile, inline, externalOrigins)
   if (profile === 'worker') headers['Service-Worker-Allowed'] = '/'
   if (isolatedWorkers.includes(profile)) headers['Cross-Origin-Embedder-Policy'] = 'require-corp'
@@ -95,7 +110,12 @@ function executableCsp(
   const execution =
     profile === 'prover' || profile === 'proverFallback' || isolatedWorkers.includes(profile)
   const scripts = `'self' ${inline.map(cspHash).join(' ')}${execution ? " 'wasm-unsafe-eval'" : ''}`
-  const workers = profile === 'leafWorker' ? "'none'" : `'self'${execution ? ' blob:' : ''}`
+  // The root Service Worker and leaf workers spawn none.
+  // Prefetch keeps 'self' to register the root Service Worker.
+  const workers =
+    profile === 'worker' || profile === 'leafWorker'
+      ? "'none'"
+      : `'self'${execution ? ' blob:' : ''}`
   const connects =
     profile === 'proofWorker' || profile === 'leafWorker'
       ? `${shared.csp.fetch} blob:`
@@ -107,7 +127,7 @@ function executableCsp(
   return `${base}; script-src ${scripts}; worker-src ${workers}; connect-src ${connects}${connectBlob}${styles}`
 }
 
-/** Bundled code changes URL when its execution policy changes, even if its code does not. */
+/** Worker entry scripts change URL when any worker execution policy changes, even if code does not. */
 export const policyId = createHash('sha256')
   .update(JSON.stringify(isolatedWorkers.map((profile) => responseHeaders(profile))))
   .digest('hex')

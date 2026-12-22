@@ -4,7 +4,12 @@ import { FORBIDDEN_REQUEST_HEADERS } from '@libid/contracts/ceremony'
 import { latin1, parseHead, trimField } from '../http.js'
 import { bytesEqual } from '../notarize.js'
 import type { ExactHttpRequest, Transcript } from '../protocol.js'
-import { decodePrintable, invalidTranscript, quotedRange, requestFieldName } from '../transcript.js'
+import {
+  decodePrintable,
+  invalidTranscript,
+  NotarizedResponse,
+  requestFieldName,
+} from '../transcript.js'
 import { type Bounded, isAuthorizationCode, isFormClientId } from './validation.js'
 
 const FORM_CONTENT_TYPE = 'application/x-www-form-urlencoded'
@@ -22,6 +27,21 @@ const encoder = new TextEncoder()
 // REQ-COMMON-39B, Authorization included: the token request authenticates in its form.
 const FORBIDDEN_HEADERS = new Set(FORBIDDEN_REQUEST_HEADERS)
 
+/**
+ * How a platform answers a token request whose authorization code expired, and the code's
+ * lifetime: both measured with real codes (see docs/provers.md, Adding a platform).
+ */
+export interface ExpiredCode {
+  /** The platform's name as people know it. */
+  name: string
+  status: number
+  /** The OAuth `error` code. */
+  error: string
+  /** The exact `error_description`, when `error` alone also names other failures. */
+  description?: string
+  lifetimeSeconds: number
+}
+
 /** A platform's fixed token request and the rules it adds: which inputs, and which bearer. */
 export interface TokenLayout {
   url: string
@@ -29,6 +49,7 @@ export interface TokenLayout {
   /** Admission of the inputs beyond the form's own rules, checked before any request is built. */
   acceptsInput(input: TokenRequestInput): boolean
   bearer: Bounded
+  expiredCode?: ExpiredCode
 }
 
 export function tokenRequest(layout: TokenLayout) {
@@ -64,7 +85,8 @@ export function tokenRequest(layout: TokenLayout) {
   function select(transcript: Transcript, input: TokenRequestInput) {
     const sentBody = tokenRequestBody(transcript.sent, `POST ${url.pathname} HTTP/1.1`, url.host)
     if (!bytesEqual(sentBody, body(input))) throw new Error('Token request body changed')
-    const token = quotedRange(transcript.received, 'access_token')
+    const response = new NotarizedResponse(transcript.received)
+    const token = response.string('access_token')
     const bearer = decodePrintable(token.value, 'access token', layout.bearer.maxBytes)
     if (!layout.bearer.valid(bearer)) throw new Error('Invalid access token')
     return {
@@ -73,6 +95,7 @@ export function tokenRequest(layout: TokenLayout) {
       ranges: {
         sent: [{ start: 0, end: transcript.sent.length }],
         received: [
+          ...response.head,
           { start: token.range.start, end: token.valueStart },
           { start: token.range.end - 1, end: token.range.end },
         ],
@@ -80,7 +103,7 @@ export function tokenRequest(layout: TokenLayout) {
     }
   }
 
-  return { url: layout.url, build, select }
+  return { url: layout.url, build, select, expiredCode: layout.expiredCode }
 }
 
 export type TokenRequest = ReturnType<typeof tokenRequest>

@@ -1,13 +1,14 @@
 # npm packages
 
-`@libid/popup`, `@libid/ledger` and `@libid/ceremony` are independently versioned
+`@libid/popup`, `@libid/ledger`, `@libid/ceremony` and `@libid/ens` are independently versioned
 ESM packages with TypeScript declarations. Their initial package versions are
 `0.1.0`; publication is a separate maintainer action.
 
 Popup exports its main API, `/worker` and `/testing`. Ceremony exports its
 application client API; it requires the app's compatible popup installation as a
 peer so both use the same popup classes. Ledger is a regular dependency because
-ceremony's declarations use `LedgerId`.
+ceremony's declarations use `LedgerId`. Ens depends on `@libid/contracts`, pinned to
+the version ceremony uses, for handle normalization.
 
 The npm packages contain only the public entry graphs, source maps with embedded
 sources, README and repository license/notice files. Source, tests and CCDP
@@ -23,7 +24,7 @@ pnpm -C ts install --frozen-lockfile
 pnpm -C ts test:packages
 ```
 
-This builds and packs all three packages into `ts/.cache/npm/`, installs those
+This builds and packs all four packages into `ts/.cache/npm/`, installs those
 exact tarballs into an isolated consumer, then typechecks the public imports
 with both the workspace TypeScript and TypeScript 5, and bundles them. The
 worker entry is typechecked separately from the browser entry. It also checks
@@ -34,16 +35,17 @@ in ignored local paths.
 
 ## First publication
 
-The npm organization must permit publishing all three names. npm requires a
+The npm organization must permit publishing all four names. npm requires a
 package to exist before a trusted publisher can be configured. From a checked
 main commit, run the command above, authenticate to npm with a maintainer
-account, and publish ledger and popup before ceremony. These first versions
-carry no provenance; every later one does:
+account, and publish ledger and popup before ceremony; ens depends on none of
+them. These first versions carry no provenance; every later one does:
 
 ```sh
 npm publish ts/.cache/npm/ledger.tgz --access public
 npm publish ts/.cache/npm/popup.tgz --access public
 npm publish ts/.cache/npm/ceremony.tgz --access public
+npm publish ts/.cache/npm/ens.tgz --access public
 ```
 
 Once per repository, set up two settings that cover every package:
@@ -65,35 +67,38 @@ npm checks the repository, workflow file and environment, not the branch, so the
 environment and the tag ruleset are what keep an edited workflow from
 publishing. Then require trusted publishing/2FA according to the organization's
 policy and log the bootstrap session out of npm. Routine releases use OIDC and
-automatic npm provenance; they need no `NPM_TOKEN`. See
-[npm trusted publishing](https://docs.npmjs.com/trusted-publishers/).
+automatic npm provenance. See [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/).
 
 ## Subsequent releases
 
-1. Bump the affected package's `version` in a PR. Update ceremony's popup peer
-   range when compatibility changes, and refresh `ts/pnpm-lock.yaml` with pnpm.
-   Workspace dependency ranges become registry versions during `pnpm pack`.
-2. Merge and wait for successful main CI. Publish newly required ledger/popup
-   versions before a ceremony version that depends on them.
-3. Create a GitHub Release at that tested commit with the tag
-   `<package>-v<version>`, such as `popup-v0.1.1`, where `<package>` is the
-   directory under `ts/packages`.
+1. Bump the `version` of every changed package in one PR. Update ceremony's
+   popup peer range when compatibility changes, and refresh `ts/pnpm-lock.yaml`
+   with pnpm. Workspace dependency ranges become registry versions during
+   `pnpm pack`.
+2. Merge and wait for successful main CI.
+3. Create one GitHub Release at that tested commit with the tag
+   `packages-v<YYYY.MM.DD>`, such as `packages-v2026.10.20`. Another release on
+   the same day appends `.<n>`, such as `packages-v2026.10.20.2`.
 
-The release workflow verifies the package version, main ancestry and successful
-CI, builds the tarballs, runs the consumer check, and checks that the package's
-`@libid/*` dependencies are already on npm. A separate job in the `npm-release`
-environment then publishes that same checked tarball. Stable releases use
-`latest`; a prerelease version or GitHub prerelease uses `next`. A retry after successful publication cannot replace an npm version;
-inspect the registry before retrying a failed release.
+The release workflow verifies main ancestry and successful CI, builds the
+tarballs and runs the consumer check. It then plans, in the order of
+`ts/scripts/packages.ts`, every package whose version is not on npm, and checks
+that each planned package's `@libid/*` dependencies are on npm or planned before
+it. It fails when no version is new. A separate job in the `npm-release`
+environment then publishes those same checked tarballs in that order. Stable
+versions use `latest`; a prerelease version or GitHub prerelease uses `next`.
+Versions already on npm are skipped, so re-running a partly published release
+publishes the rest.
 
 ## Adding a package
 
-Every package under `ts/packages` that is not `private` is releasable by its
-directory name; the workflow needs no change. In `ts/scripts/check-packages.ts`,
-add it to `packages` after its workspace dependencies, and add its public imports
-to the consumer. The check fails while a public package is missing from that
-list. Then publish its first version and configure its trusted publisher as
-under [First publication](#first-publication).
+Every package under `ts/packages` that is not `private` takes part in every
+package release; the workflow needs no change. In `ts/scripts/packages.ts`, add
+it to `packages` after its workspace dependencies, and in
+`ts/scripts/check-packages.ts` add its public imports to the consumer. The check
+fails while a public package is missing from that list. Then publish its first
+version and configure its trusted publisher as under
+[First publication](#first-publication); until then, package releases fail.
 
 ## Versions
 

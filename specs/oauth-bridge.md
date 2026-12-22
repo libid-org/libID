@@ -1,5 +1,6 @@
 ---
 title: OAuth Bridge Server
+description: libID HTTP and deployment specification for the OAuth Bridge, including public platform configuration and ceremony callback ingress.
 ---
 
 # OAuth Bridge Server
@@ -24,14 +25,18 @@ capitals, as shown here.
 The OAuth bridge owns:
 
 - OAuth application registrations and their public client configuration;
-- the public ceremony configuration; and
-- callback ingress, response policy, and deployment inputs.
+- the public ceremony configuration;
+- callback ingress, response policy, and deployment inputs; and
+- the Telegram token relay and Telegram's confidential client secret.
 
 For Callback, the bridge is a configuration-inserting, cached proxy to the
 [CCDP Distribution](ccdp-distribution.md#callback-artifact). It neither
 implements the document nor builds its browser code. It serves no other
 CCDP resources. The browser-exchange profiles covered here require no Bridge
 ceremony state, token exchange, or notarization.
+[Telegram's profile](#telegram-profile) adds a token relay: the Bridge swaps
+the code with its secret, so it sees the user's Telegram identity. It still
+keeps no ceremony state and notarizes nothing.
 
 Bridge-assisted OAuth is a platform-profile choice, not prohibited by CCDP.
 Another platform or later ceremony version can define a Bridge service together
@@ -57,7 +62,7 @@ One bridge deployment has these inputs. Every origin follows the
 |---|---|
 | `allowedAppOrigins` | Nonempty, duplicate-free set of canonical application origins, [origin patterns](popup-transport.md#6-origin-allowlists-and-binding), and `*` |
 | CCDP origin | One canonical origin selected by the operator; defaults to `https://lib.id` when omitted |
-| Platform profiles | For each enabled platform, one public OAuth client ID and a public `clientCredential` exactly when the platform's ceremony sends one; no version list |
+| Platform profiles | For each enabled platform, one public OAuth client ID and a public `clientCredential` exactly when the platform's ceremony sends one; no version list. Telegram also takes a confidential client secret that only the Bridge holds |
 | Callback inputs | One unversioned list `[allowedOrigins, ccdpOrigin]` derived from the values above, following the [artifact contract](ccdp-distribution.md#configuration-insertion); no separate input configuration or CCDP version list |
 
 Every enabled platform's OAuth registration uses `/auth/callback` on the
@@ -141,6 +146,8 @@ For the profiles covered here, the bridge's ceremony route surface is:
 |---|---|---|---|---|
 | `GET` | `/api/v1/ceremony/config` | always | public platform and CCDP configuration | `Origin` admitted by `allowedOrigins`; absent `Origin` accepted only by the same-origin rule below |
 | `GET` | `/auth/callback` | always | complete OAuth Callback document | none at HTTP ingress; callback authenticates its popup connection after clearing its input |
+| `POST` | `/api/v1/ceremony/telegram/token` | Telegram configured | [Telegram](#telegram-profile) code exchange | as configuration GET |
+| `GET` | `/api/v1/ceremony/telegram/jwks` | Telegram configured | Telegram signing keys | as configuration GET |
 
 Top-level navigation may omit `Origin`, and an OAuth-platform callback may
 identify the platform rather than the application. `Referer` is never an
@@ -148,15 +155,17 @@ authority input. The callback document is therefore public and
 request-invariant; its browser protocol authenticates the application after it
 loads.
 
-For these profiles, no separate Callback script, prover, proving-asset,
-preparation, continuation, polling, status, result, cancellation, token-exchange,
-notarization, browser TLS bridge, or proof-recovery route exists on the OAuth
-bridge. Unsupported methods fail without route work, except that the Bridge may
-answer CORS preflight `OPTIONS` requests on the configuration route.
+Apart from the Bridge-assisted routes above, no separate Callback script,
+prover, proving-asset, preparation, continuation, polling, status, result,
+cancellation, token-exchange, notarization, browser TLS bridge, or
+proof-recovery route exists on the OAuth bridge. Unsupported methods fail
+without route work, except that the Bridge may answer CORS preflight
+`OPTIONS` requests on the configuration and Telegram routes. The token
+route's preflight grants the `content-type` request header.
 Operational endpoints such as health and metrics, and CORS preflight handling,
 are outside this ceremony contract and perform no ceremony route work.
-Except for the OAuth-platform-mandated callback query, bridge routes accept
-no query or request body.
+Except for the OAuth-platform-mandated callback query and the Telegram token
+request body, bridge routes accept no query or request body.
 
 The `v1` in `/api/v1/ceremony/...` versions the bridge's JSON API.
 `/auth/callback` is a browser protocol document; its embedded code
@@ -198,6 +207,13 @@ The response rules are:
   GitHub requires it and uses it as `client_secret`. A missing, unexpected,
   null, empty, or wrongly typed credential is invalid. The selected platform
   owns any additional constraints.
+- The Telegram entry carries only `clientId`. Its client secret is
+  confidential and never appears in the record.
+- `clientId` and `clientCredential` each fit the `ProveIdentity`
+  [wire limits](ccdp.md#wire-limits), at most 512 bytes, because the
+  Application forwards both unchanged. The Bridge refuses to start with a
+  configured value beyond them, and the Application rejects a record carrying
+  one.
 - Unknown fields and malformed URLs are invalid. A platform absent from the
   client's closed local catalog is ignored; known entries remain
   exact-validated before use.
@@ -211,15 +227,16 @@ and a pattern member's own spelling never admits itself. A successful
 cross-origin response sets the exact requesting origin in
 `Access-Control-Allow-Origin`, never a pattern member, permits no credentials,
 and never uses `*`.
-A same-origin browser GET may omit `Origin`: accept that case only when
+A same-origin browser request may omit `Origin`: accept that case only when
 `Sec-Fetch-Site` is exactly `same-origin`. This browser-supplied relationship
 requires neither knowledge of the Bridge's public origin nor its membership in
 `allowedOrigins`; the response needs no CORS header. Missing or other
 `Sec-Fetch-Site` values reject this absent-Origin case. Do not infer admission from
 `Referer`, `Host`, or forwarding headers; an explicit invalid, `null`, or
 unadmitted `Origin` always fails, even with `Sec-Fetch-Site: same-origin`.
-This exception admits only the public, read-only configuration response; it
-does not change Callback's connection allowlist.
+This exception admits only the routes whose origin enforcement above names
+it: the configuration GET and Telegram's token and key routes. It does not
+change Callback's connection allowlist.
 
 Both cases use `Content-Type: application/json`, `Cache-Control: no-store`,
 `Vary: Origin, Sec-Fetch-Site`, and `X-Content-Type-Options: nosniff`. Rejected
@@ -247,6 +264,36 @@ refresh does not replace it in a live ceremony.
 CCDP browser [resources](ccdp.md#documents-and-routes)
 never fetch bridge configuration; server-side Callback artifact retrieval is
 separate.
+
+## Telegram profile
+
+- REQ-BRIDGE-07: Where Telegram is configured, the Bridge MUST serve the two
+  routes below as specified, and MUST NOT serve them otherwise.
+
+Telegram's token endpoint requires a confidential client secret. The Bridge
+holds it and exchanges the code for the browser. The browser still checks the
+ID token itself. Origin admission and CORS headers follow the configuration
+route.
+
+`POST /api/v1/ceremony/telegram/token` takes a JSON body with exactly three
+strings: `code`, `codeVerifier`, and `redirectUri`. `code` and `redirectUri`
+are at most 512 bytes each. Any other body fails without contacting
+Telegram. The Bridge forwards them to Telegram's token endpoint as
+`grant_type=authorization_code` with HTTP Basic client authentication. It returns Telegram's status, body, and `Content-Encoding`
+unchanged. Telegram reports token errors with HTTP 200 and an `error` field;
+the browser rejects them. A timeout, unreachable endpoint, redirect, or
+oversized response returns `502` with no Telegram body.
+
+`GET /api/v1/ceremony/telegram/jwks` returns Telegram's key set unparsed,
+with its `Content-Type` and `Content-Encoding`, under `Cache-Control:
+no-store` so browsers do not reuse it. The Bridge caches it for at most one
+hour, and only when Telegram answers `200` with a non-empty JSON body.
+Any other `200` is passed through uncached. Another status, a timeout, an
+unreachable endpoint, a redirect, or an oversized response returns `502`.
+
+The token response contains the user's Telegram identity. The Bridge stores
+and logs none of it, and none of the request. It may log Telegram's `error`
+code.
 
 ## Callback document
 
@@ -302,8 +349,14 @@ authentication or confidentiality of the configuration. The public
 `clientCredential` carries no user authority and is not an application
 authentication boundary. Platform ceremony rules own the consequences of
 publishing it and the downstream checks; renaming the field does not hide it.
-For these profiles, the Bridge receives no notary address and opens no token or
-notary connection.
+The Bridge receives no notary address and opens no notary connection for any
+profile. For browser-exchange profiles it opens no token connection. For
+Telegram it holds a confidential client secret, sees the user's identity in
+the token response, and relays Telegram's signing keys.
+A compromised Bridge can leak that secret or those identities, or substitute
+keys. Only the Platform Verifier's trusted Telegram signing keys bound key
+substitution: a proof under another key fails there. The browser does not
+check the key.
 Callback query redaction remains necessary because OAuth codes, unlike public
 application credentials, are transient user-ceremony inputs.
 
@@ -343,7 +396,12 @@ cryptographic soundness.
   An Origin admitted only by a pattern member succeeds, and the response echoes
   that exact origin rather than the pattern. An Origin spelling a configured
   pattern rejects.
-  Rejections occur before dependency work; accepted same-origin GET does not
+  With Telegram configured, a `POST /api/v1/ceremony/telegram/token` and a
+  `GET /api/v1/ceremony/telegram/jwks` without Origin each proceed to route
+  work with exactly `Sec-Fetch-Site: same-origin`, and reject with
+  missing, `same-site`, `cross-site`, `none`, or malformed Fetch Metadata
+  without contacting Telegram.
+  Rejections occur before dependency work; accepted same-origin request does not
   admit an otherwise unadmitted Application to Callback.
 - TEST-BRIDGE-03 (exercises REQ-BRIDGE-03):
   Exact public config includes GitHub's public token-exchange credential and has
@@ -356,8 +414,22 @@ cryptographic soundness.
   when none is given, and enables nothing when the list fails to fetch or
   validate or omits its selected CCDP version. Application freezes the credential
   and forwards the same value to Prover despite later configuration changes.
+  A configured GitHub client ID and credential of 512 bytes each start the
+  Bridge, and one byte more in either stops it at startup; the Application
+  rejects a record carrying a value past 512 bytes, and a Google client ID past
+  128 bytes under platform REQ-PLAT-76.
 - TEST-BRIDGE-04 (exercises REQ-BRIDGE-04):
   Callback queries/cookies/headers never reach the artifact request; failed refresh preserves the last valid HTML/policy pair, or serves inert unavailability.
 - TEST-BRIDGE-05: Withdrawn.
 - TEST-BRIDGE-06 (exercises REQ-BRIDGE-06):
   Compatible bundled Callback updates need no Bridge rebuild; unsupported browser versions fail locally and do not change the Bridge API version.
+- TEST-BRIDGE-07 (exercises REQ-BRIDGE-07):
+  Without Telegram configured, both routes are absent. With it, `/config`'s
+  Telegram entry has only `clientId`; the token route sends Basic
+  authentication and passes Telegram's status, body and `Content-Encoding`
+  through; a `code` or `redirectUri` over 512 bytes fails without contacting
+  Telegram; the token route's preflight grants `content-type`; a timeout,
+  redirect or oversized answer returns `502`; the key set is cached at most one
+  hour, and a `200` that is empty or not JSON is passed through uncached; the
+  key-set response carries `Cache-Control: no-store`.
+  Logs hold no code, verifier, token or identity.

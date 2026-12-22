@@ -3,7 +3,6 @@ import type { ByteRange } from './protocol.js'
 
 // JSON permits only space, tab, LF and CR between tokens.
 const JSON_WHITESPACE = [0x20, 0x09, 0x0a, 0x0d]
-const JSON_COLON = 0x3a
 const JSON_QUOTE = 0x22
 
 /** A comma or closing brace ends an object member. */
@@ -22,52 +21,102 @@ export function skipJsonWhitespace(bytes: Uint8Array, start: number): number {
   return start
 }
 
-/** Locate the sole ASCII `name` key followed by a colon; Latin-1 text offsets are byte offsets. */
-export function jsonField(
-  transcript: Uint8Array,
-  name: string,
-): { start: number; valueStart: number } {
-  const text = latin1.decode(transcript)
-  const key = `"${name}"`
-  let found: { start: number; valueStart: number } | undefined
-  for (let start = text.indexOf(key); start >= 0; start = text.indexOf(key, start + 1)) {
-    const colon = skipJsonWhitespace(transcript, start + key.length)
-    if (transcript[colon] !== JSON_COLON) continue
-    if (found) return invalidTranscript(`${name} is duplicated`)
-    found = { start, valueStart: skipJsonWhitespace(transcript, colon + 1) }
-  }
-  return found ?? invalidTranscript(`${name} is missing`)
+/** The received bytes every proof reveals ahead of the body: the status and the head's end. */
+const OK_STATUS = 'HTTP/1.1 200 '
+const HEAD_END = '\r\n\r\n'
+
+/** JSON structural bytes: `:`, `,`, `{`, `}`, `[`, `]`. */
+const JSON_STRUCTURAL = [0x3a, 0x2c, 0x7b, 0x7d, 0x5b, 0x5d]
+
+/** A member's whole range, where its value starts, and the value's bytes. */
+export interface Member {
+  range: ByteRange
+  valueStart: number
+  value: Uint8Array
 }
 
-export function quotedRange(
-  transcript: Uint8Array,
-  name: string,
-): { range: ByteRange; valueStart: number; value: Uint8Array } {
-  const field = jsonField(transcript, name)
-  if (transcript[field.valueStart] !== JSON_QUOTE)
-    return invalidTranscript(`${name} is not a string`)
-  const valueStart = field.valueStart + 1
-  const end = transcript.indexOf(JSON_QUOTE, valueStart)
-  if (end < 0) return invalidTranscript(`${name} is unterminated`)
-  return {
-    range: { start: field.start, end: end + 1 },
-    valueStart,
-    value: transcript.slice(valueStart, end),
-  }
-}
+/**
+ * A notarized response as the Platform Verifier reads it: `HTTP/1.1 200 ` at offset 0, the head
+ * ending at its first CRLFCRLF, and each member found by its delimiter, which must occur exactly
+ * once in the body after JSON whitespace beside a structural byte is removed (REQ-COMMON-19F).
+ * Offsets are always offsets into the received bytes.
+ */
+export class NotarizedResponse {
+  /** The status and the head's end, revealed in every proof. */
+  readonly head: ByteRange[]
+  /** The body after whitespace removal, one Latin-1 code unit per byte. */
+  readonly #body: string
+  /** The received offset of each byte of `#body`. */
+  readonly #offsets: number[]
 
-/** An unquoted JSON integer member: its digits, and the member range through the next `,` or `}`. */
-export function numericRange(
-  transcript: Uint8Array,
-  name: string,
-): { range: ByteRange; value: Uint8Array } {
-  const { start, valueStart } = jsonField(transcript, name)
-  let end = valueStart
-  while (transcript[end] >= 0x30 && transcript[end] <= 0x39) end++
-  const value = transcript.subarray(valueStart, end)
-  end = skipJsonWhitespace(transcript, end)
-  if (!JSON_MEMBER_END.includes(transcript[end])) invalidTranscript(`${name} is not an integer`)
-  return { value, range: { start, end: end + 1 } }
+  constructor(readonly received: Uint8Array) {
+    const text = latin1.decode(received)
+    if (!text.startsWith(OK_STATUS)) invalidTranscript('status is not HTTP/1.1 200')
+    const headEnd = text.indexOf(HEAD_END)
+    if (headEnd < 0) invalidTranscript('response head terminator is missing')
+    this.head = [
+      { start: 0, end: OK_STATUS.length },
+      { start: headEnd, end: headEnd + HEAD_END.length },
+    ]
+    const bodyStart = headEnd + HEAD_END.length
+    const kept: number[] = []
+    for (let at = bodyStart; at < received.length; ) {
+      let end = at
+      while (JSON_WHITESPACE.includes(received[end])) end++
+      if (end === at) {
+        kept.push(at++)
+        continue
+      }
+      const beside =
+        (at > bodyStart && JSON_STRUCTURAL.includes(received[at - 1])) ||
+        JSON_STRUCTURAL.includes(received[end])
+      if (!beside) for (let space = at; space < end; space++) kept.push(space)
+      at = end
+    }
+    this.#offsets = kept
+    this.#body = kept.map((at) => text[at]).join('')
+  }
+
+  /** The received offset of the last byte of `delimiter`, its sole occurrence in the body. */
+  #delimiter(delimiter: string, name: string): { start: number; last: number } {
+    const at = this.#body.indexOf(delimiter)
+    if (at < 0) return invalidTranscript(`${name} is missing`)
+    if (this.#body.includes(delimiter, at + 1)) return invalidTranscript(`${name} is duplicated`)
+    return { start: this.#offsets[at], last: this.#offsets[at + delimiter.length - 1] }
+  }
+
+  /** A string member, found by its `"name":"` delimiter, through its closing quote. */
+  string(name: string): Member {
+    const { start, last } = this.#delimiter(`"${name}":"`, name)
+    return this.#quoted(name, start, last + 1)
+  }
+
+  /**
+   * An id member: a string by its `"name":"` delimiter, or integer digits after `"name":` through
+   * the `,` or `}` that ends the member.
+   */
+  id(name: string, quoted: boolean): Member {
+    if (quoted) return this.string(name)
+    const { start, last } = this.#delimiter(`"${name}":`, name)
+    const valueStart = skipJsonWhitespace(this.received, last + 1)
+    let end = valueStart
+    while (this.received[end] >= 0x30 && this.received[end] <= 0x39) end++
+    const value = this.received.subarray(valueStart, end)
+    end = skipJsonWhitespace(this.received, end)
+    if (!JSON_MEMBER_END.includes(this.received[end]))
+      invalidTranscript(`${name} is not an integer`)
+    return { value, valueStart, range: { start, end: end + 1 } }
+  }
+
+  #quoted(name: string, start: number, valueStart: number): Member {
+    const end = this.received.indexOf(JSON_QUOTE, valueStart)
+    if (end < 0) return invalidTranscript(`${name} is unterminated`)
+    return {
+      range: { start, end: end + 1 },
+      valueStart,
+      value: this.received.slice(valueStart, end),
+    }
+  }
 }
 
 /** Case-fold a request field name, treating `_` as `-` as servers may for forbidden names. */

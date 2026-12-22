@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { test } from 'node:test'
 import { gzipSync } from 'node:zlib'
 import { Header } from 'tar'
 import { readArchive, safePath, selectMember } from './archive.ts'
-import { cache, packageDir } from './sources.ts'
+import { resolveDeclarations } from './assets.ts'
+import { cache, hash, packageDir } from './sources.ts'
 
 function tar(entries: { path: string; type?: 'File' | 'SymbolicLink' | 'Link'; body?: string }[]) {
-  const chunks: Buffer[] = []
+  const chunks: Uint8Array[] = []
   for (const entry of entries) {
     const body = Buffer.from(entry.body ?? '')
     const header = new Header({
@@ -23,6 +25,27 @@ function tar(entries: { path: string; type?: 'File' | 'SymbolicLink' | 'Link'; b
   }
   return gzipSync(Buffer.concat([...chunks, Buffer.alloc(1024)]))
 }
+
+test('a pinned archive and its members share one download', async (t) => {
+  const bytes = tar([
+    { path: 'a', body: 'one' },
+    { path: 'b', body: 'two' },
+  ])
+  const source = `https://release.test/${randomUUID()}.tar.gz`
+  const release = { source, mount: 'bundle', headers: {}, sha256: `sha256:${hash(bytes)}` }
+  t.after(() => rmSync(join(cache, 'downloads', encodeURIComponent(source)), { force: true }))
+  const fetch = t.mock.method(globalThis, 'fetch', async () => new Response(bytes))
+  const { local } = await resolveDeclarations([
+    { ...release, member: 'a' },
+    { ...release, mount: 'bundle.tar.gz' },
+    { ...release, member: 'b' },
+  ])
+  assert.equal(fetch.mock.callCount(), 1)
+  assert.deepEqual(
+    [...local.values()].map(({ bytes }) => bytes),
+    [Buffer.from('one'), bytes, Buffer.from('two')],
+  )
+})
 
 test('safe archives preserve paths and wildcard selectors select exactly once [LIBID-ASSET-024] [LIBID-ASSET-025]', async () => {
   mkdirSync(cache, { recursive: true })
