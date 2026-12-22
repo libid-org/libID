@@ -71,6 +71,15 @@ describe('scope', () => {
     )
   })
 
+  test("finds a call's leaf whatever the case of its callData", () => {
+    const s = scope(leaves)
+    const executions = leaves.map((l) => ({
+      target: l.target,
+      callData: `0x${l.selector.slice(2).toUpperCase()}00` as Hex,
+    }))
+    expect(s.calls(executions).map((c) => c.proof)).toEqual(OZ_PROOFS)
+  })
+
   test('no leaf is root 0; a call no leaf allows throws', () => {
     expect(scope([]).root).toBe(zeroHash)
     const short = { target: ESCROW, callData: '0x' as Hex }
