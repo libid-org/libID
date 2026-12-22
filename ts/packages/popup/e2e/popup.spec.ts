@@ -505,6 +505,55 @@ test('[POPUP-CONNECTION-008] [POPUP-CONNECTION-009] a cross-origin participating
   expect((await diag(page)).filter((c) => c === 'carrier-message-port')).toHaveLength(3)
 })
 
+for (const outcome of ['closed', 'connected'] as const) {
+  test(`[POPUP-CONNECTION-006] [POPUP-CONNECTION-008] an announced cross-origin hop is watched until its document is ${outcome}`, async ({
+    page,
+  }) => {
+    const { id, popup } = await open(page)
+    await expectPong(page, 0)
+    // The next document is still loading while the popup keeps showing this one.
+    let load!: () => void
+    const loading = new Promise<void>((resolve) => {
+      load = resolve
+    })
+    const requested = page.context().waitForEvent('request', (r) => r.url() === `${POPUP_B}/p`)
+    await page.context().route(`${POPUP_B}/p`, async (route) => {
+      await loading
+      await route.continue().catch(() => {})
+    })
+    await popup.evaluate(
+      ([url, id]) =>
+        void (
+          window as unknown as {
+            __conn: { navigate(u: string, f: URLSearchParams): Promise<void> }
+          }
+        ).__conn.navigate(url, new URLSearchParams({ c: id })),
+      [`${POPUP_B}/p`, id] as const,
+    )
+    await requested
+    await page.evaluate(() =>
+      (window as unknown as { __conn: { expectDocument(): void } }).__conn.expectDocument(),
+    )
+    const end = async () =>
+      (await events(page)).filter((e) => (e as { type: string }).type === 'end')
+    if (outcome === 'closed') {
+      await popup.close()
+      await expect
+        .poll(end)
+        .toEqual([{ type: 'end', outcome: 'failed', code: 'popup-unavailable' }])
+      load()
+      return
+    }
+    load()
+    await expect
+      .poll(async () => (await diag(page)).filter((c) => c === 'carrier-message-port'))
+      .toHaveLength(2)
+    await ping(page, 3)
+    await expectPong(page, 3)
+    expect(await end()).toEqual([])
+  })
+}
+
 test('[POPUP-CONNECTION-008] a cross-origin isolated destination needs a fallback constructor', async ({
   page,
 }) => {
