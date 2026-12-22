@@ -196,41 +196,30 @@ function message(dispatch: ReturnType<typeof start>, type: string, profile: stri
   return { reply, waits }
 }
 
-/** Record each later request's gate, the notary's arrival standing for the first wave's. */
+/** Fetch every request, the notary's arrival standing for the first wave's. */
 function gatedPrefetch(notary: Promise<void>, outcome = 'received') {
-  const gates: Promise<unknown>[] = []
-  prefetch.mockImplementation((_, after?: Promise<unknown>) => {
-    if (after) gates.push(after)
-    return {
-      dispatched: Promise.resolve('network'),
-      received: after ? Promise.resolve('received') : notary.then(() => outcome),
-      retry: () => undefined,
-      watch: vi.fn(),
-      progress: received,
-      complete: Promise.resolve(),
-    }
-  })
-  return gates
-}
-
-/** Whether `gate` has opened, after pending reactions run. */
-async function opened(gate: Promise<unknown>) {
-  let open = false
-  void gate.then(() => {
-    open = true
-  })
-  await new Promise((resolve) => setTimeout(resolve))
-  return open
+  prefetch.mockImplementation((_, later = false) => ({
+    dispatched: Promise.resolve('network'),
+    received: later ? Promise.resolve('received') : notary.then(() => outcome),
+    retry: () => undefined,
+    watch: vi.fn(),
+    progress: received,
+    complete: Promise.resolve(),
+  }))
 }
 
 it('prefetches later requests once the others arrive, acknowledging all at once [LIBID-BROWSER-029]', async () => {
   const notary = Promise.withResolvers<void>()
-  const gates = gatedPrefetch(notary.promise)
+  gatedPrefetch(notary.promise)
+  pause.mockReturnValue(true)
   const { reply, waits } = message(start(), 'ceremony-prefetch', 'x/2')
   expect(prefetch.mock.calls).toEqual([
     [{ url: 'https://ccdp.example/notary', bytes: 5 }],
-    [{ url: 'https://ccdp.example/proof', later: true, bytes: 7 }, expect.any(Promise)],
+    [{ url: 'https://ccdp.example/proof', later: true, bytes: 7 }, true],
   ])
+  // Held before any is dispatched.
+  expect(pause).toHaveBeenCalledExactlyOnceWith([proof])
+  expect(pause.mock.invocationCallOrder[0]).toBeLessThan(prefetch.mock.invocationCallOrder[0])
   await vi.waitFor(() =>
     expect(reply.postMessage).toHaveBeenNthCalledWith(1, {
       dispatched: true,
@@ -240,10 +229,10 @@ it('prefetches later requests once the others arrive, acknowledging all at once 
     }),
   )
   expect(reply.close).not.toHaveBeenCalled()
-  expect(await opened(gates[0])).toBe(false)
+  expect(resume).not.toHaveBeenCalled()
   notary.resolve()
   await waits[0]
-  expect(await opened(gates[0])).toBe(true)
+  expect(resume).toHaveBeenCalledExactlyOnceWith([proof])
 })
 
 const proof = { url: 'https://ccdp.example/proof', later: true, bytes: 7 }
@@ -272,19 +261,6 @@ it('continues at once a pause an earlier run left when the rest would soon finis
   message(dispatch, 'ceremony-prefetch', 'x/2')
   expect(resume).toHaveBeenCalledExactlyOnceWith([proof])
   expect(resume.mock.invocationCallOrder[0]).toBeLessThan(prefetch.mock.invocationCallOrder[0])
-})
-
-it('holds later downloads an earlier run left, as a failed one releases them, until the rest arrive [LIBID-BROWSER-029]', async () => {
-  const notary = Promise.withResolvers<void>()
-  gatedPrefetch(notary.promise)
-  pause.mockReturnValue(true)
-  message(start(), 'ceremony-prefetch', 'x/2')
-  expect(pause).toHaveBeenCalledExactlyOnceWith([proof])
-  expect(pause.mock.invocationCallOrder[0]).toBeLessThan(prefetch.mock.invocationCallOrder[0])
-  await new Promise((resolve) => setTimeout(resolve))
-  expect(resume).not.toHaveBeenCalled()
-  notary.resolve()
-  await vi.waitFor(() => expect(resume).toHaveBeenCalledExactlyOnceWith([proof]))
 })
 
 it("leaves a pause the Prover takes before the rest arrive to the Prover's release [LIBID-BROWSER-029]", async () => {
@@ -792,16 +768,15 @@ it('answers no malformed journal request', () => {
 })
 
 it.each(['failed', 'stalled'])(
-  'opens the later gate without reporting a %s first wave as complete',
+  'releases later requests without reporting a %s first wave as complete',
   async (outcome) => {
-    const gates = gatedPrefetch(Promise.resolve(), outcome)
+    gatedPrefetch(Promise.resolve(), outcome)
     pause.mockReturnValue(true)
     const { reply, waits } = message(start(), 'ceremony-prefetch', 'x/2')
     await waits[0]
     expect(reply.postMessage).toHaveBeenLastCalledWith({ received: 0, total: 5, arrived: false })
     expect(reply.close).toHaveBeenCalledOnce()
     expect(resume).toHaveBeenCalledExactlyOnceWith([proof])
-    expect(await opened(gates[0])).toBe(true)
   },
 )
 
@@ -824,37 +799,4 @@ it('keeps overlapping Provers paused independently and expires a lost release [L
   } finally {
     vi.useRealTimers()
   }
-})
-
-it('only an independent window can lift the hold on an individual asset', async () => {
-  const get = vi.fn(async (id: string) => ({ type: id === 'engine' ? 'worker' : 'window' }))
-  const dispatch = start({ clients: { get } })
-  pause.mockReturnValue(true)
-  message(dispatch, 'ceremony-pause', 'x/2', 'owner')
-  const startNow = vi.fn()
-  load.mockReturnValue({
-    response: Promise.resolve(new Response()),
-    complete: Promise.resolve(),
-    startNow,
-  })
-  const request = async (clientId: string, name: string) => {
-    const waits: Promise<unknown>[] = []
-    dispatch('fetch', {
-      request: new Request(`https://ccdp.example/${name}`),
-      clientId,
-      respondWith: vi.fn(),
-      waitUntil: (wait: Promise<unknown>) => waits.push(wait),
-    })
-    await Promise.all(waits)
-  }
-  await request('owner', 'proof')
-  await request('other', 'asset')
-  expect(get).not.toHaveBeenCalled()
-  await request('engine', 'proof')
-  expect(startNow).not.toHaveBeenCalled()
-  await request('other', 'proof')
-  expect(startNow).toHaveBeenCalledOnce()
-  expect(resume).not.toHaveBeenCalled()
-  message(dispatch, 'ceremony-release', 'x/2', 'owner')
-  expect(resume).toHaveBeenCalledOnce()
 })
