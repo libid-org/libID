@@ -365,6 +365,25 @@ describe('onboard', () => {
     ])
   })
 
+  test('quotes no token while the claimed ETH covers the refund', async () => {
+    const sent = relayer({
+      '/v1/quote': [[200, quote(50_000)]],
+      '/v1/relay': [[202, { id: '0xab', status: 'queued' }]],
+    })
+    const both = [
+      { token: NATIVE, amount: ETHER },
+      { token: TOKEN, amount: 5_000_000n },
+    ]
+    const o = onboarding(both)
+    const simulateContract = async () => {
+      throw new Error('no pool')
+    }
+    const client = { ...o.client, simulateContract } as unknown as PublicClient
+    const done = await onboard({ ...o, client })
+    expect(done).toMatchObject({ tokens: [NATIVE, TOKEN], swapped: [] })
+    expect(sent['/v1/relay']).toHaveLength(1)
+  })
+
   test('refuses a claim that cannot repay, before relaying', async () => {
     const priced: [number, unknown] = [200, quote(50_000, `${10n ** 15n}`)]
     relayer({ '/v1/quote': [priced, priced], '/v1/relay': [] })

@@ -342,13 +342,19 @@ export async function onboard(o: Onboarding): Promise<Onboarded> {
     holdings.find((h) => isAddressEqual(h.token, token) && h.amount > 0n)?.amount ?? 0n
   const eth = heldOf(coin)
   // Every approved token held is claimed; the one worth the most ETH to the
-  // quoter pays the swap.
-  const valued = routes
+  // quoter pays the swap, valued only once one is needed.
+  const approved = routes
     .map((route) => ({ route, held: heldOf(route.token) }))
     .filter((r) => r.held > 0n)
-    .map(async (r) => ({ ...r, worth: await quoteSwap(o.client, r.route, { in: r.held }) }))
-  const approved = await Promise.all(valued)
-  const best = approved.filter((r) => r.worth > 0n).sort((x, y) => (y.worth > x.worth ? 1 : -1))[0]
+  const value = async () => {
+    const valued = approved.map(async (r) => ({
+      ...r,
+      worth: await quoteSwap(o.client, r.route, { in: r.held }),
+    }))
+    const worth = (await Promise.all(valued)).filter((r) => r.worth > 0n)
+    return worth.sort((x, y) => (y.worth > x.worth ? 1 : -1))[0]
+  }
+  let valued: ReturnType<typeof value> | undefined
   const claimed = [...(eth > 0n ? [coin] : []), ...approved.map((r) => r.route.token)]
   if (claimed.length === 0) throw new ClaimTooSmall(0n, fee)
   const b = { wallet, fee, relayer: config.relayer, tokens: claimed }
@@ -387,6 +393,8 @@ export async function onboard(o: Onboarding): Promise<Onboarded> {
   const planned = async (refund: bigint): Promise<SwapPlan | undefined> => {
     const minOut = shortfall(refund, eth)
     if (minOut === 0n) return undefined
+    valued ??= value()
+    const best = await valued
     if (!best) throw new ClaimTooSmall(eth, refund)
     const quotedIn = await quoteSwap(o.client, best.route, { out: minOut })
     if (quotedIn > best.held) throw new ClaimTooSmall(eth + best.worth, refund)
