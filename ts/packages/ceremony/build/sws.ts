@@ -31,8 +31,13 @@ const BROTLI_QUALITY = 11
 const BROTLI_WINDOW_BITS = 24
 const GZIP_LEVEL = 6
 
-/** Formats already compressed natively (WOFF2 uses Brotli); sidecars add disk cost for <1% gain. */
-const precompressed = new Set(['.woff2'])
+/** WOFF2 uses Brotli. The pinned BN254 points grow under both Brotli and gzip. */
+function skipCompression(path: string): boolean {
+  return (
+    extname(path) === '.woff2' ||
+    /^\/ccdp\/assets\/mirror\/[a-f0-9]{64}\/(g1_compressed|g2)\.dat$/.test(path)
+  )
+}
 
 const brotliInFlight = new Map<string, Promise<Buffer>>()
 
@@ -65,6 +70,12 @@ function brotli(bytes: Buffer): Promise<Buffer> {
   return task
 }
 
+/** Bytes a browser that accepts Brotli receives for a record: its `.br` sidecar, or the file. */
+export async function wireBytes(path: string, bytes: Buffer): Promise<number> {
+  if (skipCompression(path)) return bytes.length
+  return Math.min((await brotli(bytes)).length, bytes.length)
+}
+
 const sidecars = [
   ['.br', brotli],
   ['.gz', (bytes: Buffer) => compressGzip(bytes, { level: GZIP_LEVEL })],
@@ -85,15 +96,16 @@ export async function writeDistribution(out: string, records: ReadonlyMap<string
   ]
   const tasks: Promise<void>[] = []
   for (const [path, { bytes, headers }] of records) {
-    const physical = /^\/ccdp\/v[1-9][0-9]*\/(prefetch|prover|prover\/fallback)$/.test(path)
-      ? `${path.replace(/\/fallback$/, '-fallback')}.html`
-      : path
+    const physical =
+      /^\/ccdp\/v[1-9][0-9]*\/(prefetch|prover|prover\/fallback|diag\/[a-z-]+)$/.test(path)
+        ? `${path.replace(/\/fallback$/, '-fallback')}.html`
+        : path
     files[path] = physical
     if (physical !== path) rewrites.push({ source: path, destination: physical })
     const target = join(out, 'public', physical)
     mkdirSync(dirname(target), { recursive: true })
     writeFileSync(target, bytes)
-    if (precompressed.has(extname(physical))) {
+    if (skipCompression(physical)) {
       for (const [extension] of sidecars) rmSync(target + extension, { force: true })
     } else {
       for (const [extension, encode] of sidecars)

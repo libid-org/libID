@@ -143,6 +143,8 @@ const externalPage = html(`
     const next = params.get('next')
     const delay = Number(params.get('delay') ?? '0')
     const button = document.getElementById('return')
+    // A provider page that cuts its opener, as some do.
+    if (params.has('disown')) window.opener = null
     button.onclick = () => location.replace(next)
     if (next) setTimeout(() => { button.disabled = false }, delay)
   </script>

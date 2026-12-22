@@ -1,3 +1,22 @@
+// Pages answer Accept: text/markdown with llms.txt for `/` and the build's
+// Markdown twin (`/specs/ccdp/` -> `/specs/ccdp.md`) elsewhere, else HTML.
+async function page(request, env, url) {
+  // ponytail: presence check like Cloudflare's Markdown for Agents; q-values ignored.
+  if (request.headers.get('Accept')?.includes('text/markdown')) {
+    const path = url.pathname === '/' ? '/llms.txt' : `${url.pathname.slice(0, -1)}.md`;
+    const markdown = await env.ASSETS.fetch(new Request(new URL(path, url), request));
+    if (markdown.ok) return varies(markdown, 'text/markdown; charset=utf-8');
+  }
+  return varies(await env.ASSETS.fetch(request));
+}
+
+function varies(response, type) {
+  const result = new Response(response.body, response);
+  result.headers.append('Vary', 'Accept');
+  if (type) result.headers.set('Content-Type', type);
+  return result;
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -23,7 +42,7 @@ export default {
     }
     const cloudflare = url.pathname === '/p/measure';
     if (url.pathname !== '/p/event' && !cloudflare) {
-      return env.ASSETS.fetch(request);
+      return url.pathname.endsWith('/') ? page(request, env, url) : env.ASSETS.fetch(request);
     }
     if (request.method !== 'POST') {
       return new Response(null, { status: 405, headers: { Allow: 'POST' } });

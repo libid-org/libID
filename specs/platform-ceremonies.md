@@ -1,6 +1,6 @@
 ---
 title: Identity-platform ceremonies
-description: libID ceremony profiles for Google, X, and GitHub, defining authenticated identity fields, OAuth flows, evidence, proof validity, and failure behavior.
+description: libID ceremony profiles for Google, X, GitHub, and Telegram, defining authenticated identity fields, OAuth flows, evidence, proof validity, and failure behavior.
 sidebar:
   order: 3
 ---
@@ -52,8 +52,8 @@ lowercase ASCII `identityPlatform`; the version is a separate integer and is
 never appended to that string.
 
 Each profile also fixes the attestation list of common REQ-COMMON-41 and the
-digest-binding method of common REQ-COMMON-02C. Google verifies no attestation
-and binds the digest as a public proof input; X and GitHub each verify two
+digest-binding method of common REQ-COMMON-02C. Google and Telegram verify no
+attestation and bind the digest as a public proof input; X and GitHub each verify two
 attestations — a token or token-exchange session and an identity session — and
 bind the digest through the revealed `code_verifier` of common
 REQ-COMMON-15A.
@@ -120,9 +120,11 @@ used in the resulting Submission.
 | Google | signed ID-Token `sub` | the `sub`, as signed | signed `email` |
 | X | `/2/users/me.data.id` JSON string | decimal digits, as sent | `username` |
 | GitHub | `/user.id` JSON integer token | decimal digits, as sent | `login` |
+| Telegram | signed ID-Token `id` JSON string | decimal digits, as signed | signed `preferred_username` |
 
 An identity's **id**, or account identifier, is the authenticated value in
-the second column: Google's `sub`, and the X and GitHub identifiers.
+the second column: Google's `sub`, Telegram's `id`, and the X and GitHub
+identifiers.
 `userId` is the id unchanged.
 
 - REQ-PLAT-05A (upholds SP-BIND-01):
@@ -148,8 +150,9 @@ the second column: Google's `sub`, and the X and GitHub identifiers.
   | Google | `libid.google.user-id` | `libid.google.handle` |
   | X | `libid.x.user-id` | `libid.x.handle` |
   | GitHub | `libid.github.user-id` | `libid.github.handle` |
+  | Telegram | `libid.telegram.user-id` | `libid.telegram.handle` |
 
-  A tag MUST NOT be a prefix of another tag, and none of the six above
+  A tag MUST NOT be a prefix of another tag, and none of the eight above
   is. Necessity: a node hashes `tag || value` with no separator, so
   distinct tags alone do not keep nodes apart: were one tag `t` and another
   `t || s`, the value `s || v` under `t` and the value `v` under `t || s`
@@ -157,9 +160,9 @@ the second column: Google's `sub`, and the X and GitHub identifiers.
   and a handle of one platform, from ever sharing a node, and separate a node from a plain
   `SHA256` of the value another system may publish.
 - REQ-PLAT-06 (upholds SP-BIND-01):
-  The Implementation MUST require an X or GitHub identifier to be 1 to 20
-  ASCII digits, exactly as the platform sent them: the contents of X's JSON
-  string and the bytes of GitHub's JSON number token. The Implementation
+  The Implementation MUST require an X, GitHub, or Telegram identifier to be
+  1 to 20 ASCII digits, exactly as the platform sent them: the contents of
+  X's and Telegram's JSON string and the bytes of GitHub's JSON number token. The Implementation
   MUST require a Google `sub` to be 1 to 31 bytes from `0x20` through
   `0x7e`, holding neither `"` nor `\`, as the bytes appear in the signed
   payload. Necessity: the digits, and a `sub` without a quote or a
@@ -179,15 +182,17 @@ Conformance vectors, each node computed independently with SHA-256:
 | Google | `sub: "110169484474386276334"` | `110169484474386276334` | `0x620866cfb4d2776a32cd94d8e8b55577526af86115ebf125d4ca1ca7bf07737e` |
 | X | `"id":"2244994945"` | `2244994945` | `0x68291869976ffad2abf3e933ec9ab2623395ff8b3b9242e655e1da3ef43d4f94` |
 | GitHub | `"id":583231` | `583231` | `0x475902b27989feb395b9b0cd3156aa573a9676c13155b8e7e3ddaf3e77181847` |
+| Telegram | `"id":"7051836294"` | `7051836294` | `0x9ff44e615ff14505c3a406e9931e2442ad4f56f3fb5b12e91c143fa6384a3a4c` |
 
 | Platform | Authenticated handle | Folded | Handle node |
 |---|---|---|---|
 | Google | `A.B+tag@Example.COM` | `a.b+tag@example.com` | `0x40169b5cc6400158aeef2a13b73a14fc36e5e1df8595572b8fe282a269f26dd4` |
 | X | `Alice_1` | `alice_1` | `0xe09c4f5bfbbc723bc35701ea9d718a1c5edb29b1ed5bb0cb0fabb3c43d8136af` |
 | GitHub | `OctoCat` | `octocat` | `0x381fb9d7d3b01214e58b94202ea10f78e169adef68bcc20d40c130deca6dfe74` |
+| Telegram | `Brynn_QX` | `brynn_qx` | `0xf6416e7788cea1d8d9d7ada243b2f998a33296b61db647298ce61722c04c925b` |
 
-Email, audience, client identifier, X username, and GitHub login never
-replace the immutable `userId`.
+Email, audience, client identifier, X username, GitHub login, and Telegram
+username never replace the immutable `userId`.
 
 ### 2.1a The token check and folding
 
@@ -227,11 +232,12 @@ The check is:
 - a handle, and a Google `sub`: 1 or more bytes from `0x20` through `0x7e`,
   holding neither `"` nor `\`, at most the circuit's buffer; nothing
   trimmed, so a space or an `@` is part of the value as sent;
-- an X or GitHub id: decimal digits under REQ-PLAT-06;
+- an X, GitHub, or Telegram id: decimal digits under REQ-PLAT-06;
 - a handle is then folded under REQ-PLAT-05B; an id never is.
 
-The buffers are X and GitHub handles 39 bytes, Google addresses 62 bytes,
-X and GitHub ids 20 digits, and a Google `sub` 31 bytes. A longer value fails
+The buffers are X and GitHub handles 39 bytes, Telegram handles 32 bytes,
+Google addresses 62 bytes, X, GitHub, and Telegram ids 20 digits, and a
+Google `sub` 31 bytes. A longer value fails
 to prove; it is never truncated.
 
 The circuits own the platform table. Each platform's tags, buffers and id
@@ -476,10 +482,13 @@ amount and receiver of §2.1b, which no proof commits.
 
 - REQ-PLAT-08P (upholds SP-BIND-01, SP-REPLAY-01):
   The Consumer MUST accept a bind call only under the operation domain
-  `keccak256(UTF8("libid.bind-identity"))`. The Consumer MUST reject
-  Authorized Transaction Data that is not exactly one target in the Chain
-  Profile's encoding. The Consumer MUST reject a bind call whose
-  Transaction Author is not that target.
+  `keccak256(UTF8("libid.bind-identity"))`, as the returned operation
+  domain or as the domain of its own entry (common REQ-COMMON-01G). The Consumer MUST reject Authorized
+  Transaction Data that is not exactly one target in the Chain Profile's
+  encoding. The Consumer MUST reject a bind call whose Transaction Author
+  is not that target. In an Operation List, that target is its own entry's
+  `data` (common REQ-COMMON-01I), so the bind call carries the same
+  arguments in either form.
   Necessity: the target is the one value the user authorized, and requiring
   the Transaction Author to be the target leaves a proof usable only by the
   wallet it names.
@@ -487,7 +496,9 @@ amount and receiver of §2.1b, which no proof commits.
   The Consumer MUST reject a bind call whose fee amount is zero while its fee
   receiver is nonzero, or whose fee amount is nonzero while its fee receiver is
   the zero address. The Consumer MUST reject a bind call whose native value
-  differs from the quotation of common REQ-COMMON-06E plus the fee amount.
+  differs from the payload quotation of common REQ-COMMON-06F plus the fee
+  amount. The Consumer MUST forward that quotation to the Proof Verifier as
+  the verification value of common REQ-COMMON-05.
   On accepting a bind call with a nonzero fee amount, the Consumer MUST
   transfer exactly that amount to the fee receiver. The Consumer MUST reject
   the bind call when that transfer fails. The Consumer MUST emit an event
@@ -502,14 +513,20 @@ amount and receiver of §2.1b, which no proof commits.
   A bind call under another operation domain is rejected. Authorized
   Transaction Data that is not exactly one encoded target, including a
   target followed by a chain identifier, is rejected, and so is a bind call
-  whose Transaction Author is not the target. One Submission is accepted by
+  whose Transaction Author is not the target. At a Consumer that accepts
+  Operation Lists, a list with no `libid.bind-identity` entry is rejected;
+  a list whose `libid.bind-identity` entry carries the encoded Transaction
+  Author binds that target; and the same list in a bind call by another
+  Transaction Author is rejected. One Submission is accepted by
   the Consumers of two Consumer Chains, once at each, and a second bind call
   of it on either is rejected. A fee amount without a receiver, and a
-  receiver without an amount, are rejected. A native value one unit above or
-  below the quotation plus the fee amount is rejected. An accepted bind call
+  receiver without an amount, are rejected. A native value one unit above
+  or below the payload quotation plus the fee amount is rejected; after a
+  standalone verification of the same payload in the transaction, the fee
+  amount alone binds. An accepted bind call
   with a fee delivers exactly the amount to the receiver and emits the fee
   event; a receiver that refuses the value rejects the bind call; and a bind
-  call without a fee moves exactly the quotation.
+  call without a fee moves exactly the payload quotation.
 
 ### 2.2 Metadata ordering and validity ceilings
 
@@ -520,6 +537,7 @@ Proof validity and mutable-metadata ordering use the authenticated times below.
 | Google | signed ID-Token `exp` | evidence time minus `futureObservationAllowance` | evidence time |
 | X | the token attestation's signed creation time | evidence time minus `futureObservationAllowance` | evidence time plus `proofLifetime` |
 | GitHub | the token-exchange attestation's signed creation time | evidence time minus `futureObservationAllowance` | evidence time plus `proofLifetime` |
+| Telegram | signed ID-Token `iat` (REQ-PLAT-78) | evidence time minus `futureObservationAllowance` | evidence time plus `proofLifetime` |
 
 The subtraction saturates at zero: an evidence time no greater than the
 allowance gives a `metadataObservedAt` of zero.
@@ -795,8 +813,9 @@ pins, with both directions wholly revealed. Anyone may submit a reading, and
 each admitted reading pays that Notary Service one Notary Fee. Google Submissions
 still reach no Notary Service and pay no fee. The Google Key List keeps two
 generations, each one reading's key set and creation time. Trust in a
-generation lapses with time, with no transaction from anyone, and ends
-sooner once two readings that each change the set follow it.
+generation lapses with time, with no transaction from anyone. A modulus a
+reading drops stays trusted for at most the previous grace, and a generation
+is gone once two readings that each change the set follow it.
 
 | Constant | Value | Meaning |
 |---|---|---|
@@ -805,6 +824,7 @@ sooner once two readings that each change the set follow it.
 | maximum reading lead | 300 s | how far a reading's creation time may run ahead of Block Time |
 | maximum reading age | 3600 s | how far a reading's creation time may trail Block Time |
 | generation lifetime | 2592000 s (30 days) | the longest a generation stays trusted after its reading's creation time |
+| previous grace | 7200 s (2 hours) | the longest a modulus only the previous generation lists stays trusted after the block that made that generation previous |
 | key limit | 8 | the most keys one reading may carry |
 | modulus length | 256 bytes | the decoded `n` of every key: an RSA-2048 modulus |
 | public exponent | `AQAB` | the `e` of every key: 65537 |
@@ -854,25 +874,35 @@ sooner once two readings that each change the set follow it.
 - REQ-PLAT-72 (upholds SP-BIND-01):
   When an admitted reading lists the same set of moduli as the current
   generation, the Google Key List MUST restart the current generation from
-  that reading's creation time and leave the previous generation unchanged.
-  When an admitted reading lists a different set, the Google Key List MUST
-  make the current generation the previous one, discard the generation that
-  was previous, and make the reading the current generation. The Google Key
-  List MUST trust a modulus that either generation lists until one generation
-  lifetime after the creation time of the later generation that lists it. The
-  Google Key List MUST NOT trust a modulus from that time on, or one neither
-  generation lists. Necessity: a token minted under a key Google has just
-  dropped is presented for the rest of its hour, and the previous generation
-  covers it. Trust that lapses by time retires a key Google stopped publishing
-  with no transaction from anyone, and 30 days is runway for a submitter
-  outage, not a key's life. The generation lifetime bounds trust and does not
-  promise it: the second reading that changes the set after the latest reading
-  listing a modulus discards that modulus at once. This hits a modulus that
-  unexpired tokens still use when two such readings land within their hour, as
-  when Google's servers serve three different sets at once during a rotation.
-  Valid Google proofs under it are then rejected until a reading lists it
-  again, and for good once Google stops listing it. That loss is the cost of
-  keeping only two generations.
+  that reading's creation time and leave the previous generation and its trust
+  end unchanged. When an admitted reading lists a different set, the Google
+  Key List MUST make the current generation the previous one, discard the
+  generation that was previous, and make the reading the current generation.
+  The Google Key List MUST set the previous generation's trust end to the
+  earlier of one generation lifetime after that generation's creation time and
+  one previous grace after the Block Time of the block that admits the
+  reading. The Google Key List MUST trust a modulus the current generation
+  lists until one generation lifetime after the current generation's creation
+  time, and a modulus only the previous generation lists until the previous
+  generation's trust end. The Google Key List MUST NOT trust a modulus from
+  that time on, or one neither generation lists. Where the previous generation
+  has no recorded trust end, the Google Key List MUST NOT trust a modulus only
+  it lists. Necessity: a token minted under a key Google has just dropped is
+  presented for the rest of its hour, and the previous generation covers it.
+  The previous grace covers that hour and the next reading, and ends trust in
+  a dropped key within hours rather than a generation lifetime. It counts from
+  the admitting block because a reading may land up to the maximum reading age
+  after its creation time. Trust that lapses by time retires a key Google
+  stopped publishing with no transaction from anyone, and 30 days is runway
+  for a submitter outage, not a key's life. The two bounds limit trust and do
+  not promise it. A reading that lacks a modulus unexpired tokens still use,
+  as when Google's servers serve different sets at once during a rotation,
+  leaves that modulus trusted for at most one previous grace, within which a
+  reading listing it restores it. The second reading that changes the set after the
+  latest reading listing a modulus discards that modulus at once. Valid Google
+  proofs under it are then rejected until a reading lists it again, and for
+  good once Google stops listing it. That loss is the cost of keeping only two
+  generations.
 - REQ-PLAT-73 (upholds SP-BIND-01):
   The Google Key List MUST NOT expose an operation, other than admitting a
   reading or an upgrade by the Verifier Governance Process, that adds,
@@ -890,8 +920,9 @@ reading that lists the key Google signs with, paying its Notary Fee. That
 permits recovery, not uninterrupted availability. Availability assumes that
 Google lists a key before it signs with it and that a reading listing the key
 lands in between. It also assumes that a reading lands at least once per
-generation lifetime and that no two readings discard a modulus still in use
-(REQ-PLAT-72). Nothing guarantees the lead:
+generation lifetime, that a reading listing a modulus still in use lands
+within one previous grace of a reading that drops it, and that no two readings
+discard a modulus still in use (REQ-PLAT-72). Nothing guarantees the lead:
 [OIDC §10.1.1](https://openid.net/specs/openid-connect-core-1_0.html#RotateSigKeys)
 lets a signer start using a new key at its discretion. Until a reading that
 lists a newly signing key lands, valid Google proofs under it are rejected.
@@ -1208,7 +1239,8 @@ the bearer range and constrains its charset under REQ-PLAT-30. Per common
 | attestation timestamp | not a range | the attestation's own signed creation time, which derives the authenticated validity ceiling per §2.2 |
 | `"access_token":"` and the closing quote immediately around the bearer value | yes | anchor the committed bearer range as that field's value, per common REQ-COMMON-18A |
 | bearer range | committed | a blinded commitment, opened only in circuit |
-| everything else | no | the response status line and headers, `scope`, `token_type`, other response fields |
+| `HTTP/1.1 200 ` at offset zero and the response's first `\r\n\r\n` | yes | the response framing of common REQ-COMMON-19G: the Platform Verifier refuses any other status and counts anchors only after the head end |
+| everything else | no | the rest of the status line, the headers, `scope`, `token_type`, other response fields |
 
 Neither the authority nor the attestation timestamp is a transcript range.
 The authority reaches the Platform Verifier as
@@ -1219,7 +1251,7 @@ REQ-PLAT-56A holds to the pinned authority, and that header is
 prover-composed text that says nothing about which server answered. The
 timestamp is the signed creation time of the attested data itself, which is why common REQ-COMMON-25 can forbid inferring it from a
 response header. The two delimiter reveals are what anchor the committed range in the
-received direction, which would otherwise reveal no byte at all and leave that
+received direction, which would otherwise reveal no byte of its body and leave that
 range indistinguishable from a `refresh_token` value.
 
 Those reveals and the Platform Verifier's `code_verifier` comparison under
@@ -1352,8 +1384,8 @@ The two ranges account for the request's signed transcript length exactly,
 with no gap and no overlap, per common REQ-COMMON-35 and REQ-COMMON-36, so
 the request leaves no byte undisclosed and uncommitted.
 
-The response direction reveals only the anchors around the two identity
-values. Each value is its own committed range, and every other response
+The response direction reveals the response framing of common REQ-COMMON-19G
+and the anchors around the two identity values, and nothing else. Each value is its own committed range, and every other response
 byte stays behind a [§4.1](#41-attested-data) range commitment:
 
 | Range | Revealed | Why |
@@ -1362,7 +1394,8 @@ byte stays behind a [§4.1](#41-attested-data) range commitment:
 | the `data.id` value | committed | its own range commitment, opened only in circuit (REQ-PLAT-32D) |
 | `"username":"` and, after the value, its closing quote | yes | anchor the committed `username` range per REQ-PLAT-31 |
 | the `data.username` value | committed | its own range commitment, opened only in circuit (REQ-PLAT-32D) |
-| everything else | no | status line, headers, display name, and every other response field |
+| `HTTP/1.1 200 ` at offset zero and the response's first `\r\n\r\n` | yes | the response framing of common REQ-COMMON-19G: the Platform Verifier refuses any other status and counts anchors only after the head end |
+| everything else | no | the rest of the status line, the headers, display name, and every other response field |
 
 Every committed range of this direction is bounded by a revealed delimiter
 on each side that faces one, and by the signed transcript boundary of common
@@ -1374,7 +1407,8 @@ requires.
   delimiters and their closing quotes in the `/2/users/me` response, and
   MUST commit each value, exactly the bytes between its delimiter and its
   closing quote, as its own range. The Implementation MUST redact every
-  other response byte behind a range commitment. Necessity: the anchors are
+  other response byte, except the framing of common REQ-COMMON-19G, behind a
+  range commitment. Necessity: the anchors are
   what tell the Platform Verifier which commitments hold the identity, and a
   revealed value would put the id and handle on the Consumer Chain.
 - REQ-PLAT-31 (upholds SP-BIND-01):
@@ -1680,7 +1714,8 @@ as it verifies the `/user` attestation.
 | token endpoint authority | not a range | the Notary Service authenticated the TLS server identity, and the Platform Verifier compares the attested authority against its pinned constant per common REQ-COMMON-21A |
 | the request line and every request header | yes | the Platform Verifier compares the method and path with its profile constants, requires `host` and the media type that selects the parser the platform applied to the body rows beneath this one (common REQ-COMMON-21B), and refuses the headers REQ-PLAT-56A forbids |
 | `client_secret` | yes | public application credential; complete form validation under REQ-PLAT-61 leaves no hidden request field |
-| everything else | no | the response status line and headers, `scope`, `token_type`, other response fields |
+| `HTTP/1.1 200 ` at offset zero and the response's first `\r\n\r\n` | yes | the response framing of common REQ-COMMON-19G: the Platform Verifier refuses any other status and counts anchors only after the head end |
+| everything else | no | the rest of the status line, the headers, `scope`, `token_type`, other response fields |
 
 Every unrevealed range stays behind a [§4.1](#41-attested-data) range
 commitment. The delimiter row is what anchors the committed bearer range in
@@ -1720,7 +1755,7 @@ body; common REQ-COMMON-18A holds the request range to the signed layout.
   immediately following it. The Platform Verifier MUST reject a
   token-exchange attestation whose committed range is not framed by exactly
   those revealed bytes. Necessity: the exchange response reveals no other
-  byte, so without this anchor nothing distinguishes the committed range from
+  byte of its body, so without this anchor nothing distinguishes the committed range from
   a `refresh_token` value, and the revealed bound common REQ-COMMON-18A wants
   on every hidden range is absent.
 - REQ-PLAT-43E (upholds SP-CLIENT-01):
@@ -1802,8 +1837,8 @@ The two ranges account for the request's signed transcript length exactly,
 with no gap and no overlap, per common REQ-COMMON-35 and REQ-COMMON-36, so
 the request leaves no byte undisclosed and uncommitted.
 
-The response direction reveals only the anchors around the two identity
-values. Each value is its own committed range, and every other response
+The response direction reveals the response framing of common REQ-COMMON-19G
+and the anchors around the two identity values, and nothing else. Each value is its own committed range, and every other response
 byte stays behind a [§4.1](#41-attested-data) range commitment:
 
 | Range | Revealed | Why |
@@ -1812,7 +1847,8 @@ byte stays behind a [§4.1](#41-attested-data) range commitment:
 | the `id` integer token's digits | committed | its own range commitment, opened only in circuit (REQ-PLAT-52C) |
 | `"login":"` and, after the value, its closing quote | yes | anchor the committed `login` range per REQ-PLAT-51 |
 | the `login` value | committed | its own range commitment, opened only in circuit (REQ-PLAT-52C) |
-| everything else | no | status line, headers, and every other response field |
+| `HTTP/1.1 200 ` at offset zero and the response's first `\r\n\r\n` | yes | the response framing of common REQ-COMMON-19G: the Platform Verifier refuses any other status and counts anchors only after the head end |
+| everything else | no | the rest of the status line, the headers, and every other response field |
 
 Every committed range of this direction is bounded by a revealed delimiter
 on each side that faces one, and by the signed transcript boundary of common
@@ -1827,7 +1863,8 @@ requires.
   its own range. The Implementation MUST keep the JSON whitespace GitHub puts
   inside either member in a revealed range, per common REQ-COMMON-19F, and
   out of the committed value. The Implementation MUST redact every other
-  response byte behind a range commitment. Necessity: the anchors are what
+  response byte, except the framing of common REQ-COMMON-19G, behind a range
+  commitment. Necessity: the anchors are what
   tell the Platform Verifier which commitments hold the identity, and a
   revealed value would put the id and handle on the Consumer Chain.
 - REQ-PLAT-51 (upholds SP-BIND-01):
@@ -1885,6 +1922,113 @@ proof.
   code but usable evidence was lost. Necessity: browser token exchange remains
   a single-use, non-recoverable step; no Bridge result or replay exists.
 
+## 6a. Telegram ceremony
+
+```text
+identityPlatform = "telegram"
+platformCeremonyVersion = 1
+```
+
+Telegram uses OIDC with an authorization code. Its token endpoint needs a
+confidential client secret, so the [OAuth Bridge](oauth-bridge.md#telegram-profile)
+swaps the code. The evidence is the signed ID token. The Prover checks it
+with Telegram's keys, which the Bridge relays.
+
+The digest is bound by the OIDC `nonce` (common REQ-COMMON-02A). PKCE only
+protects the code at the swap; no verifier compares it.
+
+### 6a.1 Authorization request
+
+`GET https://oauth.telegram.org/auth`:
+
+| Order | Field | Exact value |
+|---|---|---|
+| 1 | `response_type` | `code` |
+| 2 | `client_id` | configured client identifier (the bot id) |
+| 3 | `redirect_uri` | immutable redirect URI |
+| 4 | `scope` | `openid profile` |
+| 5 | `state` | immutable one-use OAuth state |
+| 6 | `nonce` | `BASE64URL_NOPAD(authorizationDigest)` |
+| 7 | `code_challenge` | PKCE challenge per common §7 |
+| 8 | `code_challenge_method` | `S256` |
+
+- REQ-PLAT-80 (upholds SP-DELIVERY-01):
+  The Prover MUST accept the Telegram return only as a query carrying one
+  `code` and one `state` matching its live ceremony. The Bridge bounds the
+  swapped `code` ([OAuth Bridge](oauth-bridge.md#telegram-profile)). An
+  `error` of `access_denied` is a denial and any other `error` a failure. A
+  nonempty fragment, a duplicated field, both `code` and `error`, or an
+  `id_token`, `access_token`, or `refresh_token` is refused before the swap.
+  An `iss` field is provider metadata and changes nothing.
+
+### 6a.2 Token rules
+
+- REQ-PLAT-77 (upholds SP-BIND-01, SP-CLIENT-01):
+  The Prover MUST accept only an RS256 ID token with a non-empty `kid`, where:
+  - `iss` is exactly `https://oauth.telegram.org`;
+  - `aud` is a string equal to the configured client id;
+  - `nonce` is 43 base64url characters encoding 32 bytes. The Prover never
+    holds the digest: the Platform Verifier and the Client compare the nonce
+    with it;
+  - `iat` is an integer with `iat ≤ now + 5 min` and `now < iat + 1 h`.
+- REQ-PLAT-78 (upholds SP-BIND-01):
+  Telegram's evidence time MUST be the signed `iat`, so
+  `metadataObservedAt` is `iat − 300` under §2.2. `exp` is not used.
+  Necessity: Telegram's tokens live 30 seconds, too short for proving, and an
+  `iat` inside the skew must not outrank a later binding.
+- REQ-PLAT-79:
+  The token MUST carry `preferred_username`. Version 1 refuses an account
+  without one and tells the user to set a username.
+
+| Field | Source | Rule |
+|---|---|---|
+| id | signed `id` | decimal digits, at most 20 |
+| handle | signed `preferred_username` | the identity table's rule: not empty, at most 32 bytes, no quote or backslash, A–Z folded under REQ-PLAT-05B |
+
+`sub` is not the account id and is not used. The circuit and the Platform
+Verifier own their checks of these fields. Its tags, circuit buffers, and
+conformance vectors are the circuit's Telegram entry, given in §2.1.
+
+### 6a.3 Signing keys
+
+The bot signs its ID tokens with RS256. BotFather also offers ES256, EdDSA
+and ES256K; the Prover and the circuit refuse them, so a bot set to one of
+those cannot prove an identity.
+
+A key may sign tokens before any reading lists it. The Bridge relays the
+keys to the Prover and could substitute them, so only the Platform
+Verifier's list decides which key is trusted.
+
+`TelegramJwtRoots` holds the latest notarized reading of the key set and the
+one before it. A key the latest reading lists stays trusted for 30 days after
+the notary's time of that reading, and a later reading of the same set
+extends it. A reading of a different set moves the latest reading to the
+previous one and drops what the previous one held. A key only the previous
+reading lists stays trusted until the earlier of 30 days after that reading's
+notary time and 2 hours after the block that made it previous. A later
+reading of the same set leaves that end unchanged. Where the previous reading
+has no recorded end, as after an upgrade from a layout without one, a key
+only it lists is not trusted. Nothing else adds or removes a key.
+
+The 2 hours cover a proof's hour (REQ-PLAT-77) and the next reading, and end
+trust in a dropped key within hours rather than 30 days. They count from the
+block because a reading may land up to an hour after its notary time.
+
+- REQ-PLAT-81 (upholds SP-CLIENT-01):
+  The Platform Verifier MUST reject a proof whose RSA modulus
+  `TelegramJwtRoots` does not list as trusted. `TelegramJwtRoots` MUST refuse a
+  reading that holds an RSA key whose exponent is not 65537, the exponent the
+  circuit verifies.
+- REQ-PLAT-82:
+  The Verifier Governance Process MUST keep notarized readings of
+  `https://oauth.telegram.org/.well-known/jwks.json` reaching
+  `TelegramJwtRoots`, so that a key published in that key set is listed
+  within one hour of its publication, the proof lifetime of REQ-PLAT-77
+  (`PROOF_LIFETIME_SECONDS_TELEGRAM`), and no listed key lapses while
+  Telegram still publishes it.
+  Necessity: a proof under an unlisted key fails; listing a published key
+  within one lifetime limits the failures to tokens issued in that hour.
+
 ## 7. Adding an identity platform
 
 The Platform Profile for a new platform MUST define a stable platform
@@ -1913,8 +2057,9 @@ Platform Verifier, Google Key List, Notary Service, Consumer.
   recomputed digest, independently of the browser result-consistency checks.
 - TEST-PLAT-02 (exercises REQ-PLAT-05A, REQ-PLAT-05B, REQ-PLAT-05C, REQ-PLAT-06):
   The §2.1 id and handle node vectors reproduce, and each listed malformed
-  identifier fails to prove: an X or GitHub id holding a non-digit, a space
-  before it, or more than 20 digits, while `0123` proves as sent; and a
+  identifier fails to prove: an X, GitHub, or Telegram id holding a
+  non-digit, a space before it, or more than 20 digits, while `0123` proves
+  as sent; and a
   Google `sub` of 32 bytes or holding `"`, `\`, or a tab, while one with a
   leading `0` proves unchanged.
 - TEST-PLAT-03 (exercises REQ-PLAT-11, REQ-PLAT-12):
@@ -2114,8 +2259,9 @@ Platform Verifier, Google Key List, Notary Service, Consumer.
 - TEST-PLAT-16 (exercises REQ-PLAT-53):
   A ceremony whose exchange response was lost restarts from authorization.
 - TEST-PLAT-17 (exercises REQ-PLAT-01, REQ-PLAT-01A, REQ-PLAT-01B, REQ-PLAT-02, REQ-PLAT-03):
-  The launch profile pairs are exactly `("google", 1)`, `("x", 1)`, and
-  `("github", 1)`; a suffixed platform string is not one of those profiles. A
+  The launch profile pairs are exactly `("google", 1)`, `("x", 1)`,
+  `("github", 1)`, and `("telegram", 1)`; a suffixed platform string is not
+  one of those profiles. A
   live ceremony that substitutes a newer profile is rejected, a profile missing
   from the Application, Distribution list, or Bridge configuration is
   ineligible, and the profile identifies the same proof statement
@@ -2192,13 +2338,13 @@ Platform Verifier, Google Key List, Notary Service, Consumer.
   seconds behind it, or no later than the current generation is rejected. A
   newer reading of the same set restarts the current generation and keeps
   the previous one. A newer reading of a different set makes the current
-  generation previous and drops the older one. A modulus that either
-  generation lists is trusted until 2592000 seconds after the creation time
-  of the later generation listing it, and a Google proof under it is
-  rejected from that moment on. A Google proof under a modulus neither
-  generation lists is rejected. The second reading that changes the set
-  after the latest reading listing a modulus ends its trust, even with fewer
-  than 2592000 seconds elapsed.
+  generation previous and drops the older one. A modulus the current
+  generation lists, whether or not the previous one does, is trusted until
+  2592000 seconds after the current generation's creation time, and a Google
+  proof under it is rejected from that moment on. A Google proof under a
+  modulus neither generation lists is rejected. The second reading that
+  changes the set after the latest reading listing a modulus ends its trust,
+  even with fewer than 2592000 seconds elapsed.
 - TEST-PLAT-25 (exercises REQ-PLAT-73):
   No Google Key List operation other than an admitted reading or an upgrade
   adds, removes, or re-dates a modulus. A caller other than the Verifier
@@ -2206,6 +2352,33 @@ Platform Verifier, Google Key List, Notary Service, Consumer.
   Key List a Platform Verifier reads, or change which Notary Service that
   Google Key List pins. A Platform Verifier switched to a
   new Google Key List trusts no modulus until a reading lands there.
+- TEST-PLAT-28 (exercises REQ-PLAT-72):
+  The current generation is read at creation time T, and a reading of a
+  different set lands in a block at Block Time B. A modulus only the
+  previous generation lists is trusted until the earlier of T + 2592000 and
+  B + 7200 seconds: until B + 7200 for a block 19 days after T, and until
+  T + 2592000 for a block 30 minutes before T + 2592000. A Google proof under
+  it is rejected from that moment on. A newer reading of the current set
+  leaves that moment unchanged. A modulus both generations list is trusted
+  until 2592000 seconds after the current generation's creation time. On a
+  Google Key List upgraded from a layout without the previous generation's
+  trust end, a modulus only the previous generation lists is not trusted.
+
+- TEST-PLAT-26 (exercises REQ-PLAT-80):
+  A Telegram return in the fragment, with a duplicated `state` or `code`,
+  both `code` and `error`, another ceremony's `state`, or an `id_token`,
+  `access_token`, or `refresh_token` is refused before any Bridge request;
+  `access_denied` resolves as a denial; an added `iss` leaves the outcome
+  unchanged.
+- TEST-PLAT-27 (exercises REQ-PLAT-81, REQ-PLAT-82):
+  A Telegram proof that satisfies the circuit under a modulus
+  `TelegramJwtRoots` does not list is rejected by the Platform Verifier. The
+  deployment names the keeper that submits notarized readings of Telegram's
+  key set. Once Telegram publishes a new key, that keeper's next reading
+  lists it within one hour. A reading holding an RSA key with an exponent
+  other than 65537 is refused. A proof under a modulus only the previous
+  reading lists is rejected from the earlier of 30 days after that reading's
+  notary time and 2 hours after the block that made it previous.
 
 ## 9. Security Considerations
 
@@ -2223,11 +2396,14 @@ This document enforces SP-BIND-01, SP-CLIENT-01, SP-EXCHANGE-01,
 SP-FRESH-01, and SP-PRIV-01 for the launch platforms, under the assumptions of
 [common §3](ceremony-common.md#3-assumptions).
 
-Google is the only platform whose evidence is a bearer artifact: an ID Token
-is complete evidence to whoever holds it. Its delivery is therefore
-trust-bearing, and ASM-PROV-01 carries that weight. X and GitHub deliver an
-authorization code, which is not evidence until redeemed, so a code alone
-grants nothing.
+Google's and Telegram's evidence is a bearer artifact: an ID Token is
+complete evidence to whoever holds it. Google delivers its ID Token in the
+authorization response, so that delivery is trust-bearing, and ASM-PROV-01
+carries that weight. X, GitHub, and Telegram deliver an authorization code,
+which is not evidence until redeemed, so a code alone grants nothing.
+Telegram's ID Token comes from the OAuth Bridge's code swap, so the Bridge
+sees that evidence as well
+([OAuth Bridge](oauth-bridge.md#telegram-profile)).
 
 X and GitHub are public clients. GitHub's application credential is a
 required request field, not a confidential authenticator of the presenter.
@@ -2245,8 +2421,8 @@ provides no confidentiality. This changes neither the downstream proof checks
 nor their trust roots.
 
 SP-BIND-01 rests on the platform enforcing the PKCE challenge match
-(ASM-PROV-02) for X and GitHub, and on Google reflecting the requested nonce
-into a signed token (ASM-PROV-05). ASM-PROV-02 is a live dependency on
+(ASM-PROV-02) for X and GitHub, and on Google and Telegram reflecting the
+requested nonce into a signed token (ASM-PROV-05). ASM-PROV-02 is a live dependency on
 platform behavior rather than a proven property. The Implementation claiming
 conformance MUST run a recurring check that each platform still rejects a
 mismatched `code_verifier`.
@@ -2273,11 +2449,12 @@ and the id and handle by their own commitments and the nodes the circuit
 outputs in their place.
 
 The notary key is a trust root for X and GitHub evidence and for Google's
-signing moduli, which enter the Google Key List only through readings it
-authenticates (§3.4). Its compromise mints fresh X and GitHub evidence until
-the key is removed. It can also admit a forged Google modulus, trusted for up
-to 30 days after its forged reading unless governance selects another Google
-Key List or upgrades this one. Neither undoes authority already committed.
+and Telegram's signing moduli, which enter the Google Key List and
+`TelegramJwtRoots` only through readings it authenticates (§3.4, §6a.3). Its
+compromise mints fresh X and GitHub evidence until the key is removed. It can
+also admit a forged Google or Telegram modulus, trusted for up to 30 days
+after its forged reading unless governance selects another Google Key List
+or `TelegramJwtRoots`, or upgrades the one that admitted it. Neither undoes authority already committed.
 
 Google has no server-side token exchange. Its fragment is not visible at
 HTTP ingress, although the deployment controls Callback code. Its signed

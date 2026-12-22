@@ -1,6 +1,6 @@
 import { PopupError } from '@libid/popup'
 import { type FakeConnection, fakeConnection } from '@libid/popup/testing'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, type Mock, vi } from 'vitest'
 import { CEREMONY_ID, type FakeDocumentUi, fakeDocumentUi } from '../../testing/index.js'
 import { messages, popupErrorMessages } from '../uiMessages.js'
 import { startCallback } from './callback.js'
@@ -22,11 +22,18 @@ const v1Inputs = [['https://app.test', 'https://ccdp.test'], 'https://ccdp.test'
 let connection: FakeConnection
 let ui: FakeDocumentUi
 let config: unknown
-let locationInput: { search: string; hash: string; pathname: string; origin: string }
+let locationInput: {
+  search: string
+  hash: string
+  pathname: string
+  origin: string
+  replace: Mock<(url: string) => void>
+}
 
 const cleared = () => expect(locationInput.search + locationInput.hash).toBe('')
 
 beforeEach(() => {
+  vi.stubGlobal('window', { close: vi.fn() })
   vi.clearAllMocks()
   vi.spyOn(console, 'error').mockImplementation(() => {})
   connection = fakeConnection({ peerOrigin: 'https://app.test' })
@@ -37,6 +44,7 @@ beforeEach(() => {
     hash: `#state=v1.${id}&error=access_denied`,
     pathname: '/callback',
     origin: 'https://bridge.test',
+    replace: vi.fn(),
   }
   vi.stubGlobal('location', locationInput)
   vi.stubGlobal('history', {
@@ -46,7 +54,7 @@ beforeEach(() => {
     }),
   })
   vi.stubGlobal('document', { getElementById: () => ({ textContent: JSON.stringify(config) }) })
-  vi.spyOn(ui, 'view').mockImplementation(cleared)
+  vi.spyOn(ui, 'failView').mockImplementation(cleared)
   accept.mockImplementation(() => {
     cleared()
     return connection
@@ -77,6 +85,7 @@ it('clears before acceptance and preserves exact private return with shared depl
     connectionId: id,
     allowedApplicationOrigins: ['https://other-app.test', 'https://other-ccdp.test'],
     claim: false,
+    onDiagnostic: expect.any(Function),
   })
   expect(connection.navigations).toEqual([
     {
@@ -101,7 +110,7 @@ it.each(['2', '99', '99999999999999999999'])(
   (version) => {
     locationInput.hash = `#state=v${version}.${id}`
     startCallback()
-    expect(ui.view).toHaveBeenCalledWith(expect.stringContaining('no longer supported'))
+    expect(ui.failView).toHaveBeenCalledWith(expect.stringContaining('no longer supported'))
     expect(accept).not.toHaveBeenCalled()
     expect(current).not.toHaveBeenCalled()
     expect(connection.sent).toEqual([])
@@ -122,7 +131,7 @@ it.each([
   (input) => {
     Object.assign(locationInput, input)
     startCallback()
-    expect(ui.view).toHaveBeenCalledWith(expect.stringMatching(/Return to your application/))
+    expect(ui.failView).toHaveBeenCalledWith(expect.stringMatching(/Return to your application/))
     expect(accept).not.toHaveBeenCalled()
   },
 )
@@ -146,7 +155,7 @@ it.each(
 )('rejects malformed deployment data before connection setup [KIT-010]', ({ input }) => {
   config = input
   startCallback()
-  expect(ui.view).toHaveBeenCalledWith(expect.stringMatching(/Return to your application/))
+  expect(ui.failView).toHaveBeenCalledWith(expect.stringMatching(/Return to your application/))
   expect(accept).not.toHaveBeenCalled()
 })
 
@@ -155,7 +164,7 @@ it.each([null, { textContent: '' }, { textContent: '[' }])(
   (slot) => {
     vi.stubGlobal('document', { getElementById: () => slot })
     startCallback()
-    expect(ui.view).toHaveBeenCalledExactlyOnceWith(
+    expect(ui.failView).toHaveBeenCalledExactlyOnceWith(
       messages.returnToApplication(messages.invalidCallbackInputs),
     )
     expect(accept).not.toHaveBeenCalled()
@@ -265,6 +274,66 @@ it.each(['ready-first', 'closed-first'])(
   },
 )
 
+it.each(['no-opener', 'opener-timeout'])(
+  'moves a Callback left without its opener to the CCDP page for %s, carrying nothing else [TEST-CCDP-03A] [LIBID-BROWSER-034]',
+  async (cause) => {
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const error = new PopupError('fallback-unavailable')
+    connection = fakeConnection({ ready: 'pending', peerOrigin: null })
+    startCallback()
+    if (cause === 'opener-timeout')
+      accept.mock.calls[0][1].onDiagnostic({ code: 'opener-timeout', timestamp: 0 })
+    connection.settle(error)
+    connection.end({ outcome: 'failed', code: error.code })
+    await vi.waitFor(() =>
+      expect(locationInput.replace).toHaveBeenCalledExactlyOnceWith(
+        `https://ccdp.test/ccdp/v1/diag/${cause}`,
+      ),
+    )
+    // The failure is drawn first, and stays if the move is refused; the cause page closes the window.
+    expect(ui.failures).toEqual([messages.returnToApplication(popupErrorMessages[error.code])])
+    expect(window.close).not.toHaveBeenCalled()
+    expect(fetch).not.toHaveBeenCalled()
+  },
+)
+
+it.each(['connected', 'rejected'] as const)(
+  'stays on a failure the Application can hear of or another refusal: %s [TEST-CCDP-03A] [LIBID-BROWSER-034]',
+  async (kind) => {
+    if (kind === 'connected')
+      vi.spyOn(connection, 'navigate').mockImplementationOnce(async () => {
+        connection.end({ outcome: 'failed', code: 'fallback-unavailable' })
+      })
+    else connection = fakeConnection({ ready: 'pending', peerOrigin: null })
+    startCallback()
+    if (kind === 'rejected') {
+      const error = new PopupError('handshake-rejected')
+      connection.settle(error)
+      connection.end({ outcome: 'failed', code: error.code })
+    }
+    await vi.waitFor(() => expect(ui.failures).toHaveLength(1))
+    expect(locationInput.replace).not.toHaveBeenCalled()
+    expect(window.close).toHaveBeenCalledOnce()
+  },
+)
+
+it('closes the failure page when the move to the opener cause is refused [LIBID-BROWSER-034]', async () => {
+  const close = vi.fn()
+  vi.stubGlobal('window', { close })
+  locationInput.replace.mockImplementation(() => {
+    throw new TypeError('blocked')
+  })
+  const error = new PopupError('fallback-unavailable')
+  connection = fakeConnection({ ready: 'pending', peerOrigin: null })
+  startCallback()
+  connection.settle(error)
+  connection.end({ outcome: 'failed', code: error.code })
+  await vi.waitFor(() => expect(locationInput.replace).toHaveBeenCalledOnce())
+  expect(ui.failures).toEqual([messages.returnToApplication(popupErrorMessages[error.code])])
+  expect(close).toHaveBeenCalledOnce()
+})
+
 it('ignores readiness that arrives after the connection closed [LIBID-BROWSER-022]', async () => {
   connection = fakeConnection({ ready: 'pending', peerOrigin: 'https://app.test' })
   startCallback()
@@ -313,3 +382,14 @@ it.each(['success', 'rejected', 'failed'] as const)(
     if (outcome === 'success') expect(console.error).not.toHaveBeenCalled()
   },
 )
+
+it('reports Callback failure before requesting local closure [TEST-CCDP-08A]', async () => {
+  vi.spyOn(connection, 'navigate').mockRejectedValueOnce(new Error('Cannot navigate'))
+  const send = vi.spyOn(connection, 'send')
+  startCallback()
+  await vi.waitFor(() => expect(window.close).toHaveBeenCalledOnce())
+  expect(connection.sent.at(-1)).toMatchObject({ type: 'ceremony-failed' })
+  expect(send.mock.invocationCallOrder.at(-1)).toBeLessThan(
+    vi.mocked(window.close).mock.invocationCallOrder[0],
+  )
+})

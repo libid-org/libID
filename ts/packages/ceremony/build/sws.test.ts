@@ -16,7 +16,7 @@ import { setTimeout } from 'node:timers/promises'
 import { parse, stringify, type TomlTable } from 'smol-toml'
 import { documentHeaders } from '../src/assets/headers.ts'
 import { cache } from './sources.ts'
-import { errorHeaders, writeDistribution } from './sws.ts'
+import { errorHeaders, wireBytes, writeDistribution } from './sws.ts'
 import { nativeSkip } from './testing.ts'
 
 // The native tests below start their own SWS on this port and the next one, clear of the dev
@@ -109,6 +109,37 @@ test('rebuild removes obsolete compression sidecars and skips already-compressed
   }
 })
 
+test('only mirrored CRS data skips compression in both wire sizing and publication', async () => {
+  mkdirSync(cache, { recursive: true })
+  const dir = mkdtempSync(join(cache, 'sws-crs-'))
+  const mirror = `/ccdp/assets/mirror/${'a'.repeat(64)}`
+  const points = [`${mirror}/g1_compressed.dat`, `${mirror}/g2.dat`]
+  const other = [`${mirror}/other.dat`, '/ccdp/assets/g2.dat']
+  // Compressible stand-ins make an accidental attempt visible in both results.
+  const bytes = Buffer.alloc(1024)
+  try {
+    mkdirSync(join(dir, 'public', mirror), { recursive: true })
+    for (const path of points) {
+      const file = join(dir, 'public', path)
+      for (const extension of ['br', 'gz']) writeFileSync(`${file}.${extension}`, 'stale')
+    }
+    await writeDistribution(
+      dir,
+      new Map([...points, ...other].map((path) => [path, { bytes, headers: {} }])),
+    )
+    for (const path of [...points, ...other]) {
+      const compress = other.includes(path)
+      assert.equal((await wireBytes(path, bytes)) < bytes.length, compress)
+      const file = join(dir, 'public', path)
+      assert.deepEqual(readFileSync(file), bytes)
+      for (const extension of ['br', 'gz'])
+        assert.equal(existsSync(`${file}.${extension}`), compress)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('emitted header rules: the error policy catch-all, then one exact rule per file; health probe on', async () => {
   mkdirSync(cache, { recursive: true })
   const dir = mkdtempSync(join(cache, 'sws-rules-'))
@@ -119,6 +150,10 @@ test('emitted header rules: the error policy catch-all, then one exact rule per 
       new Map([
         ['/ccdp/assets/a.js', { bytes: Buffer.from('a'), headers }],
         ['/ccdp/v1/prefetch', { bytes: Buffer.from('<p>p</p>'), headers: { ...documentHeaders } }],
+        [
+          '/ccdp/v1/diag/no-opener',
+          { bytes: Buffer.from('<p>d</p>'), headers: { ...documentHeaders } },
+        ],
       ]),
     )
     const config = structuredClone(parse(readFileSync(join(dir, 'sws.toml'), 'utf8')))
@@ -126,8 +161,10 @@ test('emitted header rules: the error policy catch-all, then one exact rule per 
     assert.equal((config.general as TomlTable)['security-headers'], false)
     // Plain-path matching of the rules below depends on the trailing-slash redirect staying on.
     assert.equal((config.general as TomlTable)['redirect-trailing-slash'], true)
+    // Documents are served from `.html` files, so the server sends their HTML type [LIBID-BROWSER-034].
     assert.deepEqual((config.advanced as TomlTable).rewrites, [
       { source: '/ccdp/v1/prefetch', destination: '/ccdp/v1/prefetch.html' },
+      { source: '/ccdp/v1/diag/no-opener', destination: '/ccdp/v1/diag/no-opener.html' },
     ])
     // The catch-all first, so every later exact rule overwrites it on its own file. Exact
     // physical paths only: no route (rewritten before matching) and no appended-name form
@@ -136,6 +173,7 @@ test('emitted header rules: the error policy catch-all, then one exact rule per 
       { source: '/**', headers: errorHeaders },
       { source: '/ccdp/assets/a.js', headers },
       { source: '/ccdp/v1/prefetch.html', headers: documentHeaders },
+      { source: '/ccdp/v1/diag/no-opener.html', headers: documentHeaders },
     ])
   } finally {
     rmSync(dir, { recursive: true, force: true })

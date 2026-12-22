@@ -4,9 +4,9 @@ import { dirname, extname, join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import * as headers from '../src/assets/headers.ts'
 import type { Asset, AssetRequest, ExternalAsset, LocalAsset } from '../src/assets/index.ts'
-import { ASSETS_PREFIX, assetKey, profileKey } from '../src/assets/keys.ts'
+import { ASSETS_PREFIX, assetKey, requestKey } from '../src/assets/keys.ts'
 import { G1_POINT_BYTES } from '../src/barretenberg/parameters.ts'
-import { readArchive, safePath, selectMember } from './archive.ts'
+import { parseArchive, safePath, selectMember } from './archive.ts'
 import { assetPlugin } from './assetPlugin.ts'
 import { importSource } from './bundle.ts'
 import { validateCircuitCapacity } from './circuits.ts'
@@ -16,7 +16,7 @@ import type { PublicRecord } from './sws.ts'
 
 export function loadAssetCatalog() {
   return importSource<{
-    assetsByPlatform: Record<string, Record<number, readonly Asset[]>>
+    profiles: Record<string, readonly Asset[]>
     circuits: readonly LocalAsset[]
   }>(join(packageDir, 'src/platforms/platforms.assets.ts'), [assetPlugin()])
 }
@@ -139,25 +139,26 @@ function contentHashedPath(path: string, bytes: Buffer): string {
   return `${path.slice(0, slash)}/${hash(bytes).slice(0, 12)}${path.slice(slash)}`
 }
 
-export async function resolveAssets({
-  keepCircuitDebugSymbols = false,
-}: {
-  /** Retain Noir `debug_symbols` and `file_map` for local DevTools debugging (off by default). */
-  keepCircuitDebugSymbols?: boolean
-} = {}) {
-  const catalog = await loadAssetCatalog()
-  const circuitAssets = new Set(catalog.circuits)
-  const profiles = Object.fromEntries(
-    Object.entries(catalog.assetsByPlatform).flatMap(([p, vs]) =>
-      Object.entries(vs).map(([v, as]) => [profileKey(p, v), as]),
-    ),
-  )
-  const declarations = Object.values(profiles).flat()
-  const archives = new Map<string, Promise<Map<string, Buffer>>>()
+/** Scheduling belongs to the profile. Keep every other field, including pins and policies. */
+export function uniqueDeclarations(assets: readonly Asset[]): Asset[] {
+  const seen = new Set<string>()
+  return assets.filter((asset) => {
+    const key = JSON.stringify({ ...asset, first: undefined })
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
+/** Resolve a catalog's unique declarations, stripping debug tables only from the named circuits. */
+export async function resolveDeclarations(
+  declarations: readonly Asset[],
+  stripDebugFrom: readonly LocalAsset[] = [],
+) {
   const urls: Record<string, string> = {}
   const moduleUrls: Record<string, string> = {}
-  const bodyHashes: Record<string, string> = {}
   const local = new Map<string, PublicRecord>()
+  const mirrors: Record<string, string> = {}
   const mounts = new Map<string, string>()
   const register = (path: string, bytes: Buffer, policy: Record<string, string>) => {
     const old = local.get(path)
@@ -168,14 +169,47 @@ export async function resolveAssets({
     if (old && !old.bytes.equals(bytes)) throw new Error(`Conflicting asset body: ${path}`)
     local.set(path, { bytes, headers: policy })
   }
-  for (const asset of declarations) {
+  // A single read can supply multiple mounts, including an archive and its selected members.
+  const sources = new Map<string, Promise<Buffer>>()
+  const archives = new Map<Promise<Buffer>, Promise<Map<string, Buffer>>>()
+  const lastByOrigin = new Map<string, Promise<Buffer>>()
+  const prefixes = new Map<string, Buffer>()
+  const read = (asset: Asset, prefixSize?: number) => {
+    const range = asset.isExternal ? asset.range : undefined
+    const key = JSON.stringify([asset.source, asset.sha256, range])
+    const existing = sources.get(key)
+    if (existing) return existing
+    // Overlap origins, keeping each origin to one transfer through body reads and retries.
+    const origin = asset.source.startsWith('https:') ? new URL(asset.source).origin : undefined
+    const previous = origin && lastByOrigin.get(origin)
+    const load = async () => {
+      if (!prefixSize) return readSource(asset.source, asset.sha256, range)
+      // Earlier reads on this origin have settled. The larger G1 range can supply a shorter one.
+      const earlier = prefixes.get(asset.source)
+      const prefix =
+        earlier && earlier.length > prefixSize ? earlier.subarray(0, prefixSize) : undefined
+      const bytes = await readSource(asset.source, asset.sha256, range, prefix)
+      if (!earlier || bytes.length > earlier.length) prefixes.set(asset.source, bytes)
+      return bytes
+    }
+    const bytes = previous ? previous.then(load) : load()
+    if (origin) lastByOrigin.set(origin, bytes)
+    sources.set(key, bytes)
+    return bytes
+  }
+  const resolve = async (asset: Asset) => {
     if (asset.isExternal) {
-      externalRequest(asset)
-      continue
+      const request = externalRequest(asset)
+      if (asset.sha256 === undefined) return
+      const name = asset.source.slice(asset.source.lastIndexOf('/') + 1)
+      const path = `${ASSETS_PREFIX}mirror/${asset.sha256.slice('sha256:'.length)}/${safePath(name)}`
+      const prefixSize = request.range?.startsWith('bytes=0-') ? request.bytes : undefined
+      return { path, bytes: await read(asset, prefixSize), request }
     }
     let path: string
     let bytes: Buffer
     if (asset.member !== undefined) {
+      // Reserve mounts in declaration order before awaiting any bytes.
       safePath(asset.mount)
       if (mounts.has(asset.mount) && mounts.get(asset.mount) !== asset.source)
         throw new Error('Conflicting archive mount')
@@ -186,9 +220,9 @@ export async function resolveAssets({
       )
         throw new Error('Overlapping archive mounts')
       mounts.set(asset.mount, asset.source)
-      if (!archives.has(asset.source))
-        archives.set(asset.source, readArchive(asset.source, asset.sha256))
-      const files = await archives.get(asset.source)!
+      const archive = read(asset)
+      if (!archives.has(archive)) archives.set(archive, archive.then(parseArchive))
+      const files = await archives.get(archive)!
       const member = selectMember(files, asset.member)
       path = `${ASSETS_PREFIX}${asset.mount}/${member}`
       bytes = files.get(member)!
@@ -201,22 +235,50 @@ export async function resolveAssets({
       bytes = installed.bytes
     } else {
       path = `${ASSETS_PREFIX}${safePath(asset.mount)}`
-      bytes = await readSource(asset.source, asset.sha256)
+      bytes = await read(asset)
     }
-    if (circuitAssets.has(asset) && !keepCircuitDebugSymbols) {
+    if (stripDebugFrom.includes(asset)) {
       bytes = stripCircuitDebugInfo(bytes)
       // Transformed circuit bytes publish at a fresh immutable URL while keeping their filename.
       path = contentHashedPath(path, bytes)
     }
-    register(path, bytes, assetHeaders(path, asset.headers))
+    return { path, bytes, asset }
+  }
+
+  // Start independent reads together. Commit results and report failures in declaration order
+  // so the network cannot change the manifest, collision checks or first error.
+  for (const result of await Promise.allSettled(declarations.map(resolve))) {
+    if (result.status === 'rejected') throw result.reason
+    if (!result.value) continue
+    const { path, bytes, asset, request } = result.value
+    register(path, bytes, assetHeaders(path, asset?.headers))
+    if (request) {
+      mirrors[requestKey(request)] = path
+      continue
+    }
     urls[assetKey(asset)] = path
     for (const module of asset.bundledUrlModules ?? []) moduleUrls[module] = path
   }
+  return { urls, moduleUrls, local, mirrors }
+}
+
+export async function resolveAssets({
+  keepCircuitDebugSymbols = false,
+}: {
+  /** Retain Noir `debug_symbols` and `file_map` for local DevTools debugging (off by default). */
+  keepCircuitDebugSymbols?: boolean
+} = {}) {
+  const { profiles, circuits: circuitAssets } = await loadAssetCatalog()
+  const declarations = uniqueDeclarations(Object.values(profiles).flat())
+  const { local, urls, moduleUrls, mirrors } = await resolveDeclarations(
+    declarations,
+    keepCircuitDebugSymbols ? [] : circuitAssets,
+  )
   // Each profile proves one circuit under the one G1 range it fetches.
   const circuits = new Map<string, { bytes: Buffer; srsPoints: number }>()
   for (const [profile, assets] of Object.entries(profiles)) {
-    const circuit = assets.filter((a): a is LocalAsset =>
-      catalog.circuits.includes(a as LocalAsset),
+    const circuit = assets.filter(
+      (a): a is LocalAsset => !a.isExternal && circuitAssets.includes(a),
     )
     const g1 = assets.filter(
       (a): a is ExternalAsset => a.isExternal === true && a.source.endsWith('/g1_compressed.dat'),
@@ -227,14 +289,9 @@ export async function resolveAssets({
     circuits.set(profile, { bytes: local.get(urls[assetKey(circuit[0])])!.bytes, srsPoints })
   }
   await validateCircuitCapacity(circuits)
+  const bodyHashes: Record<string, string> = {}
   for (const [path, { bytes }] of local) bodyHashes[path] = hash(bytes)
-  return {
-    urls,
-    moduleUrls,
-    profiles,
-    local,
-    bodyHashes,
-  }
+  return { urls, moduleUrls, profiles, local, bodyHashes, mirrors }
 }
 
 export type ResolvedAssets = Awaited<ReturnType<typeof resolveAssets>>

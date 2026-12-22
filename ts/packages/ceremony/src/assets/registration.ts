@@ -1,5 +1,10 @@
+import { messages } from '../ccdp/uiMessages.js'
+import { isRecord } from '../primitives.js'
+import { type CrsReport, isCrsReport } from './crs.js'
 import { isMark, type Mark } from './journal.js'
 
+// Only the document stops waiting. The Worker has a separate network inactivity budget.
+const PREFETCH_SILENCE_MS = 10_000
 const SERVICE_WORKER_TIMEOUT_MS = 15000
 const ACTIVATION_POLL_INTERVAL_MS = 50
 /** Forwarding the journal is diagnostic; it never holds the ceremony longer than this. */
@@ -64,6 +69,8 @@ export async function registerRootWorker(
   signal?: AbortSignal,
 ): Promise<ServiceWorker> {
   signal?.throwIfAborted()
+  // An app's embedded WebKit view, as on an iPad asking for desktop sites, has no container.
+  if (!navigator.serviceWorker) throw new Error(messages.serviceWorkerUnavailable)
   const script = new URL(url, location.origin).href
   const registration = await raceAbort(
     navigator.serviceWorker.register(script, {
@@ -138,26 +145,74 @@ function postPort(
   }
 }
 
+/** One reply ends the exchange. Progress and controller changes use postPort directly. */
+async function request(
+  worker: ServiceWorker | null,
+  message: { type: string; profile?: string },
+  timeout: string | null,
+  { signal, ms }: { signal?: AbortSignal; ms?: number } = {},
+): Promise<Record<string, unknown>> {
+  let reply: Record<string, unknown> = {}
+  await within(
+    timeout,
+    (done, settled) => {
+      if (!worker) throw new Error('Missing controlling Service Worker')
+      postPort(worker, message, settled, ({ data }) => {
+        if (isRecord(data)) reply = data
+        done()
+      })
+    },
+    { abort: signal, ms },
+  )
+  return reply
+}
+
 /**
  * Dispatch directly to the selected Worker, including while it waits behind an older active one.
- * Resolves with how many requests were stored and fetched, when the Worker reports both.
+ * The first reply must acknowledge dispatch. Only then may ten seconds without new bytes
+ * end a first-wave wait, leaving the Prover to fetch what is missing.
  */
 export async function dispatchPrefetch(
   worker: ServiceWorker,
   profile: string,
   signal?: AbortSignal,
-): Promise<{ cached: number; fetched: number } | undefined> {
-  let counts: { cached: number; fetched: number } | undefined
+  progress?: (received: number, total: number, elapsedMs: number) => void,
+) {
+  let assets: { cached: number; fetched: number } | undefined
+  let waveStarted: number | undefined
   await within(
-    'Asset dispatch timed out',
+    null,
     (done, settled) => {
+      let timer = setTimeout(
+        () => done(new Error('Asset dispatch timed out')),
+        SERVICE_WORKER_TIMEOUT_MS,
+      )
+      settled.addEventListener('abort', () => clearTimeout(timer))
+      let last = -1
       try {
         postPort(worker, { type: 'ceremony-prefetch', profile }, settled, ({ data }) => {
-          const { dispatched, cached, fetched } = data ?? {}
-          if (isCount(cached) && isCount(fetched)) counts = { cached, fetched }
-          if (dispatched === true) done()
-          else if (dispatched === false) done(new Error('Asset profile not served'))
-          else done(new Error('Invalid dispatch acknowledgement'))
+          if (waveStarted === undefined) {
+            const { dispatched, cached, fetched, firstWave } = data ?? {}
+            if (dispatched === false) return done(new Error('Asset profile not served'))
+            if (dispatched !== true) return done(new Error('Invalid dispatch acknowledgement'))
+            if (isCount(cached) && isCount(fetched)) assets = { cached, fetched }
+            if (firstWave !== true) return done()
+            waveStarted = performance.now()
+            clearTimeout(timer)
+            timer = setTimeout(done, PREFETCH_SILENCE_MS)
+            return
+          }
+          const { received, total, arrived } = data ?? {}
+          if (isCount(received) && isCount(total)) {
+            progress?.(received, total, performance.now() - waveStarted)
+            if (received > last) {
+              last = received
+              clearTimeout(timer)
+              timer = setTimeout(done, PREFETCH_SILENCE_MS)
+            }
+          }
+          // An acknowledged dispatch can continue cold on a failed or stalled retrieval.
+          if (typeof arrived === 'boolean') done()
         })
       } catch {
         done(new Error('Asset dispatch failed'))
@@ -165,7 +220,7 @@ export async function dispatchPrefetch(
     },
     { abort: signal },
   )
-  return counts
+  return { assets, firstWaveMs: waveStarted === undefined ? 0 : performance.now() - waveStarted }
 }
 
 /**
@@ -173,44 +228,60 @@ export async function dispatchPrefetch(
  * answer within a second, as when its Cache Storage stalls.
  */
 export async function drainJournal(worker: ServiceWorker, signal?: AbortSignal): Promise<Mark[]> {
-  let marks: Mark[] = []
-  await within(
-    'Journal timed out',
-    (done, settled) => {
-      postPort(worker, { type: 'ceremony-journal' }, settled, ({ data }) => {
-        if (Array.isArray(data?.marks)) marks = data.marks.filter(isMark)
-        done()
-      })
-    },
-    { ms: JOURNAL_TIMEOUT_MS, abort: signal },
-  ).catch(() => {})
-  return marks
+  const reply = await request(worker, { type: 'ceremony-journal' }, 'Journal timed out', {
+    ms: JOURNAL_TIMEOUT_MS,
+    signal,
+  }).catch(() => undefined)
+  return Array.isArray(reply?.marks) ? reply.marks.filter(isMark) : []
 }
 
 /**
- * The profile's retrievals still running, once they settle, and those neither running nor
- * stored. No deadline: downloads take what they take. Aborting `signal` closes the reply port
+ * The profile's retrievals still running, once they settle, those failed or absent,
+ * and how long its downloads took when this Worker ran them. No deadline: downloads take what they take. Aborting `signal` closes the reply port
  * and rejects; without an abort, a Worker that never answers leaves this pending.
  */
 export async function remainingDownloads(
   profile: string,
   signal?: AbortSignal,
-): Promise<{ pending: number; missing: number }> {
-  let report: { pending: number; missing: number } | undefined
-  await within(
+): Promise<{ pending: number; missing: number; took?: number; crs?: CrsReport }> {
+  signal?.throwIfAborted()
+  const { pending, missing, took, crs } = await request(
+    navigator.serviceWorker.controller,
+    { type: 'ceremony-downloads', profile },
     null,
-    (done, settled) => {
-      const worker = navigator.serviceWorker.controller
-      if (!worker) throw new Error('Missing controlling Service Worker')
-      postPort(worker, { type: 'ceremony-downloads', profile }, settled, ({ data }) => {
-        if (isCount(data?.pending) && isCount(data?.missing))
-          report = { pending: data.pending, missing: data.missing }
-        done(report ? undefined : new Error('Invalid download report'))
-      })
-    },
-    { abort: signal },
+    { signal },
   )
-  return report!
+  if (!isCount(pending) || !isCount(missing)) throw new Error('Invalid download report')
+  return {
+    pending,
+    missing,
+    ...(isCrsReport(crs) && { crs }),
+    ...(typeof took === 'number' && Number.isFinite(took) && took >= 0 && { took }),
+  }
+}
+
+/**
+ * Ask the controlling Worker to stop the profile's later downloads, keeping their bytes, until
+ * `releaseDownloads`. Fire and forget: a Worker that never hears it downloads on, as without it.
+ */
+export function pauseDownloads(profile: string): void {
+  tell({ type: 'ceremony-pause', profile })
+}
+
+/**
+ * Let the controlling Worker continue the profile's paused downloads. Fire and forget: a Worker
+ * that cannot be asked paused nothing, since it lost its retrievals and the Prover fetches them.
+ */
+export function releaseDownloads(profile: string): void {
+  tell({ type: 'ceremony-release', profile })
+}
+
+/** Post `message` to the controlling Worker, closing the port at its answer or a failure. */
+function tell(message: { type: string; profile: string }): void {
+  const worker = navigator.serviceWorker.controller
+  if (!worker) return
+  // A silent worker must not keep the reply port open indefinitely.
+  void request(worker, message, 'Download control timed out').catch(() => {})
 }
 
 /** Newly isolated documents can initially be uncontrolled; claim before execution fetches. */

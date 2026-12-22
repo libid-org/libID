@@ -11,7 +11,7 @@ An identity ceremony lets a user authorize an application operation through
 an account they already have. It is the proving step behind using social
 identities in payments, wallets, and other applications.
 
-**Supported platforms:** Google, X, and GitHub. Extend to more
+**Supported platforms:** Google, X, GitHub, and Telegram. Extend to more
 OAuth/OIDC platforms with a few prompts; see [Adding a platform](docs/provers.md#adding-a-platform).
 
 Browser proof generation has been measured at ~10s, excluding OAuth sign-in
@@ -25,8 +25,9 @@ and authorization; timings vary by device and platform.
 3. The application receives the result and submits it to the destination
    ledger, whose verifier checks the proof and any attestations.
 
-The package handles the OAuth flow, proving, and popup UI; the application
-owns the popup's lifetime, wallet interactions, and transaction submission.
+The package handles the OAuth flow, proving, popup UI and terminal close
+requests. The application launches the popup, can close its connection,
+and owns wallet interactions and transaction submission.
 An `accepted` result has passed structural checks; final cryptographic
 verification belongs to the ledger.
 
@@ -36,9 +37,13 @@ runs interactively; libID combines zero-knowledge proofs with platform-signed
 identity tokens or notarized TLS transcripts to make the result verifiable
 without another interaction with the platform.
 
-Google, X, and GitHub cover different OAuth/OIDC models: Google's ceremony
-uses a signed identity token, while X and GitHub use notarized token and
-account responses. Their respective
+Google, X, GitHub, and Telegram cover different OAuth/OIDC models: Google's
+ceremony uses a signed identity token, while X and GitHub use notarized token
+and account responses. Telegram's also uses a signed identity token, but its
+token endpoint needs a confidential client secret, so the OAuth Bridge swaps
+the code. That Bridge holds the secret and sees the user's Telegram identity
+in the token response. The browser still checks the token's claims, and the
+proof binds Telegram's signature. Their respective
 [ceremony profiles](../../../specs/platform-ceremonies.md) describe the
 evidence and trust assumptions. Further platforms need their own profiles
 and proving artifacts.
@@ -48,10 +53,13 @@ and proving artifacts.
 **Distribution:** the npm package contains the application client and requires
 `@libid/popup` as a peer. Proving runs in the separately deployed CCDP container
 (see [Build and deployment](docs/distribution.md)).
+The client ships no polyfills: it uses `Promise.withResolvers` (Safari 17.4, Chrome 119) and
+`URL.canParse` (Safari 17, Chrome 120), which apps supporting older browsers must polyfill, e.g. with
+core-js.
 See [npm releases](../../RELEASING.md) for packaging and publication.
 
 - [Client guide](docs/client.md): launch, platform/version discovery, results,
-  events, errors and closure.
+  events, errors, closure, and embedded browsers.
 - [Shared development app](../../apps/dev/README.md): `pnpm -C ts dev` starts the
   frontend, Bridge, notary and CCDP for manual OAuth testing.
 - [Build and deployment](docs/distribution.md): artifact commands, resource

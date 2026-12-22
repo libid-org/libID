@@ -186,10 +186,35 @@ jobs:
             echo "::error::$TAG targets $GITHUB_SHA, which is not on main"
             exit 1
           }
-          runs=$(gh run list --workflow ci.yml --branch main --event push \
-            --commit "$GITHUB_SHA" --status success --json databaseId --jq 'length')
-          [ "$runs" -gt 0 ] || {
-            echo "::error::wait for successful main CI for $GITHUB_SHA before releasing"
+          # A finished main run passes when it concluded `success` and every job
+          # it lists passed or was skipped: GitHub may list no job for a caller
+          # cancelled before it expanded, so the jobs alone do not decide.
+          # The CCDP image publish counts too: on main it is the only job that
+          # runs the CCDP distribution tests and pushes the `sha-<commit sha>`
+          # image a `ccdp-v` tag promotes. A newer push can cancel it while
+          # queued (ci.yml `ccdp-publish`); the error names each job to re-run.
+          # Re-running an older commit's publish also moves `:main` to it until
+          # the next main push. Each run's own status is read: `--status`
+          # filters on an index that can lag.
+          passed=0
+          for entry in $(gh run list --workflow ci.yml --branch main --event push --commit "$GITHUB_SHA" \
+              --json databaseId,status,conclusion \
+              --jq '.[] | select(.status == "completed") | "\(.databaseId):\(.conclusion)"'); do
+            run=${entry%%:*} conclusion=${entry#*:}
+            verdict=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" \
+              | jq -r --arg conclusion "$conclusion" '
+              [.[].jobs[]] as $jobs
+              | [$jobs[] | select(.conclusion != "success" and .conclusion != "skipped")
+                 | "\(.name) \(.conclusion) (gh run rerun \(.run_id) --job \(.id))"] as $missed
+              | if $jobs == [] then "no jobs"
+                elif $missed != [] then "not passed: " + ($missed | join(", "))
+                elif $conclusion != "success" then "not passed: the run ended \($conclusion), every listed job passed"
+                else "passed" end')
+            echo "main CI run $run: $verdict"
+            if [ "$verdict" = passed ]; then passed=1; fi
+          done
+          [ "$passed" = 1 ] || {
+            echo "::error::wait for successful main CI for $GITHUB_SHA before releasing, or re-run its failed jobs"
             exit 1
           }
 
@@ -236,7 +261,7 @@ jobs:
         with:
           name: npm-packages
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           # No checkout in this job, so ts/.node-version is not available.
           node-version: 26

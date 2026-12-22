@@ -71,20 +71,24 @@ const failsAs = <T>(p: Promise<T>, event: string) =>
 
 /**
  * Notarize the token request, then the identity request that spends its bearer. Both
- * sessions are prepared at once, before the bearer exists, and each reveal starts as soon as
- * its selection is known. This resolves with both sessions' openings while their final
- * attestations are still pending. `observe` hands every provisional branch to the caller,
+ * sessions are prepared before the bearer exists: at once, or, for a short-lived code, the
+ * identity session once the token session is set up. Each reveal starts as soon as
+ * its selection is known. This returns both sessions' openings and one promise for their
+ * final attestations. `observe` hands every provisional branch to the caller,
  * which retires sibling work when one fails.
  */
 export async function notarizeOAuth(options: {
   notaryAddress: string
   token: TokenRequest
+  tokenFirst: boolean
   identity: IdentityRequest
   input: TokenRequestInput
   tokenRequest: ExactHttpRequest
   signal: AbortSignal
   emit: (event: OperationEvent) => void
   observe: <T>(p: Promise<T>) => Promise<T>
+  /** Called once the token request has been sent and answered, so its code is spent. */
+  sent: () => void
 }) {
   const { input, tokenRequest, emit, observe } = options
   // A provisional branch whose failure names its operation.
@@ -98,8 +102,6 @@ export async function notarizeOAuth(options: {
     const result = await failsAs(session.reveal(ranges), event)
     return { ...result, attestation: branch(result.attestation, event) }
   }
-  // Terminate the shared TLSN worker as soon as both final attestations land, freeing its
-  // WASM heap and thread pool before peak ZK proving memory usage.
   const notaryAbort = new AbortController()
   const notarySignal = AbortSignal.any([options.signal, notaryAbort.signal])
   const notary = new NotaryRuntime(options.notaryAddress, notarySignal, emit)
@@ -111,17 +113,20 @@ export async function notarizeOAuth(options: {
     }),
     'token-fetch',
   )
-  const identityPrepared = branch(
+  const prepareIdentity = () =>
     notary.prepare(options.identity.url, {
       setup: 'identity-setup',
       fetch: 'identity-fetch',
       attestation: 'identity-attestation',
-    }),
+    })
+  const identityPrepared = branch(
+    options.tokenFirst ? tokenPrepared.then(prepareIdentity) : prepareIdentity(),
     'identity-fetch',
   )
   const token = await operation(emit, 'token-fetch', async () => {
     const session = await tokenPrepared
     const transcript = await session.send(tokenRequest)
+    options.sent()
     const secrets = [input.code, input.codeVerifier, input.clientCredential ?? '']
     const body = reportRefusal(
       emit,
@@ -149,24 +154,28 @@ export async function notarizeOAuth(options: {
     reveal(identity.session, identity.selected.ranges, 'identity-attestation'),
   )
   const [tokenRevealed, identityRevealed] = await Promise.all([tokenOpened, identityOpened])
-  void Promise.all([tokenRevealed.attestation, identityRevealed.attestation]).then(
-    () => notaryAbort.abort(),
-    () => {},
+  const attestations = observe(
+    Promise.all([tokenRevealed.attestation, identityRevealed.attestation]).then(
+      ([tokenAttestation, identityAttestation]) => {
+        // Release the TLSN heap and thread pool even if the proof is still running.
+        notaryAbort.abort()
+        return { tokenAttestation, identityAttestation }
+      },
+    ),
   )
   const { userId, userName, bearerRange, idRange, handleRange } = identity.selected
   return {
     bearer,
+    attestations,
     token: {
       openings: tokenRevealed.openings,
       range: token.selected.bearerRange,
-      attestation: tokenRevealed.attestation,
     },
     identity: {
       openings: identityRevealed.openings,
       range: bearerRange,
       id: { value: userId, range: idRange },
       handle: { value: userName, range: handleRange },
-      attestation: identityRevealed.attestation,
     },
   }
 }

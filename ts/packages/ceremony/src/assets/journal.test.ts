@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { isMark, JOURNAL_LIMIT, Journal, type Mark } from './journal.js'
+import { Stalled } from './download.js'
+import { isMark, JOURNAL_LIMIT, Journal, journalEvent, type Mark } from './journal.js'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -129,4 +130,67 @@ it.each([
   [{ ...mark(1), extra: true }],
 ])('rejects %o as a mark', (value) => {
   expect(isMark(value)).toBe(false)
+})
+
+it('records the file and link at abandonment, then forwards the validated retry result once', async () => {
+  storage()
+  const connection = { downlink: 0.55, rtt: 1100 }
+  vi.stubGlobal('navigator', { connection })
+  const journal = new Journal('https://ccdp.example')
+  const retry = Promise.withResolvers<{ outcome: 'received'; resumed: boolean }>()
+  const recorded = journal.stall(
+    { url: 'https://ccdp.example/dir/client.wasm?private=1#fragment' },
+    new Stalled(3072, 30_725.3),
+    retry.promise,
+  )
+  connection.downlink = 10
+  connection.rtt = 20
+  retry.resolve({ outcome: 'received', resumed: true })
+  await recorded
+  const reader = new Journal('https://ccdp.example')
+  const [mark] = await reader.drain()
+  expect(journalEvent(mark)).toEqual({
+    event: 'asset-download-stall',
+    timestamp: expect.any(Number),
+    instrumentation: {
+      operationId: expect.any(String),
+      attributes: {
+        file: 'client.wasm',
+        'bytes-held': 3072,
+        'silent-ms': 30725,
+        retry: 'succeeded',
+        resumed: true,
+        'downlink-mbps': 0.55,
+        'rtt-ms': 1100,
+      },
+    },
+  })
+  expect(await reader.drain()).toEqual([])
+})
+
+it('reports failed retries without inventing unavailable link data and rejects unrelated attributes', async () => {
+  storage()
+  vi.stubGlobal('navigator', {})
+  const journal = new Journal('https://ccdp.example')
+  await journal.stall(
+    { url: '/file.wasm' },
+    new Stalled(0, 30000),
+    Promise.resolve({ outcome: 'failed', resumed: false }),
+  )
+  const [mark] = await journal.drain()
+  expect(mark.attributes).toEqual({
+    file: 'file.wasm',
+    'bytes-held': 0,
+    'silent-ms': 30000,
+    retry: 'failed',
+    resumed: false,
+  })
+  expect(isMark({ ...mark, attributes: { ...mark.attributes, url: 'https://example.test' } })).toBe(
+    false,
+  )
+  expect(isMark({ ...mark, attributes: { ...mark.attributes, file: 'path/name#fragment' } })).toBe(
+    false,
+  )
+  expect(isMark({ ...mark, attributes: { ...mark.attributes, 'rtt-ms': -1 } })).toBe(false)
+  expect(isMark({ ...mark, event: 'root-worker-start' })).toBe(false)
 })

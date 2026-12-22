@@ -3,7 +3,9 @@ import {
   claimRootWorker,
   dispatchPrefetch,
   drainJournal,
+  pauseDownloads,
   registerRootWorker,
+  releaseDownloads,
   remainingDownloads,
 } from './registration.js'
 
@@ -132,6 +134,14 @@ it('selects an already waiting matching Worker instead of the old active one [TE
   expect(previous.postMessage).not.toHaveBeenCalled()
 })
 
+it('says the browser cannot run the sign-in when it has no Service Workers', async () => {
+  vi.stubGlobal('location', { origin: ORIGIN })
+  vi.stubGlobal('navigator', {})
+  await expect(registerRootWorker(SCRIPT)).rejects.toThrow(
+    "This browser can't run the sign-in. Open the site in Safari or Chrome.",
+  )
+})
+
 it('never falls back to an old Worker when installation stalls [TEST-DIST-08]', async () => {
   vi.useFakeTimers()
   const previous = serviceWorker('activated', { dispatched: true }, OLD_SCRIPT)
@@ -205,6 +215,8 @@ it.each(['updatefound', 'a sampled slot'])(
 it.each([
   [{ dispatched: false }, 'Asset profile not served'],
   [{ dispatched: 'yes' }, 'Invalid dispatch acknowledgement'],
+  [null, 'Invalid dispatch acknowledgement'],
+  [{ received: 4, total: 4, arrived: true }, 'Invalid dispatch acknowledgement'],
 ])('rejects an unsuccessful dispatch: %s [LIBID-ASSET-014]', async (reply, error) => {
   await expect(dispatchPrefetch(serviceWorker('activated', reply), 'google/1')).rejects.toThrow(
     error,
@@ -222,7 +234,10 @@ it.each([
 ])(
   'returns the reported cache counts of %j, or none [LIBID-BROWSER-029]',
   async (reply, counts) => {
-    expect(await dispatchPrefetch(serviceWorker('activated', reply), 'google/1')).toEqual(counts)
+    expect(await dispatchPrefetch(serviceWorker('activated', reply), 'google/1')).toEqual({
+      assets: counts,
+      firstWaveMs: 0,
+    })
   },
 )
 
@@ -312,6 +327,87 @@ it('rejects a claim that cannot be posted and releases its timer', async () => {
   expect(vi.getTimerCount()).toBe(0)
 })
 
+it("waits for the profile's first wave, passing its progress, without a deadline [LIBID-BROWSER-029]", async () => {
+  vi.useFakeTimers()
+  const worker = serviceWorker('activated')
+  let reply!: MessagePort
+  worker.postMessage.mockImplementation((_message, [port]) => {
+    reply = port
+  })
+  const progress = vi.fn()
+  let arrived = false
+  const waiting = dispatchPrefetch(worker, 'x/1', undefined, progress).then((result) => {
+    expect(result.assets).toEqual({ cached: 1, fetched: 2 })
+    expect(result.firstWaveMs).toBeGreaterThan(15000)
+    arrived = true
+  })
+  expect(worker.postMessage).toHaveBeenCalledExactlyOnceWith(
+    { type: 'ceremony-prefetch', profile: 'x/1' },
+    expect.any(Array),
+  )
+  reply.postMessage({ dispatched: true, firstWave: true, cached: 1, fetched: 2 })
+  await vi.advanceTimersByTimeAsync(0)
+  // Reports keep the wait going well past the silence that would end it.
+  for (let received = 0; received < 4; received++) {
+    reply.postMessage({ received, total: 4 })
+    await vi.advanceTimersByTimeAsync(9_000)
+  }
+  expect(arrived).toBe(false)
+  reply.postMessage({ received: 4, total: 4, arrived: true })
+  await vi.advanceTimersByTimeAsync(0)
+  await waiting
+  expect(progress.mock.calls).toEqual([
+    [0, 4, 0],
+    [1, 4, 9_000],
+    [2, 4, 18_000],
+    [3, 4, 27_000],
+    [4, 4, 36_000],
+  ])
+})
+
+it('ends the first-wave wait after ten seconds without progress, or at once on abort', async () => {
+  vi.useFakeTimers()
+  const silent = serviceWorker('activated')
+  let arrived = false
+  silent.postMessage.mockImplementation((_message, [port]) =>
+    port.postMessage({ dispatched: true, firstWave: true }),
+  )
+  const waiting = dispatchPrefetch(silent, 'x/1').then(() => {
+    arrived = true
+  })
+  await vi.advanceTimersByTimeAsync(9_999)
+  expect(arrived).toBe(false)
+  await vi.advanceTimersByTimeAsync(1)
+  await waiting
+  // A Worker that keeps reporting the same bytes, as when its Cache Storage stalls, is no
+  // different from a silent one.
+  const stalled = serviceWorker('activated')
+  let reply!: MessagePort
+  stalled.postMessage.mockImplementation((_message, [port]) => {
+    reply = port
+  })
+  arrived = false
+  const stalling = dispatchPrefetch(stalled, 'x/1').then(() => {
+    arrived = true
+  })
+  reply.postMessage({ dispatched: true, firstWave: true })
+  await vi.advanceTimersByTimeAsync(0)
+  for (let tick = 0; tick < 39; tick++) {
+    reply.postMessage({ received: 4, total: 4 })
+    await vi.advanceTimersByTimeAsync(250)
+  }
+  expect(arrived).toBe(false)
+  await vi.advanceTimersByTimeAsync(250)
+  await stalling
+  const controller = new AbortController()
+  const aborted = dispatchPrefetch(silent, 'x/1', controller.signal)
+  await vi.advanceTimersByTimeAsync(1)
+  const reason = new Error('closed')
+  controller.abort(reason)
+  await expect(aborted).rejects.toBe(reason)
+  expect(vi.getTimerCount()).toBe(0)
+})
+
 it('asks the controlling worker how many downloads were still running, without a deadline [LIBID-BROWSER-029]', async () => {
   vi.useFakeTimers()
   const container = install(undefined)
@@ -333,6 +429,48 @@ it('asks the controlling worker how many downloads were still running, without a
   expect(await report).toEqual({ pending: 2, missing: 0 })
 })
 
+it('accepts only bounded G1 metrics without losing the rest of the download report', async () => {
+  const crs = {
+    'crs-source': 'prefix',
+    'crs-size': 2,
+    'crs-reused-bytes': 2,
+    'crs-fetch-bytes': 0,
+    'crs-transfer-bytes': 0,
+    'crs-attempts': 0,
+  }
+  const base = { pending: 0, missing: 0 }
+  const read = (fields: object) => {
+    install(undefined).controller = serviceWorker('activated', { ...base, crs: fields })
+    return remainingDownloads('google/1')
+  }
+  expect(await read(crs)).toEqual({ ...base, crs })
+  for (const bad of [
+    { url: 'private' },
+    { 'crs-source': 'other' },
+    { 'crs-fetch-bytes': -1 },
+    { 'crs-attempts': 0.5 },
+  ])
+    expect(await read({ ...crs, ...bad })).toEqual(base)
+})
+
+it.each([
+  [
+    { pending: 0, missing: 0, took: 1500 },
+    { pending: 0, missing: 0, took: 1500 },
+  ],
+  [
+    { pending: 0, missing: 0, took: -1 },
+    { pending: 0, missing: 0 },
+  ],
+  [
+    { pending: 0, missing: 0, took: '1' },
+    { pending: 0, missing: 0 },
+  ],
+])('keeps only a valid download time from the report %j', async (reply, report) => {
+  install(undefined).controller = serviceWorker('activated', reply)
+  expect(await remainingDownloads('google/1')).toEqual(report)
+})
+
 it.each([
   [{ pending: -1, missing: 0 }, 'Invalid download report'],
   [{ pending: 1 }, 'Invalid download report'],
@@ -343,6 +481,58 @@ it.each([
   if (reply) container.controller = serviceWorker('activated', reply)
   await expect(remainingDownloads('google/1')).rejects.toThrow(error)
 })
+
+it.each([
+  { ask: pauseDownloads, type: 'ceremony-pause', answer: { paused: true } },
+  { ask: releaseDownloads, type: 'ceremony-release', answer: { released: true } },
+])(
+  'sends $type to the controlling worker, closing its port at the answer [LIBID-BROWSER-029]',
+  async ({ ask, type, answer }) => {
+    const container = install(undefined)
+    const worker = serviceWorker('activated', answer)
+    container.controller = worker
+    const close = vi.spyOn(MessagePort.prototype, 'close')
+    ask('x/1')
+    expect(worker.postMessage).toHaveBeenCalledExactlyOnceWith({ type, profile: 'x/1' }, [
+      expect.any(MessagePort),
+    ])
+    await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(2))
+    close.mockRestore()
+  },
+)
+
+it.each([pauseDownloads, releaseDownloads])(
+  'closes the download control port even when the worker never answers',
+  async (ask) => {
+    vi.useFakeTimers()
+    install(undefined).controller = serviceWorker('activated')
+    const close = vi.spyOn(MessagePort.prototype, 'close')
+    try {
+      ask('x/1')
+      expect(close).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(15000)
+      expect(close).toHaveBeenCalledOnce()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      close.mockRestore()
+    }
+  },
+)
+
+it.each([pauseDownloads, releaseDownloads])(
+  'asks nothing without a controlling worker or a port it accepts',
+  (ask) => {
+    install(undefined)
+    expect(() => ask('x/1')).not.toThrow()
+    const container = install(undefined)
+    const worker = serviceWorker('activated')
+    worker.postMessage.mockImplementation(() => {
+      throw new Error('Worker gone')
+    })
+    container.controller = worker
+    expect(() => ask('x/1')).not.toThrow()
+  },
+)
 
 it('forwards only well-formed marks from the journal the Worker hands over', async () => {
   const kept = { event: 'root-worker-start', timestamp: 1, operationId: 'a' }
@@ -491,4 +681,18 @@ it('cancels registerRootWorker, dispatchPrefetch, drainJournal and claimRootWork
   claimAbort.abort(reason)
   await expect(claimCall).rejects.toBe(reason)
   expect(vi.getTimerCount()).toBe(0)
+})
+
+it('continues cold immediately on a failed first wave after dispatch', async () => {
+  vi.useFakeTimers()
+  const worker = serviceWorker('activated')
+  worker.postMessage.mockImplementation((_message, [port]) => {
+    port.postMessage({ dispatched: true, firstWave: true, cached: 1, fetched: 1 })
+    port.postMessage({ received: 1, total: 4, arrived: false })
+  })
+  const progress = vi.fn()
+  const waiting = dispatchPrefetch(worker, 'x/1', undefined, progress)
+  await vi.advanceTimersByTimeAsync(0)
+  expect((await waiting).assets).toEqual({ cached: 1, fetched: 1 })
+  expect(progress).toHaveBeenCalledExactlyOnceWith(1, 4, 0)
 })

@@ -20,12 +20,12 @@ import { fetchPlatformVersions, type PlatformVersions } from './versions.js'
 export interface CCDPClient {
   /**
    * Connect an application-owned popup under a fresh connection ID, admitting only this Bridge
-   * and its configured CCDP. Other popup options pass through; the caller retains the connection
-   * and owns closure.
+   * and its configured CCDP. The caller may close its connection. CCDP documents also
+   * request closure after a terminal outcome. Use a fresh connection for retries.
    */
   connect<Out extends Message = Message, In extends Message = Out>(
     popup: PopupWindow,
-    options?: Omit<ConnectOptions, 'allowedPopupOrigins' | 'connectionId'>,
+    options?: Omit<ConnectOptions, 'allowedPopupOrigins' | 'connectionId' | 'keepsOpener'>,
   ): PopupConnection<Out, In>
   /**
    * Platforms the Bridge configures and the Distribution bundles at a version this package
@@ -56,6 +56,14 @@ export interface CCDPClient {
 /** Ceremony IDs with a live run, across every client: a run is refused where it is created. */
 const liveIds = new Set<string>()
 
+/** The validated, version-selected inputs `CCDPClient.new` runs. */
+interface Selection<P extends PlatformId> {
+  platformId: P
+  version: SupportedCeremonyVersion<P>
+  operationDomain: Uint8Array
+  transactionData: Uint8Array
+}
+
 /**
  * Fetch and validate the Bridge configuration, then the configured Distribution's version
  * list, once each. Rejects when either is unavailable or malformed, since every ceremony
@@ -71,10 +79,8 @@ export async function createCCDPClient(options: {
   )
     throw new TypeError('Invalid client options')
   const config = await fetchCeremonyConfig(options.oauthBridge, options.signal)
-  return ccdpClientFromConfig(
-    config,
-    await fetchPlatformVersions(config.ccdpOrigin, options.signal),
-  )
+  const versions = await fetchPlatformVersions(config.ccdpOrigin, options.signal)
+  return ccdpClientFromConfig(config, versions)
 }
 
 /** Construction from an already validated, frozen Bridge configuration and Distribution list. */
@@ -97,6 +103,8 @@ function ccdpClientFromConfig(config: CeremonyConfig, versions: PlatformVersions
       // The client generates the ID, as the carried protocol (REQ-POPUP-ID-02); each is fresh.
       return PopupConnection.connect(popup, {
         ...options,
+        // Prefetch, the first destination, keeps its opener (`COOP: unsafe-none`).
+        keepsOpener: true,
         connectionId: crypto.randomUUID(),
         allowedPopupOrigins: popupOrigins,
       })
@@ -104,25 +112,45 @@ function ccdpClientFromConfig(config: CeremonyConfig, versions: PlatformVersions
     new(conn, platformId, ledgerId, operationDomain, transactionData, ceremonyVersion) {
       // A connection constructed elsewhere may carry any value; only a canonical UUID runs.
       const id = conn.connectionId
-      if (typeof id !== 'string' || !isCeremonyId(id) || !enabledPlatforms.includes(platformId))
+      if (typeof id !== 'string' || !isCeremonyId(id))
         throw new TypeError('Invalid ceremony selection')
-      const version = selectVersion(enabledVersions(platformId), ceremonyVersion)
-      const notaryAddress = snapshotNotaryAddress(ledgerId)
-      if (!isFixedBytes(operationDomain, OPERATION_DOMAIN_BYTES))
-        throw new TypeError('Operation domain must be 32 bytes')
-      if (
-        !(transactionData instanceof Uint8Array) ||
-        transactionData.length > MAX_TRANSACTION_DATA_BYTES
-      )
-        throw new TypeError('Invalid transaction bytes')
-      if (liveIds.has(id)) throw new TypeError('Ceremony ID is already live')
-      const input = { notaryAddress, platformId, version, operationDomain, transactionData }
-      const run = new ClientCeremony(id, conn, input, config, () => {
-        liveIds.delete(id)
-      })
-      liveIds.add(id)
-      return run
+      const selection = select(platformId, operationDomain, transactionData, ceremonyVersion)
+      return popupCeremony(conn, selection, snapshotNotaryAddress(ledgerId))
     },
+  }
+  /** A popup run over `conn`. */
+  function popupCeremony<P extends PlatformId>(
+    conn: PopupConnection<Message>,
+    selection: Selection<P>,
+    notaryAddress: string,
+  ): Ceremony<P> {
+    const id = conn.connectionId
+    if (liveIds.has(id)) throw new TypeError('Ceremony ID is already live')
+    const { platformId, version, operationDomain, transactionData } = selection
+    const input = { notaryAddress, platformId, version, operationDomain, transactionData }
+    const run = new ClientCeremony(id, conn, input, config, () => {
+      liveIds.delete(id)
+    })
+    liveIds.add(id)
+    return run
+  }
+  /** Platform admission, version selection and input bounds, as `new` applies them. */
+  function select<P extends PlatformId>(
+    platformId: P,
+    operationDomain: Uint8Array,
+    transactionData: Uint8Array,
+    ceremonyVersion?: SupportedCeremonyVersion<P>,
+  ): Selection<P> {
+    if (!enabledPlatforms.includes(platformId)) throw new TypeError('Invalid ceremony selection')
+    const version = selectVersion(enabledVersions(platformId), ceremonyVersion)
+    if (!isFixedBytes(operationDomain, OPERATION_DOMAIN_BYTES))
+      throw new TypeError('Operation domain must be 32 bytes')
+    if (
+      !(transactionData instanceof Uint8Array) ||
+      transactionData.length > MAX_TRANSACTION_DATA_BYTES
+    )
+      throw new TypeError('Invalid transaction bytes')
+    return { platformId, version, operationDomain, transactionData }
   }
   return Object.freeze(client)
 }

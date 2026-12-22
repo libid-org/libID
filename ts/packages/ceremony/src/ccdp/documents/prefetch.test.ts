@@ -27,8 +27,10 @@ let ui: FakeDocumentUi
 const fragment = (platformId = 'google') =>
   new URLSearchParams({ ceremonyId: CEREMONY_ID, platformId, ceremonyVersion: '1' }).toString()
 beforeEach(() => {
+  vi.stubGlobal('window', { close: vi.fn() })
   registerRootWorker.mockResolvedValue(undefined)
   drainJournal.mockResolvedValue([])
+  dispatchPrefetch.mockResolvedValue({ firstWaveMs: 0 })
   connection = fakeConnection({ peerOrigin: 'https://app.test' })
   ui = fakeDocumentUi()
 })
@@ -40,7 +42,7 @@ it('permits OAuth only after authenticated worker dispatch, reporting cache coun
   let elapsed = 25
   vi.spyOn(performance, 'now').mockImplementation(() => elapsed)
   let activated!: () => void
-  let dispatched!: (counts: { cached: number; fetched: number }) => void
+  let dispatched!: () => void
   connection = fakeConnection({ peerOrigin: 'https://app.test', ready: 'pending' })
   registerRootWorker.mockReturnValueOnce(
     new Promise<void>((resolve) => {
@@ -49,7 +51,7 @@ it('permits OAuth only after authenticated worker dispatch, reporting cache coun
   )
   dispatchPrefetch.mockReturnValueOnce(
     new Promise((resolve) => {
-      dispatched = resolve
+      dispatched = () => resolve({ assets: { cached: 3, fetched: 1 }, firstWaveMs: 0 })
     }),
   )
   const run = startPrefetch(fragment())
@@ -66,7 +68,7 @@ it('permits OAuth only after authenticated worker dispatch, reporting cache coun
   await vi.waitFor(() => expect(dispatchPrefetch).toHaveBeenCalledOnce())
   expect(connection.sent).toEqual([])
   elapsed = 2130
-  dispatched({ cached: 3, fetched: 1 })
+  dispatched()
   await run
   expect(connection.sent).toEqual([
     {
@@ -80,12 +82,60 @@ it('permits OAuth only after authenticated worker dispatch, reporting cache coun
           'connection-ms': 2000,
           'worker-ready-ms': 75,
           'dispatch-ms': 30,
+          'first-wave-ms': 0,
           'assets-cached': 3,
           'assets-fetched': 1,
         },
       },
     },
   ])
+})
+
+it("holds readiness until the profile's first wave arrives, showing its progress once the wait shows [LIBID-BROWSER-029]", async () => {
+  let elapsed = 0
+  vi.spyOn(performance, 'now').mockImplementation(() => elapsed)
+  let report!: (received: number, total: number, elapsedMs: number) => void
+  let arrive!: () => void
+  dispatchPrefetch.mockImplementationOnce((_worker, profile, _signal, progress) => {
+    expect(profile).toBe('x/1')
+    report = progress
+    return new Promise((resolve) => {
+      arrive = () => resolve({ assets: { cached: 0, fetched: 22 }, firstWaveMs: elapsed })
+    })
+  })
+  vi.stubGlobal('navigator', { connection: { downlink: 1.45, rtt: 300 } })
+  const run = startPrefetch(fragment('x'))
+  await vi.waitFor(() => expect(dispatchPrefetch).toHaveBeenCalledOnce())
+  // A short wait keeps the indeterminate bar.
+  elapsed = 200
+  report(100, 1000, elapsed)
+  expect(ui.progress).toEqual([])
+  elapsed = 400
+  report(600, 1000, elapsed)
+  report(1000, 1000, elapsed)
+  expect(ui.progress).toEqual([[600, 1000]])
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(connection.sent).toEqual([])
+  elapsed = 2500
+  arrive()
+  await run
+  expect(connection.sent).toEqual([
+    expect.objectContaining({
+      event: 'prefetch-dispatch',
+      phase: 'finished',
+      timestamp: performance.timeOrigin + 2500,
+      instrumentation: {
+        attributes: expect.objectContaining({
+          'dispatch-ms': 0,
+          'first-wave-ms': 2500,
+          // Chromium's link estimate, where the browser has one.
+          'downlink-mbps': 1.45,
+          'rtt-ms': 300,
+        }),
+      },
+    }),
+  ])
+  vi.unstubAllGlobals()
 })
 it('a failed mandatory readiness send reports failure instead of silently continuing', async () => {
   vi.spyOn(connection, 'send').mockImplementationOnce(() => {
@@ -98,12 +148,15 @@ it('a failed mandatory readiness send reports failure instead of silently contin
   ])
 })
 it('tells the Application when the Worker serves no requests for the profile', async () => {
+  const send = vi.spyOn(connection, 'send')
   dispatchPrefetch.mockRejectedValue(new Error('Asset profile not served'))
   await startPrefetch(fragment('x'))
   expect(connection.sent).toEqual([
     { type: 'ceremony-failed', event: 'prefetch-dispatch', message: 'Asset profile not served' },
   ])
   expect(ui.failures).toEqual([messages.returnToApplication('Asset profile not served')])
+  expect(send).toHaveBeenCalledBefore(vi.mocked(window.close))
+  expect(window.close).toHaveBeenCalledOnce()
 })
 
 it('forwards the Worker journal before readiness and locates the startup wait [LIBID-BROWSER-029]', async () => {
@@ -117,7 +170,6 @@ it('forwards the Worker journal before readiness and locates the startup wait [L
       domInteractive: 39,
     } as PerformanceNavigationTiming,
   ])
-  dispatchPrefetch.mockResolvedValue(undefined)
   drainJournal.mockResolvedValue([
     { event: 'root-worker-activate', phase: 'started', timestamp: 7, operationId: 'a' },
     { event: 'root-worker-start', timestamp: 9, operationId: 'b' },

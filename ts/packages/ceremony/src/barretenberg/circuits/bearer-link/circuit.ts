@@ -19,7 +19,7 @@ type CommittedValue = { value: string; range: ByteRange }
 /** The identity session: its bearer, and the id and handle its response commits. */
 type IdentityOpening = BearerOpening & { id: CommittedValue; handle: CommittedValue }
 
-/** Starts the circuit backend before notarization; the caller destroys it in `finally`. */
+/** Starts the circuit backend on construction; the caller destroys it in `finally`. */
 export class BearerLinkCircuit {
   private readonly engine: ProofEngine
   /** Rejects as soon as the backend fails, before any proof is requested. */

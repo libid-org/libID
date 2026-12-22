@@ -20,12 +20,14 @@ export type PopupErrorCode =
   | 'claim-failed'
   | 'isolation-unavailable'
   | 'popup-unavailable'
+  | 'popup-unsupported'
   | 'send-unavailable'
   | 'connection-closed'
 
 export type DiagnosticCode =
   | PopupErrorCode
   | 'window-opened'
+  | 'window-unreachable'
   | 'window-blocked'
   | 'window-bound'
   | 'carrier-message-port'
@@ -34,6 +36,10 @@ export type DiagnosticCode =
   | 'control-direct'
   | 'window-committed'
   | 'window-uncommitted'
+  | 'handle-closed'
+  | 'handle-unreadable'
+  | 'handle-unnavigable'
+  | 'handle-recovered'
   | 'control-connected'
   | 'keep-acknowledged'
   | 'claim-empty'

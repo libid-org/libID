@@ -5,6 +5,7 @@ import { Noir } from '@noir-lang/noir_js'
 import initAbi from '@noir-lang/noirc_abi'
 import { errorMessage, toCeremonyError } from '../errors.js'
 import { now, type OperationEvent, operation } from '../events.js'
+import { loading } from '../response.js'
 import { MIN_PROOF_THREADS, workerThreads } from '../threads.js'
 import { FIELD_BYTES, PROVING_SETTINGS } from './parameters.js'
 import type { FromWorker, Preload, RawProof, ToWorker } from './protocol.js'
@@ -21,6 +22,12 @@ const emit = (event: OperationEvent) => send({ type: 'event', event })
 
 const span = <T>(event: string, work: () => Promise<T>) => operation(emit, event, work)
 
+/** bb.js's iOS maximum: 2^14 WebAssembly pages, 1 GiB. */
+const IOS_MAX_MEMORY_PAGES = 2 ** 14
+
+/** The write has already had the duration of proving. Give it one last second after delivery. */
+const CACHE_GRACE_MS = 1000
+
 /**
  * A backend holding only the BN254 SRS. bb.js's own setup also fetches 4 MiB of Grumpkin points,
  * which ZK-Honk/Keccak proofs never read; this mirrors the rest of that setup, overlapping WASM
@@ -31,18 +38,23 @@ async function bn254Backend(
   threads: number,
   { wasmPath, crsPath, srsPoints }: Preload,
 ): Promise<{ api: Api; caching: Promise<void> }> {
-  const creating = Barretenberg.new({
-    backend: BackendType.Wasm,
-    threads,
-    wasmPath,
-    crsPath,
-    skipSrsInit: true,
-  })
-  const loading = Crs.new(srsPoints, crsPath)
+  const options = { backend: BackendType.Wasm, threads, wasmPath, crsPath, skipSrsInit: true }
+  // bb.js reserves 4 GiB of shared memory unless the user agent names an iPhone or iPad. Safari on
+  // an iPad asking for desktop sites names a Mac, and WebKit throws RangeError "Out of memory" at
+  // that reservation. Retry with the 1 GiB bb.js gives iOS, where every circuit proves.
+  const creating = loading(wasmPath, () =>
+    Barretenberg.new(options).catch((error: unknown) => {
+      if (!(error instanceof RangeError)) throw error
+      return Barretenberg.new({ ...options, memory: { maximum: IOS_MAX_MEMORY_PAGES } })
+    }),
+  )
+  const points = loading(new URL('g1_compressed.dat', crsPath).href, () =>
+    Crs.new(srsPoints, crsPath),
+  )
   let api: Api
   let crs: Crs
   try {
-    ;[api, crs] = await Promise.all([creating, loading])
+    ;[api, crs] = await Promise.all([creating, points])
   } catch (error) {
     void creating.then(
       (late) => late.destroy().catch(() => {}),
@@ -70,6 +82,16 @@ async function bn254Backend(
   }
 }
 
+/** Decode the circuit in one allocation where supported, without iterating a large string. */
+function decodeBytecode(encoded: string): Uint8Array {
+  const bytes = Uint8Array as typeof Uint8Array & { fromBase64?(text: string): Uint8Array }
+  if (bytes.fromBase64) return bytes.fromBase64(encoded)
+  const binary = atob(encoded)
+  const result = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i++) result[i] = binary.charCodeAt(i)
+  return result
+}
+
 async function inflate(bytes: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
   // Response rejects SharedArrayBuffer views; copy only when backed by shared memory.
   const input =
@@ -94,15 +116,7 @@ class EngineWorker {
   #destroyBackend(): Promise<void> {
     const pending = this.#backend
     this.#backend = null
-    return pending
-      ? pending.then(async ({ api, caching }) => {
-          try {
-            await api.destroy()
-          } finally {
-            await caching
-          }
-        })
-      : Promise.resolve()
+    return pending ? pending.then(({ api }) => api.destroy()) : Promise.resolve()
   }
 
   #fail(error: unknown): void {
@@ -148,9 +162,7 @@ class EngineWorker {
           compiled,
           circuit: {
             name: 'circuit',
-            bytecode: await inflate(
-              Uint8Array.from(atob(compiled.bytecode), (c) => c.charCodeAt(0)),
-            ),
+            bytecode: await inflate(decodeBytecode(compiled.bytecode)),
             verificationKey: new Uint8Array(key),
           },
         }
@@ -182,7 +194,7 @@ class EngineWorker {
     this.#state = 'proving'
     emit({ event: 'zk-proof-generation', phase: 'started', timestamp: now() })
     const { noir, circuit } = ready
-    const [{ api }, { witness }] = await Promise.all([
+    const [{ api, caching }, { witness }] = await Promise.all([
       backend,
       span('witness', () =>
         noir.execute(message.inputs as Parameters<typeof noir.execute>[0]).catch((error) => {
@@ -216,6 +228,12 @@ class EngineWorker {
     this.#ready = null
     this.#state = 'done'
     send({ type: 'result', result })
+    // Only the best-effort IndexedDB write can still need this worker.
+    const timer = setTimeout(() => self.close(), CACHE_GRACE_MS)
+    void caching.then(() => {
+      clearTimeout(timer)
+      self.close()
+    })
   }
 }
 

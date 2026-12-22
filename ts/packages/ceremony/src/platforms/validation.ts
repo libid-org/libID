@@ -29,3 +29,16 @@ export const identityValidator = <P extends string>(
     userId: stringWhere(valid.userId),
     userName: stringWhere(valid.userName),
   })
+
+/** Validate each version's proof before deriving its retention metadata. */
+export const resultAdapter = <I, P>(validation: {
+  validateIdentity(value: unknown): I
+  validateProof(value: unknown, identity: I, authorizationDigest: Uint8Array): P
+  proofExpiresAt(proof: P): number
+}) => ({
+  acceptResult(identityValue: unknown, proofValue: unknown, authorizationDigest: Uint8Array) {
+    const identity = validation.validateIdentity(identityValue)
+    const proof = validation.validateProof(proofValue, identity, authorizationDigest)
+    return { identity, proof, expiresAt: validation.proofExpiresAt(proof) }
+  },
+})

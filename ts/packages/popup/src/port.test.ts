@@ -251,6 +251,33 @@ describe('MessagePort handshake [POPUP-PORT-001]', () => {
     }
   })
 
+  it('answers no handshake whose binding stopped the listener', async () => {
+    vi.useFakeTimers()
+    try {
+      const pending = vi.fn()
+      const pair = fakePair()
+      // A diagnostics listener closes the connection as it hears the window bind.
+      const stop = listenForPopupPorts(
+        {
+          view: pair.appView,
+          source: null,
+          onBind: () => stop(),
+          allowedPopupOrigins: [POPUP_ORIGIN],
+          connectionId: ID,
+        },
+        { onPort: () => {}, onFail: () => {}, onPending: pending },
+      )
+      const answered = vi.spyOn(pair.popupProxy, 'postMessage')
+      pair.appProxy.postMessage(handshake(), '*')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(pending).not.toHaveBeenCalled()
+      expect(answered).not.toHaveBeenCalled()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('stops listening on stop', async () => {
     const h = listen()
     h.stop()

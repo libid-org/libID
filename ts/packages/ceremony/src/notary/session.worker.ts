@@ -1,4 +1,5 @@
 import { errorMessage } from '../errors.js'
+import { loading } from '../response.js'
 import { workerThreads } from '../threads.js'
 import type { DecodedAttestedData, DecodedDirection } from './decode.js'
 import { responseSizes } from './http.js'
@@ -23,9 +24,11 @@ import {
   decodeAttestationFrame,
   deriveNotaryWebSocketUrl,
   readFinalFrame,
+  type SocketIo,
   socketIo,
   waitForOpen,
 } from './transport.js'
+import { SetupTurns } from './turns.js'
 
 const copy = (openings: readonly TlsnOpening[]): HashOpening[] =>
   openings.map((o) => ({ hash: Uint8Array.from(o.hash), blinder: Uint8Array.from(o.blinder) }))
@@ -57,8 +60,11 @@ let runtime: Promise<TlsnModule> | undefined
 
 function initialize(data: Prepare): Promise<TlsnModule> {
   runtime ??= (async () => {
-    const tlsn = (await import(/* @vite-ignore */ data.moduleUrl)) as TlsnModule
-    await tlsn.default({ module_or_path: data.wasmUrl })
+    const tlsn = await loading(
+      data.moduleUrl,
+      () => import(/* @vite-ignore */ data.moduleUrl) as Promise<TlsnModule>,
+    )
+    await loading(data.wasmUrl, () => tlsn.default({ module_or_path: data.wasmUrl }))
     await withHeartbeat(() => tlsn.initialize(null, workerThreads()))
     return tlsn
   })()
@@ -101,7 +107,7 @@ type State = { phase: 'new' | 'busy' | 'ended' } | Prepared | Sent
 class WorkerSession {
   #state: State = { phase: 'new' }
   /** Set once the socket exists, so any later failure closes it. */
-  #io?: Io
+  #io?: SocketIo
 
   constructor(
     private readonly port: MessagePort,
@@ -118,9 +124,15 @@ class WorkerSession {
   }
 
   #dispatch(data: Prepare | ToWorker): void {
-    void this.#work(data).catch((error) =>
-      this.#end({ type: 'error', message: errorMessage(error) }),
-    )
+    void this.#work(data).catch((error) => {
+      // TLSN reads a lost connection as an early end ("bytes remaining on stream"): name the close.
+      const closed = this.#io?.closed
+      const message = errorMessage(error)
+      this.#end({
+        type: 'error',
+        message: closed ? `${message} (notary connection closed: ${closed})` : message,
+      })
+    })
   }
 
   async #work(data: Prepare | ToWorker): Promise<void> {
@@ -151,12 +163,13 @@ class WorkerSession {
     this.#reply({ type: 'initialized' })
     const connecting = performance.now()
     const ws = new WebSocket(deriveNotaryWebSocketUrl(data.notaryAddress))
-    const io = socketIo(ws)
+    const turns = new SetupTurns()
+    const io = socketIo(ws, turns)
     this.#io = io
     await waitForOpen(ws)
     // The peer may close between the open event and this continuation.
     if (ws.readyState !== WebSocket.OPEN) throw new Error('Notary WebSocket closed')
-    const attributes = { 'connect-ms': performance.now() - connecting }
+    const connectMs = performance.now() - connecting
     const prover = new tlsn.Prover({
       server_name: url.hostname,
       mode: 'Proxy',
@@ -165,6 +178,7 @@ class WorkerSession {
       network: 'Bandwidth',
     })
     await withHeartbeat(() => prover.setup(io))
+    const attributes = { 'connect-ms': connectMs, ...turns.attributes() }
     return { phase: 'prepared', url, io, prover, attributes }
   }
 

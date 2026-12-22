@@ -15,6 +15,18 @@ export interface ProverContext<P extends PlatformId = PlatformId> {
   /** The admitted OAuth return's credential: an authorization code or an ID token. */
   credential: string
   codeVerifier: CodeVerifier<P>
+  /** The schedule selected by the platform version, shared with its built asset profile. */
+  tokenFirst: boolean
   signal: AbortSignal
   emit(event: OperationEvent): void
+  /**
+   * Stop the profile's later downloads, keeping their bytes, before a short-lived code's token
+   * session opens, so the session has the link to itself.
+   */
+  pauseDownloads(): void
+  /**
+   * Continue the paused downloads. Idempotent; a prover calls it once the token session's request
+   * was answered, and on every exit before then.
+   */
+  releaseDownloads(): void
 }

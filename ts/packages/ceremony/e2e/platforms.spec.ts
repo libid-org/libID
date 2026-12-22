@@ -11,8 +11,15 @@ import {
 import fixture from '../src/platforms/google/1/google-v1.fixture.json' with { type: 'json' }
 import type { GoogleProofV1 } from '../src/platforms/google/1/validation.js'
 import { buildGooglePublicInputs } from '../src/platforms/google/1/validation.js'
-import type { PlatformId } from '../src/platforms/index.js'
-import { artifactRequests, expect, expectIsolatedProver, type Fixtures, test } from './fixtures.js'
+import type { IdentityResult, PlatformId } from '../src/platforms/index.js'
+import {
+  artifactRequests,
+  expect,
+  expectIsolatedProver,
+  type Fixtures,
+  refuseClose,
+  test,
+} from './fixtures.js'
 import { type BrowserPlatform, browserPlatforms, platformIds } from './platforms.js'
 import { verifyBrowserProof } from './verify.js'
 
@@ -112,17 +119,24 @@ const evidence = {
         expect(form.get('client_secret')).toBe(clientCredential ?? null)
         // Verify against commitments actually delivered in the two final attestations,
         // not fixture-known hashes. Synthetic notary signatures are not verified here.
-        expect(token.received.revealed).toHaveLength(2)
-        const [prefix, suffix] = token.received.revealed
+        // The status and head end, then the bearer's two anchors (REQ-COMMON-19G).
+        const text = (range: { bytes: Uint8Array }) => new TextDecoder().decode(range.bytes)
+        expect(token.received.revealed.map(text).slice(0, 2)).toEqual(['HTTP/1.1 200 ', '\r\n\r\n'])
+        expect(token.received.revealed).toHaveLength(4)
+        const [, , prefix, suffix] = token.received.revealed
         const bearer = token.received.commitments.filter(
           (c) => c.start === prefix.start + prefix.bytes.length && c.end === suffix.start,
         )
         expect(bearer).toHaveLength(1)
         expect(identity.sent.commitments).toHaveLength(1)
         // The id and handle commitments each start where a revealed anchor ends.
+        expect(identity.received.revealed.map(text).slice(0, 2)).toEqual([
+          'HTTP/1.1 200 ',
+          '\r\n\r\n',
+        ])
         const framed = (anchor: RegExp) => {
           const ends = identity.received.revealed
-            .filter((range) => anchor.test(new TextDecoder().decode(range.bytes)))
+            .filter((range) => anchor.test(text(range)))
             .map((range) => range.start + range.bytes.length)
           const found = identity.received.commitments.filter((c) => ends.includes(c.start))
           expect(found).toHaveLength(1)
@@ -200,12 +214,11 @@ const evidence = {
       return async (page) => {
         const result = await page.evaluate(() => {
           const result = window.result
-          if (
-            result?.status !== 'accepted' ||
-            result.identity.platformId !== 'google' ||
-            !('signingKeyModulus' in result.oauthProof.proof)
-          )
-            throw new Error('Missing Google proof')
+          const isGoogle = (
+            value: typeof result,
+          ): value is Extract<IdentityResult<'google'>, { status: 'accepted' }> =>
+            value?.status === 'accepted' && value.identity.platformId === 'google'
+          if (!isGoogle(result)) throw new Error('Missing Google proof')
           const proof = result.oauthProof.proof
           const { idNode, handleNode, ...identity } = result.identity
           return {
@@ -245,30 +258,41 @@ const evidence = {
       }
     },
   },
-} satisfies Record<BrowserPlatform['evidence'], Evidence>
+} satisfies Record<Exclude<BrowserPlatform['evidence'], 'live'>, Evidence>
 
 for (const platform of platformIds) {
-  const { source, corruption, requirements, failure, arrange } =
-    evidence[browserPlatforms[platform].evidence]
+  const kind = browserPlatforms[platform].evidence
 
   test(`${platform} bound denial crosses the actual popup and private Callback [TEST-CCDP-07]`, async ({
     page,
+    context,
     authorize,
     launch,
   }) => {
+    await refuseClose(context)
     await authorize(platform, { error: 'access_denied' })
     const popup = await launch(`?platform=${platform}`)
     await expect.poll(() => page.evaluate(() => window.result)).toEqual({ status: 'denied' })
     await expectIsolatedProver(popup)
+    expect(await popup.evaluate(() => window.closeCalls)).toBe(1)
     expect(
       await page.evaluate(() =>
-        window.events.some((event) => 'event' in event && event.event === 'token-fetch'),
+        window.events.some(
+          (event) =>
+            'event' in event && (event.event === 'token-fetch' || event.event === 'token-swap'),
+        ),
       ),
     ).toBe(false)
   })
 
+  if (kind === 'live') {
+    // No fixture stands in for real consent and the Bridge's confidential code swap.
+    test.skip(`${platform} browser ceremony: live qualification only`, () => {})
+    continue
+  }
+  const { source, corruption, requirements, failure, arrange } = evidence[kind]
   for (const corrupt of [false, true])
-    test(`${platform} browser ceremony with ${source}: ${corrupt ? `${corruption} ${requirements.corrupted}` : `accepts independently verified proof ${requirements.accepted} [LIBID-BROWSER-029]`} @proof`, async ({
+    test(`${platform} browser ceremony with ${source}: ${corrupt ? `${corruption} ${requirements.corrupted}` : `accepts independently verified proof ${requirements.accepted} [LIBID-BROWSER-029] [TEST-CCDP-08B] [LIBID-BROWSER-032]`} @proof`, async ({
       bridge,
       page,
       context,
@@ -276,6 +300,7 @@ for (const platform of platformIds) {
       assetControl,
       authorize,
       launch,
+      browserName,
     }) => {
       test.setTimeout(480000)
       const verify = await arrange(platform, corrupt, {
@@ -285,6 +310,7 @@ for (const platform of platformIds) {
         assetControl,
         authorize,
       })
+      if (corrupt) await refuseClose(context)
       const popup = await launch(`?platform=${platform}`)
       await page.waitForFunction(() => window.result, undefined, { timeout: 420000 })
       const events = await page.evaluate(() => window.events)
@@ -293,7 +319,13 @@ for (const platform of platformIds) {
       expect(status).toBe(corrupt ? 'failed' : 'accepted')
       expect(events.filter((event) => event.status !== 'active')).toHaveLength(1)
       expect(events.at(-1)?.status).toBe(corrupt ? 'failed' : 'completed')
-      await expectIsolatedProver(popup)
+      if (corrupt) {
+        await expectIsolatedProver(popup)
+        // The failure page asked to close once it was drawn.
+        expect(await popup.evaluate(() => window.closeCalls)).toBe(1)
+      }
+      // The Prover closes its window once it has sent the proof.
+      else await expect.poll(() => popup.isClosed()).toBe(true)
       if (!corrupt) {
         // Prefetch counts every profile request; Prover reports still-running downloads once.
         const attributes = (name: string, phase?: string) =>
@@ -318,6 +350,14 @@ for (const platform of platformIds) {
         expect(typeof downloads[0]?.['remaining-ms']).toBe(
           downloads[0]?.missing === 0 ? 'number' : 'undefined',
         )
+        // The worker that ran the downloads says how long they took.
+        if (browserName === 'chromium' && Number(prefetched?.['assets-fetched']) > 0)
+          expect(downloads[0]).toMatchObject({
+            'download-ms': expect.any(Number),
+            'crs-source': expect.any(String),
+            'crs-size': expect.any(Number),
+            'crs-fetch-bytes': expect.any(Number),
+          })
         return verify(page)
       }
       expect(events.at(-1)).toMatchObject({ message: expect.stringContaining(failure.message) })

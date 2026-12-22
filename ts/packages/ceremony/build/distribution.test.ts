@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { test } from 'node:test'
 import { brotliDecompressSync, gunzipSync } from 'node:zlib'
@@ -181,8 +181,10 @@ test('static artifact has complete bodies, immutable policies, exact subsets and
     assert.ok(keys[0].url.endsWith(`/${name}/vk`))
     assert.equal(keys[0].bytes, 1888)
   }
+  // Without X's ordering marks.
+  const plain = (list: typeof x) => list.map(({ later: _, wire: __, ...r }) => r)
   assert.deepEqual(
-    x.filter((r) => r.url.endsWith('/vk')),
+    plain(x).filter((r) => r.url.endsWith('/vk')),
     github.filter((r) => r.url.endsWith('/vk')),
   )
   const wasm = google.find((r) => r.url.endsWith('/barretenberg-threads.wasm'))
@@ -190,9 +192,19 @@ test('static artifact has complete bodies, immutable policies, exact subsets and
   assert.equal(wasm.mime, 'application/wasm')
   for (const list of [x, github])
     assert.deepEqual(
-      list.filter((r) => r.url.endsWith('/barretenberg-threads.wasm')),
+      list
+        .filter((r) => r.url.endsWith('/barretenberg-threads.wasm'))
+        .map(({ later: _, wire: __, ...r }) => r),
       [wasm],
     )
+  // X prefetches the proof's declared assets after the notary client and code; the others at once.
+  const later = (pattern: RegExp) => x.filter((r) => pattern.test(r.url)).map((r) => r.later)
+  assert.deepEqual(later(/\/tlsn\//), [undefined, undefined, undefined])
+  assert.ok(!later(/\/chunks\//).some(Boolean))
+  for (const name of ['barretenberg-threads.wasm', 'acvm_js_bg.wasm', 'g1_compressed.dat'])
+    assert.deepEqual(later(new RegExp(`/${name}$`)), [true])
+  for (const list of [google, github]) assert.ok(!list.some((r) => r.later))
+  assert.ok(!metadata.allowedRequests.some((r) => 'later' in r))
   for (const extension of ['br', 'gz'])
     assert.ok(existsSync(join(out, 'public', `${wasm.url}.${extension}`)))
   assert.ok(!google.some((r) => r.url.includes('tlsn')))
@@ -225,7 +237,7 @@ test('static artifact has complete bodies, immutable policies, exact subsets and
   assert.ok(!google.some((r) => r.url.endsWith('/bearer_link.json')))
   assert.ok(!x.some((r) => r.url.endsWith('/oidc_google.json')))
   assert.deepEqual(
-    x.filter((r) => r.url.startsWith('https:')),
+    plain(x).filter((r) => r.url.startsWith('https:')),
     github.filter((r) => r.url.startsWith('https:')),
   )
   for (const list of Object.values(metadata.requestsByProfile)) {
@@ -234,6 +246,50 @@ test('static artifact has complete bodies, immutable policies, exact subsets and
       assert.equal(readFileSync(join(out, 'public', request.url)).length, request.bytes)
   }
   assert.equal(existsSync(join(out, 'public/manifest.json')), false)
+})
+
+test('X weighs both waves by wire size and pins first-wave files for resume [LIBID-BROWSER-029]', () => {
+  const { requestsByProfile, allowedRequests } = metadata
+  const x = requestsByProfile['x/1']
+  assert.ok(x.every((r) => typeof r.wire === 'number' && r.wire > 0))
+  for (const r of x) {
+    if (r.later) assert.ok(!('sha256' in r))
+    else assert.equal(r.sha256, hash(readFileSync(join(out, 'public', r.url))))
+  }
+  const tlsn = x.find((r) => r.url.endsWith('/tlsn_wasm_bg.wasm'))!
+  assert.equal(tlsn.wire, statSync(join(out, 'public', `${tlsn.url}.br`)).size)
+  // Brotli shrinks the engine's WASM 9 times.
+  const engine = x.find((r) => r.url.endsWith('/barretenberg-threads.wasm'))
+  assert.ok(engine?.wire && engine.bytes && engine.wire < engine.bytes / 4)
+  for (const list of [
+    requestsByProfile['google/1'],
+    requestsByProfile['github/1'],
+    allowedRequests,
+  ])
+    assert.ok(!list.some((r) => 'wire' in r || 'sha256' in r))
+})
+
+test('publishes one page per opener cause, painting the Callback failure before its pinned script adds the close [LIBID-BROWSER-034]', () => {
+  const pages = ['/ccdp/v1/diag/no-opener', '/ccdp/v1/diag/opener-timeout'].map((path) => {
+    assert.equal(metadata.files[path], `${path}.html`)
+    const html = readFileSync(join(out, 'public', metadata.files[path]), 'utf8')
+    assert.ok(
+      html.includes(
+        '<p role="status">Unable to reconnect to the application. The sign-in provider may have isolated this window, preventing the ceremony from continuing. Return to your application.</p>',
+      ),
+      path,
+    )
+    assert.doesNotMatch(html, /<progress/)
+    const scripts = [...html.matchAll(/<script type="module">([\s\S]*?)<\/script>/g)]
+    assert.equal(scripts.length, 1, path)
+    const policy = parseCsp(metadata.headers[path]['content-security-policy'])
+    assert.deepEqual(policy.get('script-src'), [cspHash(scripts[0][1])], path)
+    assert.equal(policy.get('connect-src'), undefined, path)
+    assert.equal(metadata.headers[path]['referrer-policy'], 'no-referrer', path)
+    return html
+  })
+  // Only the path tells the causes apart.
+  assert.equal(pages[0], pages[1])
 })
 
 test('versions.json names the bundled platform ceremony versions, readable from any origin under the Callback cache policy [KIT-023] [LIBID-ASSET-008]', async () => {
@@ -250,6 +306,7 @@ test('versions.json names the bundled platform ceremony versions, readable from 
     'cache-control': metadata.headers['/ccdp/callback.html']['cache-control'],
     'access-control-allow-origin': '*',
     'cross-origin-resource-policy': 'cross-origin',
+    'timing-allow-origin': '*',
   })
   assert.equal(metadata.headers[path]['cache-control'], 'no-cache')
   // The wildcard is the only CORS grant of the Distribution; nothing else is read cross-origin.
@@ -315,6 +372,7 @@ test('actual SWS serves versions.json to any origin, varying on nothing but enco
     assert.equal(response.redirected, false, method)
     assert.equal(response.headers.get('access-control-allow-origin'), '*', method)
     assert.equal(response.headers.get('cross-origin-resource-policy'), 'cross-origin', method)
+    assert.equal(response.headers.get('timing-allow-origin'), '*', method)
     assert.equal(response.headers.get('content-type'), 'application/json; charset=utf-8', method)
     // The wildcard grant is origin-independent; only native negotiation may add a Vary.
     assert.doesNotMatch(response.headers.get('vary') ?? '', /origin/i, method)
@@ -406,7 +464,7 @@ test('aggregate Callback insertion preserves executable hashes and rejects malfo
 
 test('documents paint the logo, their first label and the bar before any script runs', () => {
   const firstPaint =
-    /^<main id="libid-root"><div class="libid-logo"[^>]*>libID<\/div><p role="status">[^<]+<\/p><progress [^>]*><\/progress><\/main><script/
+    /^<main id="libid-root"><a class="libid-logo" href="https:\/\/lib\.id\/" target="_blank" rel="noopener noreferrer"[^>]*>libID<\/a><p role="status">[^<]+<\/p><progress [^>]*><\/progress><\/main><script/
   for (const path of [
     '/ccdp/v1/prefetch',
     '/ccdp/v1/prover',
@@ -544,5 +602,19 @@ test('browser metadata contains resolved locations only [LIBID-MOD-021]', () => 
     if (!existsSync(file)) continue // Embedded protocol entries have no separate script resource.
     const code = readFileSync(file, 'utf8')
     assert.doesNotMatch(code, /libid-circuits-|tlsn-wasm-|releases\/download\/|npm:@/)
+  }
+})
+
+test('every CRS request names a published copy of exactly its bytes [LIBID-ASSET-021]', () => {
+  // The root worker fetches it in the request's place, as for a fallback URL the allowlist carries.
+  const requests = [
+    ...Object.values(metadata.requestsByProfile).flat(),
+    ...metadata.allowedRequests,
+  ].filter((request) => request.url.startsWith('https:'))
+  assert.ok(requests.length > 0)
+  for (const { mirror, bytes } of requests) {
+    assert.match(mirror ?? '', /^\/ccdp\/assets\/mirror\/[0-9a-f]{64}\/[^/]+\.dat$/)
+    assert.equal(statSync(join(out, 'public', mirror!)).size, bytes)
+    assert.ok(metadata.files[mirror!])
   }
 })

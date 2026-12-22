@@ -1,0 +1,111 @@
+{
+  "about": "Hand-written X identity responses. Each segment is one range of the received direction: R revealed, C committed, I the committed id value, H the committed handle value. `verifier` is what a verifier answers when it counts anchors over the revealed bytes past the head boundary; `reader` is what a reader answers when it counts them over the whole body.",
+  "cases": [
+    {
+      "name": "a nested id revealed beside a committed top-level id",
+      "platform": "x",
+      "segments": [
+        "R:HTTP/1.1 200 ",
+        "C:OK",
+        "R:\r\n\r\n",
+        "C:{\"data\":{\"id\":\"2244994945\",\"pinned\":{",
+        "R:\"id\":\"",
+        "I:999",
+        "R:\"",
+        "C:},",
+        "R:\"username\":\"",
+        "H:Alice_1",
+        "R:\"",
+        "C:}}"
+      ],
+      "verifier": "accept",
+      "reader": "refuse"
+    },
+    {
+      "name": "a nested id revealed beside a revealed top-level id",
+      "platform": "x",
+      "segments": [
+        "R:HTTP/1.1 200 ",
+        "C:OK",
+        "R:\r\n\r\n",
+        "C:{\"data\":{",
+        "R:\"id\":\"",
+        "I:2244994945",
+        "R:\"",
+        "C:,\"pinned\":{",
+        "R:\"id\":\"",
+        "C:999",
+        "R:\"",
+        "C:},",
+        "R:\"username\":\"",
+        "H:Alice_1",
+        "R:\"",
+        "C:}}"
+      ],
+      "verifier": "AmbiguousFraming",
+      "reader": "refuse"
+    },
+    {
+      "name": "an escaped id inside a revealed string",
+      "platform": "x",
+      "segments": [
+        "R:HTTP/1.1 200 ",
+        "C:OK",
+        "R:\r\n\r\n",
+        "C:{\"data\":{",
+        "R:\"description\":\"say \\\"id\\\":\\\"999\\\"\",",
+        "R:\"id\":\"",
+        "I:2244994945",
+        "R:\"",
+        "C:,",
+        "R:\"username\":\"",
+        "H:Alice_1",
+        "R:\"",
+        "C:}}"
+      ],
+      "verifier": "accept",
+      "reader": "accept"
+    },
+    {
+      "name": "spaces around the colon",
+      "platform": "x",
+      "segments": [
+        "R:HTTP/1.1 200 ",
+        "C:OK",
+        "R:\r\n\r\n",
+        "C:{\"data\":{",
+        "R:\"id\" : \"",
+        "I:2244994945",
+        "R:\"",
+        "C:, ",
+        "R:\"username\" : \"",
+        "H:Alice_1",
+        "R:\"",
+        "C:}}"
+      ],
+      "verifier": "accept",
+      "reader": "accept"
+    },
+    {
+      "name": "a nested integer id beside the string id",
+      "platform": "x",
+      "segments": [
+        "R:HTTP/1.1 200 ",
+        "C:OK",
+        "R:\r\n\r\n",
+        "C:{\"data\":{",
+        "R:\"pinned\":{\"id\":5},",
+        "R:\"id\":\"",
+        "I:2244994945",
+        "R:\"",
+        "C:,",
+        "R:\"username\":\"",
+        "H:Alice_1",
+        "R:\"",
+        "C:}}"
+      ],
+      "verifier": "accept",
+      "reader": "accept"
+    }
+  ]
+}

@@ -16,17 +16,80 @@ export interface CurrentOptions {
 
 /** The listening surface of a Window, injectable for unit tests. */
 export interface View {
+  readonly document?: { readonly visibilityState: DocumentVisibilityState }
   addEventListener(type: 'message', listener: (event: MessageEvent) => void): void
+  addEventListener(
+    type: 'visibilitychange' | 'blur',
+    listener: () => void,
+    options: AddEventListenerOptions,
+  ): void
   removeEventListener(type: 'message', listener: (event: MessageEvent) => void): void
 }
 
+/** Why a retained handle gives no direct control. */
+export type Unusable = 'handle-closed' | 'handle-unreadable'
+
 function usable(handle: WindowProxy | null): handle is WindowProxy {
-  if (handle === null) return false
+  return handle !== null && unusable(handle) === undefined
+}
+
+function unusable(handle: WindowProxy): Unusable | undefined {
   try {
-    return !handle.closed
+    return handle.closed ? 'handle-closed' : undefined
   } catch {
-    return false
+    return 'handle-unreadable'
   }
+}
+
+/**
+ * Reading the window's location is refused as another origin's. A window this page just opened
+ * is on this page's own `about:blank`, unless the browser did not link it to this page: WebKit
+ * then gives its document an opaque origin, and refuses this page's navigation of it too.
+ */
+function foreign(handle: WindowProxy): boolean {
+  try {
+    void handle.location.href
+    return false
+  } catch (error) {
+    return (error as { name?: unknown } | null)?.name === 'SecurityError'
+  }
+}
+
+/**
+ * A browser built into another app, whose new windows open where nothing reaches this page and the
+ * person may find no way back (REQ-POPUP-LIFE-08): an Android WebView, by its client-hint brand,
+ * which wallets that disguise their user agent keep, or its `wv` token; a React Native WebView, on
+ * any platform, by the bridge it gives the page, which no browser has; or WebKit on iOS without
+ * service workers, which WebKit gives only to the browsers Apple admits, and with an app's script
+ * message handlers, which Safari never exposes. Read before any window.
+ */
+function embeddedBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false
+  const hints = (navigator as { userAgentData?: { brands?: { brand: string }[] } }).userAgentData
+  if (hints?.brands?.some(({ brand }) => brand === 'Android WebView')) return true
+  const agent = String(navigator.userAgent)
+  if (/Android/.test(agent) && /; wv\)/.test(agent)) return true
+  // MetaMask's view on iOS exposes service workers: only its bridge tells it.
+  if ((globalThis as { ReactNativeWebView?: unknown }).ReactNativeWebView !== undefined) return true
+  const apple =
+    /iPhone|iPad|iPod/.test(agent) || (/Macintosh/.test(agent) && navigator.maxTouchPoints > 1)
+  // Service workers need a secure context, in any browser; Safari in Lockdown Mode hides them too.
+  return (
+    apple &&
+    globalThis.isSecureContext !== false &&
+    !('serviceWorker' in navigator) &&
+    (globalThis as { webkit?: { messageHandlers?: unknown } }).webkit?.messageHandlers !== undefined
+  )
+}
+
+/** @internal Whether this document asked to try a window here anyway (`forget`). */
+export const trial = { here: false }
+
+/** Whether this creation may make a window: a trial asked for here covers this one only. */
+function creationSupported(): boolean {
+  const supported = PopupWindow.supported
+  trial.here = false
+  return supported
 }
 
 // Placement is a sequence of launch hints, not a registry of live windows:
@@ -34,16 +97,20 @@ function usable(handle: WindowProxy | null): handle is WindowProxy {
 let nextLeft = 0
 let cascade = 0
 
+function requireOpener(features: string): void {
+  if (/\b(noopener|noreferrer)\b/i.test(features)) {
+    throw new TypeError('popup features must not sever the opener')
+  }
+}
+
 /**
  * Attempts `window.open('about:blank', name, 'popup,…')`. The popup is always requested as a
  * separate window; `features` may add size or position and MUST NOT sever the opener. Without a
  * position, new windows are placed side by side, then staggered when the screen is full.
- * Placement is best-effort; browsers and window managers may ignore it.
+ * Placement is best-effort; browsers and window managers may ignore it. Null where the browser
+ * returned this page instead of a window.
  */
-function openWindow(name: string, features: string): OpenedWindow {
-  if (/\b(noopener|noreferrer)\b/i.test(features)) {
-    throw new TypeError('popup features must not sever the opener')
-  }
+function openWindow(name: string, features: string): OpenedWindow | null {
   let windowFeatures = features === '' ? 'popup' : `popup,${features}`
   const positioned = /(?:^|[\s,])(?:left|top|screenx|screeny)(?:[\s,=]|$)/i.test(features)
   let left = nextLeft
@@ -63,12 +130,26 @@ function openWindow(name: string, features: string): OpenedWindow {
     }
     windowFeatures += `,left=${(bounds.availLeft ?? window.screenX) + left},top=${(bounds.availTop ?? window.screenY) + offset}`
   }
+  // Read before opening, which consumes the activation; without the API (older Safari and
+  // Firefox), a missing window may be a block for lack of one, which says nothing of the browser.
+  const activated = navigator.userActivation?.isActive ?? false
   const handle = window.open('about:blank', name, windowFeatures)
+  // REQ-POPUP-LIFE-07: a browser without separate windows (Android WebView by default) returns
+  // this page, which it then navigates: no window came, whatever the activation, and none will.
+  if (handle === window) return null
+  // REQ-POPUP-LIFE-07: a window that reads open on another origin's document from the start (some
+  // Safari on iOS) is one this page can neither navigate, close nor be reached from: it counts as
+  // no window, which an anchor can still make.
+  if (usable(handle) && foreign(handle)) {
+    const none = new OpenedWindow(null, window, true)
+    none.unreachable = true
+    return none
+  }
   if (handle && !positioned) {
     nextLeft = left + width + 32
     cascade = offset
   }
-  return new OpenedWindow(handle, window)
+  return new OpenedWindow(handle, window, handle === null && activated)
 }
 
 /** Until a replaced document first navigates again; WebKit fails a stalled load at about 2.7 s. */
@@ -80,9 +161,21 @@ const windowName = () => `popup-${crypto.randomUUID()}`
 export class PopupWindow {
   protected constructor() {}
 
-  /** Synchronously opens a popup under a fresh name, for an activation with no anchor fallback. */
-  static open(features = ''): PopupWindow {
-    return openWindow(windowName(), features)
+  /**
+   * Synchronously opens a popup under a fresh name, for an activation with no anchor fallback.
+   * `event`, the activation's, tells a modified one (a background tab) where `window.event` can't:
+   * in a listener in a shadow tree.
+   */
+  static open(features = '', event?: Event): PopupWindow {
+    // A trial is spent even on a creation that throws.
+    const supported = creationSupported()
+    requireOpener(features)
+    // REQ-POPUP-LIFE-08: where new windows can't reach this page, none is created; the
+    // application goes elsewhere.
+    if (!supported) return new OpenedWindow(null, window, true)
+    const popup = openWindow(windowName(), features) ?? new OpenedWindow(null, window, true)
+    if (event) popup.aside ||= modifiedActivation(event as Partial<MouseEvent>)
+    return popup
   }
 
   /**
@@ -94,6 +187,8 @@ export class PopupWindow {
    */
   static fromAnchor(event: MouseEvent, features = ''): PopupWindow {
     const anchor = event.currentTarget
+    // A trial is spent even on a creation that throws.
+    const supported = creationSupported()
     try {
       if (typeof HTMLAnchorElement === 'undefined' || !(anchor instanceof HTMLAnchorElement)) {
         throw new TypeError('fromAnchor requires an anchor activation')
@@ -102,9 +197,22 @@ export class PopupWindow {
       if (/(?:^|\s)no(?:opener|referrer)(?:\s|$)/i.test(anchor.rel)) {
         throw new TypeError('the anchor must not sever the opener')
       }
+      requireOpener(features)
+      // REQ-POPUP-LIFE-08: no window, and no anchor navigation that could replace this page.
+      if (!supported) {
+        event.preventDefault()
+        return new OpenedWindow(null, window, true)
+      }
       const name = windowName()
       const popup = openWindow(name, features)
+      // A browser that returned this page would navigate it through the anchor too.
+      if (!popup) {
+        event.preventDefault()
+        return new OpenedWindow(null, window, true)
+      }
       anchor.target = name
+      // Its own event, which `window.event` hides from a listener in a shadow tree.
+      popup.aside ||= modifiedActivation(event)
       if (popup.opened) event.preventDefault()
       else popup.anchor = { element: anchor, event }
       return popup
@@ -150,9 +258,49 @@ export class PopupWindow {
     return new CurrentWindow(window, registrations, fragment ?? window.location.hash)
   }
 
+  /**
+   * False in a browser built into another app (`embedded`), until `forget` lets the next creation
+   * try. While it is false, `open` and `fromAnchor` create no window. A window that failed
+   * (`popup-unsupported`) fails only its own connection: nothing is kept for the next creation.
+   */
+  static get supported(): boolean {
+    return trial.here || !embeddedBrowser()
+  }
+
+  /**
+   * A browser built into another app, as a wallet's, told before any window: an Android WebView, a
+   * React Native WebView, or an iOS app's WebKit view, without service workers and with the app's
+   * message handlers. Its
+   * new windows open, if at all, where nothing reaches this page, in a tab the person may find no
+   * way back from.
+   */
+  static get embedded(): boolean {
+    return embeddedBrowser()
+  }
+
+  /**
+   * Lets the next `open` or `fromAnchor` try a window here, though the browser looks embedded, for
+   * that creation only. For a page the person opened to try again, or chose to try in anyway.
+   */
+  static forget(): void {
+    trial.here = true
+  }
+
   get opened(): boolean {
     return false
   }
+}
+
+/**
+ * The activation carries a modifier or the middle button. Without one given, the event being
+ * dispatched, as `window.event` reports it, which a listener in a shadow tree does not see.
+ */
+function modifiedActivation(
+  event = (globalThis as { event?: Partial<MouseEvent> }).event,
+): boolean {
+  return Boolean(
+    event?.ctrlKey || event?.metaKey || event?.shiftKey || event?.altKey || event?.button === 1,
+  )
 }
 
 /** @internal */
@@ -162,10 +310,21 @@ export class OpenedWindow extends PopupWindow {
   connected = false
   /** The anchor a blocked `fromAnchor` activation leaves to create the popup. */
   anchor: { element: HTMLAnchorElement; event: Event } | null = null
+  /** When the window was created, which a connection made later counts a loss from. */
+  readonly createdAt = performance.now()
+  /**
+   * The activation asked for a tab or window of its own (Ctrl, Cmd, Shift, Alt or the middle
+   * button), which a browser may open behind this page, unseen by design.
+   */
+  aside = modifiedActivation()
+  /** The browser opened a window this page cannot reach: no window came. */
+  unreachable = false
 
   constructor(
     handle: WindowProxy | null,
     readonly view: View,
+    /** No window came for a scripted creation under transient activation. */
+    readonly refused = false,
   ) {
     super()
     this.handle = handle
@@ -180,6 +339,11 @@ export class OpenedWindow extends PopupWindow {
     return usable(this.handle)
   }
 
+  /** Why the retained handle gives no direct control; undefined while it does, or with no handle. */
+  get unusable(): Unusable | undefined {
+    return this.handle === null ? undefined : unusable(this.handle)
+  }
+
   /**
    * Still on the opener-origin `about:blank` it opened with: no destination has committed. A
    * committed cross-origin document makes the location unreadable.
@@ -192,13 +356,33 @@ export class OpenedWindow extends PopupWindow {
     }
   }
 
+  /**
+   * Still blank, and unfocused or hidden: a window shown to the person is focused and visible at
+   * once, even in a headless browser, which only pretends its other pages are.
+   */
+  get unseen(): boolean {
+    if (!this.blank) return false
+    try {
+      const document = this.handle!.document
+      return !document.hasFocus() || document.visibilityState !== 'visible'
+    } catch {
+      return false
+    }
+  }
+
   bind(source: WindowProxy): void {
     if (this.handle !== null) throw new Error('popup already bound')
     this.handle = source
   }
 
-  replace(url: string): void {
-    this.handle?.location.replace(url)
+  /** False where the browser refuses this page's navigation of the window (a SecurityError). */
+  replace(url: string): boolean {
+    try {
+      this.handle?.location.replace(url)
+      return true
+    } catch {
+      return false
+    }
   }
 
   /** Point a still-dispatching anchor activation at `url`, where its own navigation then goes. */

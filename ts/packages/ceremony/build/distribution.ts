@@ -3,8 +3,16 @@ import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 import type { Rollup } from 'vite'
 import type { AssetRequest, ExternalAsset } from '../src/assets/index.ts'
-import { assetKey, CALLBACK_PATH, requestKey, route, VERSIONS_PATH } from '../src/assets/keys.ts'
-import { messages } from '../src/ccdp/uiMessages.ts'
+import {
+  assetKey,
+  CALLBACK_PATH,
+  OPENER_CAUSES,
+  openerCausePath,
+  requestKey,
+  route,
+  VERSIONS_PATH,
+} from '../src/assets/keys.ts'
+import { messages, popupErrorMessages } from '../src/ccdp/uiMessages.ts'
 import type { AssetManifest } from './assetPlugin.ts'
 import type { ResolvedAssets } from './assets.ts'
 import { externalRequest, mediaType, resolveAssets } from './assets.ts'
@@ -23,7 +31,7 @@ import {
   documentFontPath,
   documentStyles,
 } from './styles.ts'
-import { errorHeaders, type PublicRecord, writeDistribution } from './sws.ts'
+import { errorHeaders, type PublicRecord, wireBytes, writeDistribution } from './sws.ts'
 import { catalogVersions, proverPair, publishableVersions } from './versions.ts'
 
 export type DistributionMetadata = AssetManifest & {
@@ -45,9 +53,12 @@ const body = (item: Rollup.OutputChunk | Rollup.OutputAsset) =>
 /** Inline code cannot end its script element early. */
 const inlineScript = (code: string) => code.replace(/<\/script/gi, '<\\/script')
 
+/** The wordmark; like `view` in ui.ts, it opens lib.id in a new tab, never in the popup. */
+const logo = `<a class="libid-logo" href="${messages.brandUrl}" target="_blank" rel="noopener noreferrer" aria-label="${messages.brandLink}">${messages.brand}</a>`
+
 /** A document's first paint, before its script runs; mirrors `view` and `eventView` in ui.ts. */
 const shell = (label: string) =>
-  `<main id="libid-root"><div class="libid-logo" aria-label="${messages.brand}">${messages.brand}</div><p role="status">${label}</p><progress aria-label="${messages.progress}"></progress></main>`
+  `<main id="libid-root">${logo}<p role="status">${label}</p><progress aria-label="${messages.progress}"></progress></main>`
 
 // Fetch the font alongside the document, before the stylesheet's first use asks for it.
 const fontPreload = `<link rel="preload" href="${documentFontPath}" as="font" type="font/woff2" crossorigin>`
@@ -88,14 +99,14 @@ function staticImports(
  * The closure stops at other platforms' provers: the prover table reaches every one of them
  * lazily, but a run loads only its own.
  */
-function assetManifest(
+async function assetManifest(
   data: ResolvedAssets,
   graph: ReadonlyMap<string, BundleNode>,
   entries: ReadonlyMap<string, string>,
   documentImports: readonly string[],
   records: Records,
   external: readonly ExternalAsset[],
-): AssetManifest {
+): Promise<AssetManifest> {
   const closure = (profile: string, file: string, set = new Set<string>()): Set<string> => {
     const pair = proverPair(graph.get(file)?.entry ?? null)
     if (set.has(file) || (pair !== undefined && pair !== profile)) return set
@@ -109,6 +120,12 @@ function assetManifest(
     if (!record) throw new Error(`Unindexed dependency: ${url}`)
     return { url, bytes: record.bytes.length, mime: record.headers['content-type'].split(';')[0] }
   }
+  // An external request the build copied is fetched from that copy.
+  const remote = (asset: ExternalAsset): AssetRequest => {
+    const request = externalRequest(asset)
+    const mirror = data.mirrors[requestKey(request)]
+    return mirror ? { ...request, mirror } : request
+  }
   const requestsByProfile: Record<string, AssetRequest[]> = {}
   for (const [profile, assets] of Object.entries(data.profiles)) {
     const entry = entries.get(profile)
@@ -116,14 +133,30 @@ function assetManifest(
     const files = closure(profile, entry)
     // The Prover document inlines its entry, so everything that entry imports loads first.
     for (const file of documentImports) closure(profile, file, files)
-    requestsByProfile[profile] = unique([
-      ...assets.map((a) => (a.isExternal ? externalRequest(a) : local(data.urls[assetKey(a)]))),
-      ...[...files].map((file) => local(`/${file}`)),
-    ])
+    const declared = assets.map((a) => (a.isExternal ? remote(a) : local(data.urls[assetKey(a)])))
+    // Its other declared assets wait for those marked first; the code is small and goes along.
+    const first = assets.map((a) => !a.isExternal && a.first === true)
+    const later = new Set(
+      declared.filter((_, i) => first.includes(true) && !first[i]).map(requestKey),
+    )
+    requestsByProfile[profile] = await Promise.all(
+      unique([...declared, ...[...files].map((file) => local(`/${file}`))]).map(async (r) => {
+        if (!later.size) return r
+        // Compare a decoded suffix to a compressed restart. Only a resumed first-wave
+        // file needs a digest. Later requests use the same wire estimate for pausing.
+        const path = r.mirror ?? r.url
+        const record = records.get(path)
+        const wire = record && (await wireBytes(path, record.bytes))
+        if (later.has(requestKey(r))) return { ...r, later: true as const, wire }
+        return record ? { ...r, wire, sha256: hash(record.bytes) } : r
+      }),
+    )
   }
   const allowedRequests = unique([
-    ...Object.values(requestsByProfile).flat(),
-    ...external.flatMap((a) => (a.fallback ?? []).map((url) => ({ ...externalRequest(a), url }))),
+    ...Object.values(requestsByProfile)
+      .flat()
+      .map(({ later: _, wire: __, sha256: ___, ...request }) => request),
+    ...external.flatMap((a) => (a.fallback ?? []).map((url) => ({ ...remote(a), url }))),
   ])
   return { requestsByProfile, allowedRequests }
 }
@@ -198,7 +231,7 @@ async function buildDistribution({
   tree.put(documentFontPath, documentFontBytes, 'asset')
   tree.put(documentFontLicensePath, documentFontLicense, 'asset')
   for (const [path, record] of data.local) tree.put(path, record.bytes, record.headers)
-  const [prover, callback] = await Promise.all([
+  const [prover, callback, openerCause] = await Promise.all([
     bundle('src/ccdp/documents/prover.ts', data, {
       invoke: 'startProver',
       fragment: true,
@@ -206,6 +239,10 @@ async function buildDistribution({
     bundle('src/ccdp/documents/callback.ts', data, {
       selfContained: true,
       invoke: 'startCallback',
+    }),
+    bundle('src/ccdp/documents/openerCause.ts', data, {
+      selfContained: true,
+      invoke: 'startOpenerCause',
     }),
   ])
   // Every prover the Prover can load is its own emitted chunk; the published set comes from them.
@@ -227,7 +264,7 @@ async function buildDistribution({
     (o): o is Rollup.OutputChunk => o.type === 'chunk' && o.isEntry,
   )
   if (!primary) throw new Error('Missing Prover entry')
-  const manifest = assetManifest(
+  const manifest = await assetManifest(
     data,
     prover.graph,
     proverEntries,
@@ -250,6 +287,18 @@ async function buildDistribution({
     ),
     responseHeaders('callback', { ...options, inline: [callbackCode] }),
   )
+  // The same failure under each cause's path; its first paint already shows it.
+  const openerCauseCode = inlineScript(singleEntry(openerCause.output, 'Opener cause'))
+  const failure = messages.returnToApplication(popupErrorMessages['fallback-unavailable'])
+  for (const cause of OPENER_CAUSES)
+    tree.put(
+      openerCausePath(cause),
+      page(
+        messages.brand,
+        `<main id="libid-root">${logo}<p role="status">${failure}</p></main><script type="module">${openerCauseCode}</script>`,
+      ),
+      responseHeaders('openerCause', { ...options, inline: [openerCauseCode] }),
+    )
   // Hash the final, self-contained bytes before building the Prefetch that pins them.
   const worker = await bundle('src/assets/worker.entry.ts', data, {
     selfContained: true,
@@ -268,10 +317,7 @@ async function buildDistribution({
   // The page every 404 serves; requested directly it declares the same error policy.
   tree.put(
     '/404.html',
-    page(
-      messages.notFoundTitle,
-      `<main id="libid-root"><div class="libid-logo">${messages.brand}</div><p>${messages.notFound}</p></main>`,
-    ),
+    page(messages.notFoundTitle, `<main id="libid-root">${logo}<p>${messages.notFound}</p></main>`),
     {
       'Content-Type': 'text/html; charset=utf-8',
       ...errorHeaders,
