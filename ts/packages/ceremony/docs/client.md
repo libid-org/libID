@@ -313,8 +313,7 @@ adapters in the application and [distribution build](distribution.md#bridge-and-
 
 Wallet in-app browsers cannot run the popup. The popup package tells an Android
 WebView, a React Native WebView or an iOS app's WebKit before any window
-(`PopupWindow.embedded`), and opens none there: `PopupWindow.supported` is
-false (see the popup package's
+(`PopupWindow.embedded`), and opens none there (see the popup package's
 [connection docs](../../popup/docs/connection.md)). Send people there to the
 system browser before they start a ceremony. Elsewhere a run whose popup fails
 `popup-unsupported`, as where a blocker refuses the window, fails alone, and the

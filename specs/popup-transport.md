@@ -537,8 +537,7 @@ origins, and the fallback authentication boundary of ASM-POPUP-06 when used.
   workers too. Such a window opens, if at all, where the Application
   Document cannot reach it, in a tab the person may find no way back from.
   This MUST NOT be recorded, and MUST be exposed before any activation, so
-  the application can offer another path. The application MAY let a
-  document try one window anyway, for a creation the person asked for there.
+  the application can offer another path.
 
 ## 10. Continuity
 
@@ -823,8 +822,7 @@ this specification.
   in a secure context and with an app's message handlers create no window
   and record nothing; Chrome by its brand, iOS with service workers, iOS
   without message handlers (Safari in Lockdown Mode), a Mac without touch,
-  and an insecure context create one, as does the next creation of a
-  document that asked to try anyway, and only that one.
+  and an insecure context create one.
 
 ## 13. Security Considerations
 

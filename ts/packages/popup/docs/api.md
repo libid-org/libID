@@ -39,14 +39,13 @@ opens a named popup the same way for an activation without an anchor, with no
 fallback; `event`, the activation's, tells a modified one (Ctrl, Cmd, Shift,
 Alt or the middle button) where `window.event` can't, in a listener in a
 shadow tree. Both return a wrapper even when the browser returns no handle.
-`PopupWindow.supported` is false in an embedded browser its engine tells
-(`PopupWindow.embedded`: an Android WebView, a React Native WebView, or an iOS
-app's WebKit view, without service workers and with the app's message handlers),
-so an application can offer another path before the next activation; while it is
-false both create no window, and their connection fails `popup-unsupported`. A
+`PopupWindow.embedded` is true in a browser built into another app (an Android
+WebView, a React Native WebView, or an iOS app's WebKit view, without service
+workers and with the app's message handlers), so an application can offer another
+path before the next activation; there both create no window, and their
+connection fails `popup-unsupported`. A
 window that fails (`popup-unsupported`) fails only its own connection: nothing is
-kept, and the next creation tries again. `PopupWindow.forget()` lets this
-document's next creation try anyway. `connect`'s `keepsOpener: true` declares that
+kept, and the next creation tries again. `connect`'s `keepsOpener: true` declares that
 the first destination keeps its opener (no isolating COOP), so that, before
 anything loaded, a window lost within 2 s of its creation with the page neither
 hidden nor unfocused or a blank window nobody sees 2 s after its creation
@@ -76,9 +75,7 @@ declare class PopupWindow {
   static fromAnchor(event: MouseEvent, features?: string): PopupWindow
   static open(features?: string, event?: Event): PopupWindow
   static current(fragment?: string, options?: { scope?: string }): PopupWindow
-  static readonly supported: boolean
   static readonly embedded: boolean
-  static forget(): void
 }
 ```
 
