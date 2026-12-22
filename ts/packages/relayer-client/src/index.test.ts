@@ -195,20 +195,21 @@ function swapOf(executions: readonly { callData: Hex }[]) {
 }
 
 const SALT = `0x${'5a'.repeat(32)}` as Hex
-/// An existing wallet at nonce 5 under release 3, holding `held` wei.
-const existingWallet = (held: bigint) =>
+/// An existing wallet at `nonce` under release 3, holding `held` wei.
+const existingWallet = (held: bigint, nonce = 5n) =>
   ({
     ...client,
     readContract: async ({ functionName }: { functionName: string }) =>
       ({
         quoteFor: FEE,
         eip712Domain: ['0x0f', 'WebWallet', '3', 31337n, WALLET, SALT, []],
-        getNonce: 5n,
+        getNonce: nonce,
       })[functionName],
     getBalance: async () => held,
   }) as unknown as PublicClient
 /// A body's `data` decoded under `existingWallet`'s domain.
-const signedByExisting = (body: Record<string, unknown>) => decoded(body.data as Hex, 5n, 3n, SALT)
+const signedByExisting = (body: Record<string, unknown>, nonce = 5n) =>
+  decoded(body.data as Hex, nonce, 3n, SALT)
 
 const GAS_LIMIT_TOO_LOW: Answer = [
   400,
@@ -1349,14 +1350,24 @@ describe('relaySession', () => {
       402,
       { error: { name: 'DebtOwed', message: 'repay', args: { debt: '1' } } },
     ]
+    // The wallet's own batch settles it: the nonce is used, and its ETH arrives.
+    const client = { ...existingWallet(0n) } as PublicClient
+    const settled = (): Answer => {
+      Object.assign(client, existingWallet(ETHER, 6n))
+      return [200, quote(1)]
+    }
     const sent = relayer({
-      '/v1/quote': [owed, [200, quote(1)], [200, quote(1)]],
+      '/v1/quote': [owed, settled, [200, quote(1)]],
       '/v1/relay': [[202, { id: '0xab' }]],
     })
-    const done = await relaySession(batch)
+    const done = await relaySession({ ...batch, client })
     expect(done).toMatchObject({ id: '0xab', repay: false })
-    const signed = sent['/v1/relay'].map((r) => signedByExisting(r).executions)
-    expect(signed.map((calls) => calls.map((e) => e.target))).toEqual([[ESCROW, RELAYER]])
+    expect(sent['/v1/relay']).toHaveLength(1)
+    const signed = signedByExisting(sent['/v1/relay'][0], 6n)
+    expect(signed.executions.map((e) => e.target)).toEqual([ESCROW, RELAYER])
+    const hash = belowQuorumHash(signed.digest, NOW, k3.address)
+    const signer = await recoverAddress({ hash, signature: signed.signatures[0].signature })
+    expect(signer).toBe(k3.address)
   })
 
   test('a debt that comes back after it was settled is DebtOwed', async () => {

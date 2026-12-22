@@ -644,13 +644,14 @@ export async function relaySession(o: SessionBatch): Promise<SessionRelayed> {
     throw new Error(`the session refunds ${leaf.target}, the relayer is ${config.relayer}`)
   }
   if (leaf.maxValue <= 0n) throw new ZeroRefundLeaf('maxValue')
-  const { block, at, domain, nonce, held } = await walletState(o.client, chainId, wallet)
+  let state = await walletState(o.client, chainId, wallet)
   const authorize = (
     batch: Execution[],
     callGas: readonly number[] | undefined,
     deadline: number,
     signer: Signer,
   ) => {
+    const { at, domain, nonce } = state
     for (const e of batch) {
       if (isRefund(e, leaf) && e.value > leaf.maxValue) {
         throw new QuoteOutOfBounds('refund', e.value, leaf.maxValue)
@@ -660,6 +661,7 @@ export async function relaySession(o: SessionBatch): Promise<SessionRelayed> {
     return authorized(batch, message, domain, o.signer.key, signer, session.scope)
   }
   const bounds = { ...o.bounds, ...session.bounds }
+  const { block } = state
   const q = { ...o, bounds, http, chainId, block, fee: 0n, feePercent: config.feePercent }
   const allowance =
     session.policy.rules.allowances.find((a) => isAddressEqual(a.token, NATIVE_TOKEN))?.amount ?? 0n
@@ -676,7 +678,7 @@ export async function relaySession(o: SessionBatch): Promise<SessionRelayed> {
     let n = 1
     for (let round = 1; ; round++) {
       const batch = [...head, ...refunds(leaf, 0n, n)]
-      const draft = await authorize(batch, undefined, at + DRAFT_SECONDS, throwaway())
+      const draft = await authorize(batch, undefined, state.at + DRAFT_SECONDS, throwaway())
       const quote = await quoteDraft(draft, screen)
       const needed = refundCalls(leaf, refundOf(0n, quote))
       if (needed <= n) return { quote, n }
@@ -687,7 +689,7 @@ export async function relaySession(o: SessionBatch): Promise<SessionRelayed> {
   const send = async (head: readonly Execution[], repay: boolean, quote: Quote, n: number) => {
     const refund = refundOf(0n, quote)
     const required = head.reduce((sum, e) => sum + e.value, refund)
-    if (held < required) throw new BalanceTooLow(held, required)
+    if (state.held < required) throw new BalanceTooLow(state.held, required)
     const batch = [...head, ...refunds(leaf, refund, n)]
     const deadline = deadlineOf(config, quote)
     const data = await authorize(batch, quote.callGas, deadline, o.signer)
@@ -706,6 +708,8 @@ export async function relaySession(o: SessionBatch): Promise<SessionRelayed> {
   } catch (e) {
     if (!(e instanceof Settled)) throw e
   }
+  // The batch that settled the debt may be this wallet's, its nonce now used.
+  state = await walletState(o.client, chainId, wallet)
   return relay(o.executions, false)
 }
 
