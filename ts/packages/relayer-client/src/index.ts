@@ -619,7 +619,9 @@ export type SessionRelayed = {
 /// Quote, sign below quorum with the session's key alone and relay
 /// `executions`, then refunds of the quote split at the refund leaf's
 /// `maxValue`. When the quote has a debt, or the relay is `DebtOwed`, relays the
-/// repay batch instead: refunds alone, covering the debt and their own cost.
+/// repay batch instead: refunds alone, covering the debt and their own cost. If
+/// that quote has no debt left, relays `executions` after all, and a debt by then
+/// throws `DebtOwed`.
 /// Throws `QuoteOutOfBounds`, before signing, for a quote outside the session's
 /// bounds, a debt over one batch's cost at `MAX_GAS_LIMIT` or a refund call
 /// over the leaf; `DebtTooLarge` for a debt that, with
@@ -655,10 +657,13 @@ export async function relaySession(o: SessionBatch): Promise<SessionRelayed> {
     session.policy.rules.allowances.find((a) => isAddressEqual(a.token, NATIVE_TOKEN))?.amount ?? 0n
   const quoteDraft = await quoter({ ...q, body: { wallet }, allowance }, executeOn(wallet))
   // Quotes `head` with one refund call, and again with as many as its refund
-  // needs. Only a repay may carry a debt.
+  // needs. A repay carries a debt, and nothing else does.
   const priced = (head: readonly Execution[], repay: boolean) => async () => {
     const screen = (quote: Quote) => {
-      if (!repay && quote.debt > 0n) throw new Owed()
+      if (repay && quote.debt === 0n) throw new Settled()
+      if (repay || quote.debt === 0n) return
+      const args = { debt: `${quote.debt}` }
+      throw new RelayerError(402, 'DebtOwed', 'the identity owes a debt', args)
     }
     let n = 1
     for (let round = 1; ; round++) {
@@ -686,10 +691,14 @@ export async function relaySession(o: SessionBatch): Promise<SessionRelayed> {
   try {
     return await relay(o.executions, false)
   } catch (e) {
-    const owed = e instanceof Owed || (e instanceof RelayerError && e.name === 'DebtOwed')
-    if (!owed) throw e
-    return relay([], true)
+    if (!(e instanceof RelayerError) || e.name !== 'DebtOwed') throw e
   }
+  try {
+    return await relay([], true)
+  } catch (e) {
+    if (!(e instanceof Settled)) throw e
+  }
+  return relay(o.executions, false)
 }
 
 /// The most quotes of one batch while its refund calls grow.
@@ -718,8 +727,8 @@ async function walletState(client: PublicClient, chainId: number, wallet: Addres
   return { block, at: Number(block.timestamp), domain, nonce, held }
 }
 
-/// A session quote with a debt: the repay batch goes instead.
-class Owed extends Error {}
+/// A repay's quote with no debt left to repay.
+class Settled extends Error {}
 
 /// A plain transfer to the refund leaf's target.
 function isRefund(e: Execution, leaf: ScopeLeaf): boolean {

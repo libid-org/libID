@@ -1324,4 +1324,26 @@ describe('relaySession', () => {
       [RELAYER, 800_000n],
     ])
   })
+
+  test('relays the batch after all when the debt is settled before the repay is quoted', async () => {
+    const owed: Answer = [
+      402,
+      { error: { name: 'DebtOwed', message: 'repay', args: { debt: '1' } } },
+    ]
+    const sent = relayer({
+      '/v1/quote': [owed, [200, quote(1)], [200, quote(1)]],
+      '/v1/relay': [[202, { id: '0xab' }]],
+    })
+    const done = await relaySession(batch)
+    expect(done).toMatchObject({ id: '0xab', repay: false })
+    const signed = sent['/v1/relay'].map((r) => signedByExisting(r).executions)
+    expect(signed.map((calls) => calls.map((e) => e.target))).toEqual([[ESCROW, RELAYER]])
+  })
+
+  test('a debt that comes back after it was settled is DebtOwed', async () => {
+    const owing: Answer = [200, { ...quote(1), debt: '1000000' }]
+    const sent = relayer({ '/v1/quote': [owing, [200, quote(1)], owing], '/v1/relay': [] })
+    await expect(relaySession(batch)).rejects.toMatchObject({ name: 'DebtOwed' })
+    expect(sent['/v1/quote']).toHaveLength(3)
+  })
 })
