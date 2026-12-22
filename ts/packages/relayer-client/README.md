@@ -332,6 +332,11 @@ it drafted, three quotes at most, then throws `RefundCallsUnsettled`. It
 returns that request with `repay: true`; send `executions` again once it
 lands.
 
+If the repay's quote has no debt, another batch has settled it: `relaySession`
+reads the wallet again and relays `executions` after all, with `repay: false`.
+If the identity owes again by then, it throws a `RelayerError` named
+`DebtOwed`.
+
 The debt is the identity's, from any of its batches: a lost onboarding or
 sign-in costs up to the relayer's `max_gas_limit` of gas, plus the value it
 fronted. `relaySession` refuses a debt over one batch's cost at
