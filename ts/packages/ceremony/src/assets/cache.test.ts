@@ -795,13 +795,14 @@ it('coalesces concurrent caches.open calls without retaining a handle across cac
   expect(stored.size).toBe(2)
 })
 
-/** Cache Storage double keeping what it stores. */
-function memoryCaches() {
+/** Cache Storage double keeping what it stores, once `written` settles if given. */
+function memoryCaches(written?: Promise<unknown>) {
   const stored = new Map<string, Response>()
   vi.stubGlobal('caches', {
     open: async () => ({
       match: async (k: string) => stored.get(k)?.clone(),
       put: async (k: string, r: Response) => {
+        if (written) await written
         stored.set(k, r)
       },
       delete: async (k: string) => stored.delete(k),
@@ -1548,6 +1549,21 @@ it.each([
   },
 )
 
+it('seeds the larger G1 from the smaller one still being stored [LIBID-ASSET-021]', async () => {
+  const written = Promise.withResolvers<void>()
+  memoryCaches(written.promise)
+  const fetching = streaming({ chunks: [[1, 2]] }, suffix)
+  const cache = prefixCache()
+  expect(await cache.prefetch(small).received).toBe('received')
+  const waiter = cache.prefetch(large)
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(fetching).toHaveBeenCalledOnce()
+  written.resolve()
+  await waiter.complete
+  expect(initOf(fetching, 1).headers).toEqual({ Range: 'bytes=2-3' })
+  expect(takeCrs(waiter.crs)?.['crs-source']).toBe('suffix')
+})
+
 it.each(['before', 'after'])(
   'fetches G1 whole once the other size it would wait for is paused %s [LIBID-ASSET-021]',
   async (when) => {
@@ -1615,6 +1631,24 @@ it('fetches G1 at once while the other size arrives from another URL [LIBID-ASSE
   )
   const cache = new AssetCache('https://ccdp.example', [small, large, fallback])
   await cache.prefetch(fallback).dispatched
+  const waiter = cache.prefetch(large)
+  await vi.waitFor(() => expect(fetching).toHaveBeenCalledTimes(2))
+  arrive.resolve()
+  await waiter.complete
+  expect(takeCrs(waiter.crs)?.['crs-source']).toBe('full')
+})
+
+it('fetches G1 at once while the other size arrives without Cache Storage [LIBID-ASSET-021]', async () => {
+  vi.stubGlobal('caches', {
+    open: () => Promise.reject(new DOMException('denied', 'SecurityError')),
+  })
+  const arrive = Promise.withResolvers<void>()
+  const fetching = streaming(
+    { chunks: [[1, 2]], until: arrive.promise },
+    { chunks: [[1, 2, 3, 4]] },
+  )
+  const cache = prefixCache()
+  await cache.prefetch(small).dispatched
   const waiter = cache.prefetch(large)
   await vi.waitFor(() => expect(fetching).toHaveBeenCalledTimes(2))
   arrive.resolve()
