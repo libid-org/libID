@@ -63,6 +63,35 @@ function initialize(data: Prepare): Promise<TlsnModule> {
   return runtime
 }
 
+/**
+ * How old an open socket may be when the runtime is ready. The notary closes one that brings no
+ * session data within 15 s of its upgrade; the margin covers the way of the first bytes. Counted
+ * from the connection's start, as a busy worker hears late that the socket opened.
+ */
+const MAX_SILENT_MS = 10_000
+
+/** A new notary socket and how long it took to open. */
+function connect(notaryAddress: string) {
+  const started = performance.now()
+  const ws = new WebSocket(deriveNotaryWebSocketUrl(notaryAddress))
+  const turns = new SetupTurns()
+  const channel = socketIo(ws, turns)
+  const opened = waitForOpen(ws).then(() => performance.now() - started)
+  // A failure while the runtime still starts is `stale`, not an unhandled rejection.
+  void opened.catch(() => {})
+  return {
+    ws,
+    channel,
+    turns,
+    opened,
+    /** Closed already, or about to be closed by the notary: a session needs another socket. */
+    stale: () =>
+      ws.readyState === WebSocket.CLOSING ||
+      ws.readyState === WebSocket.CLOSED ||
+      (ws.readyState === WebSocket.OPEN && performance.now() - started > MAX_SILENT_MS),
+  }
+}
+
 /** Diagnostic counts only; transcript contents never leave through attributes. */
 function attestationAttributes(
   decoded: DecodedAttestedData,
@@ -102,18 +131,20 @@ async function notarize(prepare: Prepare): Promise<void> {
 
   async function run(): Promise<FromWorker> {
     const url = new URL(prepare.url)
-    // The notary limits idle sockets; finish cold WASM startup before connecting.
+    // The socket opens while the runtime starts; neither needs the other.
+    let connection = connect(prepare.notaryAddress)
+    io = connection.channel
     const tlsn = await initialize(prepare)
     reply({ type: 'initialized' })
-    const connecting = performance.now()
-    const ws = new WebSocket(deriveNotaryWebSocketUrl(prepare.notaryAddress))
-    const turns = new SetupTurns()
-    const channel = socketIo(ws, turns)
-    io = channel
-    await waitForOpen(ws)
+    if (connection.stale()) {
+      await connection.channel.close()
+      connection = connect(prepare.notaryAddress)
+      io = connection.channel
+    }
+    const { ws, channel, turns } = connection
+    const connectMs = await connection.opened
     // The peer may close between the open event and this continuation.
     if (ws.readyState !== WebSocket.OPEN) throw new Error('Notary WebSocket closed')
-    const connectMs = performance.now() - connecting
     const prover = new tlsn.Prover({
       server_name: url.hostname,
       mode: 'Proxy',

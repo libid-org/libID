@@ -125,8 +125,9 @@ deadlocks; [runtime browser tests](../e2e/runtime.spec.ts) use real sessions, wh
 `token-setup` and `identity-setup` start once the SDK runtime has loaded and
 finish when the session is prepared: the notary WebSocket is open and TLSNotary
 setup with the notary is done. Their `finished` events carry `connect-ms`, the
-worker-measured time for the WebSocket to open; the rest of the interval is
-setup, which needs many round trips to the notary. Setup's turns are timed from
+worker-measured time for the WebSocket to open. It opens while the runtime
+loads, so part or all of `connect-ms` can lie before `started`. Setup itself
+needs many round trips to the notary. Setup's turns are timed from
 the mux frames on the socket: a turn runs from the prover's first Data frame to
 the notary's next Data frame, and WindowUpdate and Ping frames never end one.
 `commit-rtt-ms` is the first turn, the commit request and its acceptance;
