@@ -87,31 +87,31 @@ test('Libron font is emitted as an immutable same-origin asset rather than inlin
   }
 })
 
-test('Prover documents modulepreload their static chunks without preloading lazy platform provers', () => {
+test('Prover documents modulepreload their one static chunk without preloading lazy platform provers', () => {
   const entry = Object.keys(metadata.graph).find((file) => /\/document-[^/]+\.js$/.test(file))!
-  const shared = Object.keys(metadata.graph).find((file) => /\/shared-[^/]+\.js$/.test(file))!
-  assert.ok(entry && shared)
-  const expected = [`/${entry}`, `/${shared}`]
+  assert.ok(entry)
   for (const path of ['/ccdp/v1/prover', '/ccdp/v1/prover/fallback']) {
     const html = readFileSync(join(out, 'public', metadata.files[path]), 'utf8')
     const preloads = [...html.matchAll(/<link rel="modulepreload" href="([^"]+)">/g)].map(
       ([, href]) => href,
     )
-    assert.deepEqual(preloads, expected, path)
-    // Lazy platform provers, proof engine, notary, token and workers stay out of document preloads.
+    assert.deepEqual(preloads, [`/${entry}`], path)
+    // Lazy platform provers stay out of document preloads.
     for (const href of preloads) {
       assert.ok(Object.hasOwn(metadata.files, href), href)
       assert.equal(proverPair(metadata.graph[href.slice(1)]?.entry ?? null), undefined, href)
-      assert.doesNotMatch(href, /notary|proof-engine|token|worker/, href)
     }
   }
   for (const path of ['/ccdp/v1/prefetch', '/ccdp/callback.html', '/404.html']) {
     const html = readFileSync(join(out, 'public', metadata.files[path]), 'utf8')
     assert.ok(!html.includes('rel="modulepreload"'), path)
   }
-  // Per-module asset lowering keeps cross-platform URLs out of shared and Google's chunks.
-  const sharedCode = readFileSync(join(out, 'public', shared), 'utf8')
-  assert.doesNotMatch(sharedCode, /bearer_link\.json|oidc_google\.json|tlsn_wasm/)
+  // Per-module asset lowering keeps platform URLs, and with them their code, out of that chunk.
+  const code = readFileSync(join(out, 'public', entry), 'utf8')
+  assert.doesNotMatch(
+    code,
+    /bearer_link\.json|oidc_google\.json|tlsn_wasm|engine\.worker|session\.worker/,
+  )
 })
 
 test('static artifact has complete bodies, immutable policies, exact subsets and valid sidecars [LIBID-ASSET-001] [LIBID-ASSET-023] [LIBID-ASSET-008] [LIBID-ASSET-011] [LIBID-ASSET-012] [LIBID-PROVER-005]', () => {

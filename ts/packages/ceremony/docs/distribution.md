@@ -162,8 +162,9 @@ timing cannot change the manifest. It checks each profile's SRS capacity against
 its circuit's measured size.
 The compiler adds the selected execution chunks and nested-worker
 edges, so their filenames are not declared again. A profile's chunks stop at other
-platforms' provers, which the prover table reaches only lazily, and the notary runtime
-has its own chunk, so Google fetches no notary runtime. Prefetch consumes the request
+platforms' provers, which the prover table reaches only lazily. The bundler puts the
+Prover's static code in one chunk and what the lazy provers share in others, so Google
+fetches no notary runtime. Prefetch consumes the request
 lists; it never imports execution to discover dependencies.
 
 ## Headers and compression

@@ -1,4 +1,4 @@
-import { dirname, join, posix, relative } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { ESTree, Plugin, Rollup } from 'vite'
 import { build } from 'vite'
 import { ASSETS_PREFIX } from '../src/assets/keys.ts'
@@ -41,34 +41,6 @@ const virtualModule = (name: string, code: string): Plugin => ({
   resolveId: (id) => (id === `virtual:${name}` ? `\0${id}` : undefined),
   load: (id) => (id === `\0virtual:${name}` ? code : undefined),
 })
-
-/** Compiler AST rewriting keeps inline module imports rooted at the distribution. */
-function absoluteImports(): Plugin {
-  return {
-    name: 'ceremony-absolute-imports',
-    renderChunk(code, chunk) {
-      const edits: Edit[] = []
-      walk(this.parse(code), (node) => {
-        // Static and dynamic imports and re-exports are the nodes with a module `source`.
-        if (
-          'source' in node &&
-          node.source?.type === 'Literal' &&
-          typeof node.source.value === 'string' &&
-          /^\.\.?\//.test(node.source.value)
-        )
-          edits.push(
-            replacement(
-              node.source,
-              JSON.stringify(
-                `/${posix.normalize(posix.join(posix.dirname(chunk.fileName), node.source.value))}`,
-              ),
-            ),
-          )
-      })
-      return { code: applyEdits(code, edits), map: null }
-    },
-  }
-}
 
 /** The literal of `new Worker(new URL('<literal>', import.meta.url))`, if `node` is one. */
 function workerUrlLiteral({ callee, arguments: [url] }: ESTree.NewExpression): string | undefined {
@@ -130,40 +102,6 @@ function polyfillImports(): Plugin {
   }
 }
 
-/** The module group a module belongs to; unassigned modules follow the platforms importing them. */
-function chunkGroup(id: string): 'shared' | 'proof-engine' | 'notary' | undefined {
-  // Classify by package path: the checkout's own path may contain `/src/`.
-  const path = relative(packageDir, id)
-  // The catalog reads these data-only constants in every profile; left unassigned,
-  // they would follow the first group importing them, such as the notary's.
-  if (id.includes('/node_modules/@libid/contracts/')) return 'shared'
-  // Circuits follow the platforms that import them, as platform modules do.
-  if (path.startsWith('src/barretenberg/circuits/')) return
-  // The catalog validates proof inputs and progress weights with these data-only modules;
-  // only the worker engine stays in the lazy proof-engine chunk.
-  if (
-    path.startsWith('src/barretenberg/') &&
-    !/^src\/barretenberg\/(events|parameters)\.ts$/.test(path)
-  )
-    return 'proof-engine'
-  // The catalog validates attestations and token inputs with these data-only
-  // modules; only the notary runtime stays in a chunk that a profile without it skips.
-  if (
-    path.startsWith('src/notary/') &&
-    !/^src\/notary\/(decode|limits|protocol|oauth\/(events|validation))\.ts$/.test(path)
-  )
-    return 'notary'
-  // Platform modules, the prover table among them, stay out of the shared
-  // chunk: on a chunk every prover imports, the table would put every
-  // prover in every profile's set.
-  if (
-    path.startsWith('src/') &&
-    !path.startsWith('src/platforms/') &&
-    path !== 'src/ccdp/documents/prover.ts'
-  )
-    return 'shared'
-}
-
 export async function bundle(
   entry: string,
   data: ResolvedAssets,
@@ -171,7 +109,6 @@ export async function bundle(
     selfContained = false,
     invoke,
     fragment = false,
-    groupModules = true,
     manifest,
     rootWorkerUrl,
   }: {
@@ -180,7 +117,6 @@ export async function bundle(
     /** The entry export the generated entry starts, with the captured launch fragment when `fragment`. */
     invoke?: string
     fragment?: boolean
-    groupModules?: boolean
     manifest?: AssetManifest
     /** Content-addressed Worker URL, supplied only when bundling Prefetch. */
     rootWorkerUrl?: string
@@ -224,7 +160,6 @@ export async function bundle(
           ),
         ]
       : []),
-    absoluteImports(),
     record(worker),
   ]
   const assetName = (asset: Rollup.PreRenderedAsset) => {
@@ -239,8 +174,8 @@ export async function bundle(
   const output = { entryFileNames: chunkName, chunkFileNames: chunkName, assetFileNames: assetName }
   const workerOutput = {
     entryFileNames: workerEntryName,
-    chunkFileNames: chunkName,
     assetFileNames: assetName,
+    codeSplitting: false,
   }
   const result = await build({
     configFile: false,
@@ -264,34 +199,11 @@ export async function bundle(
         preserveEntrySignatures: 'strict',
         output: {
           ...output,
-          ...(selfContained
-            ? { codeSplitting: false }
-            : groupModules && {
-                codeSplitting: {
-                  // Explicit groups win over capture as dependencies, as Rollup's manualChunks
-                  // did: a higher priority captures first, and each takes its own module set.
-                  groups: [
-                    {
-                      name: 'shared',
-                      test: (id: string) => chunkGroup(id) === 'shared',
-                      priority: 3,
-                    },
-                    {
-                      name: 'proof-engine',
-                      test: (id: string) => chunkGroup(id) === 'proof-engine',
-                      priority: 2,
-                    },
-                    {
-                      name: 'notary',
-                      test: (id: string) => chunkGroup(id) === 'notary',
-                      priority: 1,
-                    },
-                    // What only the entry imports would otherwise be inlined with it into the
-                    // uncached document; one cacheable chunk keeps the entry a facade.
-                    { name: 'document', tags: ['$initial'], priority: 0 },
-                  ],
-                },
-              }),
+          // Everything the entry imports statically is one cacheable chunk, its only import; the
+          // bundler splits what the lazy platform provers share.
+          codeSplitting: selfContained
+            ? false
+            : { groups: [{ name: 'document', tags: ['$initial'] }] },
         },
       },
     },
