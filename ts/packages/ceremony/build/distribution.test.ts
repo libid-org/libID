@@ -39,7 +39,12 @@ test('Prefetch is self-contained, pins the exact immutable Worker body, and omit
   assert.deepEqual(externalScripts, [])
   assert.doesNotMatch(prefetch, /\bimport\s*[\s({'"]*["']\/ccdp\/assets\//)
   assert.ok(prefetch.includes(workerPath))
-  for (const asset of ['barretenberg-threads.wasm', 'oidc_google.json', 'bearer_link.json'])
+  for (const asset of [
+    'barretenberg-threads.wasm',
+    'oidc_google.json',
+    'oidc_telegram.json',
+    'bearer_link.json',
+  ])
     assert.ok(!prefetch.includes(asset), asset)
   assert.equal(Object.hasOwn(metadata.files, '/ccdp/v1/worker.js'), false)
 })
@@ -124,7 +129,7 @@ test('Prover documents modulepreload their one static chunk without preloading l
   const code = readFileSync(join(out, 'public', entry), 'utf8')
   assert.doesNotMatch(
     code,
-    /bearer_link\.json|oidc_google\.json|tlsn_wasm|engine\.worker|session\.worker/,
+    /bearer_link\.json|oidc_google\.json|oidc_telegram\.json|tlsn_wasm|engine\.worker|session\.worker/,
   )
 })
 
@@ -185,10 +190,12 @@ test('static artifact has complete bodies, immutable policies, exact subsets and
   const google = metadata.requestsByProfile['google/1']
   const x = metadata.requestsByProfile['x/1']
   const github = metadata.requestsByProfile['github/1']
+  const telegram = metadata.requestsByProfile['telegram/1']
   for (const [list, name] of [
     [google, 'oidc-google'],
     [x, 'bearer-link'],
     [github, 'bearer-link'],
+    [telegram, 'oidc-telegram'],
   ] as const) {
     const keys = list.filter((r) => r.url.endsWith('/vk'))
     assert.equal(keys.length, 1)
@@ -204,7 +211,7 @@ test('static artifact has complete bodies, immutable policies, exact subsets and
   const wasm = google.find((r) => r.url.endsWith('/barretenberg-threads.wasm'))
   assert.ok(wasm)
   assert.equal(wasm.mime, 'application/wasm')
-  for (const list of [x, github])
+  for (const list of [x, github, telegram])
     assert.deepEqual(
       list
         .filter((r) => r.url.endsWith('/barretenberg-threads.wasm'))
@@ -217,11 +224,10 @@ test('static artifact has complete bodies, immutable policies, exact subsets and
   assert.ok(!later(/\/chunks\//).some(Boolean))
   for (const name of ['barretenberg-threads.wasm', 'acvm_js_bg.wasm', 'g1_compressed.dat'])
     assert.deepEqual(later(new RegExp(`/${name}$`)), [true])
-  for (const list of [google, github]) assert.ok(!list.some((r) => r.later))
+  for (const list of [google, github, telegram]) assert.ok(!list.some((r) => r.later))
   assert.ok(!metadata.allowedRequests.some((r) => 'later' in r))
   for (const extension of ['br', 'gz'])
     assert.ok(existsSync(join(out, 'public', `${wasm.url}.${extension}`)))
-  assert.ok(!google.some((r) => r.url.includes('tlsn')))
   assert.ok(x.some((r) => r.url.endsWith('/tlsn_wasm.js')))
   // X and GitHub share one bearer-link circuit and key and one TLSN module/WASM pair.
   const bearerLink = (list: typeof x) =>
@@ -238,9 +244,26 @@ test('static artifact has complete bodies, immutable policies, exact subsets and
     list.flatMap((r) => metadata.graph[r.url.slice(1)]?.modules ?? [])
   for (const [profile, list] of Object.entries(metadata.requestsByProfile))
     assert.deepEqual([...new Set(modules(list).map(proverPair).filter(Boolean))], [profile])
-  assert.ok(!modules(google).some((m) => m.includes('/src/notary/session')))
-  for (const list of [x, github])
-    assert.ok(modules(list).some((m) => m.includes('/src/notary/session')))
+  // Each profile loads one circuit file, its own; only the notarized ones load the notary client.
+  for (const [list, circuit, notarized] of [
+    [google, 'oidc_google.json', false],
+    [x, 'bearer_link.json', true],
+    [github, 'bearer_link.json', true],
+    [telegram, 'oidc_telegram.json', false],
+  ] as const) {
+    assert.deepEqual(
+      list.filter((r) => /\/circuits\/.+\.json$/.test(r.url)).map((r) => basename(r.url)),
+      [circuit],
+    )
+    assert.equal(
+      list.some((r) => r.url.includes('tlsn')),
+      notarized,
+    )
+    assert.equal(
+      modules(list).some((m) => m.includes('/src/notary/session')),
+      notarized,
+    )
+  }
   // Every profile also loads what the Prover document imports: its own code and the prover table.
   for (const list of Object.values(metadata.requestsByProfile))
     for (const source of ['/src/ccdp/documents/prover.ts', '/src/platforms/provers.ts'])
@@ -248,8 +271,6 @@ test('static artifact has complete bodies, immutable policies, exact subsets and
         modules(list).some((m) => m.endsWith(source)),
         source,
       )
-  assert.ok(!google.some((r) => r.url.endsWith('/bearer_link.json')))
-  assert.ok(!x.some((r) => r.url.endsWith('/oidc_google.json')))
   const crs = (list: typeof x) => list.filter((r) => r.url.startsWith('/ccdp/assets/crs/'))
   assert.equal(crs(x).length, 2)
   assert.deepEqual(plain(crs(x)), crs(github))
@@ -272,6 +293,7 @@ test('X weighs its later requests by wire size [LIBID-BROWSER-029]', () => {
   for (const list of [
     requestsByProfile['google/1'],
     requestsByProfile['github/1'],
+    requestsByProfile['telegram/1'],
     allowedRequests,
   ])
     assert.ok(!list.some((r) => 'wire' in r))
