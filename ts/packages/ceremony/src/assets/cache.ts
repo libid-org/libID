@@ -298,7 +298,8 @@ export class AssetCache {
         if (started !== undefined)
           load.crs.timing = {
             url: new URL(spec.url, this.origin).href,
-            start: started,
+            // A stall retry keeps the stalled attempt in the Resource Timing window.
+            start: load.crs.timing?.start ?? started,
             end: performance.now(),
           }
       }

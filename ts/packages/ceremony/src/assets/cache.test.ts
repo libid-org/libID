@@ -1662,6 +1662,7 @@ it('watches the other G1 size it waits for, then follows its retry', async () =>
   memoryCaches()
   const fetching = streaming({ chunks: [[1]], open: true }, { chunks: [[1, 2]] }, suffix)
   const cache = prefixCache()
+  const begun = performance.now()
   const job = cache.prefetch(small)
   await job.dispatched
   const waiter = cache.prefetch(large)
@@ -1670,6 +1671,8 @@ it('watches the other G1 size it waits for, then follows its retry', async () =>
   await waiter.complete
   expect(fetching).toHaveBeenCalledTimes(3)
   expect(initOf(fetching, 2).headers).toEqual({ Range: 'bytes=2-3' })
+  // The Resource Timing window starts at the stalled attempt, so both attempts' entries match.
+  expect(job.crs?.timing?.start).toBe(begun)
   expect(takeCrs(waiter.crs)?.['crs-source']).toBe('suffix')
   // The watched size reports its stalled attempt along with the retry that delivered it.
   expect(takeCrs(job.crs)).toEqual({
