@@ -2,6 +2,7 @@
 import palette from '../../../../brand/palette.json' with { type: 'json' }
 import { prepareCallback } from './callback.js'
 import {
+  artifactRequests,
   describePopup,
   expect,
   expectApplicationContinues,
@@ -124,6 +125,36 @@ test('a refused denial close allows another OAuth run only with direct control [
   }
   await expectApplicationContinues(page)
 })
+
+for (const refused of [false, true])
+  test(`a Prover whose code cannot load ${refused ? 'says so where its close is refused' : 'closes and ends the run'} [LIBID-BROWSER-033]`, async ({
+    assetControl,
+    context,
+    page,
+    googleProvider,
+    launch,
+  }) => {
+    if (refused) await refuseClose(context)
+    const chunk = artifactRequests('google/1').find((r) => /\/document-[^/]+\.js$/.test(r.url))!
+    await context.request.get(`${assetControl(chunk.url)}&fail`)
+    await googleProvider()
+    const popup = await launch()
+    if (refused) {
+      await expect(popup.getByRole('status')).toHaveText(
+        'Unable to continue. Return to your application.',
+      )
+      await expect(popup.getByRole('progressbar')).toHaveCount(0)
+      expect(await popup.evaluate(() => window.closeCalls)).toBe(1)
+      expect(await popup.evaluate(() => '__libidCeremonyFragment' in window)).toBe(false)
+      await popup.getByRole('button', { name: 'Close this tab and go back' }).click()
+      expect(await popup.evaluate(() => window.closeCalls)).toBe(2)
+    } else {
+      await expect.poll(() => popup.isClosed()).toBe(true)
+      await expect
+        .poll(() => page.evaluate(() => window.result))
+        .toMatchObject({ status: 'failed' })
+    }
+  })
 
 /** A `#rrggbb` palette color as computed styles report it. */
 const rgb = (hex: string) =>
