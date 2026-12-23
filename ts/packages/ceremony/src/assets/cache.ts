@@ -26,8 +26,6 @@ interface PendingLoad {
   complete: Promise<void>
   /** A cache lookup, a network retrieval, then a settled response while persistence finishes. */
   stage: () => 'lookup' | 'retrieving' | 'settled'
-  /** Start a fetch still waiting for `after`. */
-  release?: () => void
   download: Download
 }
 
@@ -121,10 +119,10 @@ export class AssetCache {
    * Joins any running flight for the same URL/range; a miss starts the same single-flight fetch
    * that `load` can join.
    */
-  prefetch(spec: AssetRequest, after?: Promise<unknown>) {
-    const load = this.flight(spec, after)
-    // An unordered prefetch, such as another profile's, needs the asset now.
-    if (!after) this.startNow(spec, load)
+  prefetch(spec: AssetRequest, later = false) {
+    // A prefetch of anything but a later request, such as another profile's, needs the asset now.
+    if (!later) this.resume([spec])
+    const load = this.flight(spec)
     const { download } = load
     if (spec.mirror && spec.bytes && spec.url.endsWith('/g1_compressed.dat')) load.crs ??= {}
     return {
@@ -147,21 +145,13 @@ export class AssetCache {
    * entry alive through best-effort cache persistence, without delaying delivery.
    */
   load(spec: AssetRequest) {
-    // A paused flight stays paused until release, expiry or another client's demand.
+    // A paused flight stays paused until release, expiry or another profile's prefetch.
     const load = this.flight(spec)
     return {
       dispatched: source(load),
       response: load.read(),
       complete: load.complete,
-      startNow: () => this.startNow(spec, load),
     }
-  }
-
-  /** A late client lookup can only release the flight that client actually joined. */
-  private startNow(spec: AssetRequest, load: PendingLoad) {
-    if (load.stage() === 'settled') return
-    load.release?.()
-    this.resume([spec])
   }
 
   /**
@@ -200,10 +190,9 @@ export class AssetCache {
 
   /**
    * Return the existing flight for `spec` or start one backed by Cache Storage then `fetch`. A
-   * miss waits for `after`, or a prefetch without one, before fetching, already dispatched and
-   * retrieving.
+   * miss held by a pause is already dispatched and retrieving.
    */
-  private flight(spec: AssetRequest, after?: Promise<unknown>, retry = false): PendingLoad {
+  private flight(spec: AssetRequest, retry = false): PendingLoad {
     const key = requestKey(spec)
     const existing = this.pending.get(key)
     if (existing) return existing
@@ -211,7 +200,6 @@ export class AssetCache {
     let stage: ReturnType<PendingLoad['stage']> = 'lookup'
     const download = new Download()
     if (this.holding.has(key)) download.pause()
-    const held = after && Promise.withResolvers<void>()
     let writing: Promise<void> | undefined
     let source: CrsReport['crs-source'] = 'full'
     const response = (async () => {
@@ -234,7 +222,6 @@ export class AssetCache {
       } else {
         stage = 'retrieving'
         dispatched.resolve('network')
-        if (held) await Promise.race([after, held.promise])
         const { bytes, headers } = await download.run(spec, this.origin, prefix ?? undefined)
         if (prefix !== undefined) source = download.reused ? 'suffix' : 'fallback'
         this.fetched.set(key, { started: download.started!, settled: performance.now() })
@@ -259,7 +246,7 @@ export class AssetCache {
       if (stall) {
         // Retry once, also during consent; waiting and later readers share the retry.
         if (!retry) {
-          replacement = this.flight(spec, undefined, true)
+          replacement = this.flight(spec, true)
           replacement.download.watch()
           load.retry = replacement.received
         }
@@ -310,7 +297,6 @@ export class AssetCache {
         )
       },
       stage: () => stage,
-      release: held?.resolve,
       download,
     }
     this.pending.set(key, load)

@@ -118,7 +118,7 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
       void arrived.then(() => {
         if (!held.has(profile)) cache.resume(later)
       })
-    const jobs = [...first, ...later.map((r) => cache.prefetch(r, arrived))]
+    const jobs = [...first, ...later.map((r) => cache.prefetch(r, true))]
     const dispatch = Promise.all(jobs.map((j) => j.dispatched)).then((sources) => {
       const cached = sources.filter((source) => source === 'cache').length
       const crs = jobs.find((job) => job.crs)?.crs
@@ -285,25 +285,7 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
       }),
     )
     if (!spec) return
-    const { response, complete, startNow } = cache.load(spec)
-    // The Prover's own dedicated proof worker has a different client ID too. Only a
-    // different window proves independent demand without another profile's prefetch.
-    if (event.clientId && held.size) {
-      for (const [profile, owners] of held) {
-        if (owners.has(event.clientId)) continue
-        if (!profiles.get(profile)!.some((r) => r.later && requestKey(r) === requestKey(spec)))
-          continue
-        event.waitUntil(
-          scope.clients
-            .get(event.clientId)
-            .then((client) => {
-              if (client?.type === 'window' && held.get(profile) === owners) startNow()
-            })
-            .catch(() => {}),
-        )
-        break
-      }
-    }
+    const { response, complete } = cache.load(spec)
     event.respondWith(response)
     event.waitUntil(complete)
   })

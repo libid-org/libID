@@ -640,7 +640,7 @@ it('joins single-flight fetches between prefetch and load and cleans up failed p
   expect(failing).toHaveBeenCalledTimes(2)
 })
 
-it('holds a prefetch miss until its predecessor arrives, joined by loads and counted as running [LIBID-BROWSER-029]', async () => {
+it('holds a later prefetch miss until its release, joined by loads and counted as running [LIBID-BROWSER-029]', async () => {
   vi.stubGlobal('caches', {
     open: async () => ({ match: async () => undefined, put: async () => {} }),
   })
@@ -648,23 +648,24 @@ it('holds a prefetch miss until its predecessor arrives, joined by loads and cou
   const fetching = vi.fn(async () => body(2, ranged))
   vi.stubGlobal('fetch', fetching)
   const cache = new AssetCache('https://ccdp.example')
-  const before = Promise.withResolvers<void>()
-  const job = cache.prefetch(spec, before.promise)
+  cache.pause([spec])
+  const job = cache.prefetch(spec, true)
   // Dispatched at once, so the popup moves on; the fetch waits.
   expect(await job.dispatched).toBe('network')
   const loaded = cache.load(spec)
   const running = cache.remaining([spec])
   await new Promise((r) => setTimeout(r))
   expect(fetching).not.toHaveBeenCalled()
-  before.resolve()
+  cache.resume([spec])
   await job.received
   expect(fetching).toHaveBeenCalledOnce()
   expect((await loaded.response).status).toBe(206)
   expect(await running).toEqual({ pending: 1, missing: 0 })
   await job.complete
-  // An unordered prefetch, such as another profile's, needs a held asset now.
+  // Another profile's prefetch, which does not mark it later, needs a held asset now.
   const other = { ...spec, url: 'https://assets.example/g2' }
-  const held = cache.prefetch(other, new Promise(() => {}))
+  cache.pause([other])
+  const held = cache.prefetch(other, true)
   await held.dispatched
   cache.prefetch(other)
   await held.received
@@ -924,23 +925,6 @@ it.each([
   },
 )
 
-it('holds a paused retrieval that has not started until it resumes [LIBID-BROWSER-029]', async () => {
-  memoryCaches()
-  const fetching = streaming({ chunks: [[1, 2, 3, 4]] })
-  const cache = new AssetCache('https://ccdp.example')
-  const after = Promise.withResolvers<void>()
-  const load = cache.prefetch(local, after.promise)
-  await load.dispatched
-  cache.pause([local])
-  after.resolve()
-  await new Promise((resolve) => setTimeout(resolve))
-  expect(fetching).not.toHaveBeenCalled()
-  cache.resume([local])
-  await load.received
-  expect(fetching).toHaveBeenCalledOnce()
-  expect(initOf(fetching, 0).headers).toEqual({})
-})
-
 it('holds a retrieval that starts after a taken pause until the release [LIBID-BROWSER-029]', async () => {
   memoryCaches()
   const fetching = streaming({ chunks: [[1, 2, 3, 4]] })
@@ -1165,22 +1149,24 @@ it('retires a silent first wave, opens its gate and ignores a late answer [LIBID
   const stored = memoryCaches()
   const late = Promise.withResolvers<Response>()
   const fetching = vi
-    .fn()
+    .fn(async (url: string, _init: RequestInit) =>
+      url === spec.url ? body(2, { status: 206 }) : body(4),
+    )
     .mockReturnValueOnce(late.promise)
-    .mockResolvedValueOnce(body(2, { status: 206 }))
-    .mockResolvedValueOnce(body(4))
   vi.stubGlobal('fetch', fetching)
   const cache = new AssetCache('https://ccdp.example')
   const first = cache.prefetch(local)
   first.watch()
-  const later = cache.prefetch(spec, first.received)
+  cache.pause([spec])
+  const later = cache.prefetch(spec, true)
+  void first.received.then(() => cache.resume([spec]))
   await first.dispatched
   const remaining = cache.remaining([local])
   await vi.advanceTimersByTimeAsync(29_999)
   expect(fetching).toHaveBeenCalledOnce()
   cache.prefetch(local).watch()
   await vi.advanceTimersByTimeAsync(1)
-  expect(fetching.mock.calls[0][1].signal.aborted).toBe(true)
+  expect(fetching.mock.calls[0][1].signal!.aborted).toBe(true)
   expect(await first.received).toBe('stalled')
   expect(await remaining).toEqual({ pending: 1, missing: 1 })
   expect(await later.received).toBe('received')
@@ -1271,30 +1257,6 @@ it('counts a failed first-wave response as missing and lets a new flight fetch i
   expect(await cached.dispatched).toBe('cache')
   await cached.complete
   expect(cached.progress()).toBe(4)
-})
-
-it('applies independent demand only to the paused flight the reader joined', async () => {
-  vi.stubGlobal('caches', {
-    open: async () => {
-      throw new Error('unavailable')
-    },
-  })
-  const fetching = streaming({ chunks: [[1, 2, 3, 4]] }, { chunks: [[4, 3, 2, 1]] })
-  const cache = new AssetCache('https://ccdp.example')
-  cache.pause([local])
-  const first = cache.load(local)
-  await first.dispatched
-  first.startNow()
-  await first.complete
-  cache.pause([local])
-  const next = cache.load(local)
-  await next.dispatched
-  first.startNow()
-  await Promise.resolve()
-  expect(fetching).toHaveBeenCalledOnce()
-  next.startNow()
-  await next.complete
-  expect(fetching).toHaveBeenCalledTimes(2)
 })
 
 it('restarts a stalled compressed file with a plain request, as Cloudflare answers a ranged one whole and unencoded [LIBID-BROWSER-029]', async () => {
@@ -1439,7 +1401,7 @@ it('serves the smaller prefix from a larger G1 even while paused [LIBID-ASSET-02
   await prefixCache().prefetch(large).complete
   const cache = prefixCache()
   cache.pause([small])
-  const prefetch = cache.prefetch(small, new Promise(() => {}))
+  const prefetch = cache.prefetch(small, true)
   expect(await prefetch.dispatched).toBe('cache')
   await prefetch.complete
   expect(takeCrs(prefetch.crs)).toEqual({
