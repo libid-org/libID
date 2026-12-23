@@ -47,7 +47,10 @@ const documents: readonly ResponseProfile[] = [
 ]
 
 /** Revalidated scripts; documents already declare both in `shared.documentHeaders`. */
-const revalidated = { 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-cache' }
+const revalidated = {
+  'X-Content-Type-Options': 'nosniff',
+  'Cache-Control': shared.documentHeaders['Cache-Control'],
+}
 
 /** Bundled workers under COEP; the notary session worker alone connects to notaries. */
 const isolatedWorkers: readonly ResponseProfile[] = ['notaryWorker', 'proofWorker', 'leafWorker']

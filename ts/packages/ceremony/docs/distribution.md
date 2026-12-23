@@ -69,7 +69,8 @@ in [catalog](../src/platforms/index.ts) order and fails by pair name unless the
 emitted [platform provers](../src/platforms/provers.ts) and asset profiles name
 exactly the same pairs. It describes the Distribution, so its path is unversioned.
 
-The response is JSON with `nosniff`, `Cache-Control: no-cache` and a native ETag.
+The response is JSON with `nosniff`, `Cache-Control: no-cache, no-transform` and a
+native ETag.
 It supports `GET` and `HEAD` without redirect. It alone carries
 `Access-Control-Allow-Origin: *` and `Cross-Origin-Resource-Policy: cross-origin`.
 It needs no origin-dependent `Vary`; SWS may add `Vary: accept-encoding`.
@@ -287,7 +288,11 @@ older image; either way a ceremony already running the rolled-back build may
 fail once and restart. A browser that already holds the newer
 document revalidates correctly against the older one, because its changed ETag
 wins over the older `Last-Modified`
-([native SWS test](../build/sws.test.ts)).
+([native SWS test](../build/sws.test.ts)). Without the ETag it asks by
+`Last-Modified` alone, SWS answers 304, and the browser keeps the newer document,
+whose changed chunks answer 404. Check that the ETag arrives through the CDN before
+redeploying an older image; where it does not, build the older commit again, so
+that its files are the newer ones.
 
 A CDN in front of SWS works with the responses as they are; configure it to:
 
@@ -300,7 +305,9 @@ A CDN in front of SWS works with the responses as they are; configure it to:
   `Content-Security-Policy` and `Service-Worker-Allowed`;
 - never transform bodies: HTML or script rewriting (minification, injected or
   deferred scripts, email obfuscation) breaks the documents' inline-script
-  hashes, and they stop running;
+  hashes, and they stop running. Any rewrite, an inserted `<meta>` included, can
+  also drop the ETag. The documents and `versions.json` send `no-transform`
+  against it; a CDN feature that ignores it must be off for this origin;
 - forward `Range` requests and key compressed variants by `Accept-Encoding`
   (SWS sends `Vary: Accept-Encoding`).
 
