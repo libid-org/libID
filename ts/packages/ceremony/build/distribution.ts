@@ -18,7 +18,7 @@ import type { ResolvedAssets } from './assets.ts'
 import { externalRequest, mediaType, resolveAssets } from './assets.ts'
 import type { BundleNode } from './bundle.ts'
 import { bundle } from './bundle.ts'
-import { captureFragment } from './fragment.ts'
+import { captureFragment, importEntry } from './fragment.ts'
 import { sameRecord, swapInto } from './output.ts'
 import type { ResponseProfile } from './profiles.ts'
 import { emittedProfile, responseHeaders } from './profiles.ts'
@@ -252,7 +252,7 @@ async function buildDistribution({
   )
   // Every published pair has an emitted prover and asset profile.
   const chunk = `/${primary.imports[0]}`
-  const entryCode = `import ${JSON.stringify(chunk)}`
+  const entryCode = importEntry(chunk)
   tree.put(VERSIONS_PATH, JSON.stringify(versions), 'versions')
   tree.document(route('prover'), entryCode, 'prover', [chunk])
   tree.document(route('prover/fallback'), entryCode, 'proverFallback', [chunk])
