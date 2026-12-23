@@ -1726,3 +1726,22 @@ it('fetches G1 whole once the retry of the other size it waits for stalls too', 
   await waiter.complete
   expect(takeCrs(waiter.crs)?.['crs-source']).toBe('full')
 })
+
+it('fetches G1 whole when the retry of the other size it waits for starts paused [LIBID-ASSET-021]', async () => {
+  vi.useFakeTimers()
+  memoryCaches()
+  const fetching = streaming({ chunks: [], open: true }, { chunks: [[1, 2, 3, 4]] })
+  // A pause taken while the stall is recorded holds the retry before the waiter reaches it.
+  const cache = new AssetCache('https://ccdp.example', [small, large], async () => {
+    cache.pause([small])
+  })
+  const job = cache.prefetch(small)
+  await job.dispatched
+  const waiter = cache.prefetch(large)
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(await job.received).toBe('stalled')
+  await vi.waitFor(() => expect(fetching).toHaveBeenCalledTimes(2))
+  await waiter.complete
+  expect(fetching.mock.calls[1][0]).toBe(large.url)
+  expect(takeCrs(waiter.crs)?.['crs-source']).toBe('full')
+})
