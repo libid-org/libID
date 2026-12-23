@@ -49,7 +49,7 @@ with `pnpm exec vitest run src/testing/traceability.test.ts -u`.
 | LIBID-ASSET-011 | [build/distribution.test.ts](../build/distribution.test.ts), [build/loaders.test.ts](../build/loaders.test.ts) |
 | LIBID-ASSET-012 | [build/distribution.test.ts](../build/distribution.test.ts), [e2e/assets.spec.ts](../e2e/assets.spec.ts) |
 | LIBID-ASSET-013 | [build/circuits.test.ts](../build/circuits.test.ts) |
-| LIBID-ASSET-014 | [build/distribution.test.ts](../build/distribution.test.ts), [e2e/assets.spec.ts](../e2e/assets.spec.ts), [src/assets/registration.test.ts](../src/assets/registration.test.ts) |
+| LIBID-ASSET-014 | [build/assets.test.ts](../build/assets.test.ts), [build/distribution.test.ts](../build/distribution.test.ts), [e2e/assets.spec.ts](../e2e/assets.spec.ts), [src/assets/registration.test.ts](../src/assets/registration.test.ts) |
 | LIBID-ASSET-015 | [src/ccdp/documents/callback.test.ts](../src/ccdp/documents/callback.test.ts), [src/ccdp/navigation.test.ts](../src/ccdp/navigation.test.ts) |
 | LIBID-ASSET-016 | [build/distribution.test.ts](../build/distribution.test.ts) |
 | LIBID-ASSET-017 | [e2e/assets.spec.ts](../e2e/assets.spec.ts) |

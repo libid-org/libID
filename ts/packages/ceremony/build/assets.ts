@@ -111,19 +111,19 @@ export function externalRequest(asset: ExternalAsset): AssetRequest {
   return { url: asset.source, range: asset.range, bytes }
 }
 
-/** An installed package file, and the package version its mount's `{version}` becomes. */
-function installedFile(source: string): { bytes: Buffer; version: string } {
+/** An installed package file, read from its package root. */
+function installedFile(source: string): Buffer {
   const path = source.slice(4)
   const parts = path.split('/')
   const pkg = path.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0]
   const manifest = findPackageJSON(pkg, import.meta.url)
   if (!manifest) throw new Error('Package root missing')
-  const { version } = JSON.parse(readFileSync(manifest, 'utf8')) as { version: string }
-  return {
-    bytes: readFileSync(join(dirname(manifest), safePath(path.slice(pkg.length + 1)))),
-    version,
-  }
+  return readFileSync(join(dirname(manifest), safePath(path.slice(pkg.length + 1))))
 }
+
+/** WASM resources have decoded bodies; HTTP compression belongs to the static server. */
+const decoded = (path: string, bytes: Buffer): Buffer =>
+  path.endsWith('.wasm') && bytes[0] === 0x1f && bytes[1] === 0x8b ? gunzipSync(bytes) : bytes
 
 /** Strip compiler debug tables unused during witness/proof generation from a circuit artifact. */
 function stripCircuitDebugInfo(bytes: Buffer): Buffer {
@@ -133,10 +133,20 @@ function stripCircuitDebugInfo(bytes: Buffer): Buffer {
   return Buffer.from(JSON.stringify(parsed))
 }
 
-/** Insert a short content-hash directory segment before the filename for transformed immutable bodies. */
+/** Insert a short hash of the served bytes as a directory segment before the filename. */
 function contentHashedPath(path: string, bytes: Buffer): string {
   const slash = path.lastIndexOf('/')
   return `${path.slice(0, slash)}/${hash(bytes).slice(0, 12)}${path.slice(slash)}`
+}
+
+/**
+ * The bytes an installed file serves name its path, not its package version. A dependency bump
+ * that ships the same bytes, even gzipped anew, keeps the URL and every cached copy.
+ */
+export function installedAsset(mount: string, packaged: Buffer) {
+  const path = `${ASSETS_PREFIX}${safePath(mount)}`
+  const bytes = decoded(path, packaged)
+  return { path: contentHashedPath(path, bytes), bytes }
 }
 
 /** Scheduling belongs to the profile. Keep every other field, including pins and policies. */
@@ -164,8 +174,7 @@ export async function resolveDeclarations(
     const old = local.get(path)
     if (old && JSON.stringify(old.headers) !== JSON.stringify(policy))
       throw new Error(`Conflicting asset policy: ${path}`)
-    // WASM resources have decoded bodies; HTTP compression belongs to the static server.
-    if (path.endsWith('.wasm') && bytes[0] === 0x1f && bytes[1] === 0x8b) bytes = gunzipSync(bytes)
+    bytes = decoded(path, bytes)
     if (old && !old.bytes.equals(bytes)) throw new Error(`Conflicting asset body: ${path}`)
     local.set(path, { bytes, headers: policy })
   }
@@ -227,12 +236,8 @@ export async function resolveDeclarations(
       path = `${ASSETS_PREFIX}${asset.mount}/${member}`
       bytes = files.get(member)!
     } else if (asset.source.startsWith('npm:')) {
-      // The installed version names the immutable path, so an upgrade cannot reuse it.
-      if (!asset.mount.includes('{version}'))
-        throw new Error(`An installed file's mount spells {version}: ${asset.mount}`)
-      const installed = installedFile(asset.source)
-      path = `${ASSETS_PREFIX}${safePath(asset.mount.replaceAll('{version}', installed.version))}`
-      bytes = installed.bytes
+      const installed = installedAsset(asset.mount, installedFile(asset.source))
+      return { path: installed.path, bytes: installed.bytes, asset }
     } else {
       path = `${ASSETS_PREFIX}${safePath(asset.mount)}`
       bytes = await read(asset)
@@ -256,7 +261,11 @@ export async function resolveDeclarations(
       mirrors[requestKey(request)] = path
       continue
     }
-    urls[assetKey(asset)] = path
+    // Content-named files at one mount publish at different paths; refuse what one URL cannot name.
+    const key = assetKey(asset)
+    if (urls[key] !== undefined && urls[key] !== path)
+      throw new Error(`Conflicting asset mount: ${key}`)
+    urls[key] = path
     for (const module of asset.bundledUrlModules ?? []) moduleUrls[module] = path
   }
   return { urls, moduleUrls, local, mirrors }

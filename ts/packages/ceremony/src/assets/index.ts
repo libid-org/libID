@@ -61,8 +61,9 @@ export function archive(source: string, mount: string, sha256: string) {
 }
 
 /**
- * Installed package files and standalone downloads use the same publication rules. A download
- * carries its digest; the lockfile pins an installed file.
+ * Declare an installed package file or a standalone download. An installed file publishes under a
+ * hash of the bytes it serves; a standalone download publishes at its mount, so its mount must
+ * change with its bytes. A download carries its digest; the lockfile pins an installed file.
  */
 export function file(
   source: string,

@@ -5,20 +5,20 @@ const wasmHeaders = { ...assets.headers.immutable, ...assets.headers.wasm }
 
 export const acvm = assets.file(
   'npm:@noir-lang/acvm_js/web/acvm_js_bg.wasm',
-  'noir/{version}/acvm_js_bg.wasm',
+  'noir/acvm_js_bg.wasm',
   wasmHeaders,
 )
 
 export const abi = assets.file(
   'npm:@noir-lang/noirc_abi/web/noirc_abi_wasm_bg.wasm',
-  'noir/{version}/noirc_abi_wasm_bg.wasm',
+  'noir/noirc_abi_wasm_bg.wasm',
   wasmHeaders,
 )
 
 export const bbWasm = {
   ...assets.file(
     'npm:@aztec-foundation/bb.js/dest/node/barretenberg_wasm/barretenberg-threads.wasm.gz',
-    'bb/{version}/wasm/barretenberg-threads.wasm',
+    'bb/wasm/barretenberg-threads.wasm',
     { ...assets.headers.immutable, ...assets.headers.wasm },
   ),
   bundledUrlModules: [

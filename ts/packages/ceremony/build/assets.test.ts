@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { readFileSync, rmSync } from 'node:fs'
-import { findPackageJSON } from 'node:module'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
+import { gunzipSync, gzipSync } from 'node:zlib'
 import { executionWorker } from '../src/assets/headers.ts'
 import {
   assetHeaders,
   checkDeclaredHeaders,
   externalRequest,
+  installedAsset,
   loadAssetCatalog,
   resolveAssets,
   resolveDeclarations,
@@ -155,6 +156,16 @@ test('a later declaration failure cannot mask an earlier failed pin or collision
     resolveDeclarations([local, { ...local, headers: { 'X-Test': '1' } }, invalid]),
     /Conflicting asset policy/,
   )
+  // Installed files name their paths by their bytes, so two at one mount publish apart.
+  const acvm = { source: 'npm:@noir-lang/acvm_js/package.json', mount: 'a.json', headers: {} }
+  await assert.rejects(
+    resolveDeclarations([
+      acvm,
+      { ...acvm, source: 'npm:@noir-lang/noirc_abi/package.json' },
+      invalid,
+    ]),
+    /Conflicting asset mount: a\.json\//,
+  )
 })
 
 test('asset resolution publishes only declared files and archive members and strips circuit debug tables by default [LIBID-ASSET-024]', async () => {
@@ -191,18 +202,33 @@ test('asset resolution publishes only declared files and archive members and str
   }
 })
 
-test('an installed file lives under its installed package version', async () => {
-  const { urls } = await resolveAssets()
-  const version = (pkg: string): string =>
-    JSON.parse(readFileSync(findPackageJSON(pkg, import.meta.url)!, 'utf8')).version
-  assert.equal(
-    urls['noir/{version}/acvm_js_bg.wasm/'],
-    `/ccdp/assets/noir/${version('@noir-lang/acvm_js')}/acvm_js_bg.wasm`,
-  )
-  assert.equal(
-    urls['bb/{version}/wasm/barretenberg-threads.wasm/'],
-    `/ccdp/assets/bb/${version('@aztec-foundation/bb.js')}/wasm/barretenberg-threads.wasm`,
-  )
+test('an installed file is named by the bytes it serves, not by its package version [LIBID-ASSET-014]', async () => {
+  // bb.js 6.1.0 and 6.2.0 shipped the same WASM, gzipped with different header times.
+  const wasm = Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00])
+  const older = gzipSync(wasm)
+  const newer = Buffer.from(older)
+  newer.writeUInt32LE(older.readUInt32LE(4) + 1, 4)
+  assert.deepEqual(gunzipSync(newer), wasm)
+  const mount = 'bb/wasm/barretenberg-threads.wasm'
+  const published = installedAsset(mount, older)
+  assert.deepEqual(published, {
+    path: `/ccdp/assets/bb/wasm/${hash(wasm).slice(0, 12)}/barretenberg-threads.wasm`,
+    bytes: wasm,
+  })
+  assert.deepEqual(installedAsset(mount, newer), published)
+  const changed = Buffer.concat([wasm, Buffer.from([0x00])])
+  assert.notEqual(installedAsset(mount, gzipSync(changed)).path, published.path)
+
+  // The catalog's installed files publish at exactly those paths.
+  const { urls, local } = await resolveAssets()
+  for (const mount of [
+    'noir/acvm_js_bg.wasm',
+    'noir/noirc_abi_wasm_bg.wasm',
+    'bb/wasm/barretenberg-threads.wasm',
+  ]) {
+    const url = urls[`${mount}/`]
+    assert.equal(url, installedAsset(mount, local.get(url)!.bytes).path)
+  }
 })
 
 test('policy cannot override server metadata or weaken immutable resources [LIBID-ASSET-026]', () => {
