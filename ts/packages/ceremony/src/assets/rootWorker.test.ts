@@ -127,8 +127,7 @@ it.each(['fetch', 'message'])(
     void waits[0].then(() => {
       settled = true
     })
-    await Promise.resolve()
-    await Promise.resolve()
+    await listed()
     expect(settled).toBe(false)
     if (type === 'fetch') {
       expect(respondWith).toHaveBeenCalledWith(response)
