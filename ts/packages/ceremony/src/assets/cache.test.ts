@@ -1572,6 +1572,24 @@ it.each(['before', 'after'])(
   },
 )
 
+it('leaves the other G1 size unwatched when a pause already holds it', async () => {
+  vi.useFakeTimers()
+  memoryCaches()
+  const fetching = streaming({ chunks: [[1, 2, 3, 4]] }, { chunks: [[1]], open: true })
+  const stalled = vi.fn(async () => {})
+  const cache = new AssetCache('https://ccdp.example', [small, large], stalled)
+  // As X's later G1, held before it starts.
+  expect(cache.pause([small])).toBe(true)
+  await cache.prefetch(small, true).dispatched
+  const waiter = cache.prefetch(large)
+  await waiter.complete
+  expect(takeCrs(waiter.crs)?.['crs-source']).toBe('full')
+  cache.resume([small])
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(fetching).toHaveBeenCalledTimes(2)
+  expect(stalled).not.toHaveBeenCalled()
+})
+
 it('fetches G1 whole when the other size it waited for fails', async () => {
   memoryCaches()
   const arrive = Promise.withResolvers<void>()

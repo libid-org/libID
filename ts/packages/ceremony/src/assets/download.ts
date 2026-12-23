@@ -188,6 +188,10 @@ export class Download {
     this.timer = setTimeout(check, DOWNLOAD_SILENCE_MS)
   }
 
+  get isPaused(): boolean {
+    return !!this.paused
+  }
+
   /** Settles at once while this retrieval is paused, else at its next pause. */
   held(): Promise<void> {
     if (this.paused) return Promise.resolve()
