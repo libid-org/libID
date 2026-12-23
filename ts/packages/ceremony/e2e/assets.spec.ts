@@ -427,7 +427,7 @@ for (const [first, second] of [
     await page.waitForFunction(() => !!navigator.serviceWorker.controller)
     for (const spec of [a, b]) {
       const crs = await page.evaluate(
-        async (profile) => {
+        async ({ profile, url, range }) => {
           const ask = (type: string) =>
             new Promise<Record<string, unknown>>((resolve) => {
               const { port1, port2 } = new MessageChannel()
@@ -438,9 +438,14 @@ for (const [first, second] of [
               navigator.serviceWorker.controller!.postMessage({ type, profile }, [port2])
             })
           await ask('ceremony-prefetch')
+          // Another profile can reuse only a stored range, and storing follows the download. By
+          // then Firefox has the Resource Timing entry too, often milliseconds after the body.
+          const cache = await caches.open('libid-ceremony-assets-v1')
+          const key = `/__libid_ceremony_cache__/${encodeURIComponent(`${url}\n${range}`)}`
+          while (!(await cache.match(key))) await new Promise((resolve) => setTimeout(resolve, 50))
           return (await ask('ceremony-downloads')).crs as Record<string, unknown>
         },
-        spec === a ? first : second,
+        { ...spec, profile: spec === a ? first : second },
       )
       const reused = spec === a ? 0 : 4194304
       expect(crs).toMatchObject({
@@ -472,13 +477,6 @@ for (const [first, second] of [
         bytes: spec.bytes,
         hash: pins[`${spec.url} ${spec.range}`],
       })
-      // Delivery can precede persistence. Wait until this range is reusable by another profile.
-      await page.waitForFunction(async ({ url, range }) => {
-        const cache = await caches.open('libid-ceremony-assets-v1')
-        return cache
-          .match(`/__libid_ceremony_cache__/${encodeURIComponent(`${url}\n${range}`)}`)
-          .then(Boolean)
-      }, spec)
     }
     const stats = await (await request.get(assetControl(b.mirror!))).json()
     if (second === 'google/1')
