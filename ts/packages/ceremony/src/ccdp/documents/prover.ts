@@ -23,6 +23,7 @@ import { ccdpError, endError, reportFailure } from '../failure.js'
 import { EventMessage, IdentityProof, ProveIdentity } from '../index.js'
 import { readProver } from '../navigation.js'
 import { messages, popupErrorMessages } from '../uiMessages.js'
+import { loadTiming } from './timing.js'
 import { eventView, failView } from './ui.js'
 
 type ProverState =
@@ -31,6 +32,7 @@ type ProverState =
 
 /** Accept the private callback fragment, run the selected prover and deliver one terminal result. */
 export async function startProver(fragment: string): Promise<void> {
+  const entered = performance.now()
   try {
     const input = readProver(fragment)
     // Popup reports the isolation hop just before it releases this page to the fallback.
@@ -43,7 +45,7 @@ export async function startProver(fragment: string): Promise<void> {
         if (code === 'isolation-fallback') hop.leaving = true
       },
     })
-    await new ProverDocument(connection, input, hop).start()
+    await new ProverDocument(connection, input, hop, entered).start()
   } catch (error) {
     const failure = ccdpError(error, 'prover')
     reportFailure(undefined, failure)
@@ -63,6 +65,7 @@ class ProverDocument {
     private readonly connection: PopupConnection<Message>,
     input: ReturnType<typeof readProver>,
     private readonly hop: { readonly leaving: boolean },
+    private readonly entered: number,
   ) {
     this.state = { phase: 'connecting', input }
   }
@@ -99,6 +102,7 @@ class ProverDocument {
       const claiming = isolated ? claimRootWorker(this.signal) : undefined
       claiming?.catch(() => {})
       await this.connection.ready
+      const connected = performance.now()
       if (this.ended) return
       if (!isolated) throw new Error(popupErrorMessages['isolation-unavailable'])
       await claiming
@@ -107,7 +111,17 @@ class ProverDocument {
       this.state.phase = 'ready'
       if (location.pathname === route('prover/fallback'))
         this.emit({ event: 'prover-fallback', timestamp: performance.timeOrigin })
-      this.emit({ event: 'prover', phase: 'started', timestamp: now() })
+      this.emit({
+        event: 'prover',
+        phase: 'started',
+        timestamp: now(),
+        instrumentation: {
+          attributes: {
+            ...loadTiming(this.entered),
+            'connection-ms': connected - this.entered,
+          },
+        },
+      })
     } catch (error) {
       this.fail(error)
     }

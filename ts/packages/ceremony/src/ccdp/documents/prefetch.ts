@@ -7,6 +7,7 @@ import { ccdpError, endError, reportFailure } from '../failure.js'
 import type { EventMessage } from '../index.js'
 import { readPrefetch } from '../navigation.js'
 import { messages } from '../uiMessages.js'
+import { loadTiming } from './timing.js'
 import { adoptShell } from './ui.js'
 
 /** A first-wave wait shorter than this keeps the bar indeterminate, so fast links see no flash. */
@@ -44,7 +45,6 @@ export async function startPrefetch(fragment: string): Promise<void> {
     const arrived = performance.now()
     // Before readiness: the Application may navigate away as soon as Prefetch finishes.
     for (const mark of marks) connection.send({ type: 'event', ...journalEvent(mark) })
-    const [navigation] = performance.getEntriesByType('navigation') as PerformanceNavigationTiming[]
     // Chromium's estimate of the link: downlink capped at 10 Mbit/s, both rounded.
     const { downlink, rtt } =
       (navigator as { connection?: { downlink?: number; rtt?: number } }).connection ?? {}
@@ -55,21 +55,7 @@ export async function startPrefetch(fragment: string): Promise<void> {
       timestamp: performance.timeOrigin + arrived,
       instrumentation: {
         attributes: {
-          // Navigation to entry execution includes document and module loading.
-          'document-startup-ms': started,
-          // Where that startup waited, on the same clock: a Service Worker (0 when none was
-          // involved), request start, first and last response bytes, and DOM interactive.
-          ...(navigation && {
-            'navigation-worker-ms': navigation.workerStart,
-            'navigation-fetch-ms': navigation.fetchStart,
-            'navigation-response-ms': navigation.responseStart,
-            ...(Number.isFinite(navigation.responseEnd) && {
-              'navigation-response-end-ms': navigation.responseEnd,
-            }),
-            ...(Number.isFinite(navigation.domInteractive) && {
-              'navigation-dom-interactive-ms': navigation.domInteractive,
-            }),
-          }),
+          ...loadTiming(started),
           'connection-ms': connected - started,
           'worker-ready-ms': workerReady - connected,
           'dispatch-ms': arrived - workerReady - firstWaveMs,
