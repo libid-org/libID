@@ -32,8 +32,7 @@ export const halves = (value: Uint8Array): bigint[] => [
   bytesToBigInt(value.subarray(HALF_BYTES)),
 ]
 
-/** bb.js browser CRS loader uses 4 MiB chunks of compressed G1 points. */
+/** bb.js sets up the BN254 SRS in whole chunks: 4 MiB of compressed G1 points. */
 export const G1_POINT_BYTES = 32
 export const CRS_CHUNK_BYTES = 4 * 1024 * 1024
 export const MIN_SRS_POINTS = CRS_CHUNK_BYTES / G1_POINT_BYTES
-export const G2_BYTES = 128

@@ -1,6 +1,6 @@
 import { readBody } from '../response.js'
+import { crsPin } from './crs.js'
 import type { AssetRequest } from './index.js'
-import { ASSETS_PREFIX } from './keys.js'
 
 /** Allow packet loss or a mobile handover to outlast the document's wait for OAuth. */
 const DOWNLOAD_SILENCE_MS = 30_000
@@ -25,7 +25,7 @@ export type PartialBody = {
 export async function matchesPin(spec: AssetRequest, bytes: Uint8Array<ArrayBuffer>) {
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
   const hex = Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('')
-  return !!spec.mirror?.startsWith(`${ASSETS_PREFIX}mirror/${hex}/`)
+  return hex === crsPin(spec)
 }
 
 /** A retrieval the network drops is tried this many more times, the nth after n seconds. */
@@ -102,8 +102,7 @@ async function fetchedBody(
     await received.body?.cancel().catch(() => {})
     throw new ResumeRefused()
   }
-  // A mirror holds exactly the requested range, so it answers whole.
-  if (!resumed) validateResponse(received, spec, spec.mirror ? 200 : undefined)
+  if (!resumed) validateResponse(received, spec)
   const bytes = await readBody(
     received,
     spec.bytes ?? Number.MAX_SAFE_INTEGER,
@@ -126,7 +125,7 @@ async function fetchedBody(
 }
 
 /**
- * Only an unencoded same-origin mirror can continue. Cloudflare answers a ranged request for a
+ * Only an unencoded same-origin CRS file can continue. Cloudflare answers a ranged request for a
  * compressed file with the whole file unencoded, which costs more than a compressed restart.
  */
 function resumable(
@@ -135,20 +134,20 @@ function resumable(
   response: Response,
 ): PartialBody | undefined {
   if (
-    spec.mirror &&
+    crsPin(spec) &&
     spec.bytes &&
     response.status === 200 &&
     response.type !== 'cors' &&
     !response.headers.has('content-encoding') &&
-    new URL(spec.mirror, origin).origin === origin
+    new URL(spec.url, origin).origin === origin
   )
     return { bytes: new Uint8Array(spec.bytes), from: 0 }
 }
 
-/** The Range a retrieval asks for: the rest of its copy after `from` bytes, else its own range. */
+/** The Range a retrieval asks for: the rest of its file after `from` bytes, else its own range. */
 function rangeFrom(spec: AssetRequest, from: number): string | undefined {
   if (from) return `bytes=${from}-${spec.bytes! - 1}`
-  return spec.mirror ? undefined : spec.range
+  return spec.range
 }
 
 /** One network retrieval, including the attempts that follow a pause or a dropped response. */
@@ -220,7 +219,7 @@ export class Download {
     const range = rangeFrom(spec, this.read)
     if (!this.read) this.reused = 0
     this.attempts++
-    const received = await fetch(spec.mirror ?? spec.url, {
+    const received = await fetch(spec.url, {
       credentials: 'omit',
       mode: 'cors',
       redirect: 'error',

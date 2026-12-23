@@ -37,6 +37,7 @@
     "@playwright/test": "catalog:",
     "@types/node": "catalog:",
     "@vitest/coverage-v8": "catalog:",
+    "idb-keyval": "^6.3.0",
     "smol-toml": "^1.9.1",
     "tar": "^8.1.9",
     "typescript": "catalog:",

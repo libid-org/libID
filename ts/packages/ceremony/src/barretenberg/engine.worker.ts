@@ -1,8 +1,9 @@
-import { BackendType, Barretenberg, Crs } from '@aztec-foundation/bb.js'
+import { BackendType, Barretenberg } from '@aztec-foundation/bb.js'
 import { bytesToHex } from '@noble/hashes/utils.js'
 import initACVM, { executeProgram } from '@noir-lang/acvm_js'
 import { Noir } from '@noir-lang/noir_js'
 import initAbi from '@noir-lang/noirc_abi'
+import { get, set } from 'idb-keyval'
 import { errorMessage, toCeremonyError } from '../errors.js'
 import { now, type OperationEvent, operation } from '../events.js'
 import { loading } from '../response.js'
@@ -29,16 +30,42 @@ const IOS_MAX_MEMORY_PAGES = 2 ** 14
 const CACHE_GRACE_MS = 1000
 
 /**
+ * bb.js's IndexedDB key for decompressed G1 points, 64 bytes each, so the points an earlier
+ * ceremony stored keep serving.
+ */
+const DECOMPRESSED_G1 = 'g1Data'
+const DECOMPRESSED_POINT_BYTES = 64
+
+/** One SRS file of the profile, which the root worker answers from its store. */
+const download = (url: string) =>
+  loading(url, async () => {
+    const response = await fetch(url, { credentials: 'same-origin', redirect: 'error' })
+    if (!response.ok) throw new Error('SRS request failed')
+    return new Uint8Array(await response.arrayBuffer())
+  })
+
+/** Stored decompressed points, a larger set's prefix included; else the compressed download. */
+async function g1Points(points: number, url: string): Promise<Uint8Array> {
+  const size = points * DECOMPRESSED_POINT_BYTES
+  const stored = await get<Uint8Array>(DECOMPRESSED_G1).catch(() => undefined)
+  // bb tells the two forms apart by length, so it takes exactly this many points.
+  if (stored && stored.length >= size)
+    return stored.length === size ? stored : stored.slice(0, size)
+  return download(url)
+}
+
+/**
  * A backend holding only the BN254 SRS. bb.js's own setup also fetches 4 MiB of Grumpkin points,
- * which ZK-Honk/Keccak proofs never read; this mirrors the rest of that setup, overlapping WASM
- * thread-pool startup with CRS loading and keeping decompressed-point caching off the proving
- * critical path. A failed setup releases the backend, including one that resolves afterwards.
+ * which ZK-Honk/Keccak proofs never read, and requests Aztec's hosts; this repeats the rest of
+ * that setup with the profile's SRS files, overlapping WASM thread-pool startup with loading them
+ * and keeping decompressed-point caching off the proving critical path. A failed setup releases
+ * the backend, including one that resolves afterwards.
  */
 async function bn254Backend(
   threads: number,
-  { wasmPath, crsPath, srsPoints }: Preload,
+  { wasmPath, srsPoints, g1Url, g2Url }: Preload,
 ): Promise<{ api: Api; caching: Promise<void> }> {
-  const options = { backend: BackendType.Wasm, threads, wasmPath, crsPath, skipSrsInit: true }
+  const options = { backend: BackendType.Wasm, threads, wasmPath, skipSrsInit: true }
   // bb.js reserves 4 GiB of shared memory unless the user agent names an iPhone or iPad. Safari on
   // an iPad asking for desktop sites names a Mac, and WebKit throws RangeError "Out of memory" at
   // that reservation. Retry with the 1 GiB bb.js gives iOS, where every circuit proves.
@@ -48,13 +75,12 @@ async function bn254Backend(
       return Barretenberg.new({ ...options, memory: { maximum: IOS_MAX_MEMORY_PAGES } })
     }),
   )
-  const points = loading(new URL('g1_compressed.dat', crsPath).href, () =>
-    Crs.new(srsPoints, crsPath),
-  )
+  const points = Promise.all([g1Points(srsPoints, g1Url), download(g2Url)])
   let api: Api
-  let crs: Crs
+  let g1: Uint8Array
+  let g2: Uint8Array
   try {
-    ;[api, crs] = await Promise.all([creating, points])
+    ;[api, [g1, g2]] = await Promise.all([creating, points])
   } catch (error) {
     void creating.then(
       (late) => late.destroy().catch(() => {}),
@@ -63,16 +89,12 @@ async function bn254Backend(
     throw error
   }
   try {
-    const { pointsBuf } = await api.srsInitSrs({
-      pointsBuf: crs.getG1Data(),
-      numPoints: crs.numPoints,
-      g2Point: crs.getG2Data(),
-    })
+    const { pointsBuf } = await api.srsInitSrs({ pointsBuf: g1, numPoints: srsPoints, g2Point: g2 })
     // Writing decompressed points to IndexedDB only warms future ceremonies; do not hold proving.
     const caching =
       pointsBuf.length > 0
         ? Promise.resolve()
-            .then(() => crs.cacheUncompressed(pointsBuf))
+            .then(() => set(DECOMPRESSED_G1, pointsBuf))
             .catch(() => {})
         : Promise.resolve()
     return { api, caching }

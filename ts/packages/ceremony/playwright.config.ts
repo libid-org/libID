@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { defineConfig, devices } from '@playwright/test'
-import { crsProxy, origins, runtime } from './e2e/topology.js'
+import { origins, proxy, runtime } from './e2e/topology.js'
 
 // A second invocation must never recreate another run's containers during startup.
 const compose = `docker compose -p ceremony-e2e-${randomUUID()} -f e2e/compose.yaml`
@@ -22,8 +22,8 @@ export default defineConfig({
   use: {
     baseURL: origins(true).app,
     ignoreHTTPSErrors: true,
-    // The CRS comes from the harness cache (e2e/crs.mjs), not Aztec's CDN.
-    proxy: { server: `http://127.0.0.1:${crsProxy}`, bypass: 'localhost,127.0.0.1' },
+    // Refuses Aztec's CRS hosts, which no browser may ask (e2e/aztec.mjs).
+    proxy: { server: `http://127.0.0.1:${proxy}`, bypass: 'localhost,127.0.0.1' },
     // Kept only for failures, which CI uploads.
     trace: 'retain-on-failure',
     video: 'off',
@@ -35,14 +35,9 @@ export default defineConfig({
       // Full proofs/runtime qualification run once per engine in the desktop HTTPS projects.
       testIgnore: 'runtime.spec.ts',
       grepInvert: /@proof/,
-      // The origins are plain HTTP; the only HTTPS left is the locally served CRS, whose harness
-      // certificate Chromium's Service Worker fetches accept only with the launch flag.
       use: {
         browserName,
         baseURL: origins(false).app,
-        ...(browserName === 'chromium' && {
-          launchOptions: { args: ['--ignore-certificate-errors'] },
-        }),
         ...(browserName === 'webkit' && { launchOptions: webkitLaunch }),
       },
     })),

@@ -84,8 +84,8 @@ abandonment in its [journal](metrics.md#root-worker-journal).
 [AssetCache](../src/assets/cache.ts) schedules one pending fetch per exact URL and
 Range. [AssetStorage](../src/assets/storage.ts) looks up and validates stored
 responses, evicts invalid entries and handles writes. On a miss,
-[Download](../src/assets/download.ts) can resume an unencoded, same-origin
-mirror of known size after a pause or network failure. Its URL identifies the
+[Download](../src/assets/download.ts) can resume an unencoded CRS file of known
+size after a pause or network failure. Its URL identifies the
 immutable bytes. Every other file restarts whole. The first response of a
 compressed file advertises byte ranges, but a browser asks for a range without
 compression, and Cloudflare answers that with the whole file unencoded: 12.6 MB
@@ -102,20 +102,17 @@ each reader gets a clone so later requests can still join. A failed Cache
 Storage write cannot delay or invalidate a valid response.
 
 Bodies are validated and length-tagged (with `Content-Encoding` stripped) before
-insertion, so both ordinary and ranged CRS cache hits validate stored metadata
-and stream directly without rereading or copying the body. Ranged CRS hits wrap
-the stored body stream as a `206` because Cache Storage cannot store `206`
-responses directly; invalid cached metadata is evicted and refetched. Range and
-byte-count checks prevent a full-file response or another prefix from
-masquerading as the requested resource.
+insertion, so cache hits validate stored metadata and stream directly without
+rereading or copying the body; invalid cached metadata is evicted and refetched.
+Byte-count checks prevent another G1 size from masquerading as the requested file.
 
-On an exact miss, the Worker can reuse a stored G1 prefix from another profile
-at the same URL. X and GitHub use the first 4 MiB. Google and Telegram use
-8 MiB. After X or GitHub, the Worker requests only bytes `4194304-8388607` from
-the 8 MiB mirror. In the other direction it reads just the first 4 MiB from a
-stored 8 MiB response. Both paths check the resulting bytes against the
-requested mirror's SHA-256 pin before delivery and save a separate exact entry.
-A cold Google or Telegram load still fetches one whole mirror. Missing or unusable cached bytes
+On an exact miss, the Worker can reuse another profile's stored G1 file. X and
+GitHub use the first 4 MiB. Google and Telegram use 8 MiB. After X or GitHub,
+the Worker requests only bytes `4194304-8388607` of the 8 MiB file. In the other
+direction it reads just the first 4 MiB of a stored 8 MiB file. Both paths check
+the resulting bytes against the SHA-256 pin in the requested file's URL before
+delivery and save a separate exact entry. A cold Google or Telegram load still
+fetches one whole file. Missing or unusable cached bytes
 and refused ranges fall back to a whole fetch. Simultaneous cold requests for
 different ranges remain independent.
 

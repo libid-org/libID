@@ -14,7 +14,7 @@ import {
   documentFontPath,
 } from './styles.ts'
 import { errorHeaders } from './sws.ts'
-import { builtArtifacts, nativeSkip } from './testing.ts'
+import { aztecHosts, builtArtifacts, nativeSkip } from './testing.ts'
 import { catalogVersions, proverPair, versionPairs } from './versions.ts'
 
 const out = builtArtifacts
@@ -250,13 +250,12 @@ test('static artifact has complete bodies, immutable policies, exact subsets and
       )
   assert.ok(!google.some((r) => r.url.endsWith('/bearer_link.json')))
   assert.ok(!x.some((r) => r.url.endsWith('/oidc_google.json')))
-  assert.deepEqual(
-    plain(x).filter((r) => r.url.startsWith('https:')),
-    github.filter((r) => r.url.startsWith('https:')),
-  )
+  const crs = (list: typeof x) => list.filter((r) => r.url.startsWith('/ccdp/assets/crs/'))
+  assert.equal(crs(x).length, 2)
+  assert.deepEqual(plain(crs(x)), crs(github))
   for (const list of Object.values(metadata.requestsByProfile)) {
     assert.equal(new Set(list.map((r) => `${r.url}\n${r.range ?? ''}`)).size, list.length)
-    for (const request of list.filter((r) => r.url.startsWith('/')))
+    for (const request of list)
       assert.equal(readFileSync(join(out, 'public', request.url)).length, request.bytes)
   }
   assert.equal(existsSync(join(out, 'public/manifest.json')), false)
@@ -619,16 +618,28 @@ test('browser metadata contains resolved locations only [LIBID-MOD-021]', () => 
   }
 })
 
-test('every CRS request names a published copy of exactly its bytes [LIBID-ASSET-021]', () => {
-  // The root worker fetches it in the request's place, as for a fallback URL the allowlist carries.
+test("browsers fetch only CCDP paths, and no policy names Aztec's hosts [LIBID-ASSET-021] [LIBID-ASSET-022]", () => {
+  const named = (text: string) => aztecHosts.some((host) => text.includes(host))
+  // Each CRS file the profiles fetch is published under the pin of its bytes.
   const requests = [
     ...Object.values(metadata.requestsByProfile).flat(),
     ...metadata.allowedRequests,
-  ].filter((request) => request.url.startsWith('https:'))
-  assert.ok(requests.length > 0)
-  for (const { mirror, bytes } of requests) {
-    assert.match(mirror ?? '', /^\/ccdp\/assets\/mirror\/[0-9a-f]{64}\/[^/]+\.dat$/)
-    assert.equal(statSync(join(out, 'public', mirror!)).size, bytes)
-    assert.ok(metadata.files[mirror!])
+  ]
+  for (const request of requests) {
+    assert.match(request.url, /^\/ccdp\//)
+    assert.equal(request.range, undefined, request.url)
+    assert.ok(!named(JSON.stringify(request)), request.url)
   }
+  const crs = requests.filter((r) => r.url.startsWith('/ccdp/assets/crs/'))
+  assert.ok(crs.some((r) => r.url.endsWith('/g1_compressed.dat')))
+  assert.ok(crs.some((r) => r.url.endsWith('/g2.dat')))
+  for (const { url, bytes } of crs) {
+    const [, pin] = /^\/ccdp\/assets\/crs\/([0-9a-f]{64})\/(g1_compressed|g2)\.dat$/.exec(url) ?? []
+    const body = readFileSync(join(out, 'public', metadata.files[url]))
+    assert.equal(hash(body), pin, url)
+    assert.equal(body.length, bytes, url)
+  }
+  for (const [path, headers] of Object.entries(metadata.headers))
+    assert.ok(!named(JSON.stringify(headers)), path)
+  assert.ok(!named(readFileSync(join(out, 'sws.toml'), 'utf8')))
 })

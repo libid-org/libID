@@ -60,8 +60,8 @@ Callback on the Bridge's
   ([REQ-DIST-03](/specs/ccdp-distribution/#prover-isolation)).
 - **Assets never change in place.** Each proving asset under
   `/ccdp/assets/` has one URL, one byte sequence and a one-year cache
-  lifetime. External assets declared with a content pin are mirrored there,
-  and the build refuses any other bytes
+  lifetime. Assets from elsewhere, such as the CRS, are copied there, and the
+  build refuses any bytes but their content pin
   ([REQ-DIST-04](/specs/ccdp-distribution/#proving-assets)).
 - **Releases switch whole.** A release becomes reachable only once every
   file it references is in place, and the version list last. Unchanged
@@ -113,9 +113,6 @@ Callback on the Bridge's
 - **The Prover proves in zero-knowledge mode with fresh randomness.** The
   privacy of the account behind a binding rests on it
   ([System model](/specs/#system-model-and-specification-ownership)).
-- **External resources stay reachable.** An external asset with no content
-  pin is fetched from its own URL, so its outage can stop proving
-  ([Security Considerations](/specs/ccdp-distribution/#security-considerations)).
 
 A Distribution is not trusted to choose the account, change the operation a
 proof authorizes, or extend how long a proof is valid: the platform's

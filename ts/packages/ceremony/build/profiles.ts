@@ -54,13 +54,7 @@ const isolatedWorkers: readonly ResponseProfile[] = ['notaryWorker', 'proofWorke
 
 export function responseHeaders(
   profile: ResponseProfile,
-  {
-    inline = [],
-    externalOrigins = [],
-  }: {
-    inline?: string[]
-    externalOrigins?: string[]
-  } = {},
+  { inline = [] }: { inline?: string[] } = {},
 ): Record<string, string> {
   const html = documents.includes(profile)
   const immutable = profile === 'asset' || profile === 'worker' || isolatedWorkers.includes(profile)
@@ -93,7 +87,7 @@ export function responseHeaders(
       `${base}; script-src ${inline.map(cspHash).join(' ')}; ${documentStyleSources}`
     return headers
   }
-  headers['Content-Security-Policy'] = executableCsp(profile, inline, externalOrigins)
+  headers['Content-Security-Policy'] = executableCsp(profile, inline)
   if (profile === 'worker') headers['Service-Worker-Allowed'] = '/'
   if (isolatedWorkers.includes(profile)) headers['Cross-Origin-Embedder-Policy'] = 'require-corp'
   if (profile === 'prover') Object.assign(headers, shared.dip)
@@ -102,11 +96,7 @@ export function responseHeaders(
 }
 
 /** Script, worker and connection sources for every executable profile except Callback. */
-function executableCsp(
-  profile: ResponseProfile,
-  inline: string[],
-  externalOrigins: string[],
-): string {
+function executableCsp(profile: ResponseProfile, inline: string[]): string {
   const execution =
     profile === 'prover' || profile === 'proverFallback' || isolatedWorkers.includes(profile)
   const scripts = `'self' ${inline.map(cspHash).join(' ')}${execution ? " 'wasm-unsafe-eval'" : ''}`
@@ -116,12 +106,13 @@ function executableCsp(
     profile === 'worker' || profile === 'leafWorker'
       ? "'none'"
       : `'self'${execution ? ' blob:' : ''}`
+  // Proving fetches only this origin, so a bb.js setup that asks Aztec's CRS hosts fails here.
   const connects =
     profile === 'proofWorker' || profile === 'leafWorker'
-      ? `${shared.csp.fetch} blob:`
+      ? "'self' blob:"
       : execution
         ? `${shared.csp.fetch} ${shared.csp.websocket}`
-        : `'self' ${externalOrigins.join(' ')}`
+        : "'self'"
   const connectBlob = profile === 'notaryWorker' ? ' blob:' : ''
   const styles = documents.includes(profile) ? `; ${documentStyleSources}` : ''
   return `${base}; script-src ${scripts}; worker-src ${workers}; connect-src ${connects}${connectBlob}${styles}`

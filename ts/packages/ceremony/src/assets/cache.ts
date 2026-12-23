@@ -257,7 +257,7 @@ export class AssetCache {
         }
         reported = this.onStall?.(spec, stall, load.retry).catch(() => {})
       }
-      if (load.crs && spec.bytes && spec.mirror) {
+      if (load.crs && spec.bytes) {
         const { attempts, fetched, reused, started } = download
         load.crs.report = {
           'crs-source': outcome === 'received' ? source : 'failed',
@@ -269,7 +269,7 @@ export class AssetCache {
         }
         if (started !== undefined)
           load.crs.timing = {
-            url: new URL(spec.mirror, this.origin).href,
+            url: new URL(spec.url, this.origin).href,
             start: started,
             end: performance.now(),
           }
