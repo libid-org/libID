@@ -32,7 +32,13 @@ function routeNavigations(event: ExtendableEvent): Promise<void> {
 export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
   installPortKeeper()
   const journal = new Journal(scope.location.origin)
-  const cache = new AssetCache(scope.location.origin, allowedRequests, journal.stall)
+  const absolute = (r: (typeof allowedRequests)[number]) => ({
+    ...r,
+    url: new URL(r.url, scope.location.origin).href,
+  })
+  const allowed = new Map(allowedRequests.map(absolute).map((spec) => [requestKey(spec), spec]))
+  // Stored entries are keyed by absolute URL, so a G1 file finds another's under the same form.
+  const cache = new AssetCache(scope.location.origin, [...allowed.values()], journal.stall)
   /**
    * Keep one lifecycle occurrence for the next document to forward. `written` settles once it,
    * and every mark before it on the journal's queue, is stored.
@@ -47,11 +53,6 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
   })
   // Each evaluation is one start of this Worker by the browser.
   mark('root-worker-start')
-  const absolute = (r: (typeof allowedRequests)[number]) => ({
-    ...r,
-    url: new URL(r.url, scope.location.origin).href,
-  })
-  const allowed = new Map(allowedRequests.map(absolute).map((spec) => [requestKey(spec), spec]))
   const profiles = new Map(
     Object.entries(requestsByProfile).map(([profile, requests]) => [
       profile,

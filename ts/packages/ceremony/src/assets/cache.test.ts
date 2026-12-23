@@ -95,43 +95,6 @@ it('checks the exposed length only where the encoding is visible too [LIBID-ASSE
   await expect(served(cors, declared)).resolves.toBeInstanceOf(Response)
 })
 
-it('fetches a ranged request from its mirror whole, serving and storing it under the request [LIBID-ASSET-021]', async () => {
-  const stored = new Map<string, Response>()
-  vi.stubGlobal('caches', {
-    open: async () => ({
-      match: async (k: string) => stored.get(k)?.clone(),
-      put: async (k: string, r: Response) => {
-        stored.set(k, r)
-      },
-    }),
-  })
-  const fetching = vi.fn(async () => new Response(new Uint8Array([4, 5])))
-  vi.stubGlobal('fetch', fetching)
-  const cache = new AssetCache('https://ccdp.example')
-  const mirrored = { ...spec, mirror: '/ccdp/assets/mirror/g1' }
-  const response = await cache.load(mirrored).response
-  expect(fetching).toHaveBeenCalledExactlyOnceWith('/ccdp/assets/mirror/g1', {
-    credentials: 'omit',
-    mode: 'cors',
-    redirect: 'error',
-    headers: {},
-    cache: 'force-cache',
-    signal: expect.any(AbortSignal),
-  })
-  expect(response.status).toBe(206)
-  expect(new Uint8Array(await response.arrayBuffer())).toEqual(new Uint8Array([4, 5]))
-  await vi.waitFor(() => expect(stored.size).toBe(1))
-  // The stored copy answers the request, with or without the mirror.
-  for (const request of [mirrored, spec]) {
-    const hit = await new AssetCache('https://ccdp.example').load(request).response
-    expect(hit.status).toBe(206)
-    expect(new Uint8Array(await hit.arrayBuffer())).toEqual(new Uint8Array([4, 5]))
-  }
-  expect(fetching).toHaveBeenCalledOnce()
-  // A mirror answers whole: a partial answer is refused.
-  await expect(served(body(2, { status: 206 }), mirrored)).rejects.toThrow('Invalid asset response')
-})
-
 it('rejects a malformed Content-Range even without a requested range [LIBID-ASSET-021]', async () => {
   for (const range of ['bytes 0-1/0x10', 'bytes 0-1', 'items 0-1/2'])
     await expect(
@@ -880,15 +843,10 @@ function streaming(...answers: Answer[]) {
 
 const local = { url: 'https://ccdp.example/ccdp/assets/proof.wasm', bytes: 4 }
 
-/** A CRS range the build mirrored on this origin, which answers it unencoded with ranges. */
-const crs = {
-  url: 'https://crs.example/g1.dat',
-  range: 'bytes=0-3',
-  bytes: 4,
-  mirror: '/ccdp/assets/mirror/g1/g1.dat',
-}
+/** A CRS file the build published under its pin; this origin answers it unencoded, with ranges. */
+const crs = { url: `https://ccdp.example/ccdp/assets/crs/${'0'.repeat(64)}/g2.dat`, bytes: 4 }
 
-/** What the mirror answers with. */
+/** What the origin answers a CRS file with. */
 const ranges = { 'Accept-Ranges': 'bytes' }
 
 /**
@@ -1111,7 +1069,7 @@ it('restarts a paused local asset with a plain request, as Cloudflare answers it
   expect(load.progress()).toBe(4)
 })
 
-it('retries a dropped mirror retrieval from the bytes it holds', async () => {
+it('retries a dropped CRS retrieval from the bytes it holds', async () => {
   vi.useFakeTimers()
   const stored = memoryCaches()
   const fetching = streaming(
@@ -1127,7 +1085,7 @@ it('retries a dropped mirror retrieval from the bytes it holds', async () => {
   expect(new Uint8Array(await copy.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3, 4]))
 })
 
-it('holds a retry through a pause and lets a joined reader consume the resumed mirror', async () => {
+it('holds a retry through a pause and lets a joined reader consume the resumed CRS file', async () => {
   vi.useFakeTimers()
   memoryCaches()
   const fetching = streaming(
@@ -1324,19 +1282,14 @@ it('retries a stalled file during consent, before an execution reader arrives', 
   expect(fetching).toHaveBeenCalledTimes(2)
 })
 
-// SHA-256 pins of [1, 2] and [1, 2, 3, 4], standing in for the two G1 mirrors.
-const small = {
-  ...spec,
-  url: 'https://crs.example/g1_compressed.dat',
-  mirror:
-    '/ccdp/assets/mirror/a12871fee210fb8619291eaea194581cbd2531e4b23759d225f6806923f63222/g1.dat',
-}
-const large = {
-  ...crs,
-  url: small.url,
-  mirror:
-    '/ccdp/assets/mirror/9f64a747e1b97f131fabb6b447296c9b6f0201e79fb3c5356e6c77e89b6a806a/g1.dat',
-}
+/** A G1 file of `bytes` published under `pin`. */
+const g1 = (pin: string, bytes: number) => ({
+  url: `https://ccdp.example/ccdp/assets/crs/${pin}/g1_compressed.dat`,
+  bytes,
+})
+// SHA-256 pins of [1, 2] and [1, 2, 3, 4], standing in for the two published G1 sizes.
+const small = g1('a12871fee210fb8619291eaea194581cbd2531e4b23759d225f6806923f63222', 2)
+const large = g1('9f64a747e1b97f131fabb6b447296c9b6f0201e79fb3c5356e6c77e89b6a806a', 4)
 const prefixCache = () => new AssetCache('https://ccdp.example', [small, large])
 
 it('reports G1 bytes once per flight, distinguishing browser cache from Cache Storage', async () => {
@@ -1372,7 +1325,7 @@ it('reports G1 bytes once per flight, distinguishing browser cache from Cache St
     'crs-attempts': 0,
     'crs-transfer-bytes': 0,
   })
-  expect(timing).toHaveBeenCalledExactlyOnceWith(`https://ccdp.example${small.mirror}`, 'resource')
+  expect(timing).toHaveBeenCalledExactlyOnceWith(small.url, 'resource')
 })
 
 it('reports a failed G1 body without crediting reuse or guessing its transfer size', async () => {
@@ -1417,7 +1370,7 @@ it('extends a persisted G1 prefix once for prefetch and joined readers [LIBID-AS
     'crs-attempts': 1,
   })
   for (const response of [await load.response, await prefixCache().load(large).response]) {
-    expect(response.status).toBe(206)
+    expect(response.status).toBe(200)
     expect(response.headers.get('content-length')).toBe('4')
     expect(response.headers.has('content-range')).toBe(false)
     expect([...(await response.bytes())]).toEqual([1, 2, 3, 4])
@@ -1443,7 +1396,7 @@ it('serves the smaller prefix from a larger G1 even while paused [LIBID-ASSET-02
     'crs-transfer-bytes': 0,
   })
   const hit = await prefixCache().load(small).response
-  expect(hit.status).toBe(206)
+  expect(hit.status).toBe(200)
   expect(hit.headers.get('content-length')).toBe('2')
   expect([...(await hit.bytes())]).toEqual([1, 2])
   expect(stored.size).toBe(2)
@@ -1456,7 +1409,7 @@ it.each([
   { status: 206, headers: { 'Content-Range': 'bytes 1-2/4' }, chunks: [[3, 4]] },
   { status: 206, headers: { 'Content-Range': 'bytes 2-3/4' }, chunks: [[3]] },
   { status: 206, headers: { 'Content-Range': 'bytes 2-3/4' }, chunks: [[8, 9]] },
-])('falls back to the full mirror for an unusable G1 remainder %j', async (answer) => {
+])('falls back to the whole G1 file for an unusable remainder %j', async (answer) => {
   memoryCaches()
   const fetching = streaming({ chunks: [[1, 2]] }, answer, { chunks: [[1, 2, 3, 4]] })
   await prefixCache().prefetch(small).complete
@@ -1476,7 +1429,7 @@ it.each([
   })
 })
 
-it('accepts a complete G1 mirror when the server ignores the suffix range', async () => {
+it('accepts a complete G1 file when the server ignores the suffix range', async () => {
   memoryCaches()
   const fetching = streaming({ chunks: [[1, 2]] }, { chunks: [[1, 2, 3, 4]] })
   await prefixCache().prefetch(small).complete
@@ -1493,9 +1446,9 @@ it('accepts a complete G1 mirror when the server ignores the suffix range', asyn
   })
 })
 
-it('rejects a stale larger G1 prefix and keeps unrelated ranges separate', async () => {
+it('rejects a stale larger G1 prefix', async () => {
   memoryCaches()
-  const fetching = streaming({ chunks: [[9, 9, 3, 4]] }, { chunks: [[1, 2]] }, { chunks: [[3, 4]] })
+  const fetching = streaming({ chunks: [[9, 9, 3, 4]] }, { chunks: [[1, 2]] })
   await prefixCache().prefetch(large).complete
   const cache = prefixCache()
   const job = cache.prefetch(small)
@@ -1503,8 +1456,22 @@ it('rejects a stale larger G1 prefix and keeps unrelated ranges separate', async
   expect(await load.dispatched).toBe('network')
   expect([...(await (await load.response).bytes())]).toEqual([1, 2])
   expect(takeCrs(job.crs)?.['crs-source']).toBe('fallback')
-  await cache.prefetch({ ...small, range: 'bytes=2-3' }).complete
-  expect(fetching).toHaveBeenCalledTimes(3)
+  expect(fetching).toHaveBeenCalledTimes(2)
+})
+
+it('seeds only another G1 size from a stored G1', async () => {
+  memoryCaches()
+  const fetching = streaming({ chunks: [[1, 2, 3, 4]] }, { chunks: [[1, 2]] })
+  await prefixCache().prefetch(large).complete
+  // Another CRS file, even one whose pin the stored prefix would match, is fetched whole.
+  const g2 = { ...small, url: small.url.replace('g1_compressed', 'g2') }
+  const cache = new AssetCache('https://ccdp.example', [small, large, g2])
+  const job = cache.prefetch(g2)
+  expect(job.crs).toBeUndefined()
+  expect(await job.dispatched).toBe('network')
+  await job.complete
+  expect(fetching).toHaveBeenCalledTimes(2)
+  expect(initOf(fetching, 1).headers).toEqual({})
 })
 
 it('resumes a paused G1 suffix after both cached and downloaded bytes', async () => {

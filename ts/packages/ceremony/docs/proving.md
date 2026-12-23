@@ -12,7 +12,7 @@ and returns one proof. Platform owners call `destroy()` in `finally` to cover
 abandoned or failed work. Aborting a pending proof terminates its worker immediately.
 
 On success the worker releases the backend and posts the proof without waiting
-for bb.js to finish caching decompressed BN254 points in IndexedDB. The worker
+for its write of decompressed BN254 G1 points to IndexedDB. The worker
 closes itself when the write settles or one second after posting the result,
 whichever comes first. A cache failure or early page close can leave the next
 ceremony to decompress the points again.
@@ -67,7 +67,7 @@ Client acceptance. This checks result binding, not cryptographic proof validity.
 ## Dependency asset resolution
 
 [barretenberg.assets.ts](../src/barretenberg/barretenberg.assets.ts) is the single
-source for ACVM/ABI WASM, bb WASM and native CRS requests. Circuit and notary
+source for ACVM/ABI WASM, bb WASM and the CRS. Circuit and notary
 assets compose independently. Prefetch and execution resolve the same handles.
 
 ACVM and ABI receive explicit absolute WASM URLs; bundled worker `import.meta.url`
@@ -75,22 +75,20 @@ cannot safely infer their original sibling paths. Noir reuses those initialized
 module instances. The build emits decoded bb WASM and removes unused embedded
 WASM copies through the compiler plugin. HTTP compression belongs to SWS.
 
-**CRS requests name Aztec's CDN, and the CCDP origin answers them.** The engine
-already passes the declared CRS base as `crsPath`, but the pinned bb.js browser
-loaders ignore it until a pending upstream patch lands, and request Aztec's
-primary and fallback URLs. So the CRS is declared external at exactly those URLs
-and ranges, with the pin of each response. The build mirrors those bytes under
-`/ccdp/assets/mirror/<sha256>/`, and the root worker fills each request's cache
-entry from its mirror, on the connection the rest of the profile already uses.
-bb.js's requests then hit that cache. Without a controlling worker, bb.js still
-reaches Aztec's hosts, which CSP keeps admitting.
+**The CRS loads only from the CCDP origin.** The build downloads the leading
+compressed G1 points and the G2 point from Aztec's CDN, checks each against its
+pin, and publishes it at `/ccdp/assets/crs/<sha256>/<name>`. bb.js's own SRS
+loaders request Aztec's hosts, so the proof worker loads these files itself, as
+ordinary profile assets the root worker caches. No CSP names Aztec's hosts, and
+proof workers connect only to the CCDP origin.
 
 **Only the BN254 SRS loads.** bb.js's own setup also fetches 4 MiB of Grumpkin
 points, which these ZK-Honk/Keccak proofs never read. The engine starts bb.js
-without its SRS and repeats the BN254 half of that setup; the loader probe fails
-when bb.js changes it.
+without its SRS and repeats the BN254 half of that setup, including bb.js's
+IndexedDB copy of decompressed G1 points; the loader probe fails when bb.js
+changes it.
 
-Exact URL/range/fallback declarations live beside the dependency pin, the one
+Exact source, range and pin declarations live beside the dependency pin, the one
 request table. [parameters.ts](../src/barretenberg/parameters.ts)
 owns the shared proving settings and browser-loader dimensions; each circuit's
 `parameters.ts` declares the `SRS_POINTS` its profiles fetch and prove under.
@@ -102,14 +100,14 @@ downloading CRS; negative real-proof capacity qualification remains a separate g
 1. Change installed dependency pins, the corresponding asset mounts and matching
    circuit/key release together. Preserve previously published immutable URLs.
 2. Run [native-loader tests](../build/loaders.test.ts). They execute the installed
-   loaders and observe actual URLs, ranges, fallback, cache modes and explicit
-   ACVM/ABI initialization. Comparing two copied request lists is insufficient.
+   loaders and observe actual URLs, ranges, cache modes and explicit ACVM/ABI
+   initialization. Comparing two copied request lists is insufficient.
 3. Rebuild and check emitted scripts, nested workers, WASM policies and compression.
-   Run the [browser suite](testing.md#browser-tests) from empty and warm caches,
-   blocking unlisted external asset hosts. A successful typecheck cannot establish
+   Run the [browser suite](testing.md#browser-tests) from empty and warm caches;
+   it fails on any request to Aztec's CRS hosts. A successful typecheck cannot establish
    worker startup or dependency-loader compatibility.
 4. Verify real browser-generated proofs against the matching released key. Repeat
-   live CDN/isolation and matched-notary concurrency qualification where affected.
+   isolation and matched-notary concurrency qualification where affected.
    Keep [remaining release gates](qualification.md#remaining-qualification) explicit.
 
 Fine-grained engine events are declared in

@@ -11,9 +11,9 @@ const mocks = vi.hoisted(() => ({
   execute: vi.fn(),
   prove: vi.fn(),
   destroy: vi.fn(),
-  crs: vi.fn(),
+  stored: vi.fn(),
+  store: vi.fn(),
   srsInit: vi.fn(),
-  cacheUncompressed: vi.fn(),
 }))
 
 vi.mock('@noir-lang/acvm_js', () => ({ default: mocks.acvm, executeProgram: mocks.load }))
@@ -29,17 +29,22 @@ vi.mock('@noir-lang/noir_js', () => ({
 vi.mock('@aztec-foundation/bb.js', () => ({
   BackendType: { Wasm: 'Wasm' },
   Barretenberg: { new: mocks.create },
-  Crs: { new: mocks.crs },
 }))
+
+vi.mock('idb-keyval', () => ({ get: mocks.stored, set: mocks.store }))
 
 const g1 = Uint8Array.of(1)
 const g2 = Uint8Array.of(2)
+
+/** Requests that fail: with a network error to throw, or a refused response. */
+const failing = new Map<string, Error | Response>()
 
 beforeEach(() => {
   vi.stubGlobal('navigator', { hardwareConcurrency: 4 })
 })
 
 afterEach(() => {
+  failing.clear()
   vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.resetAllMocks()
@@ -55,8 +60,13 @@ const preload = {
   abiUrl: '/abi.wasm',
   wasmPath: '/bb.wasm',
   srsPoints: 2 ** 17,
-  crsPath: 'https://crs.test/',
+  g1Url: 'https://ccdp.test/crs/g1_compressed.dat',
+  g2Url: 'https://ccdp.test/crs/g2.dat',
 }
+
+/** Whether `url` was fetched. */
+const fetched = (request: { mock: { calls: unknown[][] } }, url: string) =>
+  request.mock.calls.some(([requested]) => requested === url)
 
 const witness = () => ({ witness: gzipSync(Uint8Array.of(4, 5, 6)) })
 
@@ -70,15 +80,17 @@ async function worker(
   { isolated = true, ...requested }: { isolated?: boolean; threads?: number } = {},
 ) {
   const threads = 'threads' in requested ? requested.threads : preload.threads
-  const request = vi.fn(async (url: string) =>
-    url.endsWith('/vk')
-      ? key
-      : new Response(
-          JSON.stringify({
-            bytecode: gzipSync(Uint8Array.of(1, 2, 3)).toString('base64'),
-          }),
-        ),
-  )
+  const request = vi.fn(async (url: string) => {
+    const failure = failing.get(url)
+    if (failure instanceof Error) throw failure
+    if (failure) return failure
+    if (url === preload.g1Url) return new Response(g1)
+    if (url === preload.g2Url) return new Response(g2)
+    if (url.endsWith('/vk')) return key
+    return new Response(
+      JSON.stringify({ bytecode: gzipSync(Uint8Array.of(1, 2, 3)).toString('base64') }),
+    )
+  })
   const scope = stubWorkerScope({ crossOriginIsolated: isolated })
   vi.stubGlobal('fetch', request)
   mocks.create.mockImplementation(async () => {
@@ -86,12 +98,8 @@ async function worker(
     return { circuitProve: mocks.prove, destroy: mocks.destroy, srsInitSrs: mocks.srsInit }
   })
   mocks.load.mockRejectedValue(new Error('missing assignment for witness index 0'))
-  mocks.crs.mockImplementation(async (numPoints: number) => ({
-    numPoints,
-    getG1Data: () => g1,
-    getG2Data: () => g2,
-    cacheUncompressed: mocks.cacheUncompressed,
-  }))
+  mocks.stored.mockResolvedValue(undefined)
+  mocks.store.mockResolvedValue(undefined)
   mocks.srsInit.mockResolvedValue({ pointsBuf: new Uint8Array() })
   mocks.execute.mockResolvedValue(witness())
   mocks.destroy.mockResolvedValue(undefined)
@@ -243,12 +251,12 @@ it.each(['backend', 'resources'])(
       backend: 'Wasm',
       threads: 4,
       wasmPath: '/bb.wasm',
-      crsPath: 'https://crs.test/',
       skipSrsInit: true,
     })
     expect(mocks.acvm).toHaveBeenCalledExactlyOnceWith({ module_or_path: '/acvm.wasm' })
     expect(mocks.abi).toHaveBeenCalledExactlyOnceWith({ module_or_path: '/abi.wasm' })
-    expect(w.request).toHaveBeenCalledTimes(2)
+    for (const url of [preload.circuitUrl, preload.verificationKeyUrl, preload.g2Url])
+      expect(fetched(w.request, url)).toBe(true)
     expect(w.loaded()).toBe(false)
     const resources = () => {
       acvm.resolve()
@@ -404,21 +412,61 @@ it.each([
   ['compressed', new Uint8Array(), false],
   ['decompressed', Uint8Array.of(9, 9), true],
 ])(
-  'loads only the BN254 SRS the preload sizes, from %s points, keeping any it decompresses',
+  'loads only the BN254 SRS the preload sizes, from %s points, from the CCDP copies, keeping any it decompresses [LIBID-ASSET-022]',
   async (_, pointsBuf, cached) => {
     mocks.srsInit.mockResolvedValueOnce({ pointsBuf })
     const w = await worker()
     await expect.poll(() => w.finished('proof-backend-initialization')).toBe(true)
-    expect(mocks.crs).toHaveBeenCalledExactlyOnceWith(2 ** 17, 'https://crs.test/')
+    for (const url of [preload.g1Url, preload.g2Url])
+      expect(w.request).toHaveBeenCalledWith(url, { credentials: 'same-origin', redirect: 'error' })
     expect(mocks.srsInit).toHaveBeenCalledExactlyOnceWith({
       pointsBuf: g1,
       numPoints: 2 ** 17,
       g2Point: g2,
     })
-    if (cached) expect(mocks.cacheUncompressed).toHaveBeenCalledExactlyOnceWith(pointsBuf)
-    else expect(mocks.cacheUncompressed).not.toHaveBeenCalled()
+    if (cached) expect(mocks.store).toHaveBeenCalledExactlyOnceWith('g1Data', pointsBuf)
+    else expect(mocks.store).not.toHaveBeenCalled()
   },
 )
+
+it.each([
+  ['exactly', 2 ** 17 * 64, 2 ** 17 * 64],
+  ['more than', 2 ** 18 * 64, 2 ** 17 * 64],
+])(
+  'proves from decompressed points stored at %s its size without downloading G1',
+  async (_, size, expected) => {
+    const stored = new Uint8Array(size).map((_, i) => i % 251)
+    mocks.stored.mockResolvedValueOnce(stored)
+    const w = await worker()
+    await expect.poll(() => w.finished('proof-backend-initialization')).toBe(true)
+    expect(mocks.stored).toHaveBeenCalledExactlyOnceWith('g1Data')
+    expect(fetched(w.request, preload.g1Url)).toBe(false)
+    expect(fetched(w.request, preload.g2Url)).toBe(true)
+    const { pointsBuf, numPoints } = mocks.srsInit.mock.calls[0][0]
+    expect(numPoints).toBe(2 ** 17)
+    // Compared as buffers: a diff of megabytes of points would take minutes.
+    expect(pointsBuf.length).toBe(expected)
+    expect(Buffer.from(stored.buffer, 0, expected).equals(pointsBuf)).toBe(true)
+  },
+)
+
+it.each([
+  ['fewer points', async () => new Uint8Array(2 ** 16 * 64)],
+  ['a refused IndexedDB', async () => Promise.reject(new DOMException('denied', 'SecurityError'))],
+  [
+    'no IndexedDB',
+    () => {
+      throw new ReferenceError('indexedDB is not defined')
+    },
+  ],
+])('downloads compressed G1 with %s stored', async (_, stored) => {
+  mocks.stored.mockImplementationOnce(stored)
+  const w = await worker()
+  await expect.poll(() => w.finished('proof-backend-initialization')).toBe(true)
+  expect(fetched(w.request, preload.g1Url)).toBe(true)
+  expect(mocks.srsInit.mock.calls[0][0].pointsBuf).toEqual(g1)
+  expect(w.errors()).toEqual([])
+})
 
 it('retries a backend whose memory reservation WebKit refuses with the iOS 1 GiB maximum', async () => {
   mocks.initialize.mockRejectedValueOnce(new RangeError('Out of memory'))
@@ -436,7 +484,8 @@ it.each([
     'bb.wasm',
     () => mocks.initialize.mockRejectedValueOnce(new TypeError('Load failed')),
   ],
-  ['SRS', 'g1_compressed.dat', () => mocks.crs.mockRejectedValueOnce(new TypeError('Load failed'))],
+  ['G1', 'g1_compressed.dat', () => failing.set(preload.g1Url, new TypeError('Load failed'))],
+  ['G2', 'g2.dat', () => failing.set(preload.g2Url, new TypeError('Load failed'))],
 ])('names the file a network failure loading the %s hit', async (_, file, fail) => {
   fail()
   const w = await worker()
@@ -454,12 +503,13 @@ it('does not retry a backend failure other than a refused memory reservation', a
 it('releases the backend when its SRS cannot be loaded [LIBID-PROVER-014]', async () => {
   const backend = Promise.withResolvers<void>()
   mocks.initialize.mockReturnValueOnce(backend.promise)
-  mocks.crs.mockRejectedValueOnce(new Error('CRS unavailable'))
+  failing.set(preload.g1Url, new Response(null, { status: 404 }))
   const w = await worker()
   // CRS loading starts concurrently with Barretenberg.new, not after it.
   expect(mocks.create).toHaveBeenCalledOnce()
-  expect(mocks.crs).toHaveBeenCalledOnce()
+  expect(mocks.stored).toHaveBeenCalledOnce()
   await expect.poll(() => w.has('error')).toBe(true)
+  expect(w.errors()[0].message).toBe('SRS request failed')
   expect(mocks.destroy).not.toHaveBeenCalled()
   backend.resolve()
   await expect.poll(() => mocks.destroy.mock.calls.length).toBe(1)
@@ -471,10 +521,13 @@ it('starts CRS loading alongside Barretenberg initialization and keeps uncompres
   const cached = Promise.withResolvers<void>()
   mocks.initialize.mockReturnValueOnce(backend.promise)
   mocks.srsInit.mockResolvedValueOnce({ pointsBuf: Uint8Array.of(9, 9) })
-  mocks.cacheUncompressed.mockReturnValueOnce(cached.promise)
+  mocks.store.mockReturnValueOnce(cached.promise)
   const w = await worker()
   expect(mocks.create).toHaveBeenCalledOnce()
-  expect(mocks.crs).toHaveBeenCalledOnce()
+  expect(mocks.stored).toHaveBeenCalledOnce()
+  expect(fetched(w.request, preload.g2Url)).toBe(true)
+  await expect.poll(() => fetched(w.request, preload.g1Url)).toBe(true)
+  expect(mocks.srsInit).not.toHaveBeenCalled()
   backend.resolve()
   await expect.poll(() => w.finished('proof-backend-initialization')).toBe(true)
   await expect.poll(() => w.loaded()).toBe(true)
@@ -494,7 +547,7 @@ it('starts CRS loading alongside Barretenberg initialization and keeps uncompres
 it.each(['finishes', 'stalls'])('closes after delivery when the CRS write %s', async (write) => {
   const cached = Promise.withResolvers<void>()
   mocks.srsInit.mockResolvedValueOnce({ pointsBuf: Uint8Array.of(9, 9) })
-  mocks.cacheUncompressed.mockReturnValueOnce(cached.promise)
+  mocks.store.mockReturnValueOnce(cached.promise)
   const w = await worker()
   await expect.poll(() => w.finished('proof-backend-initialization')).toBe(true)
   const delivered = Promise.withResolvers<void>()

@@ -3,8 +3,8 @@ import { findPackageJSON } from 'node:module'
 import { dirname, extname, join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import * as headers from '../src/assets/headers.ts'
-import type { Asset, AssetRequest, ExternalAsset, LocalAsset } from '../src/assets/index.ts'
-import { ASSETS_PREFIX, assetKey, requestKey } from '../src/assets/keys.ts'
+import type { Asset } from '../src/assets/index.ts'
+import { ASSETS_PREFIX, assetKey } from '../src/assets/keys.ts'
 import { G1_POINT_BYTES } from '../src/barretenberg/parameters.ts'
 import { parseArchive, safePath, selectMember } from './archive.ts'
 import { assetPlugin } from './assetPlugin.ts'
@@ -17,7 +17,7 @@ import type { PublicRecord } from './sws.ts'
 export function loadAssetCatalog() {
   return importSource<{
     profiles: Record<string, readonly Asset[]>
-    circuits: readonly LocalAsset[]
+    circuits: readonly Asset[]
   }>(join(packageDir, 'src/platforms/platforms.assets.ts'), [assetPlugin()])
 }
 
@@ -87,28 +87,13 @@ function validateWorkerCsp(policy: string): void {
     throw new Error('Worker code policy weakened')
 }
 
-export function externalRequest(asset: ExternalAsset): AssetRequest {
-  for (const source of [asset.source, ...(asset.fallback ?? [])]) {
-    const url = new URL(source)
-    if (url.protocol !== 'https:' || url.username || url.password || url.hash)
-      throw new Error('Invalid external URL')
-  }
-  let bytes = asset.bytes
-  if (asset.range) {
-    const match = /^bytes=(0|[1-9][0-9]*)-(0|[1-9][0-9]*)$/.exec(asset.range)
-    if (!match) throw new Error('Invalid external range')
-    const size = Number(match[2]) - Number(match[1]) + 1
-    if (
-      !Number.isSafeInteger(Number(match[2])) ||
-      size <= 0 ||
-      (bytes !== undefined && bytes !== size)
-    )
-      throw new Error('Invalid external range size')
-    bytes = size
-  }
-  if (bytes !== undefined && (!Number.isSafeInteger(bytes) || bytes <= 0))
-    throw new Error('Invalid external size')
-  return { url: asset.source, range: asset.range, bytes }
+/** The length of a download's `bytes=<first>-<last>` range. */
+export function rangeLength(range: string): number {
+  const match = /^bytes=(0|[1-9][0-9]*)-(0|[1-9][0-9]*)$/.exec(range)
+  const size = match ? Number(match[2]) - Number(match[1]) + 1 : 0
+  if (!match || !Number.isSafeInteger(Number(match[2])) || size <= 0)
+    throw new Error(`Invalid download range: ${range}`)
+  return size
 }
 
 /** An installed package file, read from its package root. */
@@ -163,12 +148,11 @@ export function uniqueDeclarations(assets: readonly Asset[]): Asset[] {
 /** Resolve a catalog's unique declarations, stripping debug tables only from the named circuits. */
 export async function resolveDeclarations(
   declarations: readonly Asset[],
-  stripDebugFrom: readonly LocalAsset[] = [],
+  stripDebugFrom: readonly Asset[] = [],
 ) {
   const urls: Record<string, string> = {}
   const moduleUrls: Record<string, string> = {}
   const local = new Map<string, PublicRecord>()
-  const mirrors: Record<string, string> = {}
   const mounts = new Map<string, string>()
   const register = (path: string, bytes: Buffer, policy: Record<string, string>) => {
     const old = local.get(path)
@@ -184,7 +168,7 @@ export async function resolveDeclarations(
   const lastByOrigin = new Map<string, Promise<Buffer>>()
   const prefixes = new Map<string, Buffer>()
   const read = (asset: Asset, prefixSize?: number) => {
-    const range = asset.isExternal ? asset.range : undefined
+    const { range } = asset
     const key = JSON.stringify([asset.source, asset.sha256, range])
     const existing = sources.get(key)
     if (existing) return existing
@@ -207,14 +191,9 @@ export async function resolveDeclarations(
     return bytes
   }
   const resolve = async (asset: Asset) => {
-    if (asset.isExternal) {
-      const request = externalRequest(asset)
-      if (asset.sha256 === undefined) return
-      const name = asset.source.slice(asset.source.lastIndexOf('/') + 1)
-      const path = `${ASSETS_PREFIX}mirror/${asset.sha256.slice('sha256:'.length)}/${safePath(name)}`
-      const prefixSize = request.range?.startsWith('bytes=0-') ? request.bytes : undefined
-      return { path, bytes: await read(asset, prefixSize), request }
-    }
+    const size = asset.range === undefined ? undefined : rangeLength(asset.range)
+    if (size && (asset.member !== undefined || !asset.source.startsWith('https:')))
+      throw new Error(`Only a download takes a range: ${asset.source}`)
     let path: string
     let bytes: Buffer
     if (asset.member !== undefined) {
@@ -240,7 +219,8 @@ export async function resolveDeclarations(
       return { path: installed.path, bytes: installed.bytes, asset }
     } else {
       path = `${ASSETS_PREFIX}${safePath(asset.mount)}`
-      bytes = await read(asset)
+      // A larger leading range of the same source supplies a shorter one.
+      bytes = await read(asset, asset.range?.startsWith('bytes=0-') ? size : undefined)
     }
     if (stripDebugFrom.includes(asset)) {
       bytes = stripCircuitDebugInfo(bytes)
@@ -254,13 +234,8 @@ export async function resolveDeclarations(
   // so the network cannot change the manifest, collision checks or first error.
   for (const result of await Promise.allSettled(declarations.map(resolve))) {
     if (result.status === 'rejected') throw result.reason
-    if (!result.value) continue
-    const { path, bytes, asset, request } = result.value
-    register(path, bytes, assetHeaders(path, asset?.headers))
-    if (request) {
-      mirrors[requestKey(request)] = path
-      continue
-    }
+    const { path, bytes, asset } = result.value
+    register(path, bytes, assetHeaders(path, asset.headers))
     // Content-named files at one mount publish at different paths; refuse what one URL cannot name.
     const key = assetKey(asset)
     if (urls[key] !== undefined && urls[key] !== path)
@@ -268,7 +243,7 @@ export async function resolveDeclarations(
     urls[key] = path
     for (const module of asset.bundledUrlModules ?? []) moduleUrls[module] = path
   }
-  return { urls, moduleUrls, local, mirrors }
+  return { urls, moduleUrls, local }
 }
 
 export async function resolveAssets({
@@ -279,28 +254,25 @@ export async function resolveAssets({
 } = {}) {
   const { profiles, circuits: circuitAssets } = await loadAssetCatalog()
   const declarations = uniqueDeclarations(Object.values(profiles).flat())
-  const { local, urls, moduleUrls, mirrors } = await resolveDeclarations(
+  const { local, urls, moduleUrls } = await resolveDeclarations(
     declarations,
     keepCircuitDebugSymbols ? [] : circuitAssets,
   )
+  const published = (asset: Asset) => local.get(urls[assetKey(asset)])!.bytes
   // Each profile proves one circuit under the one G1 range it fetches.
   const circuits = new Map<string, { bytes: Buffer; srsPoints: number }>()
   for (const [profile, assets] of Object.entries(profiles)) {
-    const circuit = assets.filter(
-      (a): a is LocalAsset => !a.isExternal && circuitAssets.includes(a),
-    )
-    const g1 = assets.filter(
-      (a): a is ExternalAsset => a.isExternal === true && a.source.endsWith('/g1_compressed.dat'),
-    )
+    const circuit = assets.filter((a) => circuitAssets.includes(a))
+    const g1 = assets.filter((a) => a.source.endsWith('/g1_compressed.dat'))
     if (circuit.length !== 1 || g1.length !== 1)
       throw new Error(`Profile needs one circuit and one G1 range: ${profile}`)
-    const srsPoints = externalRequest(g1[0]).bytes! / G1_POINT_BYTES
-    circuits.set(profile, { bytes: local.get(urls[assetKey(circuit[0])])!.bytes, srsPoints })
+    const srsPoints = published(g1[0]).length / G1_POINT_BYTES
+    circuits.set(profile, { bytes: published(circuit[0]), srsPoints })
   }
   await validateCircuitCapacity(circuits)
   const bodyHashes: Record<string, string> = {}
   for (const [path, { bytes }] of local) bodyHashes[path] = hash(bytes)
-  return { urls, moduleUrls, profiles, local, bodyHashes, mirrors }
+  return { urls, moduleUrls, profiles, local, bodyHashes }
 }
 
 export type ResolvedAssets = Awaited<ReturnType<typeof resolveAssets>>

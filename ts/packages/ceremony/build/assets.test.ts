@@ -6,12 +6,13 @@ import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { gunzipSync, gzipSync } from 'node:zlib'
 import { executionWorker } from '../src/assets/headers.ts'
+import { G1_POINT_BYTES } from '../src/barretenberg/parameters.ts'
 import {
   assetHeaders,
   checkDeclaredHeaders,
-  externalRequest,
   installedAsset,
   loadAssetCatalog,
+  rangeLength,
   resolveAssets,
   resolveDeclarations,
   uniqueDeclarations,
@@ -21,7 +22,7 @@ import { cache, hash } from './sources.ts'
 test('shared resources resolve once across priorities without hiding conflicting declarations', () => {
   const file = { source: 'proof.wasm', mount: 'proof.wasm', headers: {} }
   const differentPolicy = { ...file, headers: { 'Cache-Control': 'no-store' } }
-  const points = { source: 'https://cdn.test/g1', isExternal: true as const, range: 'bytes=0-31' }
+  const points = { source: 'https://cdn.test/g1', mount: 'g1', headers: {}, range: 'bytes=0-31' }
   const larger = { ...points, range: 'bytes=0-63' }
   const pinned = { ...points, sha256: `sha256:${'a'.repeat(64)}` }
   assert.deepEqual(
@@ -42,7 +43,7 @@ test('downloads overlap across origins, share identical reads and publish in dec
   const source = `https://release.test/${randomUUID()}.dat`
   const range = 'bytes=0-2'
   const file = { source, mount: 'first.dat', headers: {}, sha256: `sha256:${hash('abcdef')}` }
-  const mirror = { source, range, isExternal: true as const, sha256: `sha256:${hash('abc')}` }
+  const part = { ...file, mount: 'part.dat', range, sha256: `sha256:${hash('abc')}` }
   const other = { ...file, source: `https://cdn.test/${randomUUID()}.dat`, mount: 'other.dat' }
   t.after(() => {
     for (const key of [source, `${source} ${range}`, other.source])
@@ -63,25 +64,26 @@ test('downloads overlap across origins, share identical reads and publish in dec
       }),
     )
   })
-  const pending = resolveDeclarations([file, mirror, other, { ...file, mount: 'last.dat' }])
+  const pending = resolveDeclarations([file, part, other, { ...file, mount: 'last.dat' }])
   await setImmediate()
   // The full response has headers but its body still occupies this origin.
   assert.deepEqual(started, [source, other.source])
   body.resolve(Buffer.from('abcdef'))
-  const { local, mirrors, urls } = await pending
+  const { local, urls } = await pending
   assert.deepEqual(started, [source, other.source, source])
   assert.deepEqual(
     [...local.keys()],
-    [urls['first.dat/'], mirrors[`${source}\n${range}`], urls['other.dat/'], urls['last.dat/']],
+    [urls['first.dat/'], urls['part.dat/'], urls['other.dat/'], urls['last.dat/']],
   )
 })
 
-test('a pinned shorter G1 range reuses a verified prefix and keeps its own mirror and cache entry', async (t) => {
+test('a pinned shorter G1 range reuses a verified prefix and keeps its own file and cache entry', async (t) => {
   const source = `https://crs.test/${randomUUID()}/g1_compressed.dat`
   const points = (range: string, body: string) => ({
     source,
+    mount: `crs/${hash(body)}/g1_compressed.dat`,
+    headers: {},
     range,
-    isExternal: true as const,
     sha256: `sha256:${hash(body)}`,
   })
   const large = points('bytes=0-5', 'abcdef')
@@ -99,14 +101,15 @@ test('a pinned shorter G1 range reuses a verified prefix and keeps its own mirro
     const bytes = range === large.range ? 'abcdef' : range === tail.range ? 'def' : 'xyz'
     return new Response(bytes, { status: 206 })
   })
-  const { local, mirrors } = await resolveDeclarations([large, small, tail])
+  const { local, urls } = await resolveDeclarations([large, small, tail])
   assert.deepEqual(requests, [large.range, tail.range])
   for (const [asset, body] of [
     [large, 'abcdef'],
     [small, 'abc'],
     [tail, 'def'],
   ] as const) {
-    const path = mirrors[`${source}\n${asset.range}`]
+    const path = urls[`${asset.mount}/`]
+    assert.equal(path, `/ccdp/assets/${asset.mount}`)
     assert.equal(local.get(path)?.bytes.toString(), body)
     assert.equal(readFileSync(cached(asset.range), 'utf8'), body)
   }
@@ -169,17 +172,35 @@ test('a later declaration failure cannot mask an earlier failed pin or collision
 })
 
 test('asset resolution publishes only declared files and archive members and strips circuit debug tables by default [LIBID-ASSET-024]', async () => {
-  const { local, urls, mirrors } = await resolveAssets()
-  assert.deepEqual(
-    new Set(local.keys()),
-    new Set([...Object.values(urls), ...Object.values(mirrors)]),
+  const { local, urls, profiles } = await resolveAssets()
+  assert.deepEqual(new Set(local.keys()), new Set(Object.values(urls)))
+  // Each CRS download publishes its pinned bytes at a path named by the pin, and the G1 sizes
+  // are prefixes of one another, as the root worker's reuse between them assumes.
+  const crs = uniqueDeclarations(Object.values(profiles).flat()).filter((a) =>
+    a.mount.startsWith('crs/'),
   )
-  // A pinned external request publishes its pinned bytes at a path named by the pin.
-  assert.ok(Object.keys(mirrors).length > 0)
-  for (const path of Object.values(mirrors)) {
-    const [, pin] = /\/ccdp\/assets\/mirror\/([0-9a-f]{64})\/[^/]+\.dat$/.exec(path) ?? []
-    assert.equal(hash(local.get(path)!.bytes), pin, path)
+  assert.deepEqual(crs.map((a) => a.source.slice(a.source.lastIndexOf('/') + 1)).sort(), [
+    'g1_compressed.dat',
+    'g1_compressed.dat',
+    'g2.dat',
+  ])
+  const g1: Buffer[] = []
+  for (const asset of crs) {
+    const name = asset.source.slice(asset.source.lastIndexOf('/') + 1)
+    const path = urls[`${asset.mount}/`]
+    assert.equal(path, `/ccdp/assets/crs/${asset.sha256!.slice('sha256:'.length)}/${name}`)
+    assert.equal(`sha256:${hash(local.get(path)!.bytes)}`, asset.sha256, path)
+    if (asset.range) {
+      assert.equal(local.get(path)!.bytes.length, rangeLength(asset.range))
+      g1.push(local.get(path)!.bytes)
+    }
   }
+  g1.sort((a, b) => a.length - b.length)
+  assert.deepEqual(
+    g1.map((bytes) => bytes.length / G1_POINT_BYTES),
+    [2 ** 17, 2 ** 18],
+  )
+  assert.ok(g1[1].subarray(0, g1[0].length).equals(g1[0]))
   for (const [key, url] of Object.entries(urls)) {
     if (!key.endsWith('.json')) continue
     assert.match(url, /\/[0-9a-f]{12}\/[^/]+\.json$/, url)
@@ -268,20 +289,21 @@ test('a weakened policy is refused, and declared headers are checked for form', 
   assert.throws(() => checkDeclaredHeaders({ 'X-A': 'a\r\nX-B: b' }))
 })
 
-test('external declarations retain exact URL/range and derive size without downloading [LIBID-ASSET-022]', async () => {
+test('only a download takes a range, and the catalog loads without downloading [LIBID-ASSET-022]', async () => {
+  assert.equal(rangeLength('bytes=0-31'), 32)
+  assert.equal(rangeLength('bytes=4-4'), 1)
+  for (const range of ['bytes=9-3', 'bytes=-3', 'bytes=0-', 'bytes=01-3', 'items=0-3'])
+    assert.throws(() => rangeLength(range), /Invalid download range/)
   const fetch = globalThis.fetch
   globalThis.fetch = () => {
     throw new Error('Unexpected download')
   }
   try {
-    assert.deepEqual(
-      externalRequest({ source: 'https://cdn.test/g1', isExternal: true, range: 'bytes=0-31' }),
-      { url: 'https://cdn.test/g1', range: 'bytes=0-31', bytes: 32 },
-    )
-    assert.throws(() => externalRequest({ source: 'http://cdn.test/x', isExternal: true }))
-    assert.throws(() =>
-      externalRequest({ source: 'https://cdn.test/x', isExternal: true, range: 'bytes=9-3' }),
-    )
+    for (const source of ['package.json', 'npm:@noir-lang/acvm_js/package.json'])
+      await assert.rejects(
+        resolveDeclarations([{ source, mount: 'a.json', headers: {}, range: 'bytes=0-3' }]),
+        /Only a download takes a range/,
+      )
     const catalog = await loadAssetCatalog()
     assert.deepEqual(Object.keys(catalog.profiles), ['google/1', 'x/1', 'github/1', 'telegram/1'])
   } finally {

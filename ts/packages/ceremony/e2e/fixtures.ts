@@ -82,9 +82,21 @@ export interface Fixtures {
   ) => Promise<URLSearchParams[]>
   /** Open the application at `search`, run `prepare`, then launch; resolves to the popup. */
   launch: (search?: string, prepare?: () => Promise<unknown>) => Promise<Page>
+  /** Fails a test in which any browser request named one of Aztec's CRS hosts. */
+  noAztec: undefined
 }
 
 export const test = base.extend<Fixtures>({
+  noAztec: [
+    async ({ ccdp, request }, use) => {
+      const refused = async (): Promise<string[]> =>
+        (await request.get(`${ccdp}/qualification-aztec`)).json()
+      const before = (await refused()).length
+      await use(undefined)
+      expect((await refused()).slice(before)).toEqual([])
+    },
+    { auto: true },
+  ],
   // Release held bodies and simulated failures before the request client is disposed,
   // even when a timeout leaves the test body (and its finally block) still pending.
   assetControl: async ({ ccdp, request }, use) => {

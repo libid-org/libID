@@ -53,6 +53,13 @@ test('all asset-fetching contexts explicitly admit their own origin [CSP-003]', 
     assert.ok(!sources.some((source) => source.startsWith('http:')) && !sources.includes('ws:'))
     assert.ok(!headers['Content-Security-Policy'].includes('upgrade-insecure-requests'))
   }
+  // Prefetch, the root Worker and proving fetch nothing but this origin's assets.
+  const connects = (profile: Parameters<typeof responseHeaders>[0]) =>
+    parseCsp(responseHeaders(profile)['Content-Security-Policy']).get('connect-src')
+  for (const profile of ['prefetch', 'worker'] as const)
+    assert.deepEqual(connects(profile), ["'self'"])
+  for (const profile of ['proofWorker', 'leafWorker'] as const)
+    assert.deepEqual(connects(profile), ["'self'", 'blob:'])
 })
 
 test('pins every response profile security policy [CSP-001/002/003/009/015]', () => {

@@ -1,5 +1,6 @@
 import { once } from 'node:events'
 import { connect, createServer, type Socket } from 'node:net'
+import { SRS_POINTS } from '../src/barretenberg/circuits/bearer-link/parameters.js'
 import { expect, test } from './fixtures.js'
 import { notaryCases } from './platforms.js'
 import { notary, runtime } from './topology.js'
@@ -11,6 +12,43 @@ test.beforeEach(async ({ page }) => {
   await page.goto(`http://localhost:${runtime}/index.html`)
   await page.waitForFunction(() => typeof window.proveBearerFixture === 'function')
   expect(await page.evaluate(() => crossOriginIsolated)).toBe(true)
+})
+
+test('proves again from the decompressed G1 points an earlier proof stored, cut to its size [LIBID-ASSET-022]', async ({
+  page,
+}) => {
+  test.setTimeout(240_000)
+  /** Bytes under bb.js's key in idb-keyval's default store; `extra` bytes are appended first. */
+  const stored = (extra = 0) =>
+    page.evaluate(async (extra) => {
+      const done = <T>(request: IDBRequest<T>) =>
+        new Promise<T>((resolve, reject) => {
+          request.onsuccess = () => resolve(request.result)
+          request.onerror = () => reject(request.error)
+        })
+      const opening = indexedDB.open('keyval-store')
+      opening.onupgradeneeded = () => opening.result.createObjectStore('keyval')
+      const db = await done(opening)
+      const store = () => db.transaction('keyval', 'readwrite').objectStore('keyval')
+      const points: Uint8Array | undefined = await done(store().get('g1Data'))
+      if (points && extra) {
+        const larger = new Uint8Array(points.length + extra)
+        larger.set(points)
+        await done(store().put(larger, 'g1Data'))
+      }
+      db.close()
+      return (points?.length ?? 0) + (points ? extra : 0)
+    }, extra)
+  const size = SRS_POINTS * 64
+  await verifyBrowserProof('bearer_link', await page.evaluate(() => window.proveBearerFixture()))
+  await expect.poll(() => stored(), { timeout: 10_000 }).toBe(size)
+  // Points past the circuit's, as a larger circuit stores; the engine must take only its own.
+  expect(await stored(size)).toBe(2 * size)
+  await verifyBrowserProof('bearer_link', await page.evaluate(() => window.proveBearerFixture()))
+  // Had it downloaded G1 instead, the worker would have stored its own decompressed points by
+  // the end of its grace period.
+  await page.waitForTimeout(1500)
+  expect(await stored()).toBe(2 * size)
 })
 
 for (const { platform, sessions: count, alongsideProving } of notaryCases)

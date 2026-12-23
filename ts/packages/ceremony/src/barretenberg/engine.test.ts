@@ -11,7 +11,7 @@ vi.mock('./barretenberg.assets.js', () => ({
   abi: { path: 'noir/abi.wasm' },
   acvm: { path: 'noir/acvm.wasm' },
   bbWasmPath: () => 'https://ccdp.test/assets/bb/barretenberg.wasm',
-  srs: () => [{ path: 'crs/g1.dat' }],
+  srs: () => [{ path: 'crs/g1.dat' }, { path: 'crs/g2.dat' }],
 }))
 
 let workers: FakeWorker[]
@@ -76,8 +76,8 @@ it('posts one preload immediately on spawn with resolved resource URLs and the r
     abiUrl: 'https://ccdp.test/assets/noir/abi.wasm',
     wasmPath: 'https://ccdp.test/assets/bb/barretenberg.wasm',
     srsPoints: 2 ** 17,
-    // The CRS base is the declared CRS directory.
-    crsPath: 'https://ccdp.test/assets/crs/',
+    g1Url: 'https://ccdp.test/assets/crs/g1.dat',
+    g2Url: 'https://ccdp.test/assets/crs/g2.dat',
   })
   worker.reply(booted(1))
   worker.reply(booted(2))
