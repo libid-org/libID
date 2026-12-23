@@ -115,15 +115,18 @@ export class AssetStorage {
     }
   }
 
-  /** How many `specs` Cache Storage lacks; inaccessible storage lacks all of them. */
-  async unstored(specs: AssetRequest[]): Promise<number> {
-    if (!specs.length) return 0
+  /**
+   * The `specs` Cache Storage lacks; inaccessible storage lacks all of them. One listing answers
+   * for every copy, where WebKit's `match` would load each whole body.
+   */
+  async unstored(specs: AssetRequest[]): Promise<AssetRequest[]> {
+    if (!specs.length) return specs
     try {
       const cache = await this.openCache()
       const stored = new Set((await cache.keys()).map((key) => key.url))
-      return specs.filter((spec) => !stored.has(this.storageKey(spec))).length
+      return specs.filter((spec) => !stored.has(this.storageKey(spec)))
     } catch {
-      return specs.length
+      return specs
     }
   }
 

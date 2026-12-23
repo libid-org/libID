@@ -1,4 +1,5 @@
 import { hasExactKeys } from '../primitives.js'
+import type { AssetRequest } from './index.js'
 
 /** G1 observations contain only bounded scalars, never a URL or cache key. */
 export type CrsReport = {
@@ -9,6 +10,19 @@ export type CrsReport = {
   'crs-attempts': number
   'crs-transfer-bytes'?: number
 }
+
+export const isG1 = (spec: AssetRequest): spec is AssetRequest & { bytes: number } =>
+  !!spec.mirror && !!spec.bytes && spec.url.endsWith('/g1_compressed.dat')
+
+/** The report for a G1 file already stored at exactly the requested size. */
+export const storedCrs = (bytes: number): CrsReport => ({
+  'crs-source': 'exact',
+  'crs-size': bytes,
+  'crs-reused-bytes': bytes,
+  'crs-fetch-bytes': 0,
+  'crs-attempts': 0,
+  'crs-transfer-bytes': 0,
+})
 
 export function isCrsReport(value: unknown): value is CrsReport {
   return (

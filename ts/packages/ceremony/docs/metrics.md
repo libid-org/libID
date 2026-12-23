@@ -52,8 +52,8 @@ exposes the document's navigation timing, five offsets in `instrumentation.attri
 - `connection-ms`: entry execution through authenticated popup readiness.
 - `worker-ready-ms`: readiness until the pinned Worker can accept dispatch, including its
   registration, which starts at readiness.
-- `dispatch-ms`: request to Worker dispatch acknowledgement, including cache lookups
-  and cached metadata validation without reading cached bodies.
+- `dispatch-ms`: request to Worker dispatch acknowledgement, including one listing of
+  the stored assets' keys and the cache lookups of those it lacks.
 - `first-wave-ms` measures the wait from dispatch acknowledgement until Prefetch
   can move on. It is near zero for a cached or absent wave. After 10 seconds
   without progress, OAuth can start with the download still running.
