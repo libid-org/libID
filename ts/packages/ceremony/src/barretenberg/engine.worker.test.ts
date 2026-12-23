@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   initialize: vi.fn(),
   acvm: vi.fn(),
   abi: vi.fn(),
+  load: vi.fn(),
   execute: vi.fn(),
   prove: vi.fn(),
   destroy: vi.fn(),
@@ -15,7 +16,7 @@ const mocks = vi.hoisted(() => ({
   cacheUncompressed: vi.fn(),
 }))
 
-vi.mock('@noir-lang/acvm_js', () => ({ default: mocks.acvm }))
+vi.mock('@noir-lang/acvm_js', () => ({ default: mocks.acvm, executeProgram: mocks.load }))
 
 vi.mock('@noir-lang/noirc_abi', () => ({ default: mocks.abi }))
 
@@ -84,6 +85,7 @@ async function worker(
     await mocks.initialize()
     return { circuitProve: mocks.prove, destroy: mocks.destroy, srsInitSrs: mocks.srsInit }
   })
+  mocks.load.mockRejectedValue(new Error('missing assignment for witness index 0'))
   mocks.crs.mockImplementation(async (numPoints: number) => ({
     numPoints,
     getG1Data: () => g1,
@@ -156,6 +158,29 @@ it('uses the released VK with exact ZK Keccak settings and preserves proof encod
     w.close.mock.invocationCallOrder[0],
   )
 })
+
+it.each(['before', 'after'])(
+  'loads the circuit into ACVM while idle, and not for a proof requested %s that',
+  async (when) => {
+    const w = await worker()
+    // Short of memory, it can throw before it returns a promise.
+    mocks.load.mockImplementationOnce(() => {
+      throw new RangeError('out of memory')
+    })
+    if (when === 'after') await expect.poll(() => mocks.load.mock.calls.length).toBe(1)
+    w.prove({ fixture: 1 })
+    await expect.poll(() => w.has('result')).toBe(true)
+    expect(w.errors()).toEqual([])
+    expect(mocks.execute).toHaveBeenCalledExactlyOnceWith({ fixture: 1 })
+    if (when === 'before') expect(mocks.load).not.toHaveBeenCalled()
+    else
+      expect(mocks.load).toHaveBeenCalledExactlyOnceWith(
+        Uint8Array.from(gzipSync(Uint8Array.of(1, 2, 3))),
+        new Map(),
+        expect.any(Function),
+      )
+  },
+)
 
 it('loads the same circuit on browsers without Uint8Array.fromBase64', async () => {
   const native = Object.getOwnPropertyDescriptor(Uint8Array, 'fromBase64')
@@ -239,11 +264,22 @@ it.each(['backend', 'resources'])(
       resources()
       await expect.poll(() => w.finished('proof-circuit-load')).toBe(true)
       await expect.poll(() => w.loaded()).toBe(true)
+      expect(mocks.load).not.toHaveBeenCalled()
       backend.resolve()
     }
     await expect.poll(() => w.loaded()).toBe(true)
     await expect.poll(() => w.finished('proof-backend-initialization')).toBe(true)
     expect(w.finished('proof-worker-bootstrap')).toBe(true)
+    // Loading the circuit into ACVM ahead reports nothing.
+    await expect.poll(() => mocks.load.mock.calls.length).toBe(1)
+    expect(new Set(w.postMessage.mock.calls.map(([m]) => m.event?.event))).toEqual(
+      new Set([
+        'proof-worker-bootstrap',
+        'proof-backend-initialization',
+        'proof-circuit-load',
+        'proof-wasm-load',
+      ]),
+    )
     // Preparation still waits for the inputs.
     expect(w.finished('zk-proof-preparation')).toBe(false)
     expect(mocks.destroy).not.toHaveBeenCalled()
@@ -330,6 +366,7 @@ it('a duplicate preload fails once and releases the started backend', async () =
     .toBe(true)
   await expect.poll(() => mocks.destroy.mock.calls.length).toBe(1)
   expect(mocks.create).toHaveBeenCalledOnce()
+  expect(mocks.load).not.toHaveBeenCalled()
 })
 
 it.each(['circuit', 'wasm'])(
