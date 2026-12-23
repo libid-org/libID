@@ -29,7 +29,7 @@
     "prepack": "pnpm build"
   },
   "devDependencies": {
-    "@aztec-foundation/bb.js": "6.1.0",
+    "@aztec-foundation/bb.js": "6.2.0",
     "@libid/popup": "workspace:^",
     "@noir-lang/acvm_js": "1.0.0",
     "@noir-lang/noir_js": "1.0.0",
@@ -38,7 +38,7 @@
     "@types/node": "catalog:",
     "@vitest/coverage-v8": "catalog:",
     "smol-toml": "^1.9.1",
-    "tar": "^8.0.3",
+    "tar": "^8.1.9",
     "typescript": "catalog:",
     "vite": "catalog:",
     "vitest": "catalog:"
@@ -46,7 +46,7 @@
   "dependencies": {
     "@libid/contracts": "catalog:",
     "@libid/ledger": "workspace:^",
-    "@noble/hashes": "^2.4.0"
+    "@noble/hashes": "^2.5.0"
   },
   "sideEffects": false,
   "files": [
