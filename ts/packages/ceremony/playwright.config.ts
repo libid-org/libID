@@ -5,6 +5,11 @@ import { crsProxy, origins, runtime } from './e2e/topology.js'
 // A second invocation must never recreate another run's containers during startup.
 const compose = `docker compose -p ceremony-e2e-${randomUUID()} -f e2e/compose.yaml`
 
+// WebKit 2405 (Playwright 1.66.0) can abort a page's process while bb.js proves: one of JSC's
+// helper threads crashes compiling WebAssembly. Compiling on the thread that runs the code
+// avoids it. Drop this once Playwright's WebKit proves without it.
+const webkitLaunch = { env: { ...process.env, JSC_useConcurrentJIT: '0' } }
+
 export default defineConfig({
   forbidOnly: Boolean(process.env.CI),
   testDir: 'e2e',
@@ -38,6 +43,7 @@ export default defineConfig({
         ...(browserName === 'chromium' && {
           launchOptions: { args: ['--ignore-certificate-errors'] },
         }),
+        ...(browserName === 'webkit' && { launchOptions: webkitLaunch }),
       },
     })),
     {
@@ -45,7 +51,7 @@ export default defineConfig({
       use: { browserName: 'chromium', launchOptions: { args: ['--ignore-certificate-errors'] } },
     },
     { name: 'firefox', use: { browserName: 'firefox' } },
-    { name: 'webkit', use: { browserName: 'webkit' } },
+    { name: 'webkit', use: { browserName: 'webkit', launchOptions: webkitLaunch } },
     {
       name: 'android-emulated',
       testIgnore: 'runtime.spec.ts',
@@ -60,7 +66,7 @@ export default defineConfig({
       name: 'ios-emulated',
       testIgnore: 'runtime.spec.ts',
       grepInvert: /@proof/,
-      use: { ...devices['iPhone 15'], browserName: 'webkit' },
+      use: { ...devices['iPhone 15'], browserName: 'webkit', launchOptions: webkitLaunch },
     },
   ],
   webServer: [
