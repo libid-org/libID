@@ -465,7 +465,9 @@ origins, and the fallback authentication boundary of ASM-POPUP-06 when used.
   window. Protocol Messages and Controls sent meanwhile succeed locally and
   are lost; closure still uses Direct Control while the handle is usable.
   After navigation away the Carrier is retired instead, and sending fails
-  synchronously.
+  synchronously. When the Carried Protocol announces such a departure, the
+  Application Endpoint MAY retire the same way a Carrier that does not prepare
+  its own replacement, and then observes the window under REQ-POPUP-LIFE-07.
 - REQ-POPUP-LIFE-04:
   Any navigation of the Popup outside the transport's own operation loses
   the current Carrier and may report departure under REQ-POPUP-CONTROL-08.

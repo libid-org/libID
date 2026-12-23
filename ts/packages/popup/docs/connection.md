@@ -438,6 +438,7 @@ interface PopupConnection<Out extends Message, In extends Message = Out> {
   readonly closed: Promise<ConnectionEnd>
   readonly peerOrigin: string | null
   readonly canNavigateAway?: boolean | undefined
+  expectDocument?(): void
   send(message: Out): void
   on<N extends In>(
     message: MessageType<N>,
@@ -650,6 +651,11 @@ control is available. A port can still carry `navigate` after isolation makes
 this false. The value is unknown before native anchor binding, on the popup
 endpoint and with older implementations. A positive snapshot can change.
 Handle a later rejection of `navigateAway` as usual.
+
+`expectDocument` tells the application endpoint that the popup is replacing itself
+across origins, which releases the popup's port without a report. The endpoint
+retires its dead carrier and polls the window as it does after `navigateAway`.
+It keeps a carrier that prepares its own replacement before the popup leaves.
 
 Caller messages sent over a carrier before a `Navigate` control are delivered
 to the popup's handlers before the popup acts on the control, on every

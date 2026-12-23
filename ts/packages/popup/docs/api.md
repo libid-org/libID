@@ -146,6 +146,7 @@ interface PopupConnection<Out extends Message, In extends Message = Out> {
   readonly closed: Promise<ConnectionEnd>
   readonly peerOrigin: string | null
   readonly canNavigateAway?: boolean | undefined
+  expectDocument?(): void
   send(message: Out): void
   on<N extends In>(
     message: MessageType<N>,
@@ -191,6 +192,14 @@ control is available. A port can still carry `navigate` after isolation makes
 this false. The value is unknown before native anchor binding, on the popup
 endpoint and with older implementations. A positive snapshot can change.
 Handle a later rejection of `navigateAway` as usual.
+
+A popup that replaces itself across origins cannot keep its port, and the
+application cannot tell that it left. When your protocol announces that departure,
+call `expectDocument` on the application endpoint. It retires the old carrier, so
+closing the window before the next document connects ends the connection with
+`popup-unavailable`. Without the call, that closure goes unnoticed. The call keeps a
+fallback carrier that prepares its own replacement. Popup endpoints and older
+implementations lack the method.
 
 ## Observing closure
 

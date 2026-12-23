@@ -1493,12 +1493,13 @@ describe('cross-origin replacement [POPUP-CONNECTION-008/009]', () => {
   const OTHER_POPUP = 'https://popup-b.example'
 
   /** An application admitting two popup origins over a pair on the given one. */
-  function connectMulti(pair: FakePair) {
+  function connectMulti(pair: FakePair, fallback?: CarrierConstructor) {
     const events: PopupDiagnostic[] = []
     const popup = new OpenedWindow(pair.popupProxy as unknown as WindowProxy, pair.appView)
     const connection = PopupConnection.connect<Messages>(popup, {
       connectionId: ID,
       allowedPopupOrigins: [POPUP_ORIGIN, OTHER_POPUP],
+      ...(fallback && { fallback }),
       onDiagnostic: (e) => void events.push(e),
     })
     return { connection, popup, events }
@@ -1532,6 +1533,68 @@ describe('cross-origin replacement [POPUP-CONNECTION-008/009]', () => {
     nextConnection.send(new Ready(5))
     await tick()
     expect(readies).toEqual([5])
+  })
+
+  /** The popup has left POPUP_ORIGIN for the other one, which has not loaded yet. */
+  async function departed() {
+    const pair = fakePair()
+    const app = connectMulti(pair)
+    const popup = await acceptPopup(pair).connection
+    await tick()
+    await popup.navigate(`${OTHER_POPUP}/p`)
+    return { pair, ...app }
+  }
+
+  it('notices a window closed before the announced document connects [POPUP-CONNECTION-006]', async () => {
+    const { pair, connection } = await departed()
+    connection.expectDocument!()
+    expect(connection.peerOrigin).toBeNull()
+    pair.popupProxy.closed = true
+    expect(await connection.closed).toEqual({ outcome: 'failed', code: 'popup-unavailable' })
+  })
+
+  it('connects the announced document', async () => {
+    const { pair, connection } = await departed()
+    connection.expectDocument!()
+    pair.relocate(OTHER_POPUP)
+    await acceptPopup(pair).connection
+    await tick()
+    expect(connection.peerOrigin).toBe(OTHER_POPUP)
+  })
+
+  it('notices a window that closed before its departure was announced [POPUP-CONNECTION-006]', async () => {
+    const { pair, connection } = await departed()
+    pair.popupProxy.closed = true
+    connection.expectDocument!()
+    expect(await connection.closed).toEqual({ outcome: 'failed', code: 'popup-unavailable' })
+  })
+
+  it('waits on a pending fallback carrier for the announced document of a lost window [POPUP-CONNECTION-006]', async () => {
+    // Before connecting, so that the window poll runs on them.
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] })
+    try {
+      const pair = fakePair()
+      let lose!: (error: Error) => void
+      const fallback = new Promise<Carrier>((_, reject) => {
+        lose = reject
+      })
+      const { connection } = connectMulti(pair, () => fallback)
+      const popup = await acceptPopup(pair).connection
+      await tick()
+      await popup.navigate(`${OTHER_POPUP}/p`)
+      pair.popupProxy.closed = true
+      connection.expectDocument!()
+      const ended = vi.fn()
+      void connection.closed.then(ended)
+      await vi.advanceTimersByTimeAsync(60_000)
+      await tick()
+      expect(ended).not.toHaveBeenCalled()
+      // Once that carrier is lost too, the same poll gives up.
+      lose(new Error('signaling failed'))
+      expect(await connection.closed).toEqual({ outcome: 'failed', code: 'popup-unavailable' })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('ignores a handshake from an origin outside the set and stays live', async () => {
@@ -2126,6 +2189,27 @@ describe('isolation fallback over a non-transferable carrier [POPUP-CONNECTION-0
     })
     return { endpoint, events }
   }
+
+  it('keeps the carrier an announced hop prepares its replacement over, its handle open', async () => {
+    const hub = fakeSignaling()
+    const { pair, app } = severedPair(hub)
+    const first = acceptWith(pair, hub)
+    await first.endpoint.ready
+    await app.ready
+    const leaving = first.endpoint.navigate(`${PROVER}/prover`, new URLSearchParams('c=1'))
+    app.expectDocument!()
+    await leaving
+    expect(pair.popupProxy.replaced).toEqual([`${PROVER}/prover#c=1`])
+    pair.relocate(PROVER, '/prover', '#c=1')
+    const second = acceptWith(pair, hub)
+    const starts = vi.fn()
+    second.endpoint.on(Start, starts)
+    await second.endpoint.ready
+    await tick()
+    app.send(new Start())
+    await tick()
+    expect(starts).toHaveBeenCalledOnce()
+  })
 
   it.each([POPUP_ORIGIN, PROVER])(
     'hops to %s before establishing a replacement, losing gap sends',

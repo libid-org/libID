@@ -68,6 +68,11 @@ export interface PopupConnection<Out extends Message, In extends Message = Out> 
    * Unknown before native anchor binding, on the popup side or on older implementations.
    */
   readonly canNavigateAway?: boolean | undefined
+  /**
+   * Application side only. The popup announced that it is replacing itself across origins: retire
+   * its carrier and watch its window until the next participating document connects.
+   */
+  expectDocument?(): void
   send(message: Out): void
   on<N extends In>(message: MessageType<N>, handler: (message: N) => void): () => void
   /**
@@ -634,6 +639,11 @@ class ApplicationEndpoint<Out extends Message, In extends Message> extends Endpo
     if (!this.popup.replace(target)) throw this.refusedAtNavigation()
     if (blank) this.availability.navigatedFromBlank(performance.now())
     this.report('control-direct')
+  }
+
+  expectDocument(): void {
+    // A carrier that prepares its own replacement is still needed for that.
+    if (!this.ended && this.carrier && !isNavigationCarrier(this.carrier)) this.dropCarrier()
   }
 
   async close(): Promise<void> {
