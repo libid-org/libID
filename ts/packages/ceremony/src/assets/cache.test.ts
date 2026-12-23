@@ -1621,16 +1621,17 @@ it('fetches G1 whole when the other size it waited for fails', async () => {
   expect(takeCrs(waiter.crs)).toMatchObject({ 'crs-source': 'full', 'crs-fetch-bytes': 4 })
 })
 
-it('fetches G1 at once while the other size arrives from another URL [LIBID-ASSET-021]', async () => {
+it('fetches G1 at once while another CRS file arrives [LIBID-ASSET-021]', async () => {
   memoryCaches()
   const arrive = Promise.withResolvers<void>()
-  const fallback = { ...small, url: 'https://crs.fallback.example/g1_compressed.dat' }
+  // Even under the pin of the other G1 size, storage cannot seed G1 from it.
+  const g2 = { ...small, url: small.url.replace('g1_compressed', 'g2') }
   const fetching = streaming(
     { chunks: [[1, 2]], until: arrive.promise },
     { chunks: [[1, 2, 3, 4]] },
   )
-  const cache = new AssetCache('https://ccdp.example', [small, large, fallback])
-  await cache.prefetch(fallback).dispatched
+  const cache = new AssetCache('https://ccdp.example', [small, large, g2])
+  await cache.prefetch(g2).dispatched
   const waiter = cache.prefetch(large)
   await vi.waitFor(() => expect(fetching).toHaveBeenCalledTimes(2))
   arrive.resolve()

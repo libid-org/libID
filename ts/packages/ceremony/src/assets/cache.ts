@@ -336,16 +336,15 @@ export class AssetCache {
   }
 
   /**
-   * A retrieval of the other G1 size at the same URL, which storage can reuse, past its own
-   * lookup, so never one waiting on `spec`. A paused one is skipped, as watching it would arm its
-   * clock on resume with nothing waiting.
+   * A retrieval of the other G1 size, which storage can reuse, past its own lookup, so never one
+   * waiting on `spec`. A paused one is skipped, as watching it would arm its clock on resume with
+   * nothing waiting.
    */
   private arriving(spec: AssetRequest): PendingLoad | undefined {
     if (!isG1(spec)) return
     for (const load of this.pending.values()) {
-      const { url, bytes } = load.spec
       if (load.stage() === 'lookup' || load.download.isPaused) continue
-      if (isG1(load.spec) && url === spec.url && bytes !== spec.bytes) return load
+      if (isG1(load.spec) && load.spec.bytes !== spec.bytes) return load
     }
   }
 }
