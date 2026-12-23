@@ -99,7 +99,7 @@ const spawn = release.member('snippets/web-spawn-*/js/spawn.js', {
 })
 const acvm = assets.file(
   'npm:@noir-lang/acvm_js/web/acvm_js_bg.wasm',
-  'noir/{version}/acvm_js_bg.wasm',
+  'noir/acvm_js_bg.wasm',
   { ...assets.headers.immutable, ...assets.headers.wasm },
 )
 const crs = assets.external('https://crs.aztec-cdn.foundation/g1_compressed.dat', {
@@ -127,9 +127,11 @@ conflicting bodies/policies and sidecar collisions fail the build.
 
 Mounted files become servable, but only selected profile dependencies are
 prefetched. Standalone files accept installed `npm:` paths or declared sources;
-installed package integrity comes from the workspace lockfile. An installed file's
-mount spells `{version}`, which the build replaces with the installed package's
-version, so upgrading the package moves the file to a new immutable path. Every HTTPS source
+installed package integrity comes from the workspace lockfile. The build publishes
+an installed file under a short hash of the bytes it serves, before the filename, such as
+`/ccdp/assets/noir/<hash>/acvm_js_bg.wasm`; a gzipped WASM file is hashed decoded. A
+package upgrade that ships the same bytes keeps the URL and every cached copy, and changed
+bytes move to a new immutable path. Every HTTPS source
 declares its `sha256:` digest, and the build refuses bytes that do not match, from
 a fresh download or the cache. To upgrade a release, change its URL, mount and
 digest together; `gh release view <tag> -R <repo> --json assets` and the release
