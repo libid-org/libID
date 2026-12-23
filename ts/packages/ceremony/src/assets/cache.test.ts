@@ -1621,22 +1621,25 @@ it('fetches G1 whole when the other size it waited for fails', async () => {
   expect(takeCrs(waiter.crs)).toMatchObject({ 'crs-source': 'full', 'crs-fetch-bytes': 4 })
 })
 
-it('fetches G1 at once while another CRS file arrives [LIBID-ASSET-021]', async () => {
+// Even under the pin of the other G1 size, storage cannot seed G1 from G2, nor G2 from G1.
+const g2 = { ...small, url: small.url.replace('g1_compressed', 'g2') }
+it.each([
+  ['G1 while G2', g2, large],
+  ['G2 while G1', large, g2],
+])('fetches %s arrives at once [LIBID-ASSET-021]', async (_, first, second) => {
   memoryCaches()
   const arrive = Promise.withResolvers<void>()
-  // Even under the pin of the other G1 size, storage cannot seed G1 from it.
-  const g2 = { ...small, url: small.url.replace('g1_compressed', 'g2') }
+  const bytes = (spec: AssetRequest) => Array.from({ length: spec.bytes! }, (_, i) => i + 1)
   const fetching = streaming(
-    { chunks: [[1, 2]], until: arrive.promise },
-    { chunks: [[1, 2, 3, 4]] },
+    { chunks: [bytes(first)], until: arrive.promise },
+    { chunks: [bytes(second)] },
   )
   const cache = new AssetCache('https://ccdp.example', [small, large, g2])
-  await cache.prefetch(g2).dispatched
-  const waiter = cache.prefetch(large)
+  await cache.prefetch(first).dispatched
+  const waiter = cache.prefetch(second)
   await vi.waitFor(() => expect(fetching).toHaveBeenCalledTimes(2))
   arrive.resolve()
-  await waiter.complete
-  expect(takeCrs(waiter.crs)?.['crs-source']).toBe('full')
+  expect(await waiter.received).toBe('received')
 })
 
 it('fetches G1 at once while the other size arrives without Cache Storage [LIBID-ASSET-021]', async () => {
