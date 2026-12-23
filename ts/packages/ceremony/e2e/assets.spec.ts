@@ -208,16 +208,10 @@ test('Prefetch leaves before the Worker abandons a silent download and reports i
   const [stall] = await stalls()
   expect(stall).toMatchObject({ file: 'tlsn_wasm_bg.wasm', retry: 'succeeded' })
   expect(stall?.['silent-ms']).toBeGreaterThanOrEqual(30_000)
-  // Engines buffer different amounts of the same Brotli stream before exposing bytes.
   const held = Number(stall?.['bytes-held'])
   expect(held).toBeGreaterThan(0)
   expect(held).toBeLessThan(first.bytes!)
-  const resume = first.bytes! - held < first.wire!
-  expect(stall?.resumed).toBe(resume)
-  expect(await (await request.get(control)).json()).toEqual({
-    count: before + 2,
-    range: resume ? `bytes=${held}-${first.bytes! - 1}` : null,
-  })
+  expect(await (await request.get(control)).json()).toEqual({ count: before + 2, range: null })
 })
 
 test('immutable assets reuse the HTTP cache after Cache Storage eviction [LIBID-ASSET-017] [LIBID-PROVER-016]', async ({

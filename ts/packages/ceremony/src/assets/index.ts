@@ -11,10 +11,8 @@ export interface AssetRequest {
   mime?: string
   /** Prefetched once the profile's other requests have arrived. */
   later?: true
-  /** Bytes on the wire to a browser that accepts Brotli, for scheduling and retry cost. */
+  /** Bytes on the wire to a browser that accepts Brotli, for scheduling. */
   wire?: number
-  /** SHA-256 of the decoded first-wave file. Check it when joining two responses. */
-  sha256?: string
   /** A same-origin copy of exactly these bytes, which the root worker fetches instead. */
   mirror?: string
 }

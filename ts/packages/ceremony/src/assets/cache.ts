@@ -11,14 +11,17 @@ export const PAUSE_WORTH_MS = 1000
 export type AssetSource = 'cache' | 'network'
 
 type Outcome = 'received' | 'failed' | 'stalled'
-type Recovery = Promise<{ outcome: Outcome; resumed: boolean }>
-export type StallObserver = (spec: AssetRequest, error: Stalled, retry?: Recovery) => Promise<void>
+export type StallObserver = (
+  spec: AssetRequest,
+  error: Stalled,
+  retry?: Promise<Outcome>,
+) => Promise<void>
 
 interface PendingLoad {
   crs?: CrsObservation
   dispatched: Promise<AssetSource>
   received: Promise<Outcome>
-  retry?: Recovery
+  retry?: Promise<Outcome>
   read: () => Promise<Response>
   complete: Promise<void>
   /** A cache lookup, a network retrieval, then a settled response while persistence finishes. */
@@ -128,6 +131,7 @@ export class AssetCache {
       crs: load.crs,
       dispatched: source(load),
       received: load.received,
+      retry: () => load.retry,
       watch: () => download.watch(),
       progress: () => download.read,
       complete: load.complete,
@@ -199,13 +203,13 @@ export class AssetCache {
    * miss waits for `after`, or a prefetch without one, before fetching, already dispatched and
    * retrieving.
    */
-  private flight(spec: AssetRequest, after?: Promise<unknown>, retry?: Download): PendingLoad {
+  private flight(spec: AssetRequest, after?: Promise<unknown>, retry = false): PendingLoad {
     const key = requestKey(spec)
     const existing = this.pending.get(key)
     if (existing) return existing
     const dispatched = Promise.withResolvers<AssetSource>()
     let stage: ReturnType<PendingLoad['stage']> = 'lookup'
-    const download = retry ?? new Download()
+    const download = new Download()
     if (this.holding.has(key)) download.pause()
     const held = after && Promise.withResolvers<void>()
     let writing: Promise<void> | undefined
@@ -253,16 +257,11 @@ export class AssetCache {
       dispatched.resolve('network')
       if (!writing) remove()
       if (stall) {
-        // Share one bounded recovery, including during consent if a prefix is worth keeping.
-        const prefix = download.takePrefix()
-        if (!retry && (readers || prefix)) {
-          const recovery = this.flight(spec, undefined, new Download(prefix))
-          replacement = recovery
-          recovery.download.watch()
-          load.retry = recovery.received.then((outcome) => ({
-            outcome,
-            resumed: recovery.download.resumed,
-          }))
+        // Retry once, also during consent; waiting and later readers share the retry.
+        if (!retry) {
+          replacement = this.flight(spec, undefined, true)
+          replacement.download.watch()
+          load.retry = replacement.received
         }
         reported = this.onStall?.(spec, stall, load.retry).catch(() => {})
       }

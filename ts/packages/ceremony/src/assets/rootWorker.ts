@@ -124,7 +124,12 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
       const crs = jobs.find((job) => job.crs)?.crs
       const took =
         cached < sources.length
-          ? Promise.all(jobs.map((j) => j.received)).then(() => performance.now() - started)
+          ? Promise.all(jobs.map((j) => j.received))
+              // As in `remaining`: a stalled download settles with its one retry.
+              .then((outcomes) =>
+                outcomes.includes('stalled') ? Promise.all(jobs.map((j) => j.retry())) : undefined,
+              )
+              .then(() => performance.now() - started)
           : undefined
       downloads.set(profile, { took, crs })
       const ack = { dispatched: true, cached, fetched: sources.length - cached }
