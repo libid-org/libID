@@ -5,10 +5,11 @@ import { origins, proxy, runtime } from './e2e/topology.js'
 // A second invocation must never recreate another run's containers during startup.
 const compose = `docker compose -p ceremony-e2e-${randomUUID()} -f e2e/compose.yaml`
 
-// WebKit 2405 (Playwright 1.66.0) can abort a page's process while bb.js proves: one of JSC's
-// helper threads crashes compiling WebAssembly. Compiling on the thread that runs the code
-// avoids it. Drop this once Playwright's WebKit proves without it.
-const webkitLaunch = { env: { ...process.env, JSC_useConcurrentJIT: '0' } }
+// Playwright 1.66's WebKit can abort a page's process while bb.js proves: a JSC compiler thread
+// installs a WebAssembly function whose retired copy is still alive
+// (https://bugs.webkit.org/show_bug.cgi?id=337419). Keeping retired code avoids it at no cost.
+// Drop this with Playwright 1.67 (WebKit 2416), which has the fix.
+const webkitLaunch = { env: { ...process.env, JSC_freeRetiredWasmCode: '0' } }
 
 export default defineConfig({
   forbidOnly: Boolean(process.env.CI),
