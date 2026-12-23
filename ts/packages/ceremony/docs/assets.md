@@ -124,8 +124,8 @@ requests outside that allowlist remain untouched.
 
 Completed bodies use one shared immutable-asset cache namespace; there is no
 per-release cache deletion. Repeated URLs remain reusable across platforms and
-rebuilds. bb.js independently owns its processed-CRS IndexedDB cache; ceremony
-caches the raw declared CRS responses and does not duplicate that processing.
+rebuilds. The proof worker keeps decompressed BN254 G1 points in IndexedDB under bb.js's
+`g1Data` key; Cache Storage keeps only the raw CRS files.
 
 Navigation destroys the Prefetch document, not the Worker's pending requests.
 If the Worker terminates, later requests reuse completed entries and fetch

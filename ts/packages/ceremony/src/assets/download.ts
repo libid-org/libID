@@ -33,16 +33,12 @@ export const NETWORK_RETRIES = 2
 const RETRY_DELAY_MS = 1000
 
 /** Validate status and exposed metadata before accepting an asset response. */
-export function validateResponse(
-  response: Response,
-  spec: AssetRequest,
-  status = spec.range ? 206 : 200,
-): void {
+export function validateResponse(response: Response, spec: AssetRequest): void {
   if (
     response.redirected ||
     response.type === 'opaque' ||
     response.type === 'opaqueredirect' ||
-    response.status !== status
+    response.status !== (spec.range ? 206 : 200)
   )
     throw new Error('Invalid asset response')
   if (spec.mime && response.headers.get('content-type')?.split(';')[0].trim() !== spec.mime)

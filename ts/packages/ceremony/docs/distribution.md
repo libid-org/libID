@@ -79,7 +79,7 @@ it. Bridge and CCDP documents do not. Asset discovery remains build-owned.
 ## Source declarations
 
 Declare a dependency once in its owner's `*.assets.ts`. The internal
-[assets API](../src/assets/index.ts) supplies three declaration forms:
+[assets API](../src/assets/index.ts) supplies two declaration forms:
 
 ```ts
 import * as assets from '../assets/index.js'
@@ -239,8 +239,8 @@ The runnable reference configuration is in
 
 Client derives fixed `/auth/callback` from the supplied Bridge origin and
 freezes the redirect URI once; public configuration carries no callback path. X and GitHub use the supplied notary
-origin's Proxy WebSocket for both token and identity sessions. Prover performs no
-Bridge fetch; its HTTPS fetch sources serve proving assets and Google's JWKS, while WSS (or the
+origin's Proxy WebSocket for both token and identity sessions. Prover's only
+Bridge fetches are Telegram's token swap and key set; its HTTPS fetch sources serve those and Google's JWKS, while WSS (or the
 exact loopback WS exception) serves notarization. Bridge owns Callback refresh.
 
 The documents accept the popup connection without a fallback carrier; ceremony
@@ -313,7 +313,7 @@ Application, Callback, Prover and root Worker must remain compatible.
 
 Before an image goes to a deployment, run
 [distribution and browser checks](testing.md), including the actual dependency
-loaders and served headers. A compiler-only build does not qualify live CRS,
+loaders and served headers. A compiler-only build does not qualify
 consent, production Bridge behavior or physical devices.
 The current [qualification gaps](qualification.md) remain release gates; the
 published image is continuous-integration output, and promoting it to a
