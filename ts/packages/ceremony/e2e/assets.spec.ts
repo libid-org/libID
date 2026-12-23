@@ -21,7 +21,7 @@ test('emitted route policies and inert missing paths [CSP-001]', async ({ reques
     expect(a.status()).toBe(200)
     expect(await a.body()).toEqual(await b.body())
     expect(a.headers()['x-content-type-options']).toBe('nosniff')
-    expect(a.headers()['cache-control']).toBe('no-cache')
+    expect(a.headers()['cache-control']).toBe('no-cache, no-transform')
   }
   const fallback = await request.get(`${ccdp}/ccdp/v1/prover/fallback`)
   expect(fallback.headers()['cross-origin-embedder-policy']).toBe('require-corp')

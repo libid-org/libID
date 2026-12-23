@@ -347,7 +347,7 @@ test('versions.json names the bundled platform ceremony versions, readable from 
     'cross-origin-resource-policy': 'cross-origin',
     'timing-allow-origin': '*',
   })
-  assert.equal(metadata.headers[path]['cache-control'], 'no-cache')
+  assert.equal(metadata.headers[path]['cache-control'], 'no-cache, no-transform')
   // The wildcard is the only CORS grant of the Distribution; nothing else is read cross-origin.
   for (const [other, headers] of Object.entries(metadata.headers))
     if (other !== path)
@@ -487,7 +487,7 @@ test('aggregate Callback insertion preserves executable hashes and rejects malfo
   assert.equal(new Headers(a.headers).has('ETag'), false)
   assert.equal(new Headers(a.headers).has('Content-Encoding'), false)
   assert.equal(new Headers(a.headers).has('Access-Control-Allow-Origin'), false)
-  assert.equal(headers['cache-control'], 'no-cache')
+  assert.equal(headers['cache-control'], 'no-cache, no-transform')
   for (const broken of [
     html.replace('__LIBID_CALLBACK_CONFIG__', ''),
     `${html}__LIBID_CALLBACK_CONFIG__`,
