@@ -275,17 +275,21 @@ export class AssetCache {
         if (!retry) {
           replacement = this.flight(spec, true)
           replacement.download.watch()
+          replacement.crs = load.crs
           load.retry = replacement.received
         }
         reported = this.onStall?.(spec, stall, load.retry).catch(() => {})
       }
       if (load.crs && spec.bytes) {
-        const { attempts, fetched, reused, started } = download
+        const { reused, started } = download
+        // A stall retry's report adds the stalled flight's attempts and bytes.
+        const stalled = load.crs.report
+        const attempts = download.attempts + (stalled?.['crs-attempts'] ?? 0)
         load.crs.report = {
           'crs-source': outcome === 'received' ? source : 'failed',
           'crs-size': spec.bytes,
-          'crs-reused-bytes': outcome !== 'received' ? 0 : attempts ? reused : spec.bytes,
-          'crs-fetch-bytes': fetched,
+          'crs-reused-bytes': outcome !== 'received' ? 0 : download.attempts ? reused : spec.bytes,
+          'crs-fetch-bytes': download.fetched + (stalled?.['crs-fetch-bytes'] ?? 0),
           'crs-attempts': attempts,
           ...(!attempts && { 'crs-transfer-bytes': 0 }),
         }

@@ -72,7 +72,8 @@ Two independent clocks handle silence. Prefetch moves on to OAuth after
 The Worker gives each first-wave network attempt **30 seconds** without new
 bytes, including the wait for headers. Each chunk resets that clock. A download
 can take minutes while bytes keep arriving. Paused time does not count.
-A profile without later requests has no first wave.
+A profile without later requests has no first wave. A G1 download that the
+other size waits on gets the same clock.
 
 At the Worker deadline the stalled attempt releases its place in the first
 wave and starts one retry from scratch, during consent too. Waiting and later

@@ -1618,6 +1618,14 @@ it('watches the other G1 size it waits for, then follows its retry', async () =>
   expect(fetching).toHaveBeenCalledTimes(3)
   expect(initOf(fetching, 2).headers).toEqual({ Range: 'bytes=2-3' })
   expect(takeCrs(waiter.crs)?.['crs-source']).toBe('suffix')
+  // The watched size reports its stalled attempt along with the retry that delivered it.
+  expect(takeCrs(job.crs)).toEqual({
+    'crs-source': 'full',
+    'crs-size': 2,
+    'crs-reused-bytes': 0,
+    'crs-fetch-bytes': 3,
+    'crs-attempts': 2,
+  })
 })
 
 it('fetches G1 whole once the retry of the other size it waits for is paused [LIBID-ASSET-021]', async () => {

@@ -191,7 +191,7 @@ independent Prover requests.
   represent cross-size reuse.
 - `crs-attempts` counts fetch calls. `crs-fetch-bytes` sums decoded body bytes
   read across attempts, including discarded data. HTTP cache hits can supply
-  these bytes too.
+  these bytes too. After a stall, both also count the stalled download.
 - `crs-transfer-bytes` sums browser Resource Timing transfer sizes, including
   the browser's overhead allowance. Cache Storage alone transfers zero. With
   fetches, this field is absent unless timing entries match the attempts and
