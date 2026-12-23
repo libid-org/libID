@@ -16,7 +16,7 @@ const SHOW_PROGRESS_MS = 300
 /** Authenticate the Prefetch page and acknowledge selected fetch dispatch before OAuth navigation. */
 export async function startPrefetch(fragment: string): Promise<void> {
   const started = performance.now()
-  const shell = adoptShell(messages.preparation)
+  const shell = adoptShell()
   const controller = new AbortController()
   let connection: PopupConnection<Message> | undefined
   try {

@@ -269,17 +269,24 @@ test('X weighs both waves by wire size and pins first-wave files for resume [LIB
     assert.ok(!list.some((r) => 'wire' in r || 'sha256' in r))
 })
 
+/** The shell a document's script adopts: the logo, `label`, then the bar unless `bar` replaces it. */
+const firstPaint = (label: string, bar = '<progress [^>]*></progress>') =>
+  new RegExp(
+    `^<main id="libid-root"><a class="libid-logo" href="https://lib\\.id/" target="_blank" rel="noopener noreferrer"[^>]*>libID</a><p role="status">${label.replaceAll('.', '\\.')}</p>${bar}</main><script`,
+  )
+
 test('publishes one page per opener cause, painting the Callback failure before its pinned script adds the close [LIBID-BROWSER-034]', () => {
   const pages = ['/ccdp/v1/diag/no-opener', '/ccdp/v1/diag/opener-timeout'].map((path) => {
     assert.equal(metadata.files[path], `${path}.html`)
     const html = readFileSync(join(out, 'public', metadata.files[path]), 'utf8')
-    assert.ok(
-      html.includes(
-        '<p role="status">Unable to reconnect to the application. The sign-in provider may have isolated this window, preventing the ceremony from continuing. Return to your application.</p>',
+    assert.match(
+      html.slice(html.indexOf('<main')),
+      firstPaint(
+        'Unable to reconnect to the application. The sign-in provider may have isolated this window, preventing the ceremony from continuing. Return to your application.',
+        '',
       ),
       path,
     )
-    assert.doesNotMatch(html, /<progress/)
     const scripts = [...html.matchAll(/<script type="module">([\s\S]*?)<\/script>/g)]
     assert.equal(scripts.length, 1, path)
     const policy = parseCsp(metadata.headers[path]['content-security-policy'])
@@ -463,16 +470,14 @@ test('aggregate Callback insertion preserves executable hashes and rejects malfo
 })
 
 test('documents paint the logo, their first label and the bar before any script runs', () => {
-  const firstPaint =
-    /^<main id="libid-root"><a class="libid-logo" href="https:\/\/lib\.id\/" target="_blank" rel="noopener noreferrer"[^>]*>libID<\/a><p role="status">[^<]+<\/p><progress [^>]*><\/progress><\/main><script/
-  for (const path of [
-    '/ccdp/v1/prefetch',
-    '/ccdp/v1/prover',
-    '/ccdp/v1/prover/fallback',
-    '/ccdp/callback.html',
+  for (const [path, label] of [
+    ['/ccdp/v1/prefetch', 'Preparing your ceremony'],
+    ['/ccdp/v1/prover', 'Preparing your identity proof'],
+    ['/ccdp/v1/prover/fallback', 'Preparing your identity proof'],
+    ['/ccdp/callback.html', 'Preparing your identity proof'],
   ]) {
     const html = readFileSync(join(out, 'public', metadata.files[path]), 'utf8')
-    assert.match(html.slice(html.indexOf('<main')), firstPaint, path)
+    assert.match(html.slice(html.indexOf('<main')), firstPaint(label), path)
     // Only Callback hides all but its bar while it passes through.
     assert.equal(html.includes(':has(progress)'), path === '/ccdp/callback.html', path)
   }

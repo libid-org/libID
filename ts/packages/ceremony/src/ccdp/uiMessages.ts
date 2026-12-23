@@ -53,7 +53,6 @@ export const messages = {
   unableToContinue: 'Unable to continue.',
   notFoundTitle: 'Not found',
   notFound: 'Not found.',
-  missingRoot: 'Missing ceremony root',
   oauthReturnTooLarge: 'OAuth return too large',
   invalidOAuthState: 'Invalid OAuth state',
   invalidCallbackInputs: 'Invalid Callback inputs',

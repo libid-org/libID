@@ -80,7 +80,7 @@ function spiedConnection(ready: 'resolved' | 'pending' = 'resolved') {
 }
 
 let connection: ReturnType<typeof spiedConnection>
-let ui: Spied<FakeDocumentUi, 'stop' | 'message' | 'trackProof' | 'finishProof' | 'delivered'>
+let ui: Spied<FakeDocumentUi, 'stop' | 'trackProof' | 'finishProof' | 'delivered'>
 
 /** The Prover document's private fragment carrying `oauthReturn`. */
 const inputFor = (oauthReturn: OAuthReturn) =>
@@ -118,7 +118,7 @@ beforeEach(() => {
   vi.stubGlobal('window', { close: vi.fn() })
   connection = spiedConnection()
   ui = fakeDocumentUi() as typeof ui
-  for (const method of ['stop', 'message', 'trackProof', 'finishProof', 'delivered'] as const)
+  for (const method of ['stop', 'trackProof', 'finishProof', 'delivered'] as const)
     vi.spyOn(ui, method)
   accept.mockImplementation(() => connection)
   remainingDownloads.mockReturnValue(new Promise(() => {}))

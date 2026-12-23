@@ -72,7 +72,7 @@ class CallbackDocument {
   #connected = false
   /** The connection asked an opener that never answered; failing unconnected without it, there was none. */
   #openerTimedOut = false
-  readonly #shell = adoptShell(messages.proofPreparation)
+  readonly #shell = adoptShell()
   private readonly connection: PopupConnection<Message>
 
   constructor(
@@ -95,8 +95,6 @@ class CallbackDocument {
   }
 
   async start(): Promise<void> {
-    // The label the Prover continues with: this hop takes milliseconds, too fast for its own.
-    this.#shell.message(messages.proofPreparation)
     // Its own navigation ends the connection; only a failure ends it early then.
     void this.connection.closed.then((end) => {
       if (!(this.#oauthReturn === null && end.outcome !== 'failed'))
