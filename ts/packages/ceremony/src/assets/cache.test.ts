@@ -1602,3 +1602,25 @@ it('watches the other G1 size it waits for, then follows its retry', async () =>
   expect(initOf(fetching, 2).headers).toEqual({ Range: 'bytes=2-3' })
   expect(takeCrs(waiter.crs)?.['crs-source']).toBe('suffix')
 })
+
+it('fetches G1 whole once the retry of the other size it waits for is paused [LIBID-ASSET-021]', async () => {
+  vi.useFakeTimers()
+  memoryCaches()
+  const fetching = streaming(
+    { chunks: [[1]], open: true },
+    { chunks: [], open: true },
+    { chunks: [[1, 2, 3, 4]] },
+  )
+  const cache = prefixCache()
+  const job = cache.prefetch(small)
+  await job.dispatched
+  const waiter = cache.prefetch(large)
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(await job.received).toBe('stalled')
+  await vi.waitFor(() => expect(fetching).toHaveBeenCalledTimes(2))
+  expect(cache.pause([small])).toBe(true)
+  await vi.waitFor(() => expect(fetching).toHaveBeenCalledTimes(3))
+  await waiter.complete
+  expect(initOf(fetching, 2).headers).toEqual({})
+  expect(takeCrs(waiter.crs)?.['crs-source']).toBe('full')
+})

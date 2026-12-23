@@ -214,13 +214,21 @@ export class AssetCache {
     let source: CrsReport['crs-source'] = 'full'
     const response = (async () => {
       let found = await this.storage.lookup(spec)
-      const other = !found.hit && found.prefix === undefined && found.save && this.arriving(spec)
+      let other = !found.hit && found.prefix === undefined && found.save && this.arriving(spec)
       if (other) {
         dispatched.resolve('network')
         other.download.watch()
-        const held = other.download.held().then(() => false)
-        if (await Promise.race([other.complete.then(() => true), held]))
+        // Follow a stall retry; stop at a pause of whichever download runs.
+        let outcome: Outcome | 'held' = 'stalled'
+        while (outcome === 'stalled' && other) {
+          const held = other.download.held().then(() => 'held' as const)
+          outcome = await Promise.race([other.received, held])
+          if (outcome === 'stalled') other = this.pending.get(requestKey(other.spec))
+        }
+        if (outcome === 'received') {
+          await other!.complete
           found = await this.storage.lookup(spec)
+        }
       }
       const { hit, prefix, save } = found
       if (hit) {
