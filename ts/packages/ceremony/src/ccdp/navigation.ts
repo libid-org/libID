@@ -2,8 +2,10 @@ import { CCDP_VERSION } from '../assets/keys.js'
 import { isOrigin, isSlug, isUint } from '../primitives.js'
 import { MAX_CEREMONY_VERSION, MAX_NAVIGATION_FRAGMENT_CHARS } from './limits.js'
 
-/** A ceremony ID: a lowercase UUIDv4, also the popup connection ID. */
-export const isCeremonyId = (value: string): value is ReturnType<Crypto['randomUUID']> =>
+/** A lowercase UUIDv4, also the popup connection ID. */
+export type CeremonyId = ReturnType<Crypto['randomUUID']>
+
+export const isCeremonyId = (value: string): value is CeremonyId =>
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value)
 
 export interface OAuthReturn {

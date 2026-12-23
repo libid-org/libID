@@ -267,3 +267,28 @@ it('aborts worker registration, prefetch dispatch and journal drain when the con
   await startPrefetch(fragment('x'))
   expect(journalSignal.aborted).toBe(true)
 })
+
+it.each(['kept', 'refused'])(
+  'notes the authenticated opener once connected, and runs on when the note is %s [TEST-CCDP-03C] [LIBID-BROWSER-035]',
+  async (storage) => {
+    const setItem = vi.fn(() => {
+      if (storage === 'refused') throw new DOMException('full', 'QuotaExceededError')
+    })
+    vi.stubGlobal(
+      'localStorage',
+      Object.create({ setItem, getItem: () => null, removeItem: () => {} }),
+    )
+    connection = fakeConnection({ peerOrigin: 'https://app.test', ready: 'pending' })
+    const run = startPrefetch(fragment())
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(setItem).not.toHaveBeenCalled()
+    connection.settle()
+    await run
+    expect(setItem).toHaveBeenCalledExactlyOnceWith(
+      `libid-ccdp/opener/${CEREMONY_ID}`,
+      expect.stringMatching(/^{"origin":"https:\/\/app\.test","at":[0-9]+}$/),
+    )
+    expect(connection.sent).toMatchObject([{ event: 'prefetch-dispatch', phase: 'finished' }])
+    expect(ui.failures).toEqual([])
+  },
+)
