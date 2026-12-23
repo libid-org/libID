@@ -35,14 +35,21 @@ for (const wildcard of [false, true])
       const callbackScripts: string[] = []
       const navigations: string[] = []
       const failedRequests: string[] = []
+      // From navigation requests, not `frame().url()`: Firefox can report a document's scripts
+      // before its commit, so the Prover's would pass for Callback's and be aborted. Callback can
+      // still ask once the Prover's request is out, so scripts from the Bridge, which nothing else
+      // loads, count too.
+      let origin = ''
       await context.route('**/*', async (route) => {
         const request = route.request()
+        const url = new URL(request.url())
+        if (request.isNavigationRequest()) origin = url.origin
         if (
           request.resourceType() === 'script' &&
           !request.serviceWorker() &&
-          new URL(request.frame().url()).origin === bridge
+          [origin, url.origin].includes(bridge)
         ) {
-          callbackScripts.push(new URL(request.url()).pathname)
+          callbackScripts.push(url.pathname)
           await route.abort()
         } else await route.fallback()
       })
