@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { activeRegistration } from './keeper.js'
 import { fakePair, noRegistration } from './testing/fakes.js'
-import { CurrentWindow, OpenedWindow, PopupWindow, RENAVIGATE_MS, trial } from './window.js'
+import { CurrentWindow, OpenedWindow, PopupWindow, RENAVIGATE_MS } from './window.js'
 
 const ORIGIN = 'https://popup.example'
 const DOCUMENT = `${ORIGIN}/prover/x`
@@ -312,7 +312,6 @@ describe('PopupWindow', () => {
     })
     afterEach(() => {
       vi.unstubAllGlobals()
-      trial.here = false
       // Nothing outlives the page: a failed window fails only its own connection.
       expect(storage.size).toBe(0)
     })
@@ -346,13 +345,13 @@ describe('PopupWindow', () => {
         expect((PopupWindow.open() as OpenedWindow).refused).toBe(refused)
         expect(open).toHaveBeenCalledOnce()
         // A refusal fails only its own connection: the next creation tries again.
-        expect(PopupWindow.supported).toBe(true)
+        expect(PopupWindow.embedded).toBe(false)
         PopupWindow.open()
         expect(open).toHaveBeenCalledTimes(2)
       }
     })
 
-    it('creates no window in a browser built into another app, until this document tries anyway [POPUP-WINDOW-007]', () => {
+    it('creates no window in a browser built into another app [POPUP-WINDOW-007]', () => {
       const iPhone = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15'
       const iPad = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15'
       const chrome = 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/158.0.0.0 Mobile'
@@ -368,27 +367,15 @@ describe('PopupWindow', () => {
         [{ userAgent: iPhone, serviceWorker: {} }, false],
         [{ userAgent: iPad, maxTouchPoints: 0 }, false],
       ] as const) {
-        trial.here = false
         const open = browser({ closed: false }, navigator)
-        expect([PopupWindow.embedded, PopupWindow.supported]).toEqual([embedded, !embedded])
+        expect(PopupWindow.embedded).toBe(embedded)
         expect(PopupWindow.open().opened).toBe(!embedded)
         expect(open).toHaveBeenCalledTimes(embedded ? 0 : 1)
-        if (!embedded) continue
         // Nothing is recorded: the browser is told anew on each page.
         expect(storage.size).toBe(0)
-        PopupWindow.forget()
-        expect([PopupWindow.embedded, PopupWindow.supported]).toEqual([true, true])
-        expect(PopupWindow.open().opened).toBe(true)
-        // The trial covers that one window.
-        expect([PopupWindow.supported, PopupWindow.open().opened]).toEqual([false, false])
-        // Spent too by a creation that throws.
-        PopupWindow.forget()
-        expect(() => PopupWindow.open('noopener')).toThrow(TypeError)
-        expect([PopupWindow.supported, PopupWindow.open().opened]).toEqual([false, false])
       }
       // Safari in Lockdown Mode has no service workers either, nor an app's message handlers.
       browser({ closed: false }, { userAgent: iPhone }, {})
-      trial.here = false
       expect(PopupWindow.embedded).toBe(false)
       // Service workers need a secure context, in Safari too.
       browser({ closed: false }, { userAgent: iPhone })
@@ -438,7 +425,7 @@ describe('PopupWindow', () => {
         null,
       ])
       // Nothing is kept: the next creation tries a window again.
-      expect(PopupWindow.supported).toBe(true)
+      expect(PopupWindow.embedded).toBe(false)
 
       const anchored = unlinked()
       browser(anchored, { userActivation: { isActive: true } })
@@ -478,7 +465,7 @@ describe('PopupWindow', () => {
       const open = browser(null, { userActivation: { isActive: false } })
       open.mockImplementation(() => globalThis.window as never)
       const popup = PopupWindow.open() as OpenedWindow
-      expect([popup.opened, popup.refused, PopupWindow.supported]).toEqual([false, true, true])
+      expect([popup.opened, popup.refused, PopupWindow.embedded]).toEqual([false, true, false])
       const anchor = new (globalThis.HTMLAnchorElement as unknown as new () => object)()
       const event = { currentTarget: anchor, preventDefault: vi.fn() }
       const anchored = PopupWindow.fromAnchor(event as unknown as MouseEvent) as OpenedWindow
@@ -511,7 +498,7 @@ describe('PopupWindow', () => {
       expect(() => PopupWindow.open('noopener')).toThrow(TypeError)
     })
 
-    it('creates nothing in a browser built into another app, until forgotten, and keeps no navigation', () => {
+    it('creates nothing in a browser built into another app, and keeps no navigation', () => {
       vi.stubGlobal('HTMLAnchorElement', class {})
       const open = browser({ closed: false }, webView)
       const anchor = new (globalThis.HTMLAnchorElement as unknown as new () => object)()
@@ -522,10 +509,6 @@ describe('PopupWindow', () => {
       ] as OpenedWindow[])
         expect([popup.opened, popup.refused, popup.anchor]).toEqual([false, true, null])
       expect([open.mock.calls.length, event.preventDefault.mock.calls.length]).toEqual([0, 1])
-      PopupWindow.forget()
-      expect(PopupWindow.supported).toBe(true)
-      expect(PopupWindow.open().opened).toBe(true)
-      expect(open).toHaveBeenCalledOnce()
     })
   })
 

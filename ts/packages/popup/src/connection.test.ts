@@ -334,7 +334,7 @@ describe('browsers whose new windows fail [POPUP-WINDOW-006]', () => {
         code: 'popup-unsupported',
       })
       // Nothing is kept: the next creation tries a window again.
-      expect(PopupWindow.supported).toBe(true)
+      expect(PopupWindow.embedded).toBe(false)
       acceptPopup(pair)
       await tick()
       expect(codes(events)).toEqual(['window-blocked', 'popup-unsupported', 'connection-failed'])

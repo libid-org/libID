@@ -338,8 +338,7 @@ secure context, which WebKit gives only to the browsers Apple admits, and with
 an app's script message handlers (`window.webkit.messageHandlers`), which
 Safari never exposes, even in Lockdown Mode, where it hides service workers
 too. There `PopupWindow.embedded` is true, and `open` and `fromAnchor` create
-no window and cancel the anchor's navigation, until
-`PopupWindow.forget()` lets this document's next creation try anyway. Beyond that the package
+no window and cancel the anchor's navigation. Beyond that the package
 does not guess from the user agent or page globals, which hosts rewrite and
 real browsers share. It judges outcomes instead, and fails the connection
 when:
@@ -398,13 +397,11 @@ to one [PopupAvailability](../src/availability.ts) per connection. Polling and
 direct navigation share the same record of handle loss and recovery.
 
 Such a failure fails only its own connection: nothing is kept, and the next
-creation tries a window again. `PopupWindow.supported` reports the engine's
-word, so the next activation can offer another path. While it is false, `open`
+creation tries a window again. `PopupWindow.embedded` reports the engine's
+word, so the next activation can offer another path. Where it is true, `open`
 and `fromAnchor` create no window and cancel the anchor's navigation, which in
 some wallets would replace the application page; their connection fails
-`popup-unsupported` at once. `PopupWindow.forget()` lets this document's next
-creation try an embedded browser anyway, for a page where the person chose to
-try again.
+`popup-unsupported` at once.
 
 The application lifecycle object and both connection endpoints expose:
 
@@ -427,9 +424,7 @@ declare class PopupWindow {
   static fromAnchor(event: MouseEvent, features?: string): PopupWindow
   static open(features?: string, event?: Event): PopupWindow
   static current(fragment?: string, options?: { scope?: string }): PopupWindow
-  static readonly supported: boolean
   static readonly embedded: boolean
-  static forget(): void
 }
 
 interface PopupConnection<Out extends Message, In extends Message = Out> {

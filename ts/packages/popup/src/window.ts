@@ -82,16 +82,6 @@ function embeddedBrowser(): boolean {
   )
 }
 
-/** @internal Whether this document asked to try a window here anyway (`forget`). */
-export const trial = { here: false }
-
-/** Whether this creation may make a window: a trial asked for here covers this one only. */
-function creationSupported(): boolean {
-  const supported = PopupWindow.supported
-  trial.here = false
-  return supported
-}
-
 // Placement is a sequence of launch hints, not a registry of live windows:
 // COOP can make a still-open popup's retained handle report closed.
 let nextLeft = 0
@@ -167,12 +157,10 @@ export class PopupWindow {
    * in a listener in a shadow tree.
    */
   static open(features = '', event?: Event): PopupWindow {
-    // A trial is spent even on a creation that throws.
-    const supported = creationSupported()
     requireOpener(features)
     // REQ-POPUP-LIFE-08: where new windows can't reach this page, none is created; the
     // application goes elsewhere.
-    if (!supported) return new OpenedWindow(null, window, true)
+    if (embeddedBrowser()) return new OpenedWindow(null, window, true)
     const popup = openWindow(windowName(), features) ?? new OpenedWindow(null, window, true)
     if (event) popup.aside ||= modifiedActivation(event as Partial<MouseEvent>)
     return popup
@@ -187,8 +175,6 @@ export class PopupWindow {
    */
   static fromAnchor(event: MouseEvent, features = ''): PopupWindow {
     const anchor = event.currentTarget
-    // A trial is spent even on a creation that throws.
-    const supported = creationSupported()
     try {
       if (typeof HTMLAnchorElement === 'undefined' || !(anchor instanceof HTMLAnchorElement)) {
         throw new TypeError('fromAnchor requires an anchor activation')
@@ -199,7 +185,7 @@ export class PopupWindow {
       }
       requireOpener(features)
       // REQ-POPUP-LIFE-08: no window, and no anchor navigation that could replace this page.
-      if (!supported) {
+      if (embeddedBrowser()) {
         event.preventDefault()
         return new OpenedWindow(null, window, true)
       }
@@ -227,15 +213,6 @@ export class PopupWindow {
   static readonly current = currentWindow
 
   /**
-   * False in a browser built into another app (`embedded`), until `forget` lets the next creation
-   * try. While it is false, `open` and `fromAnchor` create no window. A window that failed
-   * (`popup-unsupported`) fails only its own connection: nothing is kept for the next creation.
-   */
-  static get supported(): boolean {
-    return trial.here || !embeddedBrowser()
-  }
-
-  /**
    * A browser built into another app, as a wallet's, told before any window: an Android WebView, a
    * React Native WebView, or an iOS app's WebKit view, without service workers and with the app's
    * message handlers. Its
@@ -244,14 +221,6 @@ export class PopupWindow {
    */
   static get embedded(): boolean {
     return embeddedBrowser()
-  }
-
-  /**
-   * Lets the next `open` or `fromAnchor` try a window here, though the browser looks embedded, for
-   * that creation only. For a page the person opened to try again, or chose to try in anyway.
-   */
-  static forget(): void {
-    trial.here = true
   }
 
   get opened(): boolean {
