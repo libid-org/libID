@@ -274,6 +274,8 @@ test('static artifact has complete bodies, immutable policies, exact subsets and
   const crs = (list: typeof x) => list.filter((r) => r.url.startsWith('/ccdp/assets/crs/'))
   assert.equal(crs(x).length, 2)
   assert.deepEqual(plain(crs(x)), crs(github))
+  assert.equal(crs(google).length, 2)
+  assert.deepEqual(crs(telegram), crs(google))
   for (const list of Object.values(metadata.requestsByProfile)) {
     assert.equal(new Set(list.map((r) => `${r.url}\n${r.range ?? ''}`)).size, list.length)
     for (const request of list)
