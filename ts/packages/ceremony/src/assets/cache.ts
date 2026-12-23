@@ -331,11 +331,16 @@ export class AssetCache {
     return load
   }
 
-  /** A retrieval of another G1 size past its own lookup, so never one waiting on `spec`. */
+  /**
+   * A retrieval of the other G1 size at the same URL, which storage can reuse, past its own
+   * lookup, so never one waiting on `spec`.
+   */
   private arriving(spec: AssetRequest): PendingLoad | undefined {
     if (!isG1(spec)) return
-    for (const load of this.pending.values())
-      if (load.stage() !== 'lookup' && isG1(load.spec) && load.spec.bytes !== spec.bytes)
+    for (const load of this.pending.values()) {
+      const { url, bytes } = load.spec
+      if (load.stage() !== 'lookup' && isG1(load.spec) && url === spec.url && bytes !== spec.bytes)
         return load
+    }
   }
 }
