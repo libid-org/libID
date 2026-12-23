@@ -156,6 +156,16 @@ test('a later declaration failure cannot mask an earlier failed pin or collision
     resolveDeclarations([local, { ...local, headers: { 'X-Test': '1' } }, invalid]),
     /Conflicting asset policy/,
   )
+  // Installed files name their paths by their bytes, so two at one mount publish apart.
+  const acvm = { source: 'npm:@noir-lang/acvm_js/package.json', mount: 'a.json', headers: {} }
+  await assert.rejects(
+    resolveDeclarations([
+      acvm,
+      { ...acvm, source: 'npm:@noir-lang/noirc_abi/package.json' },
+      invalid,
+    ]),
+    /Conflicting asset mount: a\.json\//,
+  )
 })
 
 test('asset resolution publishes only declared files and archive members and strips circuit debug tables by default [LIBID-ASSET-024]', async () => {

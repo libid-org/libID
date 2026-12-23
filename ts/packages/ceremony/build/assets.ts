@@ -261,7 +261,11 @@ export async function resolveDeclarations(
       mirrors[requestKey(request)] = path
       continue
     }
-    urls[assetKey(asset)] = path
+    // Content-named files at one mount publish at different paths; refuse what one URL cannot name.
+    const key = assetKey(asset)
+    if (urls[key] !== undefined && urls[key] !== path)
+      throw new Error(`Conflicting asset mount: ${key}`)
+    urls[key] = path
     for (const module of asset.bundledUrlModules ?? []) moduleUrls[module] = path
   }
   return { urls, moduleUrls, local, mirrors }
