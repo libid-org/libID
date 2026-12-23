@@ -114,7 +114,7 @@ the resulting bytes against the SHA-256 pin in the requested file's URL before
 delivery and save a separate exact entry. A cold Google or Telegram load still
 fetches one whole file. Missing or unusable cached bytes
 and refused ranges fall back to a whole fetch. Simultaneous cold requests for
-different ranges remain independent.
+different G1 sizes remain independent.
 
 Fetches use `force-cache`, so Cache Storage misses or denial can still reuse the
 browser HTTP cache. The Worker fetches without credentials and only intercepts

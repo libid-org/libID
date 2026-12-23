@@ -452,9 +452,9 @@ Each asset response:
 A release pins the resource graph for every supported platform ceremony version.
 Requests, fragments, messages, and Application inputs cannot replace that graph.
 Every local path referenced by published code exists; no browser-visible asset
-catalog or request-time source resolution is required. External resources retain
-their declared URLs. Prefetch and execution resolve the same selected-profile
-resources, including shared resources, so their downloads and caches are reusable.
+catalog or request-time source resolution is required. Prefetch and execution
+resolve the same selected-profile resources, including shared resources, so
+their downloads and caches are reusable.
 
 ### Browser cache reconciliation
 
@@ -544,12 +544,12 @@ these observable responses.
 - TEST-DIST-03 (exercises REQ-DIST-03):
   Primary isolation or one replacement establishes the same participant; retained fragments survive.
 - TEST-DIST-04 (exercises REQ-DIST-04):
-  Empty-cache Prefetch and execution use the same declared resource graph; shared resources are reusable, and ranged external responses remain readable under both isolation profiles.
+  Empty-cache Prefetch and execution use the same declared resource graph; shared resources are reusable, and the CRS files, including G1 suffix ranges, remain readable under both isolation profiles.
 - TEST-DIST-05 (exercises REQ-DIST-05):
   Unchanged assets keep URLs, changed bytes get new URLs, and paths referenced
   only by an earlier compatible release are no longer served. No updated
   document, Worker, or version-list entry becomes reachable before its local
-  dependencies. External availability is qualified, not reported as atomic.
+  dependencies.
 - TEST-DIST-06 (exercises REQ-DIST-06):
   GET and HEAD serve the exact version-list record as
   `application/json; charset=utf-8` with `no-cache`, an ETag, `nosniff`,

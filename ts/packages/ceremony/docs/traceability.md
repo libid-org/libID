@@ -191,13 +191,13 @@ and [Platforms](https://github.com/libid-org/libID/blob/66096eb1d31ea7007c2749ab
 | TEST-CCDP-08 | LIBID-OAUTH-029/030, LIBID-BROWSER-009/013; races, closure, safe errors and unavailable-report diagnostics. |
 | TEST-CCDP-08A | LIBID-BROWSER-033; a failure page's own close with no tap, in unit and browser tests. |
 | TEST-CCDP-08B | LIBID-BROWSER-032; Prover's close after a sent proof, in unit and browser tests. |
-| TEST-DIST-01 | KIT-001A/001B, CSP-001/003/015/020, LIBID-ASSET-016/026/027; actual native SWS behavior. External-resource enforcement matrix remains partial. |
+| TEST-DIST-01 | KIT-001A/001B, CSP-001/003/015/020, LIBID-ASSET-016/026/027; actual native SWS behavior. |
 | TEST-DIST-02 | KIT-010, LIBID-ASSET-015; slot insertion, hashes and local unsupported-version failure. Two retained implementations remain a gap. |
 | TEST-DIST-03 | LIBID-ASSET-020, LIBID-BROWSER-015; canonical root and one logical isolated Prover. |
 | TEST-DIST-04 | LIBID-ASSET-011/017/018/019/021/023, CSP-019; loader/cache tests. The full cache-fault matrix remains open. |
 | TEST-DIST-05 | LIBID-ASSET-014/027; stable URLs and native invalidation. Production atomic promotion remains external. |
 | TEST-DIST-06 | KIT-023; exact Distribution envelope, CCDP membership before client creation, platform lists, and emitted version-list headers. |
-| TEST-DIST-07 | [Cache tests](../src/assets/cache.test.ts) preserve shared revisions and external ranges, delete only obsolete managed entries, repeat harmlessly, and tolerate storage failures. [Worker tests](../src/assets/rootWorker.test.ts) pass the complete graph on activation; the [browser check](../e2e/assets.spec.ts) exercises actual Cache Storage and preserves unrelated storage. |
+| TEST-DIST-07 | [Cache tests](../src/assets/cache.test.ts) preserve shared revisions and ranges, delete only obsolete managed entries, repeat harmlessly, and tolerate storage failures. [Worker tests](../src/assets/rootWorker.test.ts) pass the complete graph on activation; the [browser check](../e2e/assets.spec.ts) exercises actual Cache Storage and preserves unrelated storage. |
 | TEST-DIST-08 | [Worker selection tests](../src/assets/registration.test.ts) cover exact-script dispatch, waiting replacements, lost state notifications, and stalled replacement refusal. [Distribution tests](../build/distribution.test.ts) check the final script hash, immutable headers, and the URL embedded in Prefetch. |
 | TEST-BRIDGE-01/02 | KIT-016/022, LIBID-OAUTH-002; Bridge startup, origin admission and Fetch Metadata are the Bridge's own tests. |
 | TEST-BRIDGE-03 | LIBID-MOD-011, KIT-002, LIBID-OAUTH-016; client tests freeze and forward public credentials and reject invalid config. |
