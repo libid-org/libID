@@ -35,9 +35,13 @@ export async function startPrefetch(fragment: string): Promise<void> {
     // that Worker's claim arrives first, the Worker stays redundant here though active.
     const worker = await registerRootWorker(rootWorkerUrl, controller.signal)
     const workerReady = performance.now()
+    let dispatched = workerReady
     const [{ assets, firstWaveMs }, marks] = await Promise.all([
       dispatchPrefetch(worker, profile, controller.signal, (received, total, elapsedMs) => {
         if (received < total && elapsedMs >= SHOW_PROGRESS_MS) shell.progress(received, total)
+      }).then((dispatch) => {
+        dispatched = performance.now()
+        return dispatch
       }),
       drainJournal(worker, controller.signal),
     ])
@@ -58,7 +62,7 @@ export async function startPrefetch(fragment: string): Promise<void> {
           ...loadTiming(started),
           'connection-ms': connected - started,
           'worker-ready-ms': workerReady - connected,
-          'dispatch-ms': arrived - workerReady - firstWaveMs,
+          'dispatch-ms': dispatched - workerReady - firstWaveMs,
           'first-wave-ms': firstWaveMs,
           // Requests served from Cache Storage, and those fetched or joined to a fetch.
           ...(assets && { 'assets-cached': assets.cached, 'assets-fetched': assets.fetched }),

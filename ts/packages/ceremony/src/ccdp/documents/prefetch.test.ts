@@ -91,6 +91,27 @@ it('permits OAuth only after authenticated worker dispatch, reporting cache coun
   ])
 })
 
+it('leaves the wait for a slow journal out of the dispatch time', async () => {
+  let elapsed = 100
+  vi.spyOn(performance, 'now').mockImplementation(() => elapsed)
+  let drained!: (marks: []) => void
+  drainJournal.mockReturnValueOnce(
+    new Promise((resolve) => {
+      drained = resolve
+    }),
+  )
+  const run = startPrefetch(fragment())
+  await vi.waitFor(() => expect(drainJournal).toHaveBeenCalledOnce())
+  await new Promise((resolve) => setTimeout(resolve))
+  elapsed = 900
+  drained([])
+  await run
+  expect(connection.sent.at(-1)).toMatchObject({
+    timestamp: performance.timeOrigin + 900,
+    instrumentation: { attributes: { 'dispatch-ms': 0 } },
+  })
+})
+
 it("holds readiness until the profile's first wave arrives, showing its progress once the wait shows [LIBID-BROWSER-029]", async () => {
   let elapsed = 0
   vi.spyOn(performance, 'now').mockImplementation(() => elapsed)
