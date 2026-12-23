@@ -3,47 +3,24 @@
 import { concat, encodeAttestation, opening } from '../src/notary/fixtures/attestation.js'
 import type { NotarizationPlan } from '../src/notary/notarize.js'
 import type { ByteRange, Transcript } from '../src/notary/protocol.js'
-import type { CommitRange, NotaryHttpRequest, TlsnModule } from '../src/notary/tlsn.js'
+import type { CommitRange, Io, NotaryHttpRequest, TlsnModule } from '../src/notary/tlsn.js'
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 const tokenResponse = '{ "access_token" : "fixture_BEARER-123", "token_type": "bearer" }'
 
-class FixtureSocket extends EventTarget {
-  static OPEN = 1
-  static CONNECTING = 0
-  readyState = FixtureSocket.OPEN
-  binaryType = 'arraybuffer'
-
-  send(data: Uint8Array) {
-    queueMicrotask(() => {
-      // A fragmented final frame followed by EOF exercises the real channel reader.
-      for (const chunk of [data.slice(0, 7), data.slice(7)])
-        this.dispatchEvent(new MessageEvent('message', { data: chunk.buffer }))
-      this.close()
-    })
-  }
-
-  close() {
-    this.readyState = 3
-    this.dispatchEvent(new Event('close'))
-  }
-}
-
-export default async function init() {
-  Object.assign(globalThis, { WebSocket: FixtureSocket })
-}
+export default async function init() {}
 
 export async function initialize() {}
 
 export class Prover {
-  private io!: { write(data: Uint8Array): Promise<void> }
+  private io!: Io
   private bytes!: Transcript
   private attestedData!: Uint8Array
 
   constructor(private config: { server_name: string }) {}
 
-  async setup(io: { write(data: Uint8Array): Promise<void> }) {
+  async setup(io: Io) {
     this.io = io
   }
 
@@ -107,7 +84,12 @@ export class Prover {
     )
     const length = new Uint8Array(4)
     new DataView(length.buffer).setUint32(0, payload.length)
-    await this.io.write(concat(length, payload))
+    // The worker's socket reaches a notary that never hears from this SDK. The final frame, in two
+    // pieces, goes back into the channel as over-read bytes, then EOF: the real reader takes both.
+    const frame = concat(length, payload)
+    this.io.unread(frame.slice(7))
+    this.io.unread(frame.slice(0, 7))
+    await this.io.close()
   }
 
   free() {}
