@@ -322,7 +322,10 @@ for (const platform of platformIds) {
           crashed,
         ])
       } catch (error) {
-        console.log('Fixture progress:', await page.evaluate(() => window.events))
+        console.log(
+          'Fixture progress:',
+          await page.evaluate(() => window.events).catch(() => 'application unavailable'),
+        )
         throw error
       }
       const events = await page.evaluate(() => window.events)
