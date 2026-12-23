@@ -68,6 +68,7 @@ export async function startPrefetch(fragment: string): Promise<void> {
           ...(assets && { 'assets-cached': assets.cached, 'assets-fetched': assets.fetched }),
           ...(Number.isFinite(downlink) && { 'downlink-mbps': downlink }),
           ...(Number.isFinite(rtt) && { 'rtt-ms': rtt }),
+          ...(navigator.hardwareConcurrency > 0 && { 'cpu-cores': navigator.hardwareConcurrency }),
         },
       },
     }

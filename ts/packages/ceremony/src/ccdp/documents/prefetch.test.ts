@@ -85,6 +85,7 @@ it('permits OAuth only after authenticated worker dispatch, reporting cache coun
           'first-wave-ms': 0,
           'assets-cached': 3,
           'assets-fetched': 1,
+          'cpu-cores': navigator.hardwareConcurrency,
         },
       },
     },
@@ -124,7 +125,7 @@ it("holds readiness until the profile's first wave arrives, showing its progress
       arrive = () => resolve({ assets: { cached: 0, fetched: 22 }, firstWaveMs: elapsed })
     })
   })
-  vi.stubGlobal('navigator', { connection: { downlink: 1.45, rtt: 300 } })
+  vi.stubGlobal('navigator', { connection: { downlink: 1.45, rtt: 300 }, hardwareConcurrency: 8 })
   const run = startPrefetch(fragment('x'))
   await vi.waitFor(() => expect(dispatchPrefetch).toHaveBeenCalledOnce())
   // A short wait keeps the indeterminate bar.
@@ -152,6 +153,7 @@ it("holds readiness until the profile's first wave arrives, showing its progress
           // Chromium's link estimate, where the browser has one.
           'downlink-mbps': 1.45,
           'rtt-ms': 300,
+          'cpu-cores': 8,
         }),
       },
     }),
