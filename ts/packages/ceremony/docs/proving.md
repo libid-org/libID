@@ -30,6 +30,10 @@ while bb continues preparing. Proof generation joins witness and backend readine
 `zk-proof-preparation` therefore may overlap `zk-proof-generation`; these events
 are not exclusive timing stages.
 
+When everything is ready before a proof is requested, as in X's flow, the worker
+loads the circuit into ACVM without inputs, which shortens the first witness in a
+fresh browser. That run stops at once, reports no event, and a failure is ignored.
+
 The worker requires isolation and shared memory. It caps the requested proof
 threads at four and its own hardware concurrency, then requires at least two
 before starting bb.js. Missing hardware concurrency counts as one. Either check fails

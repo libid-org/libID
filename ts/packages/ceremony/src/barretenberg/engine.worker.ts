@@ -1,6 +1,6 @@
 import { BackendType, Barretenberg, Crs } from '@aztec-foundation/bb.js'
 import { bytesToHex } from '@noble/hashes/utils.js'
-import initACVM from '@noir-lang/acvm_js'
+import initACVM, { executeProgram } from '@noir-lang/acvm_js'
 import { Noir } from '@noir-lang/noir_js'
 import initAbi from '@noir-lang/noirc_abi'
 import { errorMessage, toCeremonyError } from '../errors.js'
@@ -104,6 +104,7 @@ async function inflate(bytes: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
 
 interface Resources {
   noir: Noir
+  compiled: Circuit
   circuit: ProvingCircuit
 }
 
@@ -147,7 +148,15 @@ class EngineWorker {
       throw new Error('Multithreaded backend unavailable')
     this.#backend = span('proof-backend-initialization', () => bn254Backend(threads, message))
     this.#resources = loadResources(message)
-    await Promise.all([this.#backend, this.#resources])
+    const [, { compiled }] = await Promise.all([this.#backend, this.#resources])
+    if (this.#proving || this.#done) return
+    // A head start while the inputs are still to come: the first witness in a fresh browser is
+    // slower than later ones. ACVM reads the whole program, then stops for want of inputs.
+    try {
+      await executeProgram(decodeBytecode(compiled.bytecode), new Map(), async () => [])
+    } catch {
+      /* The proof does its own run. */
+    }
   }
 
   async #prove(message: Extract<ToWorker, { type: 'prove' }>): Promise<void> {
@@ -238,7 +247,7 @@ async function loadResources(message: Preload): Promise<Resources> {
       ])
     }),
   ])
-  return { noir: new Noir(compiled), circuit }
+  return { noir: new Noir(compiled), compiled, circuit }
 }
 
 const engine = new EngineWorker()
