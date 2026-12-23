@@ -72,6 +72,23 @@ test('real dependency loaders obey emitted URLs [LIBID-ASSET-018] [TEST-DIST-04]
       String(Barretenberg.prototype.initSRSChonk).replace(/\s+/g, ' '),
       /const bn254Points = Math\.ceil\(srsSize \/ BN254_SRS_CHUNK_POINTS\) \* BN254_SRS_CHUNK_POINTS; const crs = await Crs\.new\(bn254Points, this\.options\.crsPath, this\.options\.logger\);.*await this\.srsInitSrs\(\{ pointsBuf: crs\.getG1Data\(\), numPoints: crs\.numPoints, g2Point: crs\.getG2Data\(\), \}\); if \(response\.pointsBuf\.length > 0\) \{ await crs\.cacheUncompressed\(response\.pointsBuf\); \}/,
     )
+    // The engine reads and writes bb.js's IndexedDB copy of decompressed G1 points itself. A new
+    // key or layout there would leave a returning browser's old copy unreadable to the new WASM.
+    const { CachedNetCrs } = await import(
+      pathToFileURL(join(bb, 'crs/browser/cached_net_crs.js')).href
+    )
+    const decompressed =
+      'bb.js changed its decompressed G1 copy: carry the change into DECOMPRESSED_G1 and g1Points in src/barretenberg/engine.worker.ts'
+    assert.match(
+      String(CachedNetCrs.prototype.init).replace(/\s+/g, ' '),
+      /const g1Uncompressed = await get\('g1Data'\); const uncompressedLength = this\.numPoints \* 64; if \(g1Uncompressed && g1Uncompressed\.length >= uncompressedLength\) \{.*this\.g1Data = g1Uncompressed\.length === uncompressedLength \? g1Uncompressed : g1Uncompressed\.slice\(0, uncompressedLength\); \}/,
+      decompressed,
+    )
+    assert.match(
+      String(CachedNetCrs.prototype.cacheUncompressed).replace(/\s+/g, ' '),
+      /^async cacheUncompressed\(data\) \{ await set\('g1Data', data\); \}$/,
+      decompressed,
+    )
   } finally {
     globalThis.fetch = originalFetch
   }

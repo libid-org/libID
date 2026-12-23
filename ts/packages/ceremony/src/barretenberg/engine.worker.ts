@@ -31,7 +31,7 @@ const CACHE_GRACE_MS = 1000
 
 /**
  * bb.js's IndexedDB key for decompressed G1 points, 64 bytes each, so the points an earlier
- * ceremony stored keep serving.
+ * ceremony stored keep serving. build/loaders.test.ts fails when bb.js changes either.
  */
 const DECOMPRESSED_G1 = 'g1Data'
 const DECOMPRESSED_POINT_BYTES = 64
