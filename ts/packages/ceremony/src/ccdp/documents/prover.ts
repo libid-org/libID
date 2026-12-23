@@ -1,4 +1,10 @@
-import { accept, currentWindow, type Message, type PopupConnection } from '@libid/popup'
+import {
+  accept,
+  closeWindow,
+  currentWindow,
+  type Message,
+  type PopupConnection,
+} from '@libid/popup'
 import { journalEvent } from '../../assets/journal.js'
 import { profileKey, route } from '../../assets/keys.js'
 import {
@@ -250,7 +256,7 @@ class ProverDocument {
   private endPage(event: Extract<CeremonyEvent, { status: 'denied' | 'failed' | 'closed' }>): void {
     this.feed.emit(event)
     this.cleanup()
-    window.close()
+    void closeWindow()
   }
 
   /** Ending also aborts the prover and stops its UI; later observations are dropped. */

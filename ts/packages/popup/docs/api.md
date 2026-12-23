@@ -182,7 +182,10 @@ it stays private to the endpoint that performs it, which is why no control
 exists for it and why an isolated popup, whose application has lost direct
 control, must initiate its own departure. `close` uses an
 available retained handle and otherwise uses popup control. It releases the
-connection even if the browser refuses to close the window.
+connection even if the browser refuses to close the window. A popup document that
+sends its last message and closes without ending its connection, so a refused close
+leaves it usable, calls `closeWindow()` instead of `window.close()`: it first lets the
+message leave the popup's process, which can end with the window.
 
 On the application endpoint, `canNavigateAway` samples whether direct window
 control is available. A port can still carry `navigate` after isolation makes

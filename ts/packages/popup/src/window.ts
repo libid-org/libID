@@ -4,6 +4,8 @@
 // Everything but `opened` is package-internal and reached through
 // PopupConnection so continuity and control rules always apply.
 
+import { KEEPER_REPLY_TIMEOUT_MS } from './keeper.js'
+
 export interface CurrentOptions {
   /**
    * The exact scope of the registration continuity goes through, resolved
@@ -415,4 +417,23 @@ export function currentWindow(fragment?: string, options: CurrentOptions = {}): 
     }
   }
   return new CurrentWindow(window, registrations, fragment ?? window.location.hash)
+}
+
+/**
+ * Closes a popup document's window once everything the document sent has left its process. An
+ * isolated popup's process ends with its window, and WebKit on Linux then drops whatever its
+ * Network Process had not yet read, a port's last messages included. That process also answers a
+ * worker lookup, only after reading everything sent earlier, so the answer shows it arrived. The
+ * application cannot answer instead: a phone may freeze its tab until this window closes.
+ */
+export async function closeWindow(view: Pick<Window, 'close'> = window): Promise<void> {
+  try {
+    await Promise.race([
+      navigator.serviceWorker?.getRegistration(),
+      new Promise((resolve) => setTimeout(resolve, KEEPER_REPLY_TIMEOUT_MS)),
+    ])
+  } catch {
+    // No answer to wait for; the window closes all the same.
+  }
+  view.close()
 }

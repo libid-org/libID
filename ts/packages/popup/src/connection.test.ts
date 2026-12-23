@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PopupConnection } from './connection.js'
 import type { PopupDiagnostic } from './diagnostics.js'
 import { PopupError } from './diagnostics.js'
+import { KEEPER_REPLY_TIMEOUT_MS } from './keeper.js'
 import {
   type Carrier,
   type CarrierConstructor,
@@ -25,7 +26,7 @@ import {
   registrationWith,
   tick,
 } from './testing/fakes.js'
-import { CurrentWindow, OpenedWindow, PopupWindow, RENAVIGATE_MS } from './window.js'
+import { CurrentWindow, closeWindow, OpenedWindow, PopupWindow, RENAVIGATE_MS } from './window.js'
 
 class Ready implements Message {
   static readonly type = 'ready'
@@ -2730,6 +2731,67 @@ describe('reported document departure [POPUP-CONNECTION-006]', () => {
     await tick()
     expect(pair.popupProxy.closed).toBe(true)
     await expect(app.connection.closed).resolves.toEqual({ outcome: 'closed' })
+  })
+
+  // WebKit on Linux drops what a process sent just before it ended with its window.
+  it.each(['answered', 'silent', 'failed'])(
+    'closes the window only once a worker lookup shows its messages left: %s',
+    async (lookup) => {
+      let resolve!: (registration: undefined) => void
+      let reject!: (error: Error) => void
+      const answer = new Promise<undefined>((...settle) => {
+        ;[resolve, reject] = settle
+      })
+      const post = vi.spyOn(MessagePort.prototype, 'postMessage')
+      let lastSent: unknown
+      const getRegistration = () => {
+        lastSent = post.mock.lastCall?.[0]
+        return answer
+      }
+      vi.stubGlobal('navigator', { serviceWorker: { getRegistration } })
+      try {
+        const pair = fakePair()
+        const app = connectApp(pair)
+        const readies = vi.fn()
+        app.connection.on(Ready, readies)
+        const popup = await acceptPopup(pair).connection
+        await app.connection.ready
+        vi.useFakeTimers()
+        popup.send(new Ready(1))
+        await popup.close()
+        await expect(popup.closed).resolves.toEqual({ outcome: 'closed' })
+        // Only a lookup sent after the last message can vouch for it.
+        expect(lastSent).toEqual(DEPARTED)
+        await vi.advanceTimersByTimeAsync(KEEPER_REPLY_TIMEOUT_MS - 1)
+        expect(pair.popupProxy.closed).toBe(false)
+        if (lookup === 'answered') resolve(undefined)
+        else if (lookup === 'failed') reject(new Error('lookup failed'))
+        await vi.advanceTimersByTimeAsync(lookup === 'silent' ? 1 : 0)
+        expect(pair.popupProxy.closed).toBe(true)
+        vi.useRealTimers()
+        await expect(app.connection.closed).resolves.toEqual({ outcome: 'closed' })
+        expect(readies).toHaveBeenCalledOnce()
+      } finally {
+        post.mockRestore()
+        vi.useRealTimers()
+        vi.unstubAllGlobals()
+      }
+    },
+  )
+
+  it('closes the window where the browser refuses the lookup itself', async () => {
+    vi.stubGlobal('navigator', {
+      get serviceWorker() {
+        throw new DOMException('refused', 'SecurityError')
+      },
+    })
+    const close = vi.fn()
+    try {
+      await closeWindow({ close })
+    } finally {
+      vi.unstubAllGlobals()
+    }
+    expect(close).toHaveBeenCalledOnce()
   })
 
   it('does not report expected navigation, or departure over a retired carrier', async () => {

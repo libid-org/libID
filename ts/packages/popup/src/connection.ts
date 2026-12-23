@@ -42,7 +42,7 @@ import {
   routingType,
 } from './message.js'
 import { listenForPopupPorts, PortCarrier, requestApplicationPort } from './port.js'
-import { CurrentWindow, OpenedWindow, type PopupWindow } from './window.js'
+import { CurrentWindow, closeWindow, OpenedWindow, type PopupWindow } from './window.js'
 
 /** How a logical connection ended. */
 export type ConnectionEnd = { outcome: 'closed' } | { outcome: 'failed'; code: PopupErrorCode }
@@ -1037,7 +1037,7 @@ class PopupEndpoint<Out extends Message, In extends Message> extends Endpoint<Ou
 
   private closePopup(): void {
     this.depart()
-    this.popup.view.close()
+    void closeWindow(this.popup.view)
   }
 }
 

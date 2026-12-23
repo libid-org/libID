@@ -393,6 +393,29 @@ it.each(['delivered', 'ui-failed', 'denied', 'failed', 'send-failed', 'closed-du
   },
 )
 
+it.each(['denied', 'failed'])(
+  'closes its window only once its last message has left: %s [TEST-CCDP-08A] [LIBID-BROWSER-033]',
+  async (outcome) => {
+    if (outcome === 'failed') prove.mockRejectedValueOnce(new Error('Invalid Google id'))
+    const lookup = Promise.withResolvers<undefined>()
+    let lastSent: string | undefined
+    const getRegistration = () => {
+      lastSent = sentTypes().at(-1)
+      return lookup.promise
+    }
+    vi.stubGlobal('navigator', { serviceWorker: { getRegistration } })
+    await startProver(proverInput('google', outcome === 'denied' ? 'denied' : 'accepted'))
+    connection.receive(proveIdentity())
+    await vi.waitFor(() => expect(ui.stop).toHaveBeenCalledOnce())
+    // Only a lookup sent after the last message can vouch for it.
+    expect(lastSent).toBe(outcome === 'denied' ? 'user-denied' : 'ceremony-failed')
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(window.close).not.toHaveBeenCalled()
+    lookup.resolve(undefined)
+    await vi.waitFor(() => expect(window.close).toHaveBeenCalledOnce())
+  },
+)
+
 it.each(['before', 'after'])(
   'shows the transport failure locally %s readiness [TEST-CCDP-08]',
   async (when) => {

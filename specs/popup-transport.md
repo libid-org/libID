@@ -430,6 +430,12 @@ origins, and the fallback authentication boundary of ASM-POPUP-06 when used.
   the window request even after endpoint release. A document calling
   `window.close()` directly leaves the endpoint in place until departure
   or another transport end condition.
+
+  A Popup document closing its window after sending SHOULD first wait, for a
+  bounded time, until what it sent has left its process: an isolated Popup's
+  process can end with its window, and a browser may drop what is still in
+  transit. The wait MUST NOT depend on the Application, which may stay suspended
+  until the window closes.
 - REQ-POPUP-CONTROL-07:
   The Carried Protocol MUST invoke closure only for a Popup created as in
   ASM-POPUP-05. A same-tab or full-page presentation MUST NOT be closed
@@ -740,7 +746,8 @@ this specification.
   isolation replacement, sends none once the document leaves; a close or
   departure while Continuity is still pending sends one over the Carrier in
   transit; explicit local close still attempts notification and aborts
-  pending work. Application-side
+  pending work. A window closing itself waits for its sent messages to leave,
+  and closes at the bound when nothing shows that they did. Application-side
   navigation away may cause a notification, which the Application ignores on
   its retired Carrier. A failed send
   does not prevent local teardown or create another failure. Non-participating
