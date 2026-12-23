@@ -22,15 +22,10 @@ export interface ProofEngineOptions {
 export class ProofEngine {
   #worker?: Worker
   readonly #emit: (event: OperationEvent) => void
-  /** Set by the single `prove` call; preparation finishes once inputs and backend are ready. */
-  #inputsAt?: number
-  /** Set by the worker's `backend-ready` message. */
-  #backendAt?: number
-  /** Generation starts once the inputs are posted, when the worker starts it too. */
-  #generating = false
-  #phase: 'preparing' | 'prepared' | 'settled' = 'preparing'
-  /** Witness readiness and the proof; both reject with the engine's failure. */
-  readonly #ready = Promise.withResolvers<void>()
+  #requested = false
+  #settled = false
+  /** The core operation a failure interrupts: generation once the worker reports it started. */
+  #event = 'zk-proof-preparation'
   readonly #result = Promise.withResolvers<RawProof>()
   /** Rejects with the engine's failure as soon as it happens, so callers can retire sibling work. */
   readonly outcome: Promise<void> = this.#result.promise.then(() => {})
@@ -43,7 +38,6 @@ export class ProofEngine {
       return url.href
     })
     this.#emit = safeEmit(emit ?? (() => undefined))
-    void this.#ready.promise.catch(() => {})
     void this.#result.promise.catch(() => {})
     void this.outcome.catch(() => {})
     this.#emit({ event: 'zk-proof-preparation', phase: 'started', timestamp: now() })
@@ -73,27 +67,20 @@ export class ProofEngine {
     }
   }
 
-  /** Execute one witness and proof; initialization overlaps until bb is needed. Aborting retires the worker. */
+  /** Request the one proof; the worker holds the inputs until it can use them. Aborting retires it. */
   async prove(inputs: Record<string, unknown>, signal?: AbortSignal): Promise<RawProof> {
-    if (this.#inputsAt !== undefined) throw new Error('Proof engine is single-use')
-    this.#inputsAt = now()
+    if (this.#requested) throw new Error('Proof engine is single-use')
+    this.#requested = true
     const abort = () =>
       this.#fail(signal?.reason ?? new DOMException('Proving aborted', 'AbortError'))
     signal?.addEventListener('abort', abort, { once: true })
     if (signal?.aborted) abort()
-    this.#finishPreparation()
     try {
-      await this.#ready.promise
-      this.#generating = true
-      try {
-        this.#worker?.postMessage({ type: 'prove', inputs } satisfies ToWorker)
-      } catch (error) {
-        this.#fail(error)
-      }
-      return await this.#result.promise
-    } finally {
-      signal?.removeEventListener('abort', abort)
+      if (!this.#settled) this.#worker?.postMessage({ type: 'prove', inputs } satisfies ToWorker)
+    } catch (error) {
+      this.#fail(error)
     }
+    return this.#result.promise.finally(() => signal?.removeEventListener('abort', abort))
   }
 
   /** Retire pending work and the worker; repeated calls after settlement are harmless. */
@@ -118,29 +105,15 @@ export class ProofEngine {
   }
 
   #onMessage(message: FromWorker): void {
-    if (this.#phase === 'settled') return
+    if (this.#settled) return
     switch (message.type) {
-      case 'booted':
-        this.#emit({
-          event: 'proof-worker-bootstrap',
-          phase: 'finished',
-          timestamp: message.timestamp,
-        })
-        break
       case 'event':
+        if (message.event.event === 'zk-proof-generation') this.#event = message.event.event
         this.#emit(message.event)
         break
-      case 'backend-ready':
-        this.#backendAt = message.timestamp
-        this.#finishPreparation()
-        break
-      case 'witness-ready':
-        this.#ready.resolve()
-        break
       case 'result':
-        this.#phase = 'settled'
-        // Leave the worker its bounded grace period for the decompressed CRS write.
-        this.#worker = undefined
+        this.#settled = true
+        // The worker closes itself after its bounded grace period for the decompressed CRS write.
         this.#result.resolve(message.result)
         break
       case 'error':
@@ -151,30 +124,10 @@ export class ProofEngine {
     }
   }
 
-  #finishPreparation(): void {
-    if (
-      this.#phase !== 'preparing' ||
-      this.#inputsAt === undefined ||
-      this.#backendAt === undefined
-    )
-      return
-    this.#phase = 'prepared'
-    this.#emit({
-      event: 'zk-proof-preparation',
-      phase: 'finished',
-      timestamp: Math.max(this.#inputsAt, this.#backendAt),
-    })
-  }
-
   #fail(reason: unknown): void {
-    if (this.#phase === 'settled') return
-    this.#phase = 'settled'
+    if (this.#settled) return
+    this.#settled = true
     this.#worker?.terminate()
-    const error = toCeremonyError(
-      reason,
-      this.#generating ? 'zk-proof-generation' : 'zk-proof-preparation',
-    )
-    this.#ready.reject(error)
-    this.#result.reject(error)
+    this.#result.reject(toCeremonyError(reason, this.#event))
   }
 }

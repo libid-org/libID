@@ -16,6 +16,16 @@ vi.mock('./barretenberg.assets.js', () => ({
 
 let workers: FakeWorker[]
 
+const booted = (timestamp: number) => ({
+  type: 'event',
+  event: { event: 'proof-worker-bootstrap', phase: 'finished', timestamp },
+})
+
+const generating = {
+  type: 'event',
+  event: { event: 'zk-proof-generation', phase: 'started', timestamp: 2 },
+}
+
 beforeEach(() => {
   assetUrl.mockImplementation(({ path }) => `https://ccdp.test/assets/${path}`)
   vi.stubGlobal('location', { href: 'https://ccdp.test/prover' })
@@ -38,7 +48,7 @@ function engine(extra: Partial<ProofEngineOptions> = {}) {
   const events: OperationEvent[] = []
   const instance = new ProofEngine({ ...options, emit: (event) => events.push(event), ...extra })
   const worker = workers.at(-1)!
-  worker.reply({ type: 'booted', timestamp: 1 })
+  worker.reply(booted(1))
   return {
     instance,
     postMessage: worker.postMessage,
@@ -69,8 +79,8 @@ it('posts one preload immediately on spawn with resolved resource URLs and the r
     // The CRS base is the declared CRS directory.
     crsPath: 'https://ccdp.test/assets/crs/',
   })
-  worker.reply({ type: 'booted', timestamp: 1 })
-  worker.reply({ type: 'booted', timestamp: 2 })
+  worker.reply(booted(1))
+  worker.reply(booted(2))
   expect(worker.postMessage).toHaveBeenCalledOnce()
   instance.destroy()
   // Without a request, the worker applies its default and cap.
@@ -115,11 +125,8 @@ it('cancels an early witness, terminates the worker and ignores late delivery [L
     type: 'event',
     event: { event: 'proof-backend-initialization', phase: 'started', timestamp: 2 },
   })
-  expect(e.postMessage).toHaveBeenCalledTimes(1)
-  e.send({ type: 'witness-ready' })
-  await vi.waitFor(() =>
-    expect(e.postMessage).toHaveBeenCalledWith({ type: 'prove', inputs: { fixture: 1 } }),
-  )
+  expect(e.postMessage).toHaveBeenCalledWith({ type: 'prove', inputs: { fixture: 1 } })
+  e.send(generating)
   e.send({ type: 'event', event: { event: 'witness', phase: 'started', timestamp: 3 } })
   controller.abort()
   await rejected
@@ -135,31 +142,22 @@ it('cancels an early witness, terminates the worker and ignores late delivery [L
   expect(e.terminate).toHaveBeenCalledOnce()
 })
 
-it('rejects an already-aborted proof without dispatching its inputs or finishing preparation', async () => {
+it('rejects an already-aborted proof without dispatching its inputs', async () => {
   const e = engine()
-  e.send({ type: 'backend-ready', timestamp: 2 })
   const reason = new Error('Ceremony closed')
   await expect(e.instance.prove({ fixture: 1 }, AbortSignal.abort(reason))).rejects.toMatchObject({
     event: 'zk-proof-preparation',
     message: 'Ceremony closed',
   })
-  e.send({ type: 'witness-ready' })
-  await Promise.resolve()
   expect(e.postMessage).toHaveBeenCalledTimes(1)
   expect(e.terminate).toHaveBeenCalledOnce()
-  expect(e.events).not.toContainEqual(
-    expect.objectContaining({ event: 'zk-proof-preparation', phase: 'finished' }),
-  )
 })
 
 it('delivers one proof, rejects a second request and ignores messages after settlement', async () => {
   const e = engine()
   const result = e.instance.prove({ fixture: 1 })
   await expect(e.instance.prove({ fixture: 2 })).rejects.toThrow('Proof engine is single-use')
-  e.send({ type: 'witness-ready' })
-  await vi.waitFor(() =>
-    expect(e.postMessage).toHaveBeenLastCalledWith({ type: 'prove', inputs: { fixture: 1 } }),
-  )
+  expect(e.postMessage).toHaveBeenLastCalledWith({ type: 'prove', inputs: { fixture: 1 } })
   const proof = {
     proof: new Uint8Array(64),
     publicInputs: [],
@@ -177,7 +175,7 @@ it('delivers one proof, rejects a second request and ignores messages after sett
   expect(e.postMessage).toHaveBeenCalledTimes(2)
 })
 
-it('initialization failure releases waiting inputs without dispatching them [LIBID-PROVER-014]', async () => {
+it('initialization failure rejects the waiting proof [LIBID-PROVER-014]', async () => {
   const e = engine()
   const result = e.instance.prove({ fixture: 1 })
   // The worker names the span that failed, as it does for its backend initialization.
@@ -185,8 +183,6 @@ it('initialization failure releases waiting inputs without dispatching them [LIB
   const rejected = expect(result).rejects.toMatchObject({ event })
   e.send({ type: 'error', event, message: 'Proof engine failed' })
   await rejected
-  e.send({ type: 'witness-ready' })
-  expect(e.postMessage).toHaveBeenCalledTimes(1)
   expect(e.terminate).toHaveBeenCalledOnce()
 })
 
@@ -215,9 +211,8 @@ it('fails the proof when its inputs cannot be posted to the worker', async () =>
     throw new DOMException('Inputs could not be cloned', 'DataCloneError')
   })
   const result = e.instance.prove({ fixture: 1 })
-  e.send({ type: 'witness-ready' })
   await expect(result).rejects.toMatchObject({
-    event: 'zk-proof-generation',
+    event: 'zk-proof-preparation',
     message: 'Inputs could not be cloned',
   })
   expect(e.terminate).toHaveBeenCalledOnce()
@@ -232,25 +227,6 @@ it.each([
   e.send(message)
   await expect(result).rejects.toMatchObject({ event: 'zk-proof-preparation', message: reason })
   expect(e.terminate).toHaveBeenCalledOnce()
-})
-
-it('preparation finishes only once both backend and inputs are ready, without blocking witness dispatch', async () => {
-  const e = engine()
-  const result = e.instance.prove({ fixture: 1 }).catch(() => {})
-  e.send({ type: 'witness-ready' })
-  await vi.waitFor(() =>
-    expect(e.postMessage).toHaveBeenCalledWith({ type: 'prove', inputs: { fixture: 1 } }),
-  )
-  expect(
-    e.events.filter((x) => x.event === 'zk-proof-preparation' && x.phase === 'finished'),
-  ).toHaveLength(0)
-  const timestamp = performance.timeOrigin + performance.now() + 1
-  e.send({ type: 'backend-ready', timestamp })
-  expect(
-    e.events.filter((x) => x.event === 'zk-proof-preparation' && x.phase === 'finished'),
-  ).toEqual([{ event: 'zk-proof-preparation', phase: 'finished', timestamp }])
-  e.instance.destroy()
-  await result
 })
 
 it('reports an uncaught worker error without its source location', async () => {

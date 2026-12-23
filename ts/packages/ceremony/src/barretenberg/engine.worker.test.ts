@@ -112,13 +112,20 @@ async function worker(
       postMessage.mock.calls.some(
         ([m]) => m.event?.event === event && m.event?.phase === 'finished',
       ),
+    /** Whether both resource spans have finished, so the worker can execute a witness. */
+    loaded: () =>
+      ['proof-circuit-load', 'proof-wasm-load'].every((event) =>
+        postMessage.mock.calls.some(
+          ([m]) => m.event?.event === event && m.event?.phase === 'finished',
+        ),
+      ),
     errors: () => postMessage.mock.calls.filter(([m]) => m.type === 'error').map(([m]) => m),
   }
 }
 
 it('uses the released VK with exact ZK Keccak settings and preserves proof encoding [LIBID-PROVER-001]', async () => {
   const w = await worker()
-  await expect.poll(() => w.has('witness-ready')).toBe(true)
+  await expect.poll(() => w.loaded()).toBe(true)
   w.prove({ fixture: 1 })
   await expect.poll(() => w.has('result')).toBe(true)
   expect(w.request).toHaveBeenCalledWith('https://ccdp.test/vk', {
@@ -155,7 +162,7 @@ it('loads the same circuit on browsers without Uint8Array.fromBase64', async () 
   try {
     if (native) Object.defineProperty(Uint8Array, 'fromBase64', { value: undefined })
     const w = await worker()
-    await expect.poll(() => w.has('witness-ready')).toBe(true)
+    await expect.poll(() => w.loaded()).toBe(true)
     w.prove({})
     await expect.poll(() => w.has('result')).toBe(true)
     expect(mocks.prove.mock.calls[0][0].circuit.bytecode).toEqual(Uint8Array.of(1, 2, 3))
@@ -167,7 +174,7 @@ it('loads the same circuit on browsers without Uint8Array.fromBase64', async () 
 it('delivers a finished proof even when releasing the backend fails', async () => {
   const w = await worker()
   mocks.destroy.mockRejectedValue(new Error('destroy failed'))
-  await expect.poll(() => w.has('witness-ready')).toBe(true)
+  await expect.poll(() => w.loaded()).toBe(true)
   w.prove({ fixture: 1 })
   await expect.poll(() => w.has('result')).toBe(true)
   expect(w.errors()).toEqual([])
@@ -178,7 +185,7 @@ it.each(['missing', 'empty'])(
   async (kind) => {
     const w = await worker(new Response(null, { status: kind === 'missing' ? 404 : 200 }))
     await expect.poll(() => w.has('error')).toBe(true)
-    expect(w.has('witness-ready')).toBe(false)
+    expect(w.loaded()).toBe(false)
     expect(mocks.destroy).toHaveBeenCalledOnce()
     expect(mocks.prove).not.toHaveBeenCalled()
   },
@@ -186,7 +193,7 @@ it.each(['missing', 'empty'])(
 
 it('preserves cleanup when bb rejects the supplied key [LIBID-PROVER-001]', async () => {
   const w = await worker()
-  await expect.poll(() => w.has('witness-ready')).toBe(true)
+  await expect.poll(() => w.loaded()).toBe(true)
   mocks.prove.mockRejectedValueOnce(new Error('Invalid verification key'))
   w.prove({})
   await expect.poll(() => w.has('error')).toBe(true)
@@ -217,7 +224,7 @@ it.each(['backend', 'resources'])(
     expect(mocks.acvm).toHaveBeenCalledExactlyOnceWith({ module_or_path: '/acvm.wasm' })
     expect(mocks.abi).toHaveBeenCalledExactlyOnceWith({ module_or_path: '/abi.wasm' })
     expect(w.request).toHaveBeenCalledTimes(2)
-    expect(w.has('witness-ready')).toBe(false)
+    expect(w.loaded()).toBe(false)
     const resources = () => {
       acvm.resolve()
       abi.resolve()
@@ -226,17 +233,28 @@ it.each(['backend', 'resources'])(
     if (first === 'backend') {
       backend.resolve()
       await expect.poll(() => w.finished('proof-backend-initialization')).toBe(true)
-      expect(w.has('witness-ready')).toBe(false)
+      expect(w.loaded()).toBe(false)
       resources()
     } else {
       resources()
       await expect.poll(() => w.finished('proof-circuit-load')).toBe(true)
-      await expect.poll(() => w.has('witness-ready')).toBe(true)
+      await expect.poll(() => w.loaded()).toBe(true)
       backend.resolve()
     }
-    await expect.poll(() => w.has('witness-ready')).toBe(true)
+    await expect.poll(() => w.loaded()).toBe(true)
+    await expect.poll(() => w.finished('proof-backend-initialization')).toBe(true)
+    expect(w.finished('proof-worker-bootstrap')).toBe(true)
+    // Preparation still waits for the inputs.
+    expect(w.finished('zk-proof-preparation')).toBe(false)
     expect(mocks.destroy).not.toHaveBeenCalled()
     expect(mocks.execute).not.toHaveBeenCalled()
+    w.prove({})
+    await expect.poll(() => w.has('result')).toBe(true)
+    // With everything ready, preparation ends before generation starts.
+    const marks = w.postMessage.mock.calls.map(([m]) => `${m.event?.event}/${m.event?.phase}`)
+    const prepared = marks.indexOf('zk-proof-preparation/finished')
+    expect(prepared).toBeGreaterThan(-1)
+    expect(marks[prepared + 1]).toBe('zk-proof-generation/started')
   },
 )
 
@@ -293,7 +311,7 @@ it.each([
   async ({ threads, hardwareConcurrency, capped }) => {
     vi.stubGlobal('navigator', { hardwareConcurrency })
     const w = await worker(undefined, { threads })
-    await expect.poll(() => w.has('backend-ready')).toBe(true)
+    await expect.poll(() => w.finished('proof-backend-initialization')).toBe(true)
     expect(mocks.create).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ threads: capped }),
     )
@@ -312,8 +330,6 @@ it('a duplicate preload fails once and releases the started backend', async () =
     .toBe(true)
   await expect.poll(() => mocks.destroy.mock.calls.length).toBe(1)
   expect(mocks.create).toHaveBeenCalledOnce()
-  expect(w.has('witness-ready')).toBe(false)
-  expect(w.has('backend-ready')).toBe(false)
 })
 
 it.each(['circuit', 'wasm'])(
@@ -331,7 +347,7 @@ it.each(['circuit', 'wasm'])(
     expect(mocks.destroy).not.toHaveBeenCalled()
     backend.resolve()
     await expect.poll(() => mocks.destroy.mock.calls.length).toBe(1)
-    expect(w.has('witness-ready')).toBe(false)
+    expect(w.loaded()).toBe(false)
     expect(mocks.prove).not.toHaveBeenCalled()
   },
 )
@@ -344,7 +360,7 @@ it('releases an initialized backend when Noir loading fails [LIBID-PROVER-014]',
   acvm.reject(new Error('WASM load failed'))
   await expect.poll(() => w.has('error')).toBe(true)
   expect(mocks.destroy).toHaveBeenCalledOnce()
-  expect(w.has('witness-ready')).toBe(false)
+  expect(w.loaded()).toBe(false)
 })
 
 it.each([
@@ -355,7 +371,7 @@ it.each([
   async (_, pointsBuf, cached) => {
     mocks.srsInit.mockResolvedValueOnce({ pointsBuf })
     const w = await worker()
-    await expect.poll(() => w.has('backend-ready')).toBe(true)
+    await expect.poll(() => w.finished('proof-backend-initialization')).toBe(true)
     expect(mocks.crs).toHaveBeenCalledExactlyOnceWith(2 ** 17, 'https://crs.test/')
     expect(mocks.srsInit).toHaveBeenCalledExactlyOnceWith({
       pointsBuf: g1,
@@ -370,7 +386,7 @@ it.each([
 it('retries a backend whose memory reservation WebKit refuses with the iOS 1 GiB maximum', async () => {
   mocks.initialize.mockRejectedValueOnce(new RangeError('Out of memory'))
   const w = await worker()
-  await expect.poll(() => w.has('backend-ready')).toBe(true)
+  await expect.poll(() => w.finished('proof-backend-initialization')).toBe(true)
   expect(mocks.create).toHaveBeenCalledTimes(2)
   expect(mocks.create.mock.calls[0][0].memory).toBeUndefined()
   expect(mocks.create.mock.calls[1][0]).toMatchObject({ threads: 4, memory: { maximum: 2 ** 14 } })
@@ -410,7 +426,7 @@ it('releases the backend when its SRS cannot be loaded [LIBID-PROVER-014]', asyn
   expect(mocks.destroy).not.toHaveBeenCalled()
   backend.resolve()
   await expect.poll(() => mocks.destroy.mock.calls.length).toBe(1)
-  expect(w.has('backend-ready')).toBe(false)
+  expect(w.finished('proof-backend-initialization')).toBe(false)
 })
 
 it('starts CRS loading alongside Barretenberg initialization and keeps uncompressed caching off the proving path', async () => {
@@ -423,8 +439,8 @@ it('starts CRS loading alongside Barretenberg initialization and keeps uncompres
   expect(mocks.create).toHaveBeenCalledOnce()
   expect(mocks.crs).toHaveBeenCalledOnce()
   backend.resolve()
-  await expect.poll(() => w.has('backend-ready')).toBe(true)
-  await expect.poll(() => w.has('witness-ready')).toBe(true)
+  await expect.poll(() => w.finished('proof-backend-initialization')).toBe(true)
+  await expect.poll(() => w.loaded()).toBe(true)
   // Proving runs while uncompressed CRS caching is still in flight.
   w.prove({ fixture: 1 })
   await expect.poll(() => w.has('result')).toBe(true)
@@ -443,7 +459,7 @@ it.each(['finishes', 'stalls'])('closes after delivery when the CRS write %s', a
   mocks.srsInit.mockResolvedValueOnce({ pointsBuf: Uint8Array.of(9, 9) })
   mocks.cacheUncompressed.mockReturnValueOnce(cached.promise)
   const w = await worker()
-  await expect.poll(() => w.has('backend-ready')).toBe(true)
+  await expect.poll(() => w.finished('proof-backend-initialization')).toBe(true)
   const delivered = Promise.withResolvers<void>()
   w.postMessage.mockImplementation(({ type }) => {
     if (type === 'result') delivered.resolve()
@@ -463,14 +479,21 @@ it.each(['finishes', 'stalls'])('closes after delivery when the CRS write %s', a
 
 it('backend failure does not wait for pending resource loads [LIBID-PROVER-014]', async () => {
   const key = Promise.withResolvers<Response>()
-  mocks.initialize.mockRejectedValueOnce(new Error('Backend unavailable'))
+  const backend = Promise.withResolvers<void>()
+  mocks.initialize.mockReturnValueOnce(backend.promise)
   const w = await worker(key.promise)
+  w.prove({ fixture: 1 })
+  backend.reject(new Error('Backend unavailable'))
   await expect.poll(() => w.has('error')).toBe(true)
   expect(mocks.destroy).not.toHaveBeenCalled()
+  // Nor do resources that load afterwards revive the inputs held for them.
   key.resolve(new Response(Uint8Array.of(11, 12)))
-  await expect.poll(() => w.finished('proof-circuit-load')).toBe(true)
-  expect(w.has('witness-ready')).toBe(false)
+  await expect.poll(() => w.loaded()).toBe(true)
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(mocks.execute).not.toHaveBeenCalled()
   expect(mocks.prove).not.toHaveBeenCalled()
+  expect(w.finished('zk-proof-preparation')).toBe(false)
+  expect(w.errors()).toHaveLength(1)
 })
 
 it.each(['witness', 'backend'])(
@@ -481,10 +504,11 @@ it.each(['witness', 'backend'])(
     mocks.initialize.mockReturnValueOnce(backend.promise)
     const w = await worker()
     mocks.execute.mockReturnValueOnce(pending.promise)
-    await expect.poll(() => w.has('witness-ready')).toBe(true)
+    await expect.poll(() => w.loaded()).toBe(true)
     w.prove({ fixture: 1 })
-    expect(mocks.execute).toHaveBeenCalledExactlyOnceWith({ fixture: 1 })
+    await expect.poll(() => mocks.execute.mock.calls).toEqual([[{ fixture: 1 }]])
     expect(mocks.prove).not.toHaveBeenCalled()
+    expect(w.finished('zk-proof-preparation')).toBe(false)
     const finishWitness = () => pending.resolve(witness())
     if (first === 'witness') finishWitness()
     else backend.resolve()
@@ -492,6 +516,7 @@ it.each(['witness', 'backend'])(
       .poll(() => w.finished(first === 'witness' ? 'witness' : 'proof-backend-initialization'))
       .toBe(true)
     expect(mocks.prove).not.toHaveBeenCalled()
+    expect(w.finished('zk-proof-preparation')).toBe(first === 'backend')
     if (first === 'witness') backend.resolve()
     else finishWitness()
     await expect.poll(() => w.has('result')).toBe(true)
@@ -505,14 +530,29 @@ it('reports witness failure promptly and destroys a late backend once [LIBID-PRO
   mocks.initialize.mockReturnValueOnce(backend.promise)
   const w = await worker()
   mocks.execute.mockRejectedValueOnce(new Error('Witness failed'))
-  await expect.poll(() => w.has('witness-ready')).toBe(true)
+  await expect.poll(() => w.loaded()).toBe(true)
   w.prove({})
   await expect.poll(() => w.has('error')).toBe(true)
   expect(mocks.destroy).not.toHaveBeenCalled()
   backend.resolve()
   await expect.poll(() => mocks.destroy.mock.calls.length).toBe(1)
+  expect(w.finished('zk-proof-preparation')).toBe(false)
   expect(mocks.prove).not.toHaveBeenCalled()
   expect(w.has('result')).toBe(false)
+})
+
+it('refuses a second preload while the finished proof releases its backend', async () => {
+  const w = await worker()
+  const destroyed = Promise.withResolvers<undefined>()
+  mocks.destroy.mockReturnValueOnce(destroyed.promise)
+  await expect.poll(() => w.loaded()).toBe(true)
+  w.prove({})
+  await expect.poll(() => mocks.destroy.mock.calls.length).toBe(1)
+  w.send(preload)
+  await expect.poll(() => w.has('error')).toBe(true)
+  expect(w.errors()[0].message).toBe('Duplicate engine initialization')
+  destroyed.resolve(undefined)
+  expect(mocks.create).toHaveBeenCalledOnce()
 })
 
 it('logs the Noir call stack of a witness failure from a debug-symbol circuit', async () => {
@@ -520,7 +560,7 @@ it('logs the Noir call stack of a witness failure from a debug-symbol circuit', 
   const w = await worker()
   const noirCallStack = ['main.nr:12:5']
   mocks.execute.mockRejectedValueOnce(Object.assign(new Error('Witness failed'), { noirCallStack }))
-  await expect.poll(() => w.has('witness-ready')).toBe(true)
+  await expect.poll(() => w.loaded()).toBe(true)
   w.prove({})
   await expect.poll(() => w.has('error')).toBe(true)
   expect(log).toHaveBeenCalledExactlyOnceWith('[ceremony] Noir call stack', noirCallStack)
@@ -533,7 +573,7 @@ it('backend failure cannot wait for or revive a pending witness [LIBID-PROVER-01
   mocks.initialize.mockReturnValueOnce(backend.promise)
   const w = await worker()
   mocks.execute.mockReturnValueOnce(pending.promise)
-  await expect.poll(() => w.has('witness-ready')).toBe(true)
+  await expect.poll(() => w.loaded()).toBe(true)
   w.prove({})
   backend.reject(new Error('Backend failed'))
   await expect.poll(() => w.has('error')).toBe(true)
@@ -550,7 +590,7 @@ it('inflates a SharedArrayBuffer-backed witness without failing Response constru
   const shared = new Uint8Array(new SharedArrayBuffer(gz.length))
   shared.set(gz)
   mocks.execute.mockResolvedValueOnce({ witness: shared })
-  await expect.poll(() => w.has('witness-ready')).toBe(true)
+  await expect.poll(() => w.loaded()).toBe(true)
   w.prove({ fixture: 1 })
   await expect.poll(() => w.has('result')).toBe(true)
   expect(mocks.prove).toHaveBeenCalledWith(
@@ -562,7 +602,7 @@ it('a duplicate request fails once and cannot deliver a late proof [LIBID-PROVER
   const proof = Promise.withResolvers<unknown>()
   const w = await worker()
   mocks.prove.mockReturnValueOnce(proof.promise)
-  await expect.poll(() => w.has('witness-ready')).toBe(true)
+  await expect.poll(() => w.loaded()).toBe(true)
   w.prove({})
   await expect.poll(() => mocks.prove.mock.calls.length).toBe(1)
   w.prove({})
@@ -572,4 +612,17 @@ it('a duplicate request fails once and cannot deliver a late proof [LIBID-PROVER
   expect(mocks.destroy).toHaveBeenCalledOnce()
   expect(w.errors()).toHaveLength(1)
   expect(w.has('result')).toBe(false)
+})
+
+it('holds inputs posted with the preload until its resources load, then finishes preparation', async () => {
+  const key = Promise.withResolvers<Response>()
+  const w = await worker(key.promise)
+  w.prove({ fixture: 1 })
+  await expect.poll(() => w.finished('proof-backend-initialization')).toBe(true)
+  expect(w.finished('zk-proof-preparation')).toBe(false)
+  expect(mocks.execute).not.toHaveBeenCalled()
+  key.resolve(new Response(Uint8Array.of(11, 12)))
+  await expect.poll(() => w.has('result')).toBe(true)
+  expect(w.finished('zk-proof-preparation')).toBe(true)
+  expect(mocks.execute).toHaveBeenCalledExactlyOnceWith({ fixture: 1 })
 })

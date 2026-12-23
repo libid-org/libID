@@ -10,10 +10,7 @@ export interface RawProof {
 }
 
 export type FromWorker =
-  | { type: 'booted'; timestamp: number }
-  | { type: 'witness-ready' } // Noir can execute the witness; bb may still be initializing.
   | { type: 'event'; event: OperationEvent }
-  | { type: 'backend-ready'; timestamp: number }
   | { type: 'result'; result: RawProof }
   | { type: 'error'; message: string; event: string }
 

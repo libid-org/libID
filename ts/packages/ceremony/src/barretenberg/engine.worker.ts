@@ -102,10 +102,17 @@ async function inflate(bytes: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
   return new Uint8Array(await new Response(stream).arrayBuffer())
 }
 
-/** One circuit's backend, witness readiness and single proof, from preload to result. */
+interface Resources {
+  noir: Noir
+  circuit: ProvingCircuit
+}
+
+/** One circuit's backend, resources and single proof, from preload to result. */
 class EngineWorker {
-  #state: 'new' | 'loading' | 'ready' | 'proving' | 'done' = 'new'
-  #ready: { noir: Noir; circuit: ProvingCircuit } | null = null
+  #event = 'zk-proof-preparation'
+  #done = false
+  #proving = false
+  #resources: Promise<Resources> | null = null
   #backend: Promise<{ api: Api; caching: Promise<void> }> | null = null
 
   receive(message: ToWorker): void {
@@ -120,20 +127,17 @@ class EngineWorker {
   }
 
   #fail(error: unknown): void {
-    if (this.#state === 'done') return
-    const event = this.#state === 'proving' ? 'zk-proof-generation' : 'zk-proof-preparation'
-    this.#state = 'done'
-    this.#ready = null
+    if (this.#done) return
+    this.#done = true
     // Also releases a backend that finishes initializing after a sibling failed.
     void this.#destroyBackend().catch(() => {})
-    const failure = toCeremonyError(error, event)
+    const failure = toCeremonyError(error, this.#event)
     send({ type: 'error', message: errorMessage(failure), event: failure.event })
   }
 
-  /** Start bb initialization alongside circuit/key and Noir loading; witness readiness does not await bb. */
+  /** Start bb, circuit/key and Noir loading together; any failure reports at once. */
   async #preload(message: Preload): Promise<void> {
-    if (this.#state !== 'new') throw new Error('Duplicate engine initialization')
-    this.#state = 'loading'
+    if (this.#resources || this.#done) throw new Error('Duplicate engine initialization')
     // bb.js shares its memory exactly when SharedArrayBuffer and isolation are present.
     if (!self.crossOriginIsolated || typeof SharedArrayBuffer === 'undefined') {
       throw new Error('Proof worker requires cross-origin isolation')
@@ -141,59 +145,27 @@ class EngineWorker {
     const threads = workerThreads(message.threads)
     if (!Number.isInteger(threads) || threads < MIN_PROOF_THREADS)
       throw new Error('Multithreaded backend unavailable')
-    const backend = span('proof-backend-initialization', () => bn254Backend(threads, message))
-    this.#backend = backend
-    void backend.catch((error) => this.#fail(error))
-    const [{ compiled, circuit }] = await Promise.all([
-      span('proof-circuit-load', async () => {
-        const [response, keyResponse] = await Promise.all(
-          [message.circuitUrl, message.verificationKeyUrl].map((url) =>
-            fetch(url, { credentials: 'same-origin', redirect: 'error' }),
-          ),
-        )
-        if (!response.ok || !keyResponse.ok) throw new Error('Circuit resource request failed')
-        const [compiled, key] = await Promise.all([
-          response.json() as Promise<Circuit>,
-          keyResponse.arrayBuffer(),
-        ])
-        // An empty key asks bb to recompute it; a missing release artifact must fail instead.
-        if (!key.byteLength) throw new Error('Empty verification key')
-        return {
-          compiled,
-          circuit: {
-            name: 'circuit',
-            bytecode: await inflate(decodeBytecode(compiled.bytecode)),
-            verificationKey: new Uint8Array(key),
-          },
-        }
-      }),
-      span('proof-wasm-load', async () => {
-        // Bundled worker URLs cannot infer wasm-bindgen's original sibling WASM paths.
-        // Noir must share these initialized ACVM/ABI modules, not load a second copy.
-        await Promise.all([
-          initACVM({ module_or_path: message.acvmUrl }),
-          initAbi({ module_or_path: message.abiUrl }),
-        ])
-      }),
-    ])
-    if (this.#state !== 'loading') return
-    this.#ready = { noir: new Noir(compiled), circuit }
-    this.#state = 'ready'
-    send({ type: 'witness-ready' })
-    void backend
-      .then(() => {
-        if (this.#state !== 'done') send({ type: 'backend-ready', timestamp: now() })
-      })
-      .catch((error) => this.#fail(error))
+    this.#backend = span('proof-backend-initialization', () => bn254Backend(threads, message))
+    this.#resources = loadResources(message)
+    await Promise.all([this.#backend, this.#resources])
   }
 
   async #prove(message: Extract<ToWorker, { type: 'prove' }>): Promise<void> {
-    const ready = this.#ready
-    const backend = this.#backend
-    if (!ready || !backend || this.#state !== 'ready') throw new Error('Proof engine is not ready')
-    this.#state = 'proving'
-    emit({ event: 'zk-proof-generation', phase: 'started', timestamp: now() })
-    const { noir, circuit } = ready
+    const [backend, resources] = [this.#backend, this.#resources]
+    if (!backend || !resources || this.#proving) throw new Error('Proof engine is not ready')
+    this.#proving = true
+    // Preparation ends once the inputs, the resources and the backend are all here.
+    let waiting = 2
+    const prepared = () => {
+      if (--waiting === 0 && !this.#done)
+        emit({ event: 'zk-proof-preparation', phase: 'finished', timestamp: now() })
+    }
+    void backend.then(prepared, () => {})
+    const { noir, circuit } = await resources
+    if (this.#done) return
+    prepared()
+    this.#event = 'zk-proof-generation'
+    emit({ event: this.#event, phase: 'started', timestamp: now() })
     const [{ api, caching }, { witness }] = await Promise.all([
       backend,
       span('witness', () =>
@@ -204,15 +176,11 @@ class EngineWorker {
         }),
       ),
     ])
-    if (this.#state !== 'proving') return
+    if (this.#done) return
     const generated = await span('proof', async () =>
-      api.circuitProve({
-        circuit,
-        witness: await inflate(witness),
-        settings: PROVING_SETTINGS,
-      }),
+      api.circuitProve({ circuit, witness: await inflate(witness), settings: PROVING_SETTINGS }),
     )
-    if (this.#state !== 'proving') return
+    if (this.#done) return
     const proof = new Uint8Array(generated.proof.length * FIELD_BYTES)
     generated.proof.forEach((field, i) => {
       proof.set(field, i * FIELD_BYTES)
@@ -221,12 +189,11 @@ class EngineWorker {
       proof,
       publicInputs: generated.publicInputs.map((field) => `0x${bytesToHex(field)}`),
     }
-    emit({ event: 'zk-proof-generation', phase: 'finished', timestamp: now() })
+    emit({ event: this.#event, phase: 'finished', timestamp: now() })
     // The proof is finished; failing to release the backend cannot take it back.
     await span('proof-backend-destroy', () => this.#destroyBackend()).catch(() => {})
-    if (this.#state !== 'proving') return
-    this.#ready = null
-    this.#state = 'done'
+    if (this.#done) return
+    this.#done = true
     send({ type: 'result', result })
     // Only the best-effort IndexedDB write can still need this worker.
     const timer = setTimeout(() => self.close(), CACHE_GRACE_MS)
@@ -237,8 +204,45 @@ class EngineWorker {
   }
 }
 
+/** The circuit, its released key and the Noir runtime that executes its witness. */
+async function loadResources(message: Preload): Promise<Resources> {
+  const [{ compiled, circuit }] = await Promise.all([
+    span('proof-circuit-load', async () => {
+      const [response, keyResponse] = await Promise.all(
+        [message.circuitUrl, message.verificationKeyUrl].map((url) =>
+          fetch(url, { credentials: 'same-origin', redirect: 'error' }),
+        ),
+      )
+      if (!response.ok || !keyResponse.ok) throw new Error('Circuit resource request failed')
+      const [compiled, key] = await Promise.all([
+        response.json() as Promise<Circuit>,
+        keyResponse.arrayBuffer(),
+      ])
+      // An empty key asks bb to recompute it; a missing release artifact must fail instead.
+      if (!key.byteLength) throw new Error('Empty verification key')
+      return {
+        compiled,
+        circuit: {
+          name: 'circuit',
+          bytecode: await inflate(decodeBytecode(compiled.bytecode)),
+          verificationKey: new Uint8Array(key),
+        },
+      }
+    }),
+    span('proof-wasm-load', async () => {
+      // Bundled worker URLs cannot infer wasm-bindgen's original sibling WASM paths.
+      // Noir must share these initialized ACVM/ABI modules, not load a second copy.
+      await Promise.all([
+        initACVM({ module_or_path: message.acvmUrl }),
+        initAbi({ module_or_path: message.abiUrl }),
+      ])
+    }),
+  ])
+  return { noir: new Noir(compiled), circuit }
+}
+
 const engine = new EngineWorker()
 
-send({ type: 'booted', timestamp: now() })
+emit({ event: 'proof-worker-bootstrap', phase: 'finished', timestamp: now() })
 
 self.addEventListener('message', (event: MessageEvent<ToWorker>) => engine.receive(event.data))
