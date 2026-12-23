@@ -23,6 +23,7 @@ interface PendingLoad {
   dispatched: Promise<AssetSource>
   received: Promise<Outcome>
   retry?: Promise<Outcome>
+  replacement?: PendingLoad
   read: () => Promise<Response>
   complete: Promise<void>
   /**
@@ -218,12 +219,12 @@ export class AssetCache {
       if (other) {
         dispatched.resolve('network')
         other.download.watch()
-        // Follow a stall retry; stop at a pause of whichever download runs.
+        // Follow its own stall retry; stop at a pause of whichever download runs.
         let outcome: Outcome | 'held' = 'stalled'
         while (outcome === 'stalled' && other) {
           const held = other.download.held().then(() => 'held' as const)
           outcome = await Promise.race([other.received, held])
-          if (outcome === 'stalled') other = this.pending.get(requestKey(other.spec))
+          if (outcome === 'stalled') other = other.replacement
         }
         if (outcome === 'received') {
           await other!.complete
@@ -276,6 +277,7 @@ export class AssetCache {
           replacement = this.flight(spec, true)
           replacement.download.watch()
           replacement.crs = load.crs
+          load.replacement = replacement
           load.retry = replacement.received
         }
         reported = this.onStall?.(spec, stall, load.retry).catch(() => {})

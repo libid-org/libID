@@ -1702,3 +1702,27 @@ it('fetches G1 whole once the retry of the other size it waits for is paused [LI
   expect(initOf(fetching, 2).headers).toEqual({})
   expect(takeCrs(waiter.crs)?.['crs-source']).toBe('full')
 })
+
+it('fetches G1 whole once the retry of the other size it waits for stalls too', async () => {
+  vi.useFakeTimers()
+  memoryCaches()
+  // The smaller size never answers; the larger one answers whole.
+  const fetching = vi.fn(async (url: string) =>
+    url === large.url
+      ? new Response(new Uint8Array([1, 2, 3, 4]))
+      : new Promise<Response>(() => {}),
+  )
+  vi.stubGlobal('fetch', fetching)
+  const cache = prefixCache()
+  const job = cache.prefetch(small)
+  await job.dispatched
+  const waiter = cache.prefetch(large)
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(await job.received).toBe('stalled')
+  // A reader of the retry starts the smaller size afresh, before the waiter sees the retry end.
+  void cache.load(small).response.catch(() => cache.load(small))
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(fetching.mock.calls.map(([url]) => url)).toEqual([small.url, small.url, large.url])
+  await waiter.complete
+  expect(takeCrs(waiter.crs)?.['crs-source']).toBe('full')
+})
