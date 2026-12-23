@@ -452,7 +452,13 @@ it.each([
 
 it.each([
   ['fewer points', async () => new Uint8Array(2 ** 16 * 64)],
-  ['no IndexedDB', async () => Promise.reject(new DOMException('denied', 'SecurityError'))],
+  ['a refused IndexedDB', async () => Promise.reject(new DOMException('denied', 'SecurityError'))],
+  [
+    'no IndexedDB',
+    () => {
+      throw new ReferenceError('indexedDB is not defined')
+    },
+  ],
 ])('downloads compressed G1 with %s stored', async (_, stored) => {
   mocks.stored.mockImplementationOnce(stored)
   const w = await worker()

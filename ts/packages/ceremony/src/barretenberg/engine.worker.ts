@@ -47,7 +47,12 @@ const download = (url: string) =>
 /** Stored decompressed points, a larger set's prefix included; else the compressed download. */
 async function g1Points(points: number, url: string): Promise<Uint8Array> {
   const size = points * DECOMPRESSED_POINT_BYTES
-  const stored = await get<Uint8Array>(DECOMPRESSED_G1).catch(() => undefined)
+  let stored: Uint8Array | undefined
+  try {
+    stored = await get<Uint8Array>(DECOMPRESSED_G1)
+  } catch {
+    // idb-keyval opens IndexedDB synchronously, so a missing or refused one can throw here too.
+  }
   // bb tells the two forms apart by length, so it takes exactly this many points.
   if (stored && stored.length >= size)
     return stored.length === size ? stored : stored.slice(0, size)
