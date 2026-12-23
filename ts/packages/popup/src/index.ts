@@ -15,4 +15,4 @@ export type {
   Message,
   MessageType,
 } from './message.js'
-export { type CurrentOptions, currentWindow, PopupWindow } from './window.js'
+export { type CurrentOptions, closeWindow, currentWindow, PopupWindow } from './window.js'

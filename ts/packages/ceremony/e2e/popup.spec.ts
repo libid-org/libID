@@ -94,7 +94,7 @@ for (const wildcard of [false, true])
         throw error
       }
       await expectIsolatedProver(popup)
-      expect(await popup.evaluate(() => window.closeCalls)).toBe(1)
+      await expect.poll(() => popup.evaluate(() => window.closeCalls)).toBe(1)
       expect(await page.evaluate(() => window.ceremonyClosed)).toBeUndefined()
       await expectApplicationContinues(page)
       expect(errors).toEqual([])

@@ -274,7 +274,7 @@ for (const platform of platformIds) {
     const popup = await launch(`?platform=${platform}`)
     await expect.poll(() => page.evaluate(() => window.result)).toEqual({ status: 'denied' })
     await expectIsolatedProver(popup)
-    expect(await popup.evaluate(() => window.closeCalls)).toBe(1)
+    await expect.poll(() => popup.evaluate(() => window.closeCalls)).toBe(1)
     expect(
       await page.evaluate(() =>
         window.events.some(
@@ -322,7 +322,7 @@ for (const platform of platformIds) {
       if (corrupt) {
         await expectIsolatedProver(popup)
         // The failure page asked to close once it was drawn.
-        expect(await popup.evaluate(() => window.closeCalls)).toBe(1)
+        await expect.poll(() => popup.evaluate(() => window.closeCalls)).toBe(1)
       }
       // The Prover closes its window once it has sent the proof.
       else await expect.poll(() => popup.isClosed()).toBe(true)
