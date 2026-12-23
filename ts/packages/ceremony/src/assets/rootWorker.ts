@@ -3,7 +3,7 @@ import { installPortKeeper } from '@libid/popup/worker'
 import { now } from '../events.js'
 import { hasExactKeys, isRecord } from '../primitives.js'
 import { AssetCache } from './cache.js'
-import { type CrsObservation, takeCrs } from './crs.js'
+import { type CrsObservation, isG1, storedCrs, takeCrs } from './crs.js'
 import type { AssetRequest } from './index.js'
 import { Journal } from './journal.js'
 import { requestKey } from './keys.js'
@@ -101,15 +101,22 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
       reply.close()
       return true
     }
+    event.waitUntil(dispatchProfile(reply, profile, requests))
+    return true
+  }
+
+  async function dispatchProfile(reply: MessagePort, profile: string, requests: AssetRequest[]) {
     const started = performance.now()
+    const missing = new Set(await cache.unstored(requests))
     // Requests marked later start once the rest settle; this reply does not wait for that.
     // Later downloads an earlier run of the profile left running, as a failed run releases them,
     // or paused wait for that too, so a retry's first wave has the link; unless they would soon
     // finish, as on a fast link. A pause this run's Prover takes meanwhile ends at its release.
+    // With the first wave stored there is nothing to give way to.
     const later = requests.filter((r) => r.later)
-    const waiting = cache.pause(later)
+    const immediate = requests.filter((r) => !r.later && missing.has(r))
+    const waiting = immediate.length > 0 && cache.pause(later)
     if (!waiting && !held.has(profile)) cache.resume(later)
-    const immediate = requests.filter((r) => !r.later)
     const first = immediate.map((r) => cache.prefetch(r))
     const arrived = Promise.all(first.map((j) => j.received)).then((outcomes) =>
       outcomes.every((outcome) => outcome === 'received'),
@@ -118,21 +125,24 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
       void arrived.then(() => {
         if (!held.has(profile)) cache.resume(later)
       })
-    const jobs = [...first, ...later.map((r) => cache.prefetch(r, true))]
+    const jobs = [
+      ...first,
+      ...later.filter((r) => missing.has(r)).map((r) => cache.prefetch(r, true)),
+    ]
     const dispatch = Promise.all(jobs.map((j) => j.dispatched)).then((sources) => {
-      const cached = sources.filter((source) => source === 'cache').length
-      const crs = jobs.find((job) => job.crs)?.crs
-      const took =
-        cached < sources.length
-          ? Promise.all(jobs.map((j) => j.received))
-              // As in `remaining`: a stalled download settles with its one retry.
-              .then((outcomes) =>
-                outcomes.includes('stalled') ? Promise.all(jobs.map((j) => j.retry())) : undefined,
-              )
-              .then(() => performance.now() - started)
-          : undefined
+      const fetched = sources.filter((source) => source === 'network').length
+      const g1 = requests.find((r) => isG1(r) && !missing.has(r))
+      const crs = g1 ? { report: storedCrs(g1.bytes!) } : jobs.find((job) => job.crs)?.crs
+      const took = fetched
+        ? Promise.all(jobs.map((j) => j.received))
+            // As in `remaining`: a stalled download settles with its one retry.
+            .then((outcomes) =>
+              outcomes.includes('stalled') ? Promise.all(jobs.map((j) => j.retry())) : undefined,
+            )
+            .then(() => performance.now() - started)
+        : undefined
       downloads.set(profile, { took, crs })
-      const ack = { dispatched: true, cached, fetched: sources.length - cached }
+      const ack = { dispatched: true, cached: requests.length - fetched, fetched }
       // Only an outstanding first wave needs more replies. Its own jobs already tell us
       // when to release later downloads, even if another popup dispatches the same profile.
       if (later.length && sources.slice(0, first.length).includes('network')) {
@@ -142,8 +152,7 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
       reply.postMessage(ack)
       reply.close()
     })
-    event.waitUntil(Promise.all([dispatch, ...jobs.map((j) => j.complete)]).then(() => {}))
-    return true
+    await Promise.all([dispatch, ...jobs.map((j) => j.complete)])
   }
 
   /**

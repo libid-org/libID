@@ -1,4 +1,4 @@
-import type { CrsObservation, CrsReport } from './crs.js'
+import { type CrsObservation, type CrsReport, isG1 } from './crs.js'
 import { Download, Stalled } from './download.js'
 import type { AssetRequest } from './index.js'
 import { requestKey } from './keys.js'
@@ -99,7 +99,7 @@ export class AssetCache {
       else if (load.stage() === 'retrieving') retrieving.push(load)
       else if (load.stage() === 'lookup') lookups.push(load)
     }
-    const [missing, sources] = await Promise.all([
+    const [unstored, sources] = await Promise.all([
       this.storage.unstored(idle),
       Promise.all(lookups.map((load) => load.dispatched)),
     ])
@@ -110,8 +110,13 @@ export class AssetCache {
     if (outcomes.includes('stalled')) await Promise.all(retrieving.map((load) => load.retry))
     return {
       pending: retrieving.length,
-      missing: missing + outcomes.filter((outcome) => outcome !== 'received').length,
+      missing: unstored.length + outcomes.filter((outcome) => outcome !== 'received').length,
     }
+  }
+
+  /** The `specs` without a stored copy, told without opening any. */
+  unstored(specs: AssetRequest[]): Promise<AssetRequest[]> {
+    return this.storage.unstored(specs)
   }
 
   /**
@@ -124,7 +129,7 @@ export class AssetCache {
     if (!later) this.resume([spec])
     const load = this.flight(spec)
     const { download } = load
-    if (spec.mirror && spec.bytes && spec.url.endsWith('/g1_compressed.dat')) load.crs ??= {}
+    if (isG1(spec)) load.crs ??= {}
     return {
       crs: load.crs,
       dispatched: source(load),

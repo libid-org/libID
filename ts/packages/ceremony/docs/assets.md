@@ -34,7 +34,9 @@ required registration or control is terminal.
 
 The private Worker message accepts an asset profile, never caller-supplied URLs.
 The dispatch acknowledgement means every selected request has a cache hit, a
-fetch invocation or, for a request marked later, a queued fetch. It does not wait
+fetch invocation or, for a request marked later, a queued fetch. One listing of
+Cache Storage's keys tells which copies are stored, without opening any: WebKit
+would load each whole body to match it. The acknowledgement does not wait
 for response bodies or persistence. Only after that acknowledgement and popup
 authentication may Prefetch emit `prefetch-dispatch.finished` and Client navigate
 to Authorization.

@@ -467,6 +467,36 @@ it('counts every spec missing when Cache Storage is inaccessible [LIBID-BROWSER-
   })
 })
 
+it('names the requests without a stored copy from one listing, and all of them when it fails [LIBID-BROWSER-029]', async () => {
+  const stored = new Map<string, Response>()
+  const match = vi.fn(async (k: string) => stored.get(k)?.clone())
+  const keys = vi.fn(async () => [...stored.keys()].map((k) => new Request(k)))
+  vi.stubGlobal('caches', {
+    open: async () => ({
+      match,
+      keys,
+      put: async (k: string, r: Response) => {
+        stored.set(k, r)
+      },
+    }),
+  })
+  vi.stubGlobal('fetch', async () => body(2, { status: 206 }))
+  const cache = new AssetCache('https://ccdp.example')
+  await cache.load(spec).complete
+  match.mockClear()
+  // The same file at another range is another entry.
+  const specs = [
+    { url: 'https://assets.example/plain', bytes: 2 },
+    spec,
+    { ...spec, range: 'bytes=0-3', bytes: 4 },
+  ]
+  expect(await cache.unstored(specs)).toEqual([specs[0], specs[2]])
+  expect(keys).toHaveBeenCalledOnce()
+  expect(match).not.toHaveBeenCalled()
+  keys.mockRejectedValueOnce(new DOMException('denied', 'SecurityError'))
+  expect(await cache.unstored(specs)).toEqual(specs)
+})
+
 it('streams ranged cached bodies as 206 without eagerly consuming them', async () => {
   const hit = new Response(new Uint8Array([4, 5]), {
     headers: {
