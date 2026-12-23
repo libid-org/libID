@@ -10,6 +10,7 @@ const spec = { url: 'https://assets.example/g1', range: 'bytes=0-1', bytes: 2 }
 afterEach(() => {
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
+  vi.useRealTimers()
 })
 
 /** Deliver `request` through an empty cache whose network answers with `response`. */
@@ -817,12 +818,15 @@ interface Answer {
   open?: true
   /** The network drops the body after its chunks. */
   drop?: true
+  /** The response waits for this, as a retrieval still arriving. */
+  until?: Promise<unknown>
 }
 
 /** A network whose nth call streams the nth answer; an abort of the call's signal errors it. */
 function streaming(...answers: Answer[]) {
   const fetching = vi.fn(async (_url: string, init: RequestInit) => {
     const answer = answers[fetching.mock.calls.length - 1]
+    if (answer.until) await answer.until
     const body = new ReadableStream<Uint8Array>({
       start(controller) {
         for (const chunk of answer.chunks) controller.enqueue(new Uint8Array(chunk))
@@ -1508,4 +1512,93 @@ it('resumes a paused G1 suffix after both cached and downloaded bytes', async ()
     'crs-attempts': 2,
     'crs-transfer-bytes': 602,
   })
+})
+
+const suffix = { status: 206, headers: { 'Content-Range': 'bytes 2-3/4' }, chunks: [[3, 4]] }
+
+it.each([
+  { arriving: small, asked: large, rest: [suffix], source: 'suffix', fetched: 2 },
+  { arriving: large, asked: small, rest: [], source: 'prefix', fetched: 0 },
+])(
+  'seeds the $asked.bytes-byte G1 from the $arriving.bytes-byte one still arriving [LIBID-ASSET-021]',
+  async ({ arriving, asked, rest, source, fetched }) => {
+    memoryCaches()
+    const arrive = Promise.withResolvers<void>()
+    const whole = [1, 2, 3, 4].slice(0, arriving.bytes)
+    const fetching = streaming({ chunks: [whole], until: arrive.promise }, ...rest)
+    const cache = prefixCache()
+    const job = cache.prefetch(arriving)
+    expect(await job.dispatched).toBe('network')
+    const waiter = cache.prefetch(asked)
+    expect(await waiter.dispatched).toBe('network')
+    const load = cache.load(asked)
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(fetching).toHaveBeenCalledOnce()
+    arrive.resolve()
+    expect([...(await (await load.response).bytes())]).toEqual([1, 2, 3, 4].slice(0, asked.bytes))
+    expect(fetching).toHaveBeenCalledTimes(1 + rest.length)
+    if (rest.length) expect(initOf(fetching, 1).headers).toEqual({ Range: 'bytes=2-3' })
+    expect(takeCrs(job.crs)?.['crs-source']).toBe('full')
+    expect(takeCrs(waiter.crs)).toMatchObject({
+      'crs-source': source,
+      'crs-size': asked.bytes,
+      'crs-reused-bytes': 2,
+      'crs-fetch-bytes': fetched,
+    })
+  },
+)
+
+it.each(['before', 'after'])(
+  'fetches G1 whole once the other size it would wait for is paused %s [LIBID-ASSET-021]',
+  async (when) => {
+    memoryCaches()
+    const arrive = Promise.withResolvers<void>()
+    const fetching = streaming(
+      { chunks: [[1, 2]], until: arrive.promise },
+      { chunks: [[1, 2, 3, 4]] },
+    )
+    const cache = prefixCache()
+    await cache.prefetch(small).dispatched
+    if (when === 'before') expect(cache.pause([small])).toBe(true)
+    const waiter = cache.prefetch(large)
+    await waiter.dispatched
+    if (when === 'after') expect(cache.pause([small])).toBe(true)
+    await waiter.complete
+    expect(takeCrs(waiter.crs)?.['crs-source']).toBe('full')
+    // The waiter leaves the hold in place.
+    arrive.resolve()
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(fetching).toHaveBeenCalledTimes(2)
+  },
+)
+
+it('fetches G1 whole when the other size it waited for fails', async () => {
+  memoryCaches()
+  const arrive = Promise.withResolvers<void>()
+  streaming({ status: 503, chunks: [], until: arrive.promise }, { chunks: [[1, 2, 3, 4]] })
+  const cache = prefixCache()
+  const job = cache.prefetch(small)
+  await job.dispatched
+  const waiter = cache.prefetch(large)
+  await waiter.dispatched
+  arrive.resolve()
+  expect(await job.received).toBe('failed')
+  await waiter.complete
+  expect(takeCrs(waiter.crs)).toMatchObject({ 'crs-source': 'full', 'crs-fetch-bytes': 4 })
+})
+
+it('watches the other G1 size it waits for, then follows its retry', async () => {
+  vi.useFakeTimers()
+  memoryCaches()
+  const fetching = streaming({ chunks: [[1]], open: true }, { chunks: [[1, 2]] }, suffix)
+  const cache = prefixCache()
+  const job = cache.prefetch(small)
+  await job.dispatched
+  const waiter = cache.prefetch(large)
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(await job.received).toBe('stalled')
+  await waiter.complete
+  expect(fetching).toHaveBeenCalledTimes(3)
+  expect(initOf(fetching, 2).headers).toEqual({ Range: 'bytes=2-3' })
+  expect(takeCrs(waiter.crs)?.['crs-source']).toBe('suffix')
 })

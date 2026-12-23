@@ -18,13 +18,17 @@ export type StallObserver = (
 ) => Promise<void>
 
 interface PendingLoad {
+  spec: AssetRequest
   crs?: CrsObservation
   dispatched: Promise<AssetSource>
   received: Promise<Outcome>
   retry?: Promise<Outcome>
   read: () => Promise<Response>
   complete: Promise<void>
-  /** A cache lookup, a network retrieval, then a settled response while persistence finishes. */
+  /**
+   * A cache lookup, which can wait for another G1 size to be stored, a network retrieval, then a
+   * settled response while persistence finishes.
+   */
   stage: () => 'lookup' | 'retrieving' | 'settled'
   download: Download
 }
@@ -195,7 +199,8 @@ export class AssetCache {
 
   /**
    * Return the existing flight for `spec` or start one backed by Cache Storage then `fetch`. A
-   * miss held by a pause is already dispatched and retrieving.
+   * miss held by a pause is already dispatched and retrieving. A G1 miss looks again once another
+   * size arriving meanwhile is stored, unless a pause holds that one.
    */
   private flight(spec: AssetRequest, retry = false): PendingLoad {
     const key = requestKey(spec)
@@ -208,7 +213,16 @@ export class AssetCache {
     let writing: Promise<void> | undefined
     let source: CrsReport['crs-source'] = 'full'
     const response = (async () => {
-      const { hit, prefix, save } = await this.storage.lookup(spec)
+      let found = await this.storage.lookup(spec)
+      const other = !found.hit && found.prefix === undefined && found.save && this.arriving(spec)
+      if (other) {
+        dispatched.resolve('network')
+        other.download.watch()
+        const held = other.download.held().then(() => false)
+        if (await Promise.race([other.complete.then(() => true), held]))
+          found = await this.storage.lookup(spec)
+      }
+      const { hit, prefix, save } = found
       if (hit) {
         source = 'exact'
         dispatched.resolve('cache')
@@ -282,6 +296,7 @@ export class AssetCache {
       (error) => (error instanceof Stalled ? settle('stalled', error) : settle('failed')),
     )
     const load: PendingLoad = {
+      spec,
       dispatched: dispatched.promise,
       received,
       complete: received.then(async () => {
@@ -306,5 +321,13 @@ export class AssetCache {
     }
     this.pending.set(key, load)
     return load
+  }
+
+  /** A retrieval of another G1 size past its own lookup, so never one waiting on `spec`. */
+  private arriving(spec: AssetRequest): PendingLoad | undefined {
+    if (!isG1(spec)) return
+    for (const load of this.pending.values())
+      if (load.stage() !== 'lookup' && isG1(load.spec) && load.spec.bytes !== spec.bytes)
+        return load
   }
 }

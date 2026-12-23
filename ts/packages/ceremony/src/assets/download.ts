@@ -156,6 +156,7 @@ export class Download {
   started?: number
   private prefix?: PartialBody
   private paused?: PromiseWithResolvers<void>
+  private pausing?: PromiseWithResolvers<void>
   private running?: AbortController
   private watched = false
   private timer?: ReturnType<typeof setTimeout>
@@ -187,9 +188,18 @@ export class Download {
     this.timer = setTimeout(check, DOWNLOAD_SILENCE_MS)
   }
 
+  /** Settles at once while this retrieval is paused, else at its next pause. */
+  held(): Promise<void> {
+    if (this.paused) return Promise.resolve()
+    this.pausing ??= Promise.withResolvers()
+    return this.pausing.promise
+  }
+
   pause(): void {
     if (this.paused) return
     this.paused = Promise.withResolvers<void>()
+    this.pausing?.resolve()
+    this.pausing = undefined
     clearTimeout(this.timer)
     this.running?.abort()
   }

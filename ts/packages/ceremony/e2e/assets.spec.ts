@@ -393,11 +393,13 @@ test('Prefetch loads every CRS file its profile declares from the CCDP origin [L
     .toBe(urls.length)
 })
 
-for (const [first, second] of [
-  ['x/1', 'google/1'],
-  ['google/1', 'github/1'],
-]) {
-  test(`reuses the cached G1 prefix from ${first} for ${second} [LIBID-ASSET-021]`, async ({
+for (const [first, second, arriving] of [
+  ['x/1', 'google/1', false],
+  ['google/1', 'github/1', false],
+  ['x/1', 'google/1', true],
+  ['google/1', 'github/1', true],
+] as const) {
+  test(`reuses the ${arriving ? 'arriving' : 'cached'} G1 prefix from ${first} for ${second} [LIBID-ASSET-021]`, async ({
     ccdp,
     page,
     request,
@@ -415,28 +417,39 @@ for (const [first, second] of [
       await navigator.serviceWorker.ready
     }, rootWorkerPath())
     await page.waitForFunction(() => !!navigator.serviceWorker.controller)
-    for (const spec of [a, b]) {
-      const crs = await page.evaluate(
-        async ({ profile, url }) => {
-          const ask = (type: string) =>
-            new Promise<Record<string, unknown>>((resolve) => {
-              const { port1, port2 } = new MessageChannel()
-              port1.onmessage = ({ data }) => {
-                port1.close()
-                resolve(data)
-              }
-              navigator.serviceWorker.controller!.postMessage({ type, profile }, [port2])
-            })
-          await ask('ceremony-prefetch')
-          // Another profile can reuse only a stored range, and storing follows the download. By
-          // then Firefox has the Resource Timing entry too, often milliseconds after the body.
-          const cache = await caches.open('libid-ceremony-assets-v1')
-          const key = `/__libid_ceremony_cache__/${encodeURIComponent(`${location.origin}${url}\n`)}`
-          while (!(await cache.match(key))) await new Promise((resolve) => setTimeout(resolve, 50))
-          return (await ask('ceremony-downloads')).crs as Record<string, unknown>
-        },
-        { ...spec, profile: spec === a ? first : second },
+    const ask = (type: string, profile: string) =>
+      page.evaluate(
+        (message) =>
+          new Promise<Record<string, unknown>>((resolve) => {
+            const { port1, port2 } = new MessageChannel()
+            port1.onmessage = ({ data }) => {
+              port1.close()
+              resolve(data)
+            }
+            navigator.serviceWorker.controller!.postMessage(message, [port2])
+          }),
+        { type, profile },
       )
+    // The second profile asks for its G1 while the first one's is held on the wire.
+    if (arriving) {
+      await request.get(`${assetControl(a.url)}&hold`)
+      const sent = await assetCount(a.url)
+      await ask('ceremony-prefetch', first)
+      await expect.poll(() => assetCount(a.url)).toBe(sent + 1)
+      await ask('ceremony-prefetch', second)
+      await request.get(`${assetControl(a.url)}&release`)
+    }
+    for (const spec of [a, b]) {
+      const profile = spec === a ? first : second
+      if (!arriving) await ask('ceremony-prefetch', profile)
+      // Another profile can reuse only a stored range, and storing follows the download. By
+      // then Firefox has the Resource Timing entry too, often milliseconds after the body.
+      await page.evaluate(async ({ url }) => {
+        const cache = await caches.open('libid-ceremony-assets-v1')
+        const key = `/__libid_ceremony_cache__/${encodeURIComponent(`${location.origin}${url}\n`)}`
+        while (!(await cache.match(key))) await new Promise((resolve) => setTimeout(resolve, 50))
+      }, spec)
+      const crs = (await ask('ceremony-downloads', profile)).crs as Record<string, unknown>
       const reused = spec === a ? 0 : 4194304
       expect(crs).toMatchObject({
         'crs-source': spec === a ? 'full' : second === 'google/1' ? 'suffix' : 'prefix',

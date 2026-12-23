@@ -113,8 +113,10 @@ direction it reads just the first 4 MiB of a stored 8 MiB file. Both paths check
 the resulting bytes against the SHA-256 pin in the requested file's URL before
 delivery and save a separate exact entry. A cold Google or Telegram load still
 fetches one whole file. Missing or unusable cached bytes
-and refused ranges fall back to a whole fetch. Simultaneous cold requests for
-different G1 sizes remain independent.
+and refused ranges fall back to a whole fetch. A cold request made while the
+other G1 size is still downloading or being stored waits for that entry and
+reuses it the same way. It fetches whole if that download fails or a pause
+holds it, and never lifts the pause.
 
 Fetches use `force-cache`, so Cache Storage misses or denial can still reuse the
 browser HTTP cache. The Worker fetches without credentials and only intercepts
