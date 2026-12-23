@@ -1,4 +1,4 @@
-import { type Message, PopupConnection, PopupWindow } from '@libid/popup'
+import { accept, currentWindow, type Message, type PopupConnection } from '@libid/popup'
 import { journalEvent } from '../../assets/journal.js'
 import { profileKey, route } from '../../assets/keys.js'
 import {
@@ -37,7 +37,7 @@ export async function startProver(fragment: string): Promise<void> {
     const input = readProver(fragment)
     // Popup reports the isolation hop just before it releases this page to the fallback.
     const hop = { leaving: false }
-    const connection = PopupConnection.accept(PopupWindow.current(fragment, { scope: '/' }), {
+    const connection = accept(currentWindow(fragment, { scope: '/' }), {
       connectionId: input.ceremonyId,
       allowedApplicationOrigins: [input.applicationOrigin],
       isolationFallbackUrl: location.origin + route('prover/fallback'),

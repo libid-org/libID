@@ -13,8 +13,8 @@ const { registerRootWorker, dispatchPrefetch, drainJournal } = vi.hoisted(() => 
 }))
 vi.mock('@libid/popup', async (original) => ({
   ...(await original<typeof import('@libid/popup')>()),
-  PopupConnection: { accept: () => connection },
-  PopupWindow: { current: vi.fn() },
+  accept: () => connection,
+  currentWindow: vi.fn(),
 }))
 vi.mock('../../assets/registration.js', () => ({
   registerRootWorker,

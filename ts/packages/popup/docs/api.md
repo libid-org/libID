@@ -105,6 +105,9 @@ connection.on(Start, start => { /* ... */ })
 await connection.ready
 ```
 
+`accept` and `currentWindow` are the same functions as named exports. A popup
+document that imports only them leaves the application side out of its bundle.
+
 `accept` returns synchronously and selects its carrier afterwards, so
 handlers registered before the caller yields precede every delivery; `ready`
 settles once a carrier is selected and rejects with a `PopupError` if the

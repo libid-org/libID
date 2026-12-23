@@ -1031,6 +1031,21 @@ class PopupEndpoint<Out extends Message, In extends Message> extends Endpoint<Ou
   }
 }
 
+/**
+ * Constructs the popup endpoint synchronously so handlers registered before
+ * the caller yields precede every delivery; `ready` settles once a carrier
+ * is selected.
+ */
+export function accept<Out extends Message, In extends Message = Out>(
+  popupWindow: PopupWindow,
+  options: AcceptOptions,
+): PopupConnection<Out, In> {
+  if (!(popupWindow instanceof CurrentWindow)) {
+    throw new TypeError('accept requires the PopupWindow returned by PopupWindow.current')
+  }
+  return new PopupEndpoint<Out, In>(popupWindow, options)
+}
+
 export const PopupConnection = {
   connect<Out extends Message, In extends Message = Out>(
     popupWindow: PopupWindow,
@@ -1042,18 +1057,6 @@ export const PopupConnection = {
     return new ApplicationEndpoint<Out, In>(popupWindow, options)
   },
 
-  /**
-   * Constructs the popup endpoint synchronously so handlers registered before
-   * the caller yields precede every delivery; `ready` settles once a carrier
-   * is selected.
-   */
-  accept<Out extends Message, In extends Message = Out>(
-    popupWindow: PopupWindow,
-    options: AcceptOptions,
-  ): PopupConnection<Out, In> {
-    if (!(popupWindow instanceof CurrentWindow)) {
-      throw new TypeError('accept requires the PopupWindow returned by PopupWindow.current')
-    }
-    return new PopupEndpoint<Out, In>(popupWindow, options)
-  },
+  /** See {@link accept}. */
+  accept,
 }
