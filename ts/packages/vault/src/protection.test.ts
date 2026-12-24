@@ -1,0 +1,314 @@
+import { ed25519 } from '@noble/curves/ed25519.js'
+import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { copyBytes, equalBytes } from './bytes.js'
+import { Vault } from './index.js'
+import { generateWrappingKeyPair } from './seal.js'
+import {
+  FakeWebAuthn,
+  installFakeIndexedDb,
+  putRawHeader,
+  readRawHeader,
+  uniqueDbName,
+} from './test-helpers.js'
+
+describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detection', () => {
+  let webauthn: FakeWebAuthn
+
+  beforeEach(() => {
+    installFakeIndexedDb()
+    webauthn = new FakeWebAuthn()
+    webauthn.install()
+  })
+
+  afterEach(() => {
+    webauthn.uninstall()
+  })
+
+  it('reports protectionSupport without prompting or writing storage', async () => {
+    webauthn.config.clientCapabilityPrf = true
+    expect(await Vault.protectionSupport()).toBe('unknown')
+    expect(webauthn.createCalls).toBe(0)
+    expect(webauthn.getCalls).toBe(0)
+
+    webauthn.config.clientCapabilityPrf = false
+    expect(await Vault.protectionSupport()).toBe('unsupported')
+
+    // Missing WebAuthn entirely -> unsupported
+    webauthn.uninstall()
+    expect(await Vault.protectionSupport()).toBe('unsupported')
+    webauthn.install()
+  })
+
+  it('upgrades a populated vault atomically, rotates both PQ+P-256 wrapping keys, and isolates unlock per context', async () => {
+    const name = uniqueDbName('protect-upgrade')
+    const vault = await Vault.open({ name })
+    const scope = vault.scope('wallet')
+
+    const edKey = await scope.generate('ed25519', { label: 'Ed' })
+    const secpKey = await scope.generate('secp256k1', { label: 'Secp' })
+    const pqKey = await scope.generate('ml-dsa-65', { label: 'PQ' })
+    const passkeyKey = await scope.generate('passkey', { label: 'Hardware' })
+
+    const oldHeader = (await readRawHeader(name)) as {
+      wrappingPublicKey: { p256: Uint8Array; mlKem768: Uint8Array }
+    }
+
+    // Verify protect() starts credentials.create() synchronously before first await (gesture-safe)
+    const beforeCreate = webauthn.createCalls
+    const protectPromise = vault.protect()
+    expect(webauthn.createCalls).toBe(beforeCreate + 1)
+    await protectPromise
+
+    expect(await vault.state()).toBe('unlocked')
+    const newHeader = (await readRawHeader(name)) as {
+      wrappingPublicKey: { p256: Uint8Array; mlKem768: Uint8Array }
+      protection: { kind: string; credentialId: Uint8Array }
+    }
+    expect(newHeader.protection.kind).toBe('passkey')
+    // Both classical P-256 and post-quantum ML-KEM-768 wrapping keys rotated on protect()
+    expect(equalBytes(newHeader.wrappingPublicKey.p256, oldHeader.wrappingPublicKey.p256)).toBe(
+      false,
+    )
+    expect(
+      equalBytes(newHeader.wrappingPublicKey.mlKem768, oldHeader.wrappingPublicKey.mlKem768),
+    ).toBe(false)
+
+    // Unlocked context signs all sealed keys without additional prompts
+    const msg = new TextEncoder().encode('post-protect')
+    const getsBefore = webauthn.getCalls
+    const edSig = await scope.sign(edKey, msg)
+    const secpSig = await scope.sign(secpKey, msg)
+    const pqSig = await scope.sign(pqKey, msg)
+    expect(webauthn.getCalls).toBe(getsBefore)
+    expect(ed25519.verify(edSig.bytes, msg, edKey.publicKey, { zip215: false })).toBe(true)
+    expect(secpSig.bytes).toHaveLength(64)
+    expect(ml_dsa65.verify(pqSig.bytes, msg, pqKey.publicKey)).toBe(true)
+
+    // Passkey key still prompts on sign even while vault is unlocked
+    await scope.sign(passkeyKey, msg)
+    expect(webauthn.getCalls).toBe(getsBefore + 1)
+
+    // Second context opens locked (unlocked state is never persisted or shared)
+    const otherTab = await Vault.open({ name })
+    expect(await otherTab.state()).toBe('locked')
+    const otherScope = otherTab.scope('wallet')
+
+    // Cheap to add while locked: generating sealed keys needs zero prompts or unlock!
+    const lockedGenerated = await otherScope.generate('ml-dsa-65', { label: 'Added While Locked' })
+    expect(webauthn.createCalls).toBe(beforeCreate + 1)
+    expect(await otherScope.list()).toHaveLength(5)
+
+    // Signing sealed keys while locked fails with `locked`
+    await expect(otherScope.sign(lockedGenerated, msg)).rejects.toMatchObject({
+      code: 'locked',
+      retryable: false,
+    })
+
+    // Unlocking takes exactly 1 prompt started before first await
+    const getsBeforeUnlock = webauthn.getCalls
+    const unlockPromise = otherTab.unlock()
+    expect(webauthn.getCalls).toBe(getsBeforeUnlock + 1)
+    await unlockPromise
+    expect(await otherTab.state()).toBe('unlocked')
+
+    // Every key (including keys generated while locked) signs with zero prompts
+    const lockedSig = await otherScope.sign(lockedGenerated, msg)
+    expect(ml_dsa65.verify(lockedSig.bytes, msg, lockedGenerated.publicKey)).toBe(true)
+    expect(webauthn.getCalls).toBe(getsBeforeUnlock + 1)
+
+    // lock() re-locks only this context
+    otherTab.lock()
+    expect(await otherTab.state()).toBe('locked')
+    expect(await vault.state()).toBe('unlocked')
+
+    vault.close()
+    otherTab.close()
+  })
+
+  it('supports two-step PRF (hmac-secret security keys) and Safari 27.2 omitted getPublicKey()', async () => {
+    webauthn.config.prfMode = 'two-step'
+    webauthn.config.omitPublicKeyOnCreateWithExtensions = true
+
+    const name = uniqueDbName('two-step-prf')
+    const vault = await Vault.open({ name })
+    const scope = vault.scope('app')
+    const key = await scope.generate('ed25519')
+
+    await vault.protect()
+    expect(webauthn.createCalls).toBe(1)
+    expect(webauthn.getCalls).toBe(1)
+    expect(await vault.state()).toBe('unlocked')
+
+    // Subsequent unlock takes exactly 1 prompt
+    vault.lock()
+    await vault.unlock()
+    expect(webauthn.getCalls).toBe(2)
+    expect((await scope.sign(key, new Uint8Array([1, 2, 3]))).bytes).toHaveLength(64)
+    vault.close()
+  })
+
+  it('can protect an empty vault directly and rejects protecting an already-protected vault', async () => {
+    const name = uniqueDbName('protect-empty')
+    const vault = await Vault.open({ name })
+    expect(await vault.state()).toBe('empty')
+
+    await vault.protect()
+    expect(await vault.state()).toBe('unlocked')
+
+    await expect(vault.protect()).rejects.toMatchObject({ code: 'protected', retryable: false })
+    vault.close()
+  })
+
+  it('leaves the vault unchanged when protect() fails due to unsupported PRF, missing UV, or cancel', async () => {
+    const name = uniqueDbName('protect-fail')
+    const vault = await Vault.open({ name })
+    const scope = vault.scope('app')
+    const key = await scope.generate('secp256k1')
+
+    webauthn.config.prfMode = 'unsupported'
+    await expect(vault.protect()).rejects.toMatchObject({ code: 'unsupported' })
+    expect(await vault.state()).toBe('unprotected')
+
+    webauthn.config.prfMode = 'inline'
+    webauthn.config.nextCreateError = new DOMException('User declined', 'NotAllowedError')
+    await expect(vault.protect()).rejects.toMatchObject({ code: 'cancelled' })
+    expect(await vault.state()).toBe('unprotected')
+
+    webauthn.config.prfMode = 'two-step'
+    webauthn.config.userVerified = false
+    await expect(vault.protect()).rejects.toMatchObject({ code: 'unsupported' })
+    expect(await vault.state()).toBe('unprotected')
+
+    // Existing key still signs cleanly
+    expect((await scope.sign(key, new Uint8Array([9]))).bytes).toHaveLength(64)
+    vault.close()
+  })
+
+  it('never downgrades a protected vault on failed/cancelled/lost unlock or tampered header', async () => {
+    const name = uniqueDbName('no-downgrade')
+    const vault = await Vault.open({ name })
+    const scope = vault.scope('app')
+    const key = await scope.generate('ed25519')
+    await vault.protect()
+    const rawProtectedHeader = structuredClone(await readRawHeader(name)) as {
+      protection: { credentialId: Uint8Array; wrappedMlKemSeed: Uint8Array }
+    }
+    vault.lock()
+
+    // 1. Declined prompt -> cancelled, still locked
+    webauthn.config.nextGetError = new DOMException('Declined', 'NotAllowedError')
+    await expect(vault.unlock()).rejects.toMatchObject({ code: 'cancelled' })
+    expect(await vault.state()).toBe('locked')
+
+    // 2. Wrong authenticator credential -> not-found, still locked
+    const decoyKey = await scope.generate('passkey')
+    webauthn.config.forceCredentialId = decoyKey.credentialId
+    await expect(vault.unlock()).rejects.toMatchObject({ code: 'not-found' })
+    expect(await vault.state()).toBe('locked')
+
+    // 3. No UV -> unsupported, still locked
+    webauthn.config.userVerified = false
+    await expect(vault.unlock()).rejects.toMatchObject({ code: 'unsupported' })
+    webauthn.config.userVerified = true
+    expect(await vault.state()).toBe('locked')
+
+    // 4. Tampered wrappedMlKemSeed -> corrupted, still locked (never downgraded)
+    const tampered = structuredClone(rawProtectedHeader)
+    tampered.protection.wrappedMlKemSeed[0] = (tampered.protection.wrappedMlKemSeed[0] ?? 0) ^ 0xff
+    await putRawHeader(name, tampered)
+    await expect(vault.unlock()).rejects.toMatchObject({ code: 'corrupted' })
+    expect(await vault.state()).toBe('locked')
+
+    // Restore valid header, then delete unlock passkey at authenticator -> cancelled, still locked
+    await putRawHeader(name, rawProtectedHeader)
+    webauthn.deleteCredential(rawProtectedHeader.protection.credentialId)
+    await expect(vault.unlock()).rejects.toMatchObject({ code: 'cancelled' })
+    expect(await vault.state()).toBe('locked')
+
+    // Sealed key stays listed, cannot sign, wipe() is the clean escape hatch
+    expect((await scope.list()).some((k) => k.id === key.id)).toBe(true)
+    await expect(scope.sign(key, new Uint8Array([1]))).rejects.toMatchObject({ code: 'locked' })
+    await vault.wipe()
+    expect(await vault.state()).toBe('empty')
+    vault.close()
+  })
+
+  it('catches a swapped header.wrappingPublicKey immediately in an unlocked context (Review Concern #4)', async () => {
+    const name = uniqueDbName('swapped-pk')
+    const vault = await Vault.open({ name })
+    const scope = vault.scope('app')
+    await vault.protect()
+    expect(await vault.state()).toBe('unlocked')
+
+    const header = (await readRawHeader(name)) as {
+      v: number
+      wrappingPublicKey: { p256: Uint8Array; mlKem768: Uint8Array }
+      protection: Record<string, unknown>
+    }
+    const attacker = await generateWrappingKeyPair(false)
+    try {
+      // Attacker replaces ONLY wrappingPublicKey while leaving header.protection intact
+      await putRawHeader(name, {
+        ...header,
+        wrappingPublicKey: {
+          p256: copyBytes(attacker.publicKey.p256),
+          mlKem768: copyBytes(attacker.publicKey.mlKem768),
+        },
+      })
+    } finally {
+      attacker.erase()
+    }
+
+    // Unlocked tab immediately catches the swap on generate() BEFORE sealing any new key to the attacker!
+    await expect(scope.generate('secp256k1')).rejects.toMatchObject({ code: 'corrupted' })
+    expect(await scope.list()).toEqual([])
+    vault.close()
+  })
+
+  it('cleanly re-locks an unlocked tab when another tab legitimately wipes and re-protects', async () => {
+    const name = uniqueDbName('reprotect')
+    const tabA = await Vault.open({ name })
+    const tabB = await Vault.open({ name })
+    await tabA.protect()
+    expect(await tabA.state()).toBe('unlocked')
+
+    // Tab B legitimately wipes and creates a new protected vault with a new unlock passkey
+    await tabB.wipe()
+    await tabB.protect()
+
+    // Tab A sees the new protected header (different credentialId & salt), cleanly locks (no false corruption)
+    expect(await tabA.state()).toBe('locked')
+    // And Tab A can now unlock with the new unlock passkey
+    await tabA.unlock()
+    expect(await tabA.state()).toBe('unlocked')
+
+    tabA.close()
+    tabB.close()
+  })
+
+  it('fails unlock() with not-found and zero prompts on empty/unprotected vault, and classifies stale credential cancel as not-found', async () => {
+    const name = uniqueDbName('unlock-edge')
+    const tabA = await Vault.open({ name })
+    const tabB = await Vault.open({ name })
+
+    // Empty vault -> not-found with 0 prompts
+    await expect(tabA.unlock()).rejects.toMatchObject({ code: 'not-found' })
+    expect(webauthn.getCalls).toBe(0)
+
+    // Unprotected vault -> not-found with 0 prompts
+    await tabA.scope('app').generate('ed25519')
+    await expect(tabA.unlock()).rejects.toMatchObject({ code: 'not-found' })
+    expect(webauthn.getCalls).toBe(0)
+
+    // Protect in tabA, refresh tabB so it caches credentialId, then tabA wipes while tabB's prompt cancels -> not-found!
+    await tabA.protect()
+    expect(await tabB.state()).toBe('locked')
+    await tabA.wipe()
+    webauthn.config.nextGetError = new DOMException('Cancelled', 'NotAllowedError')
+    await expect(tabB.unlock()).rejects.toMatchObject({ code: 'not-found' })
+
+    tabA.close()
+    tabB.close()
+  })
+})

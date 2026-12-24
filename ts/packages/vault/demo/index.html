@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>@libid/vault — Browser Key Vault Demo</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <main class="container">
+      <header class="header">
+        <div>
+          <h1>@libid/vault</h1>
+          <p class="subtitle">
+            Post-quantum hybrid-sealed browser key vault (ECDH P-256 + ML-KEM-768 + AES-256-GCM)
+          </p>
+        </div>
+        <dl class="status-grid">
+          <div>
+            <dt>State</dt>
+            <dd id="vault-state" class="badge">…</dd>
+          </div>
+          <div>
+            <dt>Passkey Protection</dt>
+            <dd id="protection-support" class="badge">…</dd>
+          </div>
+        </dl>
+      </header>
+
+      <section class="card" aria-labelledby="vault-controls-heading">
+        <h2 id="vault-controls-heading">Vault Controls</h2>
+        <div class="row wrap">
+          <label class="field">
+            <span>Scope</span>
+            <input id="scope-input" type="text" value="https://app.example" autocomplete="off" />
+          </label>
+          <div class="actions">
+            <button id="btn-protect" type="button">Enable Protection</button>
+            <button id="btn-unlock" type="button">Unlock</button>
+            <button id="btn-lock" type="button">Lock</button>
+            <button id="btn-wipe" type="button" class="danger">Wipe Vault</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="key-create-heading">
+        <h2 id="key-create-heading">Generate or Adopt Key</h2>
+        <div class="row wrap">
+          <label class="field">
+            <span>Key Type</span>
+            <select id="key-type">
+              <option value="ed25519">ed25519 (RFC 8032)</option>
+              <option value="secp256k1">secp256k1 (SHA-256 / EVM prehashed)</option>
+              <option value="ml-dsa-65">ml-dsa-65 (FIPS 204 PQ)</option>
+              <option value="passkey">passkey (WebAuthn ES256)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Label (optional)</span>
+            <input id="key-label" type="text" placeholder="e.g. Session key" autocomplete="off" />
+          </label>
+          <div class="actions">
+            <button id="btn-generate" type="button" class="primary">Generate Key</button>
+            <button id="btn-add-passkey" type="button">Adopt Passkey (Fresh Device)</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="sign-heading">
+        <h2 id="sign-heading">Sign &amp; Verify</h2>
+        <div class="row wrap">
+          <label class="field grow">
+            <span>Message</span>
+            <input id="sign-message" type="text" value="Hello from @libid/vault" />
+          </label>
+          <label class="field">
+            <span>ML-DSA Context (optional)</span>
+            <input id="sign-context" type="text" placeholder="e.g. libid.v1" />
+          </label>
+          <label class="checkbox-field">
+            <input id="secp-prehashed" type="checkbox" />
+            <span>secp256k1: keccak256 prehashed (EVM ecrecover)</span>
+          </label>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="keys-heading">
+        <h2 id="keys-heading">Keys in Scope</h2>
+        <ul id="key-list" class="key-list" aria-live="polite"></ul>
+      </section>
+
+      <section class="card" aria-labelledby="log-heading">
+        <h2 id="log-heading">Activity Log</h2>
+        <pre id="output" class="output" aria-live="polite">Ready.</pre>
+      </section>
+    </main>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

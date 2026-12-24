@@ -1,0 +1,272 @@
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { ed25519 } from '@noble/curves/ed25519.js'
+import { secp256k1 } from '@noble/curves/secp256k1.js'
+import { keccak_256 } from '@noble/hashes/sha3.js'
+import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js'
+import { beforeEach, describe, expect, it } from 'vitest'
+import { toHex } from './bytes.js'
+import { VaultError } from './errors.js'
+import { Vault } from './index.js'
+import { installFakeIndexedDb, uniqueDbName } from './test-helpers.js'
+
+describe('Vault core API and key types', () => {
+  beforeEach(() => {
+    installFakeIndexedDb()
+  })
+
+  it('starts empty without writing to storage, and transitions to unprotected on first generate', async () => {
+    const name = uniqueDbName('lifecycle')
+    const vault = await Vault.open({ name })
+    expect(await vault.state()).toBe('empty')
+    const scope = vault.scope('https://app.example')
+    expect(scope.name).toBe('https://app.example')
+    expect(await scope.list()).toEqual([])
+    expect(await vault.state()).toBe('empty')
+
+    const key = await scope.generate('ed25519', { label: 'Primary' })
+    expect(await vault.state()).toBe('unprotected')
+    expect(key.type).toBe('ed25519')
+    expect(key.scope).toBe('https://app.example')
+    expect(key.label).toBe('Primary')
+    expect(key.publicKey).toHaveLength(32)
+    expect(key.createdAt).toBeInstanceOf(Date)
+
+    const listed = await scope.list()
+    expect(listed).toHaveLength(1)
+    expect(listed[0]?.id).toBe(key.id)
+    expect(listed[0]?.label).toBe('Primary')
+    vault.close()
+  })
+
+  it('generates and signs with ed25519; verifiable outside Vault via WebCrypto and @noble/curves', async () => {
+    const vault = await Vault.open({ name: uniqueDbName('ed25519') })
+    const scope = vault.scope('app')
+    const key = await scope.generate('ed25519')
+    const msg = new TextEncoder().encode('hello ed25519')
+
+    const sig = await scope.sign(key, msg)
+    expect(sig.type).toBe('ed25519')
+    expect(sig.bytes).toHaveLength(64)
+
+    // Verify via WebCrypto without Vault
+    const webPub = await crypto.subtle.importKey('raw', key.publicKey, 'Ed25519', false, ['verify'])
+    expect(await crypto.subtle.verify('Ed25519', webPub, sig.bytes, msg)).toBe(true)
+
+    // Verify via strict RFC 8032 @noble/curves
+    expect(ed25519.verify(sig.bytes, msg, key.publicKey, { zip215: false })).toBe(true)
+    expect(
+      ed25519.verify(sig.bytes, new TextEncoder().encode('other'), key.publicKey, {
+        zip215: false,
+      }),
+    ).toBe(false)
+    vault.close()
+  })
+
+  it('generates and signs with secp256k1 (default SHA-256 and prehashed EVM keccak256 + ecrecover)', async () => {
+    const vault = await Vault.open({ name: uniqueDbName('secp256k1') })
+    const scope = vault.scope('evm-wallet')
+    const key = await scope.generate('secp256k1', { label: 'Session' })
+    expect(key.publicKey).toHaveLength(33)
+
+    // 1. Default SHA-256 signing over arbitrary message
+    const msg = new TextEncoder().encode('hello secp256k1')
+    const sigDefault = await scope.sign(key, msg)
+    expect(sigDefault.type).toBe('secp256k1')
+    expect(sigDefault.bytes).toHaveLength(64)
+    expect(sigDefault.recovery === 0 || sigDefault.recovery === 1).toBe(true)
+    expect(
+      secp256k1.verify(sigDefault.bytes, msg, key.publicKey, {
+        prehash: true,
+        lowS: true,
+        format: 'compact',
+      }),
+    ).toBe(true)
+
+    // 2. Ethereum keccak256 prehashed signing + ecrecover verification
+    const eip191Payload = new TextEncoder().encode('\x19Ethereum Signed Message:\n5hello')
+    const keccakDigest = keccak_256(eip191Payload)
+    const sigEth = await scope.sign(key, keccakDigest, { prehashed: true })
+    expect(sigEth.type).toBe('secp256k1')
+    expect(sigEth.bytes).toHaveLength(64)
+    expect(sigEth.recovery === 0 || sigEth.recovery === 1).toBe(true)
+
+    // Verify independently without Vault (prehash: false)
+    expect(
+      secp256k1.verify(sigEth.bytes, keccakDigest, key.publicKey, {
+        prehash: false,
+        lowS: true,
+        format: 'compact',
+      }),
+    ).toBe(true)
+
+    // Simulate Solidity ecrecover(keccakDigest, 27 + recovery, r, s) -> exact Ethereum address
+    const expectedPoint = secp256k1.Point.fromBytes(key.publicKey)
+    const expectedEthAddress = toHex(
+      keccak_256(expectedPoint.toBytes(false).subarray(1)).subarray(12),
+    )
+    const recoveredPoint = secp256k1.Signature.fromBytes(sigEth.bytes, 'compact')
+      .addRecoveryBit(sigEth.recovery)
+      .recoverPublicKey(keccakDigest)
+    const recoveredEthAddress = toHex(
+      keccak_256(recoveredPoint.toBytes(false).subarray(1)).subarray(12),
+    )
+    expect(recoveredEthAddress).toBe(expectedEthAddress)
+
+    // Rejects wrong length when prehashed: true and rejects unknown options
+    await expect(scope.sign(key, new Uint8Array(31), { prehashed: true })).rejects.toThrow(
+      TypeError,
+    )
+    await expect(
+      scope.sign(key, keccakDigest, { prehash: false } as unknown as { prehashed: boolean }),
+    ).rejects.toThrow(TypeError)
+    vault.close()
+  })
+
+  it('generates and signs with post-quantum ml-dsa-65 (with and without FIPS 204 context)', async () => {
+    const vault = await Vault.open({ name: uniqueDbName('ml-dsa-65') })
+    const scope = vault.scope('pq-app')
+    const key = await scope.generate('ml-dsa-65', { label: 'PQ Root' })
+    expect(key.type).toBe('ml-dsa-65')
+    expect(key.publicKey).toHaveLength(1952)
+
+    const msg = new TextEncoder().encode('post-quantum authentic message')
+    const sig = await scope.sign(key, msg)
+    expect(sig.type).toBe('ml-dsa-65')
+    expect(sig.bytes).toHaveLength(3309)
+    expect(ml_dsa65.verify(sig.bytes, msg, key.publicKey)).toBe(true)
+
+    // With FIPS 204 domain-separation context
+    const context = new TextEncoder().encode('libid.vault.v1')
+    const ctxSig = await scope.sign(key, msg, { context })
+    expect(ml_dsa65.verify(ctxSig.bytes, msg, key.publicKey, { context })).toBe(true)
+    expect(ml_dsa65.verify(ctxSig.bytes, msg, key.publicKey)).toBe(false)
+    expect(
+      ml_dsa65.verify(ctxSig.bytes, msg, key.publicKey, {
+        context: new TextEncoder().encode('wrong'),
+      }),
+    ).toBe(false)
+
+    // Context > 255 bytes and unknown options fail with TypeError
+    await expect(scope.sign(key, msg, { context: new Uint8Array(256) })).rejects.toThrow(TypeError)
+    await expect(
+      scope.sign(key, msg, { ctx: context } as unknown as { context: Uint8Array }),
+    ).rejects.toThrow(TypeError)
+    vault.close()
+  })
+
+  it('isolates scopes, supports delete and wipe, and enforces input validation', async () => {
+    const vault = await Vault.open({ name: uniqueDbName('scopes') })
+    const scopeA = vault.scope('scope-a')
+    const scopeB = vault.scope('scope-b')
+
+    const keyA = await scopeA.generate('ed25519')
+    const keyB = await scopeB.generate('secp256k1')
+
+    expect((await scopeA.list()).map((k) => k.id)).toEqual([keyA.id])
+    expect((await scopeB.list()).map((k) => k.id)).toEqual([keyB.id])
+
+    // Cross-scope sign/delete rejected with TypeError
+    await expect(scopeB.sign(keyA, new Uint8Array([1]))).rejects.toThrow(TypeError)
+    await expect(scopeB.delete(keyA)).rejects.toThrow(TypeError)
+
+    // Scope exposes no path back to Vault and name is read-only
+    expect('wipe' in scopeA).toBe(false)
+    expect('protect' in scopeA).toBe(false)
+    expect(() => {
+      ;(scopeA as { name: string }).name = 'scope-b'
+    }).toThrow(TypeError)
+
+    // Delete single key and verify idempotent delete + not-found on sign
+    await scopeA.delete(keyA)
+    await scopeA.delete(keyA)
+    expect(await scopeA.list()).toEqual([])
+    await expect(scopeA.sign(keyA, new Uint8Array([1]))).rejects.toMatchObject({
+      name: 'VaultError',
+      code: 'not-found',
+      retryable: false,
+    })
+
+    // Wipe removes all scopes and header
+    await vault.wipe()
+    expect(await vault.state()).toBe('empty')
+    expect(await scopeB.list()).toEqual([])
+
+    // Invalid scope names, labels, data, and types throw TypeError
+    expect(() => vault.scope('')).toThrow(TypeError)
+    expect(() => vault.scope('a'.repeat(1025))).toThrow(TypeError)
+    expect(() => vault.scope('\ud800')).toThrow(TypeError)
+    await expect(scopeA.generate('ed25519', { label: '' })).rejects.toThrow(TypeError)
+    await expect(scopeA.generate('ed25519', { label: 'x'.repeat(257) })).rejects.toThrow(TypeError)
+    await expect(scopeA.generate('ed25519', { label: '\udc00' })).rejects.toThrow(TypeError)
+    await expect(scopeA.generate('unknown' as 'ed25519')).rejects.toThrow(TypeError)
+    await expect(scopeA.add('ed25519' as 'passkey')).rejects.toThrow(TypeError)
+
+    const k = await scopeA.generate('ed25519')
+    await expect(scopeA.sign(k, 'not-bytes' as unknown as Uint8Array)).rejects.toThrow(TypeError)
+
+    // Closed vault throws InvalidStateError on every call
+    vault.close()
+    expect(() => vault.scope('x')).toThrow(DOMException)
+    expect(() => vault.lock()).toThrow(DOMException)
+    await expect(vault.state()).rejects.toMatchObject({ name: 'InvalidStateError' })
+    await expect(scopeA.list()).rejects.toMatchObject({ name: 'InvalidStateError' })
+  })
+
+  it('never names concrete key types inside core vault modules', () => {
+    const coreFiles = [
+      'vault.ts',
+      'scope.ts',
+      'storage.ts',
+      'records.ts',
+      'protect.ts',
+      'unlock.ts',
+      'seal.ts',
+      'db.ts',
+      'connection.ts',
+    ]
+    const concreteTypes = ['ed25519', 'secp256k1', 'ml-dsa-65', 'passkey']
+    for (const file of coreFiles) {
+      const source = readFileSync(fileURLToPath(new URL(`./${file}`, import.meta.url)), 'utf8')
+      for (const name of concreteTypes) {
+        expect(source, `${file} must not branch on key type '${name}'`).not.toContain(`'${name}'`)
+        expect(source, `${file} must not branch on key type "${name}"`).not.toContain(`"${name}"`)
+      }
+    }
+  })
+
+  it('handles database deletion (eviction) while open by reopening cleanly as empty', async () => {
+    const name = uniqueDbName('evict')
+    const vault = await Vault.open({ name })
+    const scope = vault.scope('app')
+    await scope.generate('ed25519')
+    expect(await vault.state()).toBe('unprotected')
+
+    await new Promise<void>((resolve, reject) => {
+      const req = indexedDB.deleteDatabase(name)
+      req.onsuccess = () => resolve()
+      req.onerror = () => reject(req.error)
+    })
+
+    expect(await vault.state()).toBe('empty')
+    expect(await scope.list()).toEqual([])
+    const fresh = await scope.generate('ml-dsa-65')
+    expect((await scope.list()).map((k) => k.id)).toEqual([fresh.id])
+    vault.close()
+  })
+
+  it('returns only VaultError instances with retryable set exclusively on unavailable', () => {
+    expect(new VaultError('unavailable', 'x').retryable).toBe(true)
+    for (const code of [
+      'corrupted',
+      'incompatible',
+      'not-found',
+      'cancelled',
+      'unsupported',
+      'locked',
+      'protected',
+    ] as const) {
+      expect(new VaultError(code, 'x').retryable).toBe(false)
+    }
+  })
+})

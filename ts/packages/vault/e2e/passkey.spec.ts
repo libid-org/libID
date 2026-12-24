@@ -1,0 +1,351 @@
+import { expect, type Page, test } from '@playwright/test'
+
+const URL = 'http://localhost:4591/'
+
+async function openHarness(page: Page): Promise<void> {
+  await page.goto(URL)
+  await page.waitForFunction(() => (window as unknown as { __ready?: boolean }).__ready === true)
+}
+
+async function clickWithGesture<T>(page: Page): Promise<T> {
+  await page.click('#gesture-btn')
+  return page.evaluate(() => (window as unknown as { __gestureResult: Promise<T> }).__gestureResult)
+}
+
+async function addVirtualAuthenticator(
+  page: Page,
+  options: { hasPrf?: boolean; isUserVerified?: boolean } = {},
+) {
+  const cdp = await page.context().newCDPSession(page)
+  await cdp.send('WebAuthn.enable')
+  const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', {
+    options: {
+      protocol: 'ctap2',
+      transport: 'internal',
+      hasResidentKey: true,
+      hasUserVerification: true,
+      isUserVerified: options.isUserVerified ?? true,
+      automaticPresenceSimulation: true,
+      hasPrf: options.hasPrf ?? true,
+    },
+  })
+  return { cdp, authenticatorId }
+}
+
+test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)', () => {
+  test.skip(({ browserName }) => browserName !== 'chromium', 'CDP WebAuthn requires Chromium')
+
+  test('supports multiple passkey keys per scope, independent ES256 verification, and UV enforcement', async ({
+    page,
+  }) => {
+    await openHarness(page)
+    const { cdp, authenticatorId } = await addVirtualAuthenticator(page)
+    const dbName = `e2e-multi-pk-${Date.now()}-${Math.random().toString(36).slice(2)}`
+
+    await page.evaluate(async (name) => {
+      const { Vault } = (window as unknown as { __vault: typeof import('../src/index.js') }).__vault
+      const v = await Vault.open({ name })
+      const w = window as unknown as Record<string, unknown>
+      w.__v = v
+      w.__scope = v.scope('https://wallet.example')
+    }, dbName)
+
+    // Create two distinct passkeys in the same scope (random user handles never overwrite each other)
+    await page.evaluate(() => {
+      const w = window as unknown as Record<string, unknown>
+      const scope = w.__scope as import('../src/index.js').Scope
+      w.__gestureAction = () =>
+        scope.generate('passkey', { label: 'Laptop' }).then((k) => {
+          w.__pk1 = k
+          return { id: k.id, pkLen: k.publicKey.byteLength }
+        })
+    })
+    const pk1 = await clickWithGesture<{ id: string; pkLen: number }>(page)
+    expect(pk1.pkLen).toBe(91)
+
+    await page.evaluate(() => {
+      const w = window as unknown as Record<string, unknown>
+      const scope = w.__scope as import('../src/index.js').Scope
+      w.__gestureAction = () =>
+        scope.generate('passkey', { label: 'Hardware Key' }).then((k) => {
+          w.__pk2 = k
+          return k.id
+        })
+    })
+    const pk2Id = await clickWithGesture<string>(page)
+    expect(pk2Id).not.toBe(pk1.id)
+
+    // Sign with pk2 and verify independently with @noble/curves P-256
+    await page.evaluate(() => {
+      const w = window as unknown as Record<string, unknown>
+      const scope = w.__scope as import('../src/index.js').Scope
+      const pk2 = w.__pk2 as import('../src/index.js').KeyInfo<'passkey'>
+      const verify = w.__verify as typeof import('./verify-entry.js')
+      w.__gestureAction = async () => {
+        const assertion = await scope.sign(pk2, new TextEncoder().encode('real webauthn assertion'))
+        const clientDataHash = verify.sha256(assertion.clientDataJSON)
+        const signed = new Uint8Array(assertion.authenticatorData.length + clientDataHash.length)
+        signed.set(assertion.authenticatorData)
+        signed.set(clientDataHash, assertion.authenticatorData.length)
+        return verify.p256.verify(assertion.signature, signed, pk2.publicKey.subarray(26), {
+          prehash: true,
+          lowS: false,
+          format: 'der',
+        })
+      }
+    })
+    expect(await clickWithGesture<boolean>(page)).toBe(true)
+
+    // Failed user verification rejects cleanly with `cancelled`
+    await cdp.send('WebAuthn.setUserVerified', { authenticatorId, isUserVerified: false })
+    await page.evaluate(() => {
+      const w = window as unknown as Record<string, unknown>
+      const scope = w.__scope as import('../src/index.js').Scope
+      const pk1Key = w.__pk1 as import('../src/index.js').KeyInfo<'passkey'>
+      w.__gestureAction = async () => {
+        try {
+          await scope.sign(pk1Key, new TextEncoder().encode('no uv'))
+          return 'ok'
+        } catch (err) {
+          return (err as { code?: string }).code ?? 'other'
+        }
+      }
+    })
+    expect(await clickWithGesture<string>(page)).toBe('cancelled')
+
+    await page.evaluate(async () => {
+      const v = (window as unknown as { __v: import('../src/index.js').Vault }).__v
+      await v.wipe()
+      v.close()
+    })
+  })
+
+  test('adopts an existing passkey on a fresh device via two-assertion public-key recovery', async ({
+    page,
+  }) => {
+    await openHarness(page)
+    await addVirtualAuthenticator(page)
+    const db1 = `e2e-fresh-1-${Date.now()}`
+    const db2 = `e2e-fresh-2-${Date.now()}`
+
+    // Create passkey on Device 1
+    await page.evaluate(async (name) => {
+      const { Vault } = (window as unknown as { __vault: typeof import('../src/index.js') }).__vault
+      const v = await Vault.open({ name })
+      const w = window as unknown as Record<string, unknown>
+      w.__v1 = v
+      w.__gestureAction = async () => {
+        const k = await v.scope('https://wallet.example').generate('passkey', { label: 'Roaming' })
+        w.__orig = k
+        await v.wipe()
+        v.close()
+        return k.id
+      }
+    }, db1)
+    const origId = await clickWithGesture<string>(page)
+
+    // Open fresh empty Device 2 and adopt the passkey via scope.add('passkey')
+    await page.evaluate(async (name) => {
+      const { Vault } = (window as unknown as { __vault: typeof import('../src/index.js') }).__vault
+      const v = await Vault.open({ name })
+      const w = window as unknown as Record<string, unknown>
+      const orig = w.__orig as import('../src/index.js').KeyInfo<'passkey'>
+      w.__v2 = v
+      w.__gestureAction = async () => {
+        const scope = v.scope('https://wallet.example')
+        const adopted = await scope.add('passkey', { label: 'Recovered' })
+        const sameId = adopted.id === orig.id
+        const samePk =
+          adopted.publicKey.length === orig.publicKey.length &&
+          adopted.publicKey.every((b, i) => b === orig.publicKey[i])
+        const assertion = await scope.sign(adopted, new TextEncoder().encode('post-adopt'))
+        await v.wipe()
+        v.close()
+        return { sameId, samePk, sigLen: assertion.signature.byteLength }
+      }
+    }, db2)
+
+    const adopted = await clickWithGesture<{ sameId: boolean; samePk: boolean; sigLen: number }>(
+      page,
+    )
+    expect(origId).toHaveLength(43)
+    expect(adopted.sameId).toBe(true)
+    expect(adopted.samePk).toBe(true)
+    expect(adopted.sigLen).toBeGreaterThan(60)
+  })
+
+  test('upgrades a populated vault to PQ passkey protection, allows lock-free keygen, isolates unlock per tab, and detects swapped header public key', async ({
+    context,
+  }) => {
+    const page1 = await context.newPage()
+    await openHarness(page1)
+    await addVirtualAuthenticator(page1, { hasPrf: true })
+    const dbName = `e2e-protect-${Date.now()}-${Math.random().toString(36).slice(2)}`
+
+    // Populate vault with all three sealed key types + one passkey key
+    await page1.evaluate(async (name) => {
+      const { Vault } = (window as unknown as { __vault: typeof import('../src/index.js') }).__vault
+      const v = await Vault.open({ name })
+      const scope = v.scope('https://wallet.example')
+      await scope.generate('ed25519', { label: 'Ed' })
+      await scope.generate('secp256k1', { label: 'Secp' })
+      await scope.generate('ml-dsa-65', { label: 'PQ' })
+      const w = window as unknown as Record<string, unknown>
+      w.__v1 = v
+      w.__gestureAction = async () => {
+        await scope.generate('passkey', { label: 'Signer' })
+      }
+    }, dbName)
+    await clickWithGesture<void>(page1)
+
+    // Enable passkey PRF protection from a user gesture
+    await page1.evaluate(() => {
+      const w = window as unknown as Record<string, unknown>
+      const v = w.__v1 as import('../src/index.js').Vault
+      w.__gestureAction = async () => {
+        await v.protect()
+        return v.state()
+      }
+    })
+    expect(await clickWithGesture<string>(page1)).toBe('unlocked')
+
+    // Tab 2 opens locked, generates a new PQ key with ZERO prompts, fails sealed sign with `locked`
+    const page2 = await context.newPage()
+    await openHarness(page2)
+    const tab2Locked = await page2.evaluate(async (name) => {
+      const { Vault } = (window as unknown as { __vault: typeof import('../src/index.js') }).__vault
+      const v = await Vault.open({ name })
+      const stateBefore = await v.state()
+      const scope = v.scope('https://wallet.example')
+      const added = await scope.generate('ml-dsa-65', { label: 'Added While Locked' })
+      let lockedCode = 'ok'
+      try {
+        await scope.sign(added, new TextEncoder().encode('locked'))
+      } catch (err) {
+        lockedCode = (err as { code?: string }).code ?? 'other'
+      }
+      const count = (await scope.list()).length
+      v.close()
+      return { stateBefore, lockedCode, count }
+    }, dbName)
+    expect(tab2Locked).toEqual({ stateBefore: 'locked', lockedCode: 'locked', count: 5 })
+    await page2.close()
+
+    // A separate Vault context on page1 (sharing the page's virtual authenticator) opens locked,
+    // unlocks in 1 click, signs all 4 sealed keys (including the one generated while locked in Tab 2),
+    // and locks without affecting v1!
+    await page1.evaluate(async (name) => {
+      const { Vault } = (window as unknown as { __vault: typeof import('../src/index.js') }).__vault
+      const vOther = await Vault.open({ name })
+      const w = window as unknown as Record<string, unknown>
+      w.__vOther = vOther
+      w.__gestureAction = async () => {
+        const stateBefore = await vOther.state()
+        await vOther.unlock()
+        const stateAfter = await vOther.state()
+        const scope = vOther.scope('https://wallet.example')
+        const keys = await scope.list()
+        const msg = new TextEncoder().encode('post-unlock')
+        let sealedSigned = 0
+        for (const k of keys) {
+          if (k.type !== 'passkey') {
+            await scope.sign(k, msg)
+            sealedSigned += 1
+          }
+        }
+        vOther.lock()
+        const stateRelocked = await vOther.state()
+        vOther.close()
+        return { stateBefore, stateAfter, sealedSigned, stateRelocked }
+      }
+    }, dbName)
+    expect(
+      await clickWithGesture<{
+        stateBefore: string
+        stateAfter: string
+        sealedSigned: number
+        stateRelocked: string
+      }>(page1),
+    ).toEqual({
+      stateBefore: 'locked',
+      stateAfter: 'unlocked',
+      sealedSigned: 4,
+      stateRelocked: 'locked',
+    })
+
+    // Swapped header.wrappingPublicKey caught immediately by unlocked v1 before sealing a new key
+    const swapCaught = await page1.evaluate(async (name) => {
+      const v = (window as unknown as { __v1: import('../src/index.js').Vault }).__v1
+      const verify = (window as unknown as { __verify: typeof import('./verify-entry.js') })
+        .__verify
+      const swappedMlKem = verify.ml_kem768.keygen().publicKey
+      await new Promise<void>((resolve, reject) => {
+        const req = indexedDB.open(name)
+        req.onsuccess = () => {
+          const db = req.result
+          const tx = db.transaction('meta', 'readwrite')
+          const store = tx.objectStore('meta')
+          const getReq = store.get('header')
+          getReq.onsuccess = () => {
+            const hdr = getReq.result
+            hdr.wrappingPublicKey.mlKem768 = swappedMlKem
+            store.put(hdr, 'header')
+          }
+          tx.oncomplete = () => {
+            db.close()
+            resolve()
+          }
+          tx.onerror = () => reject(tx.error)
+        }
+        req.onerror = () => reject(req.error)
+      })
+      let code = 'ok'
+      try {
+        await v.scope('https://wallet.example').generate('secp256k1')
+      } catch (err) {
+        code = (err as { code?: string }).code ?? 'other'
+      }
+      await v.wipe()
+      v.close()
+      return code
+    }, dbName)
+    expect(swapCaught).toBe('corrupted')
+  })
+
+  test('fails protect() cleanly with unsupported on an authenticator without PRF, leaving vault unchanged', async ({
+    page,
+  }) => {
+    await openHarness(page)
+    await addVirtualAuthenticator(page, { hasPrf: false })
+    const dbName = `e2e-noprf-${Date.now()}-${Math.random().toString(36).slice(2)}`
+
+    await page.evaluate(async (name) => {
+      const { Vault } = (window as unknown as { __vault: typeof import('../src/index.js') }).__vault
+      const v = await Vault.open({ name })
+      const scope = v.scope('app')
+      const key = await scope.generate('ed25519', { label: 'Keep Me' })
+      const w = window as unknown as Record<string, unknown>
+      w.__gestureAction = async () => {
+        let code = 'ok'
+        try {
+          await v.protect()
+        } catch (err) {
+          code = (err as { code?: string }).code ?? 'other'
+        }
+        const stateAfter = await v.state()
+        const sig = await scope.sign(key, new TextEncoder().encode('still works'))
+        await v.wipe()
+        v.close()
+        return { code, stateAfter, sigLen: sig.bytes.byteLength }
+      }
+    }, dbName)
+
+    expect(
+      await clickWithGesture<{ code: string; stateAfter: string; sigLen: number }>(page),
+    ).toEqual({
+      code: 'unsupported',
+      stateAfter: 'unprotected',
+      sigLen: 64,
+    })
+  })
+})
