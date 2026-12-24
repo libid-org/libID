@@ -1,6 +1,6 @@
 import { type KEMPrepared, ml_kem768 } from '@noble/post-quantum/ml-kem.js'
 import { type Bytes, copyBytes, encode, equalBytes, wipeBytes } from './bytes.js'
-import { VaultError } from './errors.js'
+import { VaultError, webCryptoError } from './errors.js'
 import { importP256EcdhPublicKey, P256_ECDH } from './p256-spki.js'
 import { corrupted } from './readers.js'
 
@@ -102,9 +102,7 @@ export async function openSealed<T>(
     ) {
       throw corrupted(what, cause)
     }
-    throw new VaultError('unavailable', 'WebCrypto failed while unsealing stored material', {
-      cause,
-    })
+    throw webCryptoError('WebCrypto failed while unsealing stored material', cause)
   }
 }
 

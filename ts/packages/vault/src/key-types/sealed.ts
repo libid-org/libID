@@ -1,5 +1,5 @@
 import { type Bytes, encode } from '../bytes.js'
-import { VaultError } from '../errors.js'
+import { VaultError, webCryptoError } from '../errors.js'
 import { isP256Spki } from '../p256-spki.js'
 import { assertOnlyFields, corrupted, readBytes, readMinBytes, readObject } from '../readers.js'
 import {
@@ -97,8 +97,7 @@ export function sealedKeyType<Sig extends object = SealedSignature, SignOpts = u
       try {
         valid = await scheme.verify(record.publicKey, signature, data, options)
       } catch (cause) {
-        if (cause instanceof VaultError) throw cause
-        throw new VaultError('unavailable', 'Failed to verify signature', { cause })
+        throw webCryptoError('Failed to verify signature', cause)
       }
       if (!valid) throw corrupted(`key ${record.id} does not match its public key`)
       return signature
@@ -123,10 +122,7 @@ export function sealedKeyType<Sig extends object = SealedSignature, SignOpts = u
         )
         return { sealed }
       } catch (cause) {
-        if (cause instanceof VaultError) throw cause
-        throw new VaultError('unavailable', `WebCrypto failed while re-sealing key ${record.id}`, {
-          cause,
-        })
+        throw webCryptoError(`WebCrypto failed while re-sealing key ${record.id}`, cause)
       }
     },
   }
@@ -182,7 +178,7 @@ async function sealFields(
     if (cause instanceof DOMException && cause.name === 'DataError') {
       throw corrupted('wrapping public key', cause)
     }
-    throw new VaultError('unavailable', 'WebCrypto failed to seal key material', { cause })
+    throw webCryptoError('WebCrypto failed to seal key material', cause)
   }
 }
 
@@ -198,8 +194,7 @@ async function signWithStoredKey<Sig extends object, SignOpts>(
     const cipher = await unseal(lease, header.wrappingPublicKey, record.sealed, keyAad(record))
     return await scheme.sign(record.sealed.ciphertext, cipher, data, options)
   } catch (cause) {
-    if (cause instanceof VaultError) throw cause
-    throw new VaultError('unavailable', `Failed to sign with key ${record.id}`, { cause })
+    throw webCryptoError(`Failed to sign with key ${record.id}`, cause)
   } finally {
     lease.release()
   }

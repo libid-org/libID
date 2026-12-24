@@ -184,13 +184,17 @@ describe('Passkey keys: multi-passkey, UV verification, and fresh-device recover
     await expect(scope.add('passkey')).rejects.toMatchObject({ code: 'unavailable' })
     webauthn.config.rpIdOverride = undefined
 
-    // Empty and >1023-byte credential rawId rejected before persisting
-    webauthn.config.rawIdOverride = new Uint8Array(0)
-    await expect(scope.generate('passkey')).rejects.toMatchObject({ code: 'unavailable' })
-    await expect(vault.protect()).rejects.toMatchObject({ code: 'unavailable' })
-    webauthn.config.rawIdOverride = new Uint8Array(1024)
-    await expect(scope.generate('passkey')).rejects.toMatchObject({ code: 'unavailable' })
-    webauthn.config.rawIdOverride = undefined
+    // Empty and >1023-byte credential rawId rejected before persisting on create, protect, AND add
+    for (const badId of [new Uint8Array(0), new Uint8Array(1024)]) {
+      webauthn.config.rawIdOverride = badId
+      await expect(scope.generate('passkey')).rejects.toMatchObject({ code: 'unavailable' })
+      await expect(vault.protect()).rejects.toMatchObject({ code: 'unavailable' })
+      webauthn.config.rawIdOverride = undefined
+      // The simulated authenticator still holds the bad credential from the rejected create;
+      // add('passkey') must ALSO reject it instead of persisting an unparseable record!
+      webauthn.config.forceCredentialId = badId
+      await expect(scope.add('passkey')).rejects.toMatchObject({ code: 'unavailable' })
+    }
 
     // Authenticator responds without UV flag on sign -> unsupported
     webauthn.config.userVerified = false

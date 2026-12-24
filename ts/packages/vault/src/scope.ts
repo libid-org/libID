@@ -2,7 +2,7 @@ import { type Bytes, copyBytes, equalBytes, isUint8Array } from './bytes.js'
 import type { Changes } from './changes.js'
 import { type Connection, closedError } from './connection.js'
 import { FORMAT_VERSION } from './db.js'
-import { VaultError } from './errors.js'
+import { VaultError, webCryptoError } from './errors.js'
 import {
   type AddableKeyTypeName,
   type InfoOf,
@@ -196,9 +196,12 @@ export class Scope {
     if (!isUint8Array(data)) throw new TypeError('data must be a Uint8Array')
     const message: Bytes = copyBytes(data)
     const kind = keyType(type)
-    const parsedOptions = kind.parseSignOptions
-      ? kind.parseSignOptions(args[0], message)
-      : undefined
+    let parsedOptions: unknown
+    if (kind.parseSignOptions) {
+      parsedOptions = kind.parseSignOptions(args[0], message)
+    } else if (args[0] !== undefined) {
+      throw new TypeError(`Key type ${type} does not accept sign options`)
+    }
     if (kind.identityFromRef) {
       const refIdentity = kind.identityFromRef(fields)
       if (keyId(this.#name, type, refIdentity) !== id) {
@@ -389,11 +392,8 @@ async function fromKeyType<T>(pending: Promise<T>, message: string): Promise<T> 
   try {
     return await pending
   } catch (cause) {
-    if (cause instanceof VaultError || cause instanceof TypeError) throw cause
-    if (cause instanceof DOMException && cause.name === 'NotSupportedError') {
-      throw new VaultError('unsupported', message, { cause })
-    }
-    throw new VaultError('unavailable', message, { cause })
+    if (cause instanceof TypeError) throw cause
+    throw webCryptoError(message, cause)
   }
 }
 
@@ -436,10 +436,7 @@ async function createUnprotectedHeader(): Promise<HeaderRecord> {
       wrapping.erase()
     }
   } catch (cause) {
-    if (cause instanceof VaultError) throw cause
-    throw new VaultError('unavailable', 'WebCrypto failed to initialize vault wrapping keys', {
-      cause,
-    })
+    throw webCryptoError('WebCrypto failed to initialize vault wrapping keys', cause)
   }
 }
 

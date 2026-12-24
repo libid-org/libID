@@ -1,6 +1,6 @@
 import { sha256 } from '@noble/hashes/sha2.js'
 import { type Bytes, copyBytes, encode, equalBytes, wipeBytes } from './bytes.js'
-import { VaultError } from './errors.js'
+import { VaultError, webCryptoError } from './errors.js'
 import { P256_ECDH } from './p256-spki.js'
 import { assertOnlyFields, corrupted, type Fields, readBytes, readMinBytes } from './readers.js'
 import {
@@ -271,10 +271,7 @@ export async function protectWrappingKey(
       privateKey: { p256PrivateKey, mlKemSeed: heldSeed },
     }
   } catch (cause) {
-    if (cause instanceof VaultError) throw cause
-    throw new VaultError('unavailable', 'Failed to wrap vault keys under passkey protection', {
-      cause,
-    })
+    throw webCryptoError('Failed to wrap vault keys under passkey protection', cause)
   }
 }
 
@@ -297,7 +294,7 @@ export async function unwrapWrappingKey(
   try {
     ;[kekP256, kekMlKem] = await deriveKeks(secret, salt)
   } catch (cause) {
-    throw new VaultError('unavailable', 'WebCrypto failed to derive unlock keys', { cause })
+    throw webCryptoError('WebCrypto failed to derive unlock keys', cause)
   }
 
   const p256PrivateKey = await openSealed(
@@ -394,7 +391,7 @@ async function importPrfSecret(result: unknown): Promise<CryptoKey> {
   try {
     return await crypto.subtle.importKey('raw', keyBytes, 'HKDF', false, ['deriveKey'])
   } catch (cause) {
-    throw new VaultError('unavailable', 'WebCrypto failed to import the PRF secret', { cause })
+    throw webCryptoError('WebCrypto failed to import the PRF secret', cause)
   } finally {
     wipeBytes(keyBytes)
   }

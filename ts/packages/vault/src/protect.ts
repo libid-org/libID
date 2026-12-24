@@ -1,7 +1,7 @@
 import { equalBytes, isBytes, wipeBytes } from './bytes.js'
 import { type Connection, closedError } from './connection.js'
 import { FORMAT_VERSION } from './db.js'
-import { VaultError } from './errors.js'
+import { VaultError, webCryptoError } from './errors.js'
 import { type KeyTypeName, keyType } from './key-types.js'
 import { protectWrappingKey, type UnlockProtection, type UnlockSecret } from './protection.js'
 import { corrupted } from './readers.js'
@@ -71,7 +71,7 @@ async function tryProtect(
   try {
     wrapping = await generateWrappingKeyPair(true)
   } catch (cause) {
-    throw new VaultError('unavailable', 'WebCrypto failed to generate wrapping keys', { cause })
+    throw webCryptoError('WebCrypto failed to generate wrapping keys', cause)
   }
   let protectedKey: { protection: UnlockProtection; privateKey: WrappingPrivateKey }
   let resealed: KeyRecord<KeyTypeName>[]
@@ -184,8 +184,7 @@ async function resealAll(
     }
     return out
   } catch (cause) {
-    if (cause instanceof VaultError) throw cause
-    throw new VaultError('unavailable', 'Failed to re-seal vault keys', { cause })
+    throw webCryptoError('Failed to re-seal vault keys', cause)
   } finally {
     sealCtx?.release()
     unsealCtx?.release()

@@ -233,8 +233,12 @@ function readAssertion(credential: Credential | null): Assertion {
     throw new VaultError('unavailable', 'The browser returned no passkey assertion')
   }
   const { response } = credential
+  const credentialId = new Uint8Array(credential.rawId)
+  if (credentialId.byteLength < 1 || credentialId.byteLength > MAX_CREDENTIAL_ID_LENGTH) {
+    throw new VaultError('unavailable', 'The authenticator returned an invalid credential id')
+  }
   return {
-    credentialId: new Uint8Array(credential.rawId),
+    credentialId,
     userHandle: response.userHandle === null ? undefined : new Uint8Array(response.userHandle),
     authenticatorData: new Uint8Array(response.authenticatorData),
     clientDataJSON: new Uint8Array(response.clientDataJSON),

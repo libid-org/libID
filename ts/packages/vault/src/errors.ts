@@ -28,3 +28,15 @@ export class VaultError extends Error {
     this.retryable = code === 'unavailable'
   }
 }
+
+/**
+ * Classifies an unexpected WebCrypto failure: preserves existing `VaultError`, maps
+ * `NotSupportedError` to non-retryable `'unsupported'`, and maps other failures to `'unavailable'`.
+ */
+export function webCryptoError(message: string, cause: unknown): VaultError {
+  if (cause instanceof VaultError) return cause
+  if (cause instanceof DOMException && cause.name === 'NotSupportedError') {
+    return new VaultError('unsupported', message, { cause })
+  }
+  return new VaultError('unavailable', message, { cause })
+}

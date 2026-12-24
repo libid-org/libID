@@ -254,7 +254,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     await putRawKey(name, { ...validKey, publicKey: torsion })
     await expect(scope.list()).rejects.toMatchObject({ code: 'corrupted' })
 
-    // 8. Well-formed unknown key type -> incompatible in its scope only
+    // 9. Well-formed unknown key type -> incompatible in its scope only
     await putRawKey(name, validKey)
     const futureScope = vault.scope('future')
     await withRawStore(name, KEYS_STORE, 'readwrite', (store) => {
@@ -271,13 +271,13 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     await expect(futureScope.list()).rejects.toMatchObject({ code: 'incompatible' })
     expect(await scope.list()).toHaveLength(1)
 
-    // 9. Impossible ciphertext lengths (tag-only 16B or wrong fixed length) and >1023B credentialId fail at parse time
+    // 10. Impossible ciphertext lengths (tag-only 16B and wrong fixed 47B) and >1023B credentialId fail at parse time
     const secpKey = await scope.generate('secp256k1')
     const rawSecp = (await readRawKey(name, 'app', secpKey.id)) as {
       sealed: { ciphertext: Uint8Array }
     }
     const badSecp = structuredClone(rawSecp)
-    badSecp.sealed.ciphertext = new Uint8Array(16)
+    badSecp.sealed.ciphertext = new Uint8Array(47)
     await putRawKey(name, badSecp)
     await expect(scope.list()).rejects.toMatchObject({ code: 'corrupted' })
     await putRawKey(name, rawSecp)
@@ -287,6 +287,18 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     await putRawKey(name, badCtKey)
     await expect(scope.list()).rejects.toMatchObject({ code: 'corrupted' })
     await putRawKey(name, validKey)
+
+    const webauthn = new FakeWebAuthn()
+    webauthn.install()
+    try {
+      const pkKey = await scope.generate('passkey')
+      const rawPk = (await readRawKey(name, 'app', pkKey.id)) as { credentialId: Uint8Array }
+      await putRawKey(name, { ...rawPk, credentialId: new Uint8Array(1024) })
+      await expect(scope.list()).rejects.toMatchObject({ code: 'corrupted' })
+      await putRawKey(name, rawPk)
+    } finally {
+      webauthn.uninstall()
+    }
 
     // Non-empty array-valued malformed key id in scope must be caught by scoped list()!
     const arrayScope = vault.scope('array-id-scope')
@@ -303,7 +315,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     await putRawHeader(name, badSeedHeader)
     await expect(vault.state()).rejects.toMatchObject({ code: 'corrupted' })
 
-    // 10. Wipe always recovers even from corrupted/incompatible storage
+    // 11. Wipe always recovers even from corrupted/incompatible storage
     await deleteRawHeader(name)
     await vault.wipe()
     expect(await vault.state()).toBe('empty')
@@ -519,9 +531,17 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       webauthn.uninstall()
     }
 
-    // 3. Missing WebCrypto algorithm (NotSupportedError) -> non-retryable unsupported
+    // 3. Missing WebCrypto algorithm (NotSupportedError) -> non-retryable unsupported on generate, sign, and protect
     const origGenerate = crypto.subtle.generateKey.bind(crypto.subtle)
+    const origUnwrap = crypto.subtle.unwrapKey.bind(crypto.subtle)
     Object.defineProperty(crypto.subtle, 'generateKey', {
+      value: async () => {
+        throw new DOMException('Ed25519 not supported', 'NotSupportedError')
+      },
+      writable: true,
+      configurable: true,
+    })
+    Object.defineProperty(crypto.subtle, 'unwrapKey', {
       value: async () => {
         throw new DOMException('Ed25519 not supported', 'NotSupportedError')
       },
@@ -533,9 +553,27 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
         code: 'unsupported',
         retryable: false,
       })
+      await expect(scope.sign(ed, msg)).rejects.toMatchObject({
+        code: 'unsupported',
+        retryable: false,
+      })
+      webauthn.install()
+      try {
+        await expect(vault.protect()).rejects.toMatchObject({
+          code: 'unsupported',
+          retryable: false,
+        })
+      } finally {
+        webauthn.uninstall()
+      }
     } finally {
       Object.defineProperty(crypto.subtle, 'generateKey', {
         value: origGenerate,
+        writable: true,
+        configurable: true,
+      })
+      Object.defineProperty(crypto.subtle, 'unwrapKey', {
+        value: origUnwrap,
         writable: true,
         configurable: true,
       })
@@ -553,7 +591,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       rawDb.close()
     }
 
-    // 4. Schema inspection transaction error -> unavailable with cause (not corrupted)
+    // 5. Schema inspection transaction error -> unavailable with cause (not corrupted)
     const origTx = IDBDatabase.prototype.transaction
     let failInspect = true
     IDBDatabase.prototype.transaction = function (...args: Parameters<IDBDatabase['transaction']>) {
@@ -573,7 +611,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       IDBDatabase.prototype.transaction = origTx
     }
 
-    // 5. IndexedDB getter throwing SecurityError -> rejected VaultError('unavailable')
+    // 6. IndexedDB getter throwing SecurityError -> rejected VaultError('unavailable')
     const savedIdb = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB')
     Object.defineProperty(globalThis, 'indexedDB', {
       get() {
