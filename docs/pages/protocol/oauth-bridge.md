@@ -7,9 +7,10 @@ An identity platform returns the user to a redirect URI registered for an
 OAuth app. The OAuth Bridge is the server that owns those registrations. It
 publishes the public ceremony configuration, serves the callback page at the
 registered redirect URI, and, for Telegram only, swaps the code for a token
-with the app's secret. It decides nothing the chain accepts. The Bridge, the
-application and the [CCDP Distribution](/docs/protocol/distribution/) may
-each have a different operator. Anyone can run an OAuth Bridge or a keeper:
+with the app's secret. It names the
+[CCDP Distribution](/docs/protocol/distribution/) whose ceremony code the
+popup runs, and it checks no proof. The Bridge, the application and the
+Distribution may each have a different operator. Anyone can run an OAuth Bridge or a keeper:
 their code is open and their images are public
 ([What you rely on](/docs/security/whom-you-trust/#what-you-rely-on)).
 
