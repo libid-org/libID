@@ -22,7 +22,7 @@ account, the notary signs only true records, and the verifiers and their
 owners check proofs correctly. What the last box stores is public on chain:
 the holder and two nodes, the hashes of the id and the handle. The handle
 text is stored only if the holder discloses it; see
-[Primary handle](/docs/concepts/primary-handle/).
+[Primary handle](/docs/use-handles/primary-handle/).
 
 The Google and Telegram paths have no notary in the sign-in itself, because
 those platforms sign their tokens. The notary still matters for them: the
