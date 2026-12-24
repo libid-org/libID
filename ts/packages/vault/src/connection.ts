@@ -4,12 +4,14 @@ import { VaultError } from './errors.js'
 /** Shared IndexedDB connection owned by one Vault instance and all of its Scopes. */
 export class Connection {
   readonly #name: string
+  readonly #onCorrupted: (() => void) | undefined
   #db: Promise<IDBDatabase> | undefined
   #closed = false
   #closeWaiters = new Set<() => void>()
 
-  constructor(name: string) {
+  constructor(name: string, onCorrupted?: () => void) {
     this.#name = name
+    this.#onCorrupted = onCorrupted
   }
 
   get closed(): boolean {
@@ -43,30 +45,37 @@ export class Connection {
     mode: IDBTransactionMode,
     body: (tx: IDBTransaction) => Promise<T>,
   ): Promise<T> {
-    const first = await this.#acquire()
-    if (this.#closed) throw closedError()
-    let tx: IDBTransaction
     try {
-      tx = beginTransaction(first.db, stores, mode)
-    } catch (error) {
-      if (!this.#closed && isClosingConnectionError(error)) {
-        // Only clear `#db` if it is still the same dead slot so concurrent callers coalesce onto ONE replacement.
-        if (this.#db === first.slot) {
-          this.#db = undefined
+      const first = await this.#acquire()
+      if (this.#closed) throw closedError()
+      let tx: IDBTransaction
+      try {
+        tx = beginTransaction(first.db, stores, mode)
+      } catch (error) {
+        if (!this.#closed && isClosingConnectionError(error)) {
+          // Only clear `#db` if it is still the same dead slot so concurrent callers coalesce onto ONE replacement.
+          if (this.#db === first.slot) {
+            this.#db = undefined
+          }
+          try {
+            first.db.close()
+          } catch {
+            // Already closing/closed.
+          }
+          const retry = await this.#acquire()
+          if (this.#closed) throw closedError()
+          tx = beginTransaction(retry.db, stores, mode)
+        } else {
+          throw error
         }
-        try {
-          first.db.close()
-        } catch {
-          // Already closing/closed.
-        }
-        const retry = await this.#acquire()
-        if (this.#closed) throw closedError()
-        tx = beginTransaction(retry.db, stores, mode)
-      } else {
-        throw error
       }
+      return await runTransaction(tx, body)
+    } catch (error) {
+      if (error instanceof VaultError && error.code === 'corrupted') {
+        this.#onCorrupted?.()
+      }
+      throw error
     }
-    return runTransaction(tx, body)
   }
 
   #acquire(): Promise<{ readonly slot: Promise<IDBDatabase>; readonly db: IDBDatabase }> {

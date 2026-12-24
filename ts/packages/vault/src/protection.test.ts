@@ -367,21 +367,62 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     await expect(tabB.state()).rejects.toMatchObject({ code: 'corrupted' })
 
     // 2. Intervening malformed header causes readHeader() to throw -> must NOT clear observed fingerprint,
-    //    AND must wipe held secrets in an unlocked tab!
+    //    AND must wipe held secrets in an unlocked tab whether hit via Vault.state() or Scope.list()!
     await putRawHeader(name, { ...originalHeader, extraField: true })
     await expect(tabB.state()).rejects.toMatchObject({ code: 'corrupted' })
-    await expect(tabA.state()).rejects.toMatchObject({ code: 'corrupted' })
+    await expect(tabA.scope('app').list()).rejects.toMatchObject({ code: 'corrupted' })
 
     // 3. Restoring the swapped header must STILL fail closed on generate()
     await putRawHeader(name, swappedHeader)
     await expect(tabB.scope('app').generate('ed25519')).rejects.toMatchObject({ code: 'corrupted' })
 
-    // 4. Restore valid header; tabA was locked by the earlier corrupted header read, re-unlock it,
-    //    then inject a transient IDB failure on state() -> transient error must keep tabA unlocked!
+    // 4. Restore valid header; tabA was locked by the earlier corrupted header read via Scope.list(),
+    //    and an in-flight unlock() interrupted by corruption during the prompt also fails closed!
     await putRawHeader(name, originalHeader)
     expect(await tabA.state()).toBe('locked')
+    const origImportKey = crypto.subtle.importKey.bind(crypto.subtle)
+    let enteredPrfImport!: () => void
+    let resumePrfImport!: () => void
+    const prfEntered = new Promise<void>((r) => {
+      enteredPrfImport = r
+    })
+    const prfGate = new Promise<void>((r) => {
+      resumePrfImport = r
+    })
+    let pausedPrf = false
+    Object.defineProperty(crypto.subtle, 'importKey', {
+      value: async (...args: Parameters<typeof crypto.subtle.importKey>) => {
+        const res = await origImportKey(...args)
+        if (!pausedPrf && args[2] === 'HKDF') {
+          pausedPrf = true
+          enteredPrfImport()
+          await prfGate
+        }
+        return res
+      },
+      writable: true,
+      configurable: true,
+    })
+    try {
+      const pendingUnlock = tabA.unlock()
+      await prfEntered
+      await putRawHeader(name, { ...originalHeader, extraField: true })
+      await expect(tabA.state()).rejects.toMatchObject({ code: 'corrupted' })
+      await putRawHeader(name, originalHeader)
+      resumePrfImport()
+      await expect(pendingUnlock).rejects.toMatchObject({ code: 'not-found' })
+      expect(await tabA.state()).toBe('locked')
+    } finally {
+      Object.defineProperty(crypto.subtle, 'importKey', {
+        value: origImportKey,
+        writable: true,
+        configurable: true,
+      })
+    }
+
     await tabA.unlock()
     expect(await tabA.state()).toBe('unlocked')
+    // Inject a transient IDB failure on state() -> transient error must keep tabA unlocked!
     const origTx = IDBDatabase.prototype.transaction
     let injected = false
     IDBDatabase.prototype.transaction = function (...args: Parameters<IDBDatabase['transaction']>) {
@@ -397,6 +438,40 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
       IDBDatabase.prototype.transaction = origTx
     }
     expect(await tabA.state()).toBe('unlocked')
+
+    // 5. Reopen schema corruption (DB deleted & replaced with storeless v1 DB) ALSO wipes held unlock state
+    await new Promise<void>((resolve, reject) => {
+      const req = indexedDB.deleteDatabase(name)
+      req.onsuccess = () => resolve()
+      req.onerror = () => reject(req.error)
+    })
+    await new Promise<void>((resolve, reject) => {
+      const req = indexedDB.open(name, 1)
+      req.onsuccess = () => {
+        req.result.close()
+        resolve()
+      }
+      req.onerror = () => reject(req.error)
+    })
+    await expect(tabA.state()).rejects.toMatchObject({ code: 'corrupted' })
+    await new Promise<void>((resolve, reject) => {
+      const req = indexedDB.deleteDatabase(name)
+      req.onsuccess = () => resolve()
+      req.onerror = () => reject(req.error)
+    })
+    await new Promise<void>((resolve, reject) => {
+      const req = indexedDB.open(name, 1)
+      req.onupgradeneeded = () => {
+        req.result.createObjectStore('meta').put(originalHeader, 'header')
+        req.result.createObjectStore('keys', { keyPath: ['scope', 'id'] })
+      }
+      req.onsuccess = () => {
+        req.result.close()
+        resolve()
+      }
+      req.onerror = () => reject(req.error)
+    })
+    expect(await tabA.state()).toBe('locked')
 
     tabA.close()
     tabB.close()

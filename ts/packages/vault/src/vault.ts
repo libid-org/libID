@@ -30,11 +30,12 @@ export type { ProtectionSupport }
 export class Vault {
   readonly #connection: Connection
   readonly #changes: Changes
-  readonly #unlock = new Unlock()
+  readonly #unlock: Unlock
 
-  private constructor(connection: Connection, changes: Changes) {
+  private constructor(connection: Connection, changes: Changes, unlock: Unlock) {
     this.#connection = connection
     this.#changes = changes
+    this.#unlock = unlock
   }
 
   /**
@@ -53,9 +54,10 @@ export class Vault {
     if (typeof name !== 'string' || name.length === 0) {
       throw new TypeError('Vault name must be a non-empty string')
     }
-    const connection = new Connection(name)
+    const unlock = new Unlock()
+    const connection = new Connection(name, () => unlock.onCorruptedHeader())
     await connection.open()
-    const vault = new Vault(connection, new Changes(name))
+    const vault = new Vault(connection, new Changes(name), unlock)
     try {
       await readHeaderInto(connection, vault.#unlock)
     } catch (error) {

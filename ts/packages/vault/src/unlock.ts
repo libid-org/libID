@@ -277,21 +277,13 @@ export class Unlock {
 
 /**
  * Reads `meta/header` and reconciles `unlock` state without erasing prior tamper fingerprints on
- * read errors. On a corrupted header read, wipes held secrets and invalidates in-flight unlocks.
+ * read errors. Corrupted storage errors invalidate held unlock state via `Connection`'s callback.
  */
 export async function readHeaderInto(
   connection: Connection,
   unlock: Unlock,
 ): Promise<HeaderRecord | undefined> {
-  let header: HeaderRecord | undefined
-  try {
-    header = await connection.transact([META_STORE, KEYS_STORE], 'readonly', readHeader)
-  } catch (error) {
-    if (error instanceof VaultError && error.code === 'corrupted') {
-      unlock.onCorruptedHeader()
-    }
-    throw error
-  }
+  const header = await connection.transact([META_STORE, KEYS_STORE], 'readonly', readHeader)
   unlock.see(header)
   return header
 }
@@ -311,6 +303,7 @@ export async function unlockVault(connection: Connection, unlock: Unlock): Promi
     }
     asked = fresh.protection.credentialId
   }
+  const headerEpoch = unlock.headerEpoch
   const pending = presentUnlockPasskey(asked)
   let presented: PresentedUnlock
   try {
@@ -334,7 +327,6 @@ export async function unlockVault(connection: Connection, unlock: Unlock): Promi
   if (presented.secret === undefined) {
     throw new VaultError('unsupported', 'The authenticator returned no PRF result')
   }
-  const headerEpoch = unlock.headerEpoch
   const protectedHeader = { ...header, protection: header.protection }
   const privateKey = await unwrapWrappingKey(presented.secret, protectedHeader)
   if (connection.closed) {
