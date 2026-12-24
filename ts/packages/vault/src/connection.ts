@@ -1,4 +1,5 @@
-import { openDatabase, type Store, transact } from './db.js'
+import { beginTransaction, openDatabase, runTransaction, type Store } from './db.js'
+import { VaultError } from './errors.js'
 
 /** Shared IndexedDB connection owned by one Vault instance and all of its Scopes. */
 export class Connection {
@@ -34,7 +35,8 @@ export class Connection {
 
   /**
    * Acquires the live connection right before opening a transaction so calls racing with
-   * `close()` fail immediately with `InvalidStateError` and calls after `versionchange` reopen.
+   * `close()` fail immediately with `InvalidStateError` and calls after `versionchange` or
+   * a browser-forced connection close reopen cleanly.
    */
   async transact<T>(
     stores: readonly Store[],
@@ -43,7 +45,21 @@ export class Connection {
   ): Promise<T> {
     const db = await this.#connect()
     if (this.#closed) throw closedError()
-    return transact(db, stores, mode, body)
+    let tx: IDBTransaction
+    try {
+      tx = beginTransaction(db, stores, mode)
+    } catch (error) {
+      if (!this.#closed && isClosingConnectionError(error)) {
+        // Connection was forcibly closed before `onclose` arrived; reconnect once before failing.
+        this.#db = undefined
+        const fresh = await this.#connect()
+        if (this.#closed) throw closedError()
+        tx = beginTransaction(fresh, stores, mode)
+      } else {
+        throw error
+      }
+    }
+    return runTransaction(tx, body)
   }
 
   #connect(): Promise<IDBDatabase> {
@@ -86,4 +102,13 @@ export class Connection {
 
 export function closedError(): DOMException {
   return new DOMException('The vault is closed', 'InvalidStateError')
+}
+
+function isClosingConnectionError(error: unknown): boolean {
+  return (
+    error instanceof VaultError &&
+    error.code === 'unavailable' &&
+    error.cause instanceof DOMException &&
+    error.cause.name === 'InvalidStateError'
+  )
 }

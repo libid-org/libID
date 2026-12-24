@@ -1,7 +1,8 @@
 import { secp256k1 as curve } from '@noble/curves/secp256k1.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { type Bytes, equalBytes, fromHex, wipeBytes } from '../bytes.js'
-import { sealedKeyType } from './sealed.js'
+import { corrupted } from '../readers.js'
+import { openSealed, sealedKeyType } from './sealed.js'
 
 const SCALAR_LENGTH = 32
 const DIGEST_LENGTH = 32
@@ -74,11 +75,11 @@ export const secp256k1 = sealedKeyType<Secp256k1Signature, Secp256k1SignOptions 
 
   async sign(sealed, { key, params }, data, options) {
     const prehash = options?.prehashed !== true
-    const plaintext = await crypto.subtle.decrypt(params, key, sealed)
+    const plaintext = await openSealed(() => crypto.subtle.decrypt(params, key, sealed))
     const secretKey = new Uint8Array(plaintext)
     try {
       if (!isScalar(secretKey)) {
-        throw new Error('The sealed secp256k1 key is not a valid scalar')
+        throw corrupted('sealed secp256k1 key is not a valid scalar')
       }
       const recovered = curve.sign(data, secretKey, {
         prehash,
@@ -123,11 +124,11 @@ export const secp256k1 = sealedKeyType<Secp256k1Signature, Secp256k1SignOptions 
   },
 
   async reseal(sealed, from, to) {
-    const plaintext = await crypto.subtle.decrypt(from.params, from.key, sealed)
+    const plaintext = await openSealed(() => crypto.subtle.decrypt(from.params, from.key, sealed))
     const secretKey = new Uint8Array(plaintext)
     try {
       if (!isScalar(secretKey)) {
-        throw new Error('The sealed secp256k1 key is not a valid scalar')
+        throw corrupted('sealed secp256k1 key is not a valid scalar')
       }
       return await crypto.subtle.encrypt(to.params, to.key, secretKey)
     } finally {

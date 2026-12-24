@@ -143,7 +143,30 @@ describe('Passkey keys: multi-passkey, UV verification, and fresh-device recover
     })
     webauthn.config.userVerified = true
 
+    // Missing getAuthenticatorData() on create() -> fail closed as unsupported for both passkey and protect()
+    webauthn.config.omitAuthenticatorDataOnCreate = true
+    await expect(scope.generate('passkey')).rejects.toMatchObject({ code: 'unsupported' })
+    await expect(vault.protect()).rejects.toMatchObject({ code: 'unsupported' })
+    webauthn.config.omitAuthenticatorDataOnCreate = false
+
     const pk = await scope.generate('passkey')
+    const pk2 = await scope.generate('passkey')
+
+    // Mismatched { id: pk.id, credentialId: pk2.credentialId } fails with TypeError BEFORE prompting!
+    const getsBeforeMismatch = webauthn.getCalls
+    await expect(
+      scope.sign({ ...pk, credentialId: pk2.credentialId }, new Uint8Array([1])),
+    ).rejects.toThrow(TypeError)
+    expect(webauthn.getCalls).toBe(getsBeforeMismatch)
+
+    // Synchronous NotSupportedError and TypeError from credentials.get() classify cleanly
+    webauthn.config.nextGetSyncThrow = new DOMException('No support', 'NotSupportedError')
+    await expect(scope.sign(pk, new Uint8Array([1]))).rejects.toMatchObject({
+      code: 'unsupported',
+      retryable: false,
+    })
+    webauthn.config.nextGetSyncThrow = new TypeError('Invalid request options')
+    await expect(scope.sign(pk, new Uint8Array([1]))).rejects.toThrow(TypeError)
 
     // Authenticator responds without UV flag on sign -> unsupported
     webauthn.config.userVerified = false
@@ -164,12 +187,13 @@ describe('Passkey keys: multi-passkey, UV verification, and fresh-device recover
     const decoy = p256.keygen()
     const decoySpki = p256PointToSpki(p256.getPublicKey(decoy.secretKey, false))
     await putRawKey(dbName, { ...raw, publicKey: decoySpki })
+    webauthn.config.forceCredentialId = pk.credentialId
     await expect(scope.add('passkey')).rejects.toMatchObject({ code: 'corrupted' })
     await putRawKey(dbName, raw)
 
     // Deleted/lost passkey at provider -> stays listed, sign fails with cancelled
     webauthn.deleteCredential(pk.credentialId)
-    expect(await scope.list()).toHaveLength(1)
+    expect(await scope.list()).toHaveLength(2)
     await expect(scope.sign(pk, new Uint8Array([1]))).rejects.toMatchObject({
       code: 'cancelled',
       retryable: false,

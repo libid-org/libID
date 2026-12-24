@@ -17,13 +17,19 @@ export function openDatabase(
   onGone: () => void,
   isClosed: () => boolean = () => false,
 ): Promise<IDBDatabase> {
-  if (typeof indexedDB === 'undefined') {
+  let idb: IDBFactory | undefined
+  try {
+    idb = typeof indexedDB === 'undefined' ? undefined : indexedDB
+  } catch (cause) {
+    return Promise.reject(unavailable(cause))
+  }
+  if (idb === undefined) {
     return Promise.reject(new VaultError('unavailable', 'IndexedDB is unavailable'))
   }
   return new Promise((resolve, reject) => {
     let request: IDBOpenDBRequest
     try {
-      request = indexedDB.open(name, FORMAT_VERSION)
+      request = idb.open(name, FORMAT_VERSION)
     } catch (cause) {
       reject(unavailable(cause))
       return
@@ -54,10 +60,11 @@ export function openDatabase(
         return
       }
       settled = true
-      const schemaFault = validateDatabaseSchema(db)
-      if (schemaFault !== undefined) {
+      try {
+        validateDatabaseSchema(db)
+      } catch (error) {
         db.close()
-        reject(corrupted(schemaFault))
+        reject(error)
         return
       }
       db.onversionchange = () => {
@@ -87,15 +94,15 @@ export function openDatabase(
   })
 }
 
-function validateDatabaseSchema(db: IDBDatabase): string | undefined {
+function validateDatabaseSchema(db: IDBDatabase): void {
   if (!db.objectStoreNames.contains('meta') || !db.objectStoreNames.contains('keys')) {
-    return 'database has no Vault stores'
+    throw corrupted('database has no Vault stores')
   }
   let tx: IDBTransaction
   try {
     tx = db.transaction(['meta', 'keys'], 'readonly')
-  } catch {
-    return 'database stores could not be inspected'
+  } catch (cause) {
+    throw unavailable(cause)
   }
   const meta = tx.objectStore('meta')
   const keys = tx.objectStore('keys')
@@ -112,33 +119,38 @@ function validateDatabaseSchema(db: IDBDatabase): string | undefined {
     } catch {
       // Ignore abort on readonly inspection tx.
     }
-    return 'database has incompatible Vault store schema'
+    throw corrupted('database has incompatible Vault store schema')
   }
-  return undefined
 }
 
 /**
- * Runs `body` inside a single IndexedDB transaction and resolves only after `oncomplete`.
- * Uses `{ durability: 'strict' }` for `readwrite` transactions to enforce strict ACID durability.
+ * Starts an IndexedDB transaction using `{ durability: 'strict' }` for `readwrite`
+ * transactions to enforce strict ACID durability.
+ */
+export function beginTransaction(
+  db: IDBDatabase,
+  stores: readonly Store[],
+  mode: IDBTransactionMode,
+): IDBTransaction {
+  try {
+    return mode === 'readwrite'
+      ? db.transaction(stores, mode, { durability: 'strict' })
+      : db.transaction(stores, mode)
+  } catch (cause) {
+    throw unavailable(cause)
+  }
+}
+
+/**
+ * Runs `body` inside an already-opened IndexedDB transaction and resolves only after `oncomplete`.
  * If `body` throws, the transaction is aborted and nothing is persisted.
  * `body` MUST await only IndexedDB requests: awaiting WebCrypto, timers, or other macrotasks
  * causes Firefox and WebKit to auto-commit the transaction early.
  */
-export async function transact<T>(
-  db: IDBDatabase,
-  stores: readonly Store[],
-  mode: IDBTransactionMode,
+export async function runTransaction<T>(
+  tx: IDBTransaction,
   body: (tx: IDBTransaction) => Promise<T>,
 ): Promise<T> {
-  let tx: IDBTransaction
-  try {
-    tx =
-      mode === 'readwrite'
-        ? db.transaction(stores, mode, { durability: 'strict' })
-        : db.transaction(stores, mode)
-  } catch (cause) {
-    throw unavailable(cause)
-  }
   const committed = new Promise<void>((resolve, reject) => {
     tx.oncomplete = () => resolve()
     // Listen to `onabort` (not `onerror`, which fires earlier while `tx.error` is still null)
@@ -157,16 +169,28 @@ export async function transact<T>(
     } catch {
       // Already aborting or finished.
     }
-    throw error instanceof VaultError ? error : unavailable(error)
+    if (error instanceof VaultError) throw error
+    if (error instanceof DOMException) throw unavailable(error)
+    throw error
   }
   await committed
   return result
 }
 
+/** Convenience wrapper opening and running a single IndexedDB transaction. */
+export async function transact<T>(
+  db: IDBDatabase,
+  stores: readonly Store[],
+  mode: IDBTransactionMode,
+  body: (tx: IDBTransaction) => Promise<T>,
+): Promise<T> {
+  return runTransaction(beginTransaction(db, stores, mode), body)
+}
+
 export function request<T>(req: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
     req.onsuccess = () => resolve(req.result)
-    req.onerror = () => reject(req.error)
+    req.onerror = () => reject(unavailable(req.error))
   })
 }
 

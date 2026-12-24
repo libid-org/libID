@@ -49,10 +49,6 @@ export async function listAllKeyRecords(
   return { keys, values }
 }
 
-export function listAllKeys(tx: IDBTransaction): Promise<IDBValidKey[]> {
-  return request(tx.objectStore(KEYS_STORE).getAllKeys())
-}
-
 export function addHeader(tx: IDBTransaction, header: HeaderRecord): void {
   tx.objectStore(META_STORE).add(header, HEADER_KEY)
 }

@@ -1,4 +1,4 @@
-import { wipeBytes } from './bytes.js'
+import { equalBytes, isBytes, wipeBytes } from './bytes.js'
 import { type Connection, closedError } from './connection.js'
 import { FORMAT_VERSION } from './db.js'
 import { VaultError } from './errors.js'
@@ -18,7 +18,6 @@ import {
 import {
   KEYS_STORE,
   listAllKeyRecords,
-  listAllKeys,
   META_STORE,
   putHeader,
   putKeyRecord,
@@ -41,7 +40,7 @@ export async function protectVault(
   connection: Connection,
   unlock: Unlock,
   secret: UnlockSecret,
-  startEpoch: number,
+  startLockEpoch: number,
 ): Promise<void> {
   const written = await untilUnchanged(MAX_ATTEMPTS, () => tryProtect(connection, unlock, secret))
   if (!written) {
@@ -51,7 +50,7 @@ export async function protectVault(
     wipeBytes(written.privateKey.mlKemSeed)
     throw closedError()
   }
-  unlock.hold(written.header, written.privateKey, startEpoch)
+  unlock.hold(written.header, written.privateKey, startLockEpoch)
 }
 
 async function tryProtect(
@@ -66,7 +65,7 @@ async function tryProtect(
   })
   unlock.see(read.header)
   if (read.header && read.header.protection.kind !== 'none') throw protectedError()
-  const records = await Promise.all(read.values.map(parseKeyRecord))
+  const records = read.values.map(parseKeyRecord)
 
   let wrapping: Awaited<ReturnType<typeof generateWrappingKeyPair>>
   try {
@@ -95,27 +94,37 @@ async function tryProtect(
     protection: protectedKey.protection,
   }
 
-  let outcome: 'written' | 'protected' | 'changed'
+  let outcome:
+    | { readonly status: 'written' }
+    | { readonly status: 'protected'; readonly header: HeaderRecord }
+    | { readonly status: 'changed' }
   try {
     outcome = await connection.transact([META_STORE, KEYS_STORE], 'readwrite', async (tx) => {
       const current = await readHeader(tx)
-      if (current && current.protection.kind !== 'none') return 'protected'
-      const keys = await listAllKeys(tx)
-      if (!sameHeader(current, read.header) || !sameKeys(keys, read.keys)) return 'changed'
+      if (current && current.protection.kind !== 'none') {
+        return { status: 'protected' as const, header: current }
+      }
+      const currentRecords = await listAllKeyRecords(tx)
+      if (!sameHeader(current, read.header) || !sameSnapshot(currentRecords, read)) {
+        return { status: 'changed' as const }
+      }
       putHeader(tx, header)
       for (const record of resealed) putKeyRecord(tx, record)
-      return 'written'
+      return { status: 'written' as const }
     })
   } catch (error) {
     wipeBytes(protectedKey.privateKey.mlKemSeed)
     throw error
   }
 
-  if (outcome === 'written') {
+  if (outcome.status === 'written') {
     return { header, privateKey: protectedKey.privateKey }
   }
   wipeBytes(protectedKey.privateKey.mlKemSeed)
-  if (outcome === 'protected') throw protectedError()
+  if (outcome.status === 'protected') {
+    unlock.see(outcome.header)
+    throw protectedError()
+  }
   return undefined
 }
 
@@ -125,8 +134,8 @@ async function resealAll(
   unlock: Unlock,
   wrappingPublicKey: WrappingPublicKey,
 ): Promise<KeyRecord<KeyTypeName>[]> {
-  if (!header || records.length === 0) return []
-  // Pre-expand the old decapsulation key and new encapsulation key ONCE across all records.
+  if (!header) return []
+  // Pre-expand the old decapsulation key once (also verifying 0-key unprotected headers fail closed on corruption).
   const lease = await unlock.wrappingPrivateKey(header)
   let unsealCtx: ReturnType<typeof createUnsealBatchContext> | undefined
   let sealCtx: Awaited<ReturnType<typeof createSealBatchContext>> | undefined
@@ -136,6 +145,7 @@ async function resealAll(
     } catch (cause) {
       throw corrupted('header.protection does not match header.wrappingPublicKey', cause)
     }
+    if (records.length === 0) return []
     sealCtx = await createSealBatchContext(wrappingPublicKey)
     const batch: ResealBatch = { unseal: unsealCtx, seal: sealCtx }
     const out: KeyRecord<KeyTypeName>[] = []
@@ -175,8 +185,33 @@ function sameHeader(a: HeaderRecord | undefined, b: HeaderRecord | undefined): b
   )
 }
 
-function sameKeys(a: IDBValidKey[], b: IDBValidKey[]): boolean {
-  return a.length === b.length && a.every((key, i) => indexedDB.cmp(key, b[i]) === 0)
+function sameSnapshot(
+  current: { readonly keys: IDBValidKey[]; readonly values: unknown[] },
+  previous: { readonly keys: IDBValidKey[]; readonly values: unknown[] },
+): boolean {
+  if (current.keys.length !== previous.keys.length) return false
+  for (let i = 0; i < current.keys.length; i++) {
+    if (indexedDB.cmp(current.keys[i], previous.keys[i]) !== 0) return false
+    if (!sameRecordIdentity(current.values[i], previous.values[i])) return false
+  }
+  return true
+}
+
+function sameRecordIdentity(a: unknown, b: unknown): boolean {
+  if (typeof a !== 'object' || a === null || typeof b !== 'object' || b === null) return false
+  const ra = a as Record<string, unknown>
+  const rb = b as Record<string, unknown>
+  if (
+    ra.v !== rb.v ||
+    ra.scope !== rb.scope ||
+    ra.id !== rb.id ||
+    ra.type !== rb.type ||
+    ra.createdAt !== rb.createdAt ||
+    ra.label !== rb.label
+  ) {
+    return false
+  }
+  return isBytes(ra.publicKey) && isBytes(rb.publicKey) && equalBytes(ra.publicKey, rb.publicKey)
 }
 
 function protectedError(): VaultError {

@@ -35,8 +35,11 @@ test.describe('ACID crash & tab-close atomicity (Chromium)', () => {
     }, dbName)
     await setupPage.close()
 
-    // Launch protect() in victimPage WITH its own CDP virtual authenticator so protect() actually
-    // completes credential creation, re-sealing, and enters the single readwrite commit transaction.
+    // Launch protect() in victimPage WITH a CDP virtual authenticator so protect() completes
+    // credential creation, re-sealing, and enters the single readwrite commit transaction.
+    // Abruptly navigating/reloading victimPage mid-commit terminates the document context while
+    // keeping Chromium's virtual authenticator (and its PRF secret) alive on the target so the
+    // surviving post-reload context can unlock and verify every key in EITHER outcome.
     const victimPage = await context.newPage()
     await openHarness(victimPage)
     const cdp = await context.newCDPSession(victimPage)
@@ -53,8 +56,6 @@ test.describe('ACID crash & tab-close atomicity (Chromium)', () => {
       },
     })
 
-    // Signal the test host the exact instant protect()'s readwrite commit transaction opens,
-    // after half the key writes are queued, and abruptly close victimPage before commit finishes.
     let commitStarted!: () => void
     const commitPromise = new Promise<void>((resolve) => {
       commitStarted = resolve
@@ -88,23 +89,26 @@ test.describe('ACID crash & tab-close atomicity (Chromium)', () => {
 
     void victimPage.click('#gesture-btn').catch(() => {})
     await commitPromise
-    await victimPage.close()
+    // Abruptly reload the page mid-commit, destroying the JS/IDB execution context.
+    await victimPage.reload()
+    await victimPage.waitForFunction(
+      () => (window as unknown as { __ready?: boolean }).__ready === true,
+    )
 
-    // Inspect the vault from a surviving tab: must be 100% consistent (either intact unprotected
-    // with all 8 keys signing under the old wrapping key, or intact locked protected with all 8 keys).
-    const observerPage = await context.newPage()
-    await openHarness(observerPage)
-    const outcome = await observerPage.evaluate(async (name) => {
+    // Inspect the vault from the fresh post-reload context: must be 100% consistent — whether
+    // unprotected or locked/protected, ALL 8 keys must open and sign cleanly (never a half-migrated mix).
+    const outcome = await victimPage.evaluate(async (name) => {
       const { Vault } = (window as unknown as { __vault: typeof import('../src/index.js') }).__vault
       const v = await Vault.open({ name })
       const state = await v.state()
       const scope = v.scope('crash-scope')
       const keys = await scope.list()
-      if (state === 'unprotected') {
-        const msg = new TextEncoder().encode('surviving')
-        for (const k of keys) {
-          await scope.sign(k, msg)
-        }
+      if (state === 'locked') {
+        await v.unlock()
+      }
+      const msg = new TextEncoder().encode('surviving')
+      for (const k of keys) {
+        await scope.sign(k, msg)
       }
       await v.wipe()
       v.close()
@@ -113,6 +117,6 @@ test.describe('ACID crash & tab-close atomicity (Chromium)', () => {
 
     expect(outcome.count).toBe(8)
     expect(['unprotected', 'locked']).toContain(outcome.state)
-    await observerPage.close()
+    await victimPage.close()
   })
 })

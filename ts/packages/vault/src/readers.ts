@@ -35,6 +35,11 @@ export function readBytes(value: unknown, name: string, length?: number): Bytes 
   return value
 }
 
+export function readMinBytes(value: unknown, name: string, minLength: number): Bytes {
+  if (!isBytes(value) || value.byteLength < minLength) throw corrupted(name)
+  return value
+}
+
 export function readUint(value: unknown, name: string): number {
   if (!isUint(value)) throw corrupted(name)
   return value

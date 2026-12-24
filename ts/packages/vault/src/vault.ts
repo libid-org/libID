@@ -102,6 +102,7 @@ export class Vault {
    */
   async protect(): Promise<void> {
     if (this.#connection.closed) throw closedError()
+    const startLockEpoch = this.#unlock.lockEpoch
     // Avoid creating an orphan passkey when this context already observed a protected vault.
     if (this.#unlock.credentialId !== undefined) {
       const current = await readHeaderInto(this.#connection, this.#unlock)
@@ -109,10 +110,9 @@ export class Vault {
         throw new VaultError('protected', 'The vault is already protected')
       }
     }
-    const startEpoch = this.#unlock.epoch
     const pending = createUnlockPasskey()
     const secret = await pending
-    await protectVault(this.#connection, this.#unlock, secret, startEpoch)
+    await protectVault(this.#connection, this.#unlock, secret, startLockEpoch)
     if (!this.#connection.closed) this.#changes.notify()
   }
 

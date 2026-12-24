@@ -8,7 +8,7 @@ Browser-native, post-quantum-resistant private-key vault over IndexedDB with str
 - **Pluggable key types:** `ed25519` (RFC 8032), `secp256k1` (SHA-256 or prehashed 32-byte digest with `recovery` for EVM `ecrecover`), `ml-dsa-65` (FIPS 204 post-quantum), and `passkey` (WebAuthn ES256 with UV verification and fresh-device 2-assertion recovery).
 - **Fail-closed & multi-tab safe:** strict record validation, single-transaction ACID mutations, optimistic retry convergence, and `BroadcastChannel` change notifications.
 
-See [DESIGN.md](DESIGN.md) for the threat model, cryptographic construction, state machine, concurrency model, and trade-offs.
+See `DESIGN.md` in the `@libid/vault` package directory in this repository for the threat model, cryptographic construction, state machine, concurrency model, and trade-offs.
 
 ## Usage
 
@@ -34,20 +34,22 @@ const pqSig = await scope.sign(pqKey, msg, { context: new TextEncoder().encode('
 const ethSig = await scope.sign(secpKey, keccak_256(msg), { prehashed: true })
 // ethSig = { type: 'secp256k1', bytes: Uint8Array(64), recovery: 0 | 1 }
 
-// Passkey keys & vault protection: call directly from click handlers without a preceding await
-const passkey = await scope.generate('passkey', { label: 'Laptop' })
-const assertion = await scope.sign(passkey, msg)
-const adopted = await scope.add('passkey') // fresh device recovery
+// Passkey keys & vault protection: invoke each WebAuthn action from its own user gesture
+// (click handler) with no preceding await:
+onCreatePasskeyClick(() => scope.generate('passkey', { label: 'Laptop' }))
+onSignPasskeyClick((passkey) => scope.sign(passkey, msg))
+onRecoverPasskeyClick(() => scope.add('passkey')) // fresh device recovery
 
-if (canProtect) {
-  await vault.protect() // upgrades vault and leaves this context unlocked
-}
-vault.lock()
-// In a new tab or after vault.lock(), call directly from a click handler:
-await vault.unlock()
+onProtectClick(() => {
+  if (canProtect) return vault.protect() // upgrades vault and leaves this context unlocked
+})
+
+onUnlockClick(() => vault.unlock()) // 1 prompt when vault.state() === 'locked'
 ```
 
-## Develop, Build & Test
+## Requirements & Develop
+
+Requires TypeScript >= 5.7 (for generic `Uint8Array<ArrayBuffer>` DOM declarations) or TypeScript 7, and a browser supporting IndexedDB and WebCrypto (`ECDH` P-256, `AES-GCM`, `HKDF`, `Ed25519`).
 
 Run from `ts/packages/vault` (or via `pnpm -C ts --filter @libid/vault <script>`):
 
@@ -67,7 +69,7 @@ Workspace-wide checks from `ts/`:
 ```sh
 pnpm lint             # Biome + Oxlint
 pnpm fmt:check        # Biome format check
-pnpm test:packages    # pack npm tarball and verify TS 5, TS 7, and Vite consumers
+pnpm test:packages    # pack npm tarball and verify TS 5 (>= 5.7), TS 7, and Vite consumers
 ```
 
 ## Browser Support Matrix

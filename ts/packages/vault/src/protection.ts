@@ -2,9 +2,10 @@ import { sha256 } from '@noble/hashes/sha2.js'
 import { type Bytes, copyBytes, encode, equalBytes, wipeBytes } from './bytes.js'
 import { VaultError } from './errors.js'
 import { P256_ECDH } from './p256-spki.js'
-import { assertOnlyFields, corrupted, type Fields, readBytes } from './readers.js'
+import { assertOnlyFields, corrupted, type Fields, readBytes, readMinBytes } from './readers.js'
 import {
   AES_GCM_256,
+  AES_GCM_TAG_LENGTH,
   IV_LENGTH,
   ML_KEM_SEED_LENGTH,
   mlKemSeedMatches,
@@ -79,16 +80,32 @@ export function parseUnlockProtection(protection: Fields): UnlockProtection {
   ])
   return {
     kind: UNLOCK_KIND,
-    credentialId: readBytes(protection.credentialId, `${name}.credentialId`),
+    credentialId: readMinBytes(protection.credentialId, `${name}.credentialId`, 1),
     salt: readBytes(protection.salt, `${name}.salt`, SALT_LENGTH),
     p256Iv: readBytes(protection.p256Iv, `${name}.p256Iv`, IV_LENGTH),
-    wrappedP256PrivateKey: readBytes(
+    wrappedP256PrivateKey: readMinBytes(
       protection.wrappedP256PrivateKey,
       `${name}.wrappedP256PrivateKey`,
+      AES_GCM_TAG_LENGTH,
     ),
     mlKemIv: readBytes(protection.mlKemIv, `${name}.mlKemIv`, IV_LENGTH),
-    wrappedMlKemSeed: readBytes(protection.wrappedMlKemSeed, `${name}.wrappedMlKemSeed`),
+    wrappedMlKemSeed: readBytes(
+      protection.wrappedMlKemSeed,
+      `${name}.wrappedMlKemSeed`,
+      ML_KEM_SEED_LENGTH + AES_GCM_TAG_LENGTH,
+    ),
   }
+}
+
+export function equalUnlockProtection(a: UnlockProtection, b: UnlockProtection): boolean {
+  return (
+    equalBytes(a.credentialId, b.credentialId) &&
+    equalBytes(a.salt, b.salt) &&
+    equalBytes(a.p256Iv, b.p256Iv) &&
+    equalBytes(a.wrappedP256PrivateKey, b.wrappedP256PrivateKey) &&
+    equalBytes(a.mlKemIv, b.mlKemIv) &&
+    equalBytes(a.wrappedMlKemSeed, b.wrappedMlKemSeed)
+  )
 }
 
 /**
@@ -139,8 +156,7 @@ export async function createUnlockPasskey(): Promise<UnlockSecret> {
   const publicKey = creationOptions(unlockUserId(), label, {
     prf: { eval: { first: PRF_INPUT } },
   })
-  const pending = navigator.credentials.create({ publicKey })
-  const credential = await prompt(pending)
+  const credential = await prompt(() => navigator.credentials.create({ publicKey }))
   // Only the credential id and UV flag are needed; Safari 27.2 may omit getPublicKey() with extensions.
   const { credentialId } = extractCreatedCredential(credential, 'The unlock passkey')
   const prf = credential instanceof PublicKeyCredential ? readPrfExtension(credential) : undefined
@@ -148,6 +164,7 @@ export async function createUnlockPasskey(): Promise<UnlockSecret> {
   if (result === undefined && prf?.enabled === true) {
     const second = await assertUnlock(credentialId, secondPrompt)
     if (!equalBytes(second.credentialId, credentialId)) {
+      wipePrfResult(second.result)
       throw new VaultError('unavailable', 'The second prompt was answered by another passkey')
     }
     result = second.result
@@ -161,7 +178,7 @@ export async function createUnlockPasskey(): Promise<UnlockSecret> {
 
 async function assertUnlock(
   credentialId: Bytes,
-  ask: (start: StartPrompt) => Promise<Credential | null> = (start) => prompt(start()),
+  ask: (start: StartPrompt) => Promise<Credential | null> = prompt,
 ): Promise<{ credentialId: Bytes; result: unknown }> {
   if (typeof navigator === 'undefined' || navigator.credentials === undefined) {
     throw new VaultError('unsupported', 'WebAuthn is not available in this environment')
@@ -322,6 +339,14 @@ function unlockUserId(): Bytes {
   id.set(sha256(PRF_INPUT).subarray(0, USER_MARK_LENGTH))
   id.set(crypto.getRandomValues(new Uint8Array(USER_ID_RANDOM_LENGTH)), USER_MARK_LENGTH)
   return id
+}
+
+function wipePrfResult(result: unknown): void {
+  if (ArrayBuffer.isView(result)) {
+    wipeBytes(new Uint8Array(result.buffer, result.byteOffset, result.byteLength))
+  } else if (result instanceof ArrayBuffer) {
+    wipeBytes(new Uint8Array(result))
+  }
 }
 
 /** Validates that a WebAuthn PRF output is a 32-byte ArrayBuffer/view, imports as HKDF key, and wipes it. */

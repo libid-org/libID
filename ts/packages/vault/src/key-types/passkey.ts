@@ -3,13 +3,14 @@ import { sha256 } from '@noble/hashes/sha2.js'
 import { type Bytes, copyBytes, encode, equalBytes, isUint8Array, toBase64Url } from '../bytes.js'
 import { VaultError } from '../errors.js'
 import { isP256Spki, P256_SPKI_PREFIX, p256PointToSpki } from '../p256-spki.js'
-import { corrupted, readBytes } from '../readers.js'
+import { corrupted, readMinBytes } from '../readers.js'
 import type { KeyType, NewKeyRequest } from '../types.js'
 import {
   creationOptions,
   ES256_ALG,
   extractCreatedCredential,
   isUserVerified,
+  MIN_AUTHENTICATOR_DATA_LENGTH,
   noUserVerification,
   prompt,
   secondPrompt,
@@ -49,9 +50,10 @@ export const passkey: PasskeyKeyType = {
   canAdd: true,
   prompts: true,
   fields: ['credentialId'],
-  parse: (record) => ({ credentialId: readBytes(record.credentialId, 'key.credentialId') }),
+  parse: (record) => ({ credentialId: readMinBytes(record.credentialId, 'key.credentialId', 1) }),
   isPublicKey: isP256Spki,
   identity: (record) => record.credentialId,
+  identityFromRef: (fields) => readCredentialIdArgument(fields.credentialId),
   info: ({ credentialId }) => ({ credentialId }),
   parseSignOptions(options) {
     if (options !== undefined) {
@@ -62,8 +64,10 @@ export const passkey: PasskeyKeyType = {
 
   async generate(request) {
     requireWebAuthn()
-    const pending = navigator.credentials.create({ publicKey: keyCreationOptions(request) })
-    const { credentialId, publicKey } = readCreatedPasskey(await prompt(pending))
+    const publicKeyOptions = keyCreationOptions(request)
+    const { credentialId, publicKey } = readCreatedPasskey(
+      await prompt(() => navigator.credentials.create({ publicKey: publicKeyOptions })),
+    )
     return {
       publicKey,
       identity: credentialId,
@@ -76,14 +80,17 @@ export const passkey: PasskeyKeyType = {
     const credentialId = readCredentialIdArgument(key.credentialId)
     requireWebAuthn()
     const challenge = sha256(data)
-    const pending = navigator.credentials.get({
-      publicKey: {
-        challenge,
-        allowCredentials: [{ type: 'public-key', id: credentialId }],
-        userVerification: 'required',
-      },
-    })
-    const assertion = readAssertion(await prompt(pending))
+    const assertion = readAssertion(
+      await prompt(() =>
+        navigator.credentials.get({
+          publicKey: {
+            challenge,
+            allowCredentials: [{ type: 'public-key', id: credentialId }],
+            userVerification: 'required',
+          },
+        }),
+      ),
+    )
     const { record } = await load()
     if (!equalBytes(record.credentialId, credentialId)) {
       throw new TypeError(`Key ${record.id} has a different credential id than supplied`)
@@ -102,10 +109,13 @@ export const passkey: PasskeyKeyType = {
   async add(scope) {
     requireWebAuthn()
     const challenge = randomChallenge()
-    const pending = navigator.credentials.get({
-      publicKey: { challenge, userVerification: 'required' },
-    })
-    const first = readAssertion(await prompt(pending))
+    const first = readAssertion(
+      await prompt(() =>
+        navigator.credentials.get({
+          publicKey: { challenge, userVerification: 'required' },
+        }),
+      ),
+    )
     if (
       first.userHandle === undefined ||
       !equalBytes(first.userHandle.subarray(0, SCOPE_MARK_LENGTH), scopeMark(scope))
@@ -234,8 +244,8 @@ function checkAssertion(
   if (!equalBytes(assertion.credentialId, credentialId)) {
     return 'the assertion is for another credential'
   }
-  if (assertion.authenticatorData.byteLength <= 32) {
-    return 'the assertion has no flags'
+  if (assertion.authenticatorData.byteLength < MIN_AUTHENTICATOR_DATA_LENGTH) {
+    return 'the assertion authenticatorData is truncated'
   }
   if (!isUserVerified(assertion.authenticatorData)) {
     throw noUserVerification(subject)

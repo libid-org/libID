@@ -24,7 +24,7 @@ Trusted base: the browser engine, WebCrypto, IndexedDB, OS process isolation, an
 |---|---|---|---|---|
 | **Offline copy of browser profile or disk** (including harvest-now-decrypt-later quantum adversary) | Unprotected | No raw private key or seed bytes are stored in plaintext; the wrapping secrets are held behind non-extractable WebCrypto `CryptoKey`s and sealed under hybrid `P-256 + ML-KEM-768`. | **Not protected against disk compromise:** the browser stores non-extractable `CryptoKey` backing bytes inside the profile, so a profile copy can open sealed keys. | [`src/storage.test.ts`](src/storage.test.ts) |
 | | Protected | Both wrapping private halves are encrypted at rest under `HKDF-SHA-256(WebAuthn PRF) -> AES-256-GCM`, and every sealed key is additionally encrypted under hybrid `P-256 + ML-KEM-768 -> AES-256-GCM`. `protect()` rotates both wrapping key pairs so pre-upgrade wrapping keys cannot open keys generated after upgrade. | A profile copy **plus** the unlock passkey (or the cloud account syncing it) opens sealed keys. IndexedDB overwrites (`protect()`, `delete()`, `wipe()`) are logical: Chromium's LevelDB/SQLite files and SSD flash blocks may retain pre-upgrade unprotected headers or old records until compacted/overwritten. For maximum confidentiality, call `protect()` on an empty vault before generating sensitive keys. | [`src/protection.test.ts`](src/protection.test.ts), [`e2e/passkey.spec.ts`](e2e/passkey.spec.ts) |
-| **Storage writer** (same-origin script or profile editor) adds, modifies, swaps, or deletes records | Both | Every read (and `delete()`) is strictly parsed and fails closed with `corrupted` (unknown fields, wrong `v`, out-of-range `createdAt`, wrong store schema/`keyPath`, bad `CryptoKey` attributes/usages, invalid public keys, keys without header). `list()` catches `id`, `scope`, `type`, or sealed `publicKey` edits (and passkey `credentialId` edits); `sign()` catches edits to `label`, `createdAt`, ciphertext, or key substitution via AAD + post-sign verification; `add('passkey')` verifies any existing record's `publicKey` against the live assertion. Any context that has already observed a protected header (locked or unlocked) catches a swapped `header.wrappingPublicKey` (when `header.protection` fields stay unchanged) and continues failing closed. | Generating a sealed key needs no secret, so a freshly synthesized, self-consistent injected key cannot be distinguished from a legitimate one. Silent record deletion is not detected. A `wrappingPublicKey` swap performed **before** a locked context opens (where an attacker later re-seals the new key back to the original public key and restores the header) cannot be detected without a secret. Replacing the **entire** header (new `credentialId`, `salt`, and `wrappingPublicKey`) is indistinguishable from another tab wiping and re-protecting until `unlock()` fails. A passkey record's `publicKey` is not authenticated by `list()` alone (only by `sign()` or `add()`), and its `label`/`createdAt` are not authenticated. | [`src/storage.test.ts`](src/storage.test.ts), [`src/protection.test.ts`](src/protection.test.ts), [`src/passkey.test.ts`](src/passkey.test.ts), [`e2e/vault.spec.ts`](e2e/vault.spec.ts), [`e2e/passkey.spec.ts`](e2e/passkey.spec.ts) |
+| **Storage writer** (same-origin script or profile editor) adds, modifies, swaps, or deletes records | Both | Every read and `delete()` is strictly parsed (including deterministic `id` verification) and fails closed with `corrupted` (unknown fields, wrong `v`, out-of-range `createdAt`, wrong store schema/`keyPath`, bad `CryptoKey` attributes/usages, invalid public keys, keys without header). `list()` and `delete()` catch `id`, `scope`, `type`, or sealed `publicKey` edits (and passkey `credentialId` edits); `sign()` catches edits to `label`, `createdAt`, ciphertext, or key substitution via AAD + post-sign verification; `add('passkey')` verifies any existing record's `publicKey` against the live assertion. Any context that has already observed a protected header (locked or unlocked) catches partial edits in either direction (`header.wrappingPublicKey` swapped while protection fields stay unchanged, or `header.protection` edited while `wrappingPublicKey` stays unchanged), wipes held unlock state, aborts mutations before committing, and keeps failing closed across failed reads until wipe or full header replacement. | Generating a sealed key needs no secret, so a freshly synthesized, self-consistent injected key cannot be distinguished from a legitimate one. Silent record deletion is not detected. A `wrappingPublicKey` swap performed **before** a locked context opens (where an attacker later re-seals the new key back to the original public key and restores the header) cannot be detected without a secret. Replacing the **entire** header (new `credentialId`, `salt`, `wrapped*`, and `wrappingPublicKey`) is indistinguishable from another tab wiping and re-protecting until `unlock()` fails. A passkey record's `publicKey` is not authenticated by `list()` alone (only by `sign()` or `add()`), and its `label`/`createdAt` are not authenticated. | [`src/storage.test.ts`](src/storage.test.ts), [`src/protection.test.ts`](src/protection.test.ts), [`src/passkey.test.ts`](src/passkey.test.ts), [`e2e/vault.spec.ts`](e2e/vault.spec.ts), [`e2e/passkey.spec.ts`](e2e/passkey.spec.ts) |
 | **Older consistent snapshot restored** | Both | — | **Not detected.** IndexedDB is the sole persistent store, so no external monotonic counter exists: deleted keys reappear and newer keys vanish. | Not protected |
 | **Malicious same-origin script or untrusted subdomain** | Unprotected | No API returns private key bytes; `Scope` exposes no reference to `Vault` or sibling scopes. | **Not a same-origin sandbox:** same-origin code can call `sign()` or read IndexedDB directly. Cross-consumer isolation requires separate origins (e.g. hosting Vault in a dedicated origin behind `@libid/popup`). | [`src/vault.test.ts`](src/vault.test.ts) |
 | | Protected | While locked, same-origin code cannot sign with sealed keys. While unlocked, the P-256 wrapping private key stays non-extractable inside WebCrypto and unlocked state lives only in private fields of one `Vault` instance until `lock()` or `close()`. | **Not protected against active same-origin XSS:** the PRF input is a public constant, so malicious same-origin code that hooks or invokes `navigator.credentials.get()` during one user-approved prompt can capture the raw PRF output and decrypt current and future sealed keys offline (and because `rp.id` is `location.hostname`, subdomains or other ports on the same host share the RP ID; host Vault on a dedicated hostname with no untrusted subdomains). Rotation requires `wipe()`. | [`src/unlock.ts`](src/unlock.ts), [`src/protection.test.ts`](src/protection.test.ts) |
@@ -59,11 +59,11 @@ Per-vault hybrid wrapping key pair: (ECDH P-256, FIPS 203 ML-KEM-768)
    ├─ Unprotected mode:
    │    ├─ p256PrivateKey: non-extractable WebCrypto ECDH P-256 CryptoKey (['deriveKey'])
    │    └─ wrappedMlKemSeed: 64B FIPS 203 seed encrypted under a non-extractable WebCrypto
-   │                         AES-256-GCM CryptoKey (AAD = v || p256 || mlKem768)
+   │                         AES-256-GCM CryptoKey (AAD = encode('vault/v1/header-unprotected-mlkem', v, p256, mlKem768))
    └─ Protected mode (single unlock passkey with WebAuthn PRF + UV):
         ├─ KEK_p256  = HKDF-SHA-256(PRF, salt, 'vault/v1/unlock/p256')  → AES-256-GCM wrapKey('pkcs8')
         ├─ KEK_mlkem = HKDF-SHA-256(PRF, salt, 'vault/v1/unlock/mlkem') → AES-256-GCM encrypt(64B seed)
-        └─ AAD binds (v, wrappingPublicKey.p256, wrappingPublicKey.mlKem768, 'passkey', credentialId, salt)
+        └─ AAD = encode('vault/v1/header', v, wrappingPublicKey.p256, wrappingPublicKey.mlKem768, 'passkey', credentialId, salt)
 
 Per-key hybrid sealing (seal.ts):
   1. Ephemeral WebCrypto ECDH P-256 keypair → non-extractable HKDF base key (ecdhSecret never enters JS)
@@ -159,17 +159,17 @@ const digest = keccak_256(msg)
 const ethSig = await scope.sign(evmKey, digest, { prehashed: true })
 // ethSig.bytes = 64B compact low-S (r || s), ethSig.recovery = 0 | 1 (v = 27 + recovery)
 
-// Passkeys and protection: call directly inside click handlers with no preceding await
-const pk = await scope.generate('passkey', { label: 'Laptop' })
-const pkSig = await scope.sign(pk, msg)
-const adopted = await scope.add('passkey') // fresh device recovery
+// Passkeys and protection: invoke each WebAuthn action directly from its own click handler
+// with no preceding await so browser user gesture activation is preserved:
+onCreatePasskeyClick(() => scope.generate('passkey', { label: 'Laptop' }))
+onSignPasskeyClick((pk) => scope.sign(pk, msg))
+onRecoverPasskeyClick(() => scope.add('passkey')) // fresh device recovery
 
-if (canProtect) {
-  await vault.protect() // atomic upgrade + hybrid key rotation (leaves this tab unlocked)
-}
-vault.lock()
-// In a new tab or after lock(), call from a click handler:
-await vault.unlock() // 1 prompt per context; never persisted
+onProtectClick(() => {
+  if (canProtect) return vault.protect() // atomic upgrade + hybrid key rotation (leaves this tab unlocked)
+})
+
+onUnlockClick(() => vault.unlock()) // 1 prompt per context when vault.state() === 'locked'
 ```
 
 All operational errors (IndexedDB, WebCrypto, WebAuthn, corruption, version mismatch) are `VaultError` with exhaustive `code` (`unavailable`, `corrupted`, `incompatible`, `not-found`, `cancelled`, `unsupported`, `locked`, `protected`) and `retryable` (`true` only for `unavailable`). Programming errors (closed vault, invalid arguments, unknown option keys) throw `InvalidStateError` or `TypeError` before touching storage or prompting.

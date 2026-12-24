@@ -1,6 +1,7 @@
 import { type DSA, ml_dsa65 } from '@noble/post-quantum/ml-dsa.js'
 import { type Bytes, copyBytes, isUint8Array, wipeBytes } from '../bytes.js'
-import { type SealedKeyType, type SealedSignature, sealedKeyType } from './sealed.js'
+import { corrupted } from '../readers.js'
+import { openSealed, type SealedKeyType, type SealedSignature, sealedKeyType } from './sealed.js'
 
 const MAX_CONTEXT_LENGTH = 255
 
@@ -65,12 +66,12 @@ export function createMlDsaKeyType(
     },
 
     async sign(sealed, { key, params }, data, options) {
-      const plaintext = await crypto.subtle.decrypt(params, key, sealed)
+      const plaintext = await openSealed(() => crypto.subtle.decrypt(params, key, sealed))
       const seed = new Uint8Array(plaintext)
       let secretKey: Bytes | undefined
       try {
         if (seed.byteLength !== seedLength) {
-          throw new Error('The sealed ML-DSA seed has an unexpected length')
+          throw corrupted('sealed ML-DSA seed has an unexpected length')
         }
         const pair = scheme.keygen(seed)
         secretKey = pair.secretKey
@@ -96,11 +97,11 @@ export function createMlDsaKeyType(
     },
 
     async reseal(sealed, from, to) {
-      const plaintext = await crypto.subtle.decrypt(from.params, from.key, sealed)
+      const plaintext = await openSealed(() => crypto.subtle.decrypt(from.params, from.key, sealed))
       const seed = new Uint8Array(plaintext)
       try {
         if (seed.byteLength !== seedLength) {
-          throw new Error('The sealed ML-DSA seed has an unexpected length')
+          throw corrupted('sealed ML-DSA seed has an unexpected length')
         }
         return await crypto.subtle.encrypt(to.params, to.key, seed)
       } finally {

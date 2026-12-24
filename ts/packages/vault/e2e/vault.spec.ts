@@ -248,6 +248,9 @@ test.describe('Cross-engine Vault E2E (Chromium, Firefox, WebKit)', () => {
       }),
     ])
 
+    // Wait deterministically for both local and cross-tab BroadcastChannel notifications before inspecting.
+    await page2.waitForFunction(() => (window as unknown as { __changes: number }).__changes >= 2)
+
     // Both tabs see BOTH keys and both keys sign cleanly in the opposite tab
     const tab2Summary = await page2.evaluate(async () => {
       const v = (window as unknown as { __v2: import('../src/index.js').Vault }).__v2

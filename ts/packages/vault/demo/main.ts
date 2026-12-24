@@ -47,16 +47,30 @@ function currentScope() {
   return vault.scope(elScope.value.trim() || 'https://app.example')
 }
 
+let refreshToken = 0
+
 async function refresh(): Promise<void> {
+  const token = ++refreshToken
   try {
-    const state = await vault.state()
+    const scope = currentScope()
+    const [state, keys] = await Promise.all([vault.state(), scope.list()])
+    if (token !== refreshToken) return
     elState.textContent = state
-    const keys = await currentScope().list()
     renderKeys(keys)
   } catch (error) {
+    if (token !== refreshToken) return
     elState.textContent = 'error'
+    renderErrorState('Unable to load keys for this scope.')
     log(describeError(error))
   }
+}
+
+function renderErrorState(message: string): void {
+  elKeyList.replaceChildren()
+  const item = document.createElement('li')
+  item.className = 'key-item'
+  item.textContent = message
+  elKeyList.append(item)
 }
 
 function renderKeys(keys: KeyInfo[]): void {
@@ -75,6 +89,7 @@ function renderKeys(keys: KeyInfo[]): void {
     const meta = document.createElement('div')
     meta.className = 'key-meta'
     const title = document.createElement('strong')
+    title.className = 'key-title'
     title.textContent = `${key.type}${key.label ? ` — ${key.label}` : ''}`
     const idCode = document.createElement('code')
     idCode.textContent = `id: ${key.id}`
@@ -160,7 +175,7 @@ async function handleSign(key: KeyInfo): Promise<void> {
         context ? { context } : undefined,
       )
       log(`Signed ml-dsa-65 (${hex(sig.bytes)}) -> independent FIPS 204 verify=${String(ok)}`)
-    } else {
+    } else if (key.type === 'passkey') {
       const sig = await scope.sign(key, rawMessage)
       const hash = sha256(sig.clientDataJSON)
       const signed = new Uint8Array(sig.authenticatorData.byteLength + hash.byteLength)
@@ -177,6 +192,10 @@ async function handleSign(key: KeyInfo): Promise<void> {
         },
       )
       log(`Signed passkey (${hex(sig.signature)}) -> independent ES256 verify=${String(ok)}`)
+    } else {
+      const genericKey = key as KeyInfo
+      const sig = await scope.sign(genericKey, rawMessage)
+      log(`Signed ${sig.type} key ${genericKey.id}`)
     }
   } catch (error) {
     log(describeError(error))
@@ -238,8 +257,17 @@ document.getElementById('btn-unlock')!.addEventListener('click', () => {
 document.getElementById('btn-lock')!.addEventListener('click', () => {
   try {
     vault.lock()
-    log('Vault locked in this tab.')
-    void refresh()
+    void vault.state().then(
+      async (state) => {
+        log(
+          state === 'locked'
+            ? 'Vault locked in this tab.'
+            : `Lock cleared in-memory unlock state (vault state is ${state}).`,
+        )
+        await refresh()
+      },
+      (error) => log(describeError(error)),
+    )
   } catch (error) {
     log(describeError(error))
   }
@@ -253,6 +281,7 @@ document.getElementById('btn-wipe')!.addEventListener('click', () => {
 })
 
 elScope.addEventListener('change', () => {
+  elKeyList.replaceChildren()
   void refresh()
 })
 

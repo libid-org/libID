@@ -2,7 +2,7 @@ import { ED25519_TORSION_SUBGROUP } from '@noble/curves/ed25519.js'
 import { ml_kem768 } from '@noble/post-quantum/ml-kem.js'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { copyBytes, encode, fromHex, toHex } from './bytes.js'
-import { transact } from './db.js'
+import { openDatabase, transact } from './db.js'
 import { Vault } from './index.js'
 import { keyAad } from './key-types/sealed.js'
 import { P256_SPKI_LENGTH } from './p256-spki.js'
@@ -12,6 +12,7 @@ import { isMlKemPublicKey, ML_KEM_CIPHERTEXT_LENGTH, ML_KEM_PUBLIC_KEY_LENGTH } 
 import { KEYS_STORE, META_STORE } from './storage.js'
 import {
   deleteRawHeader,
+  FakeWebAuthn,
   installFakeIndexedDb,
   openRawDb,
   putRawHeader,
@@ -261,7 +262,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
         v: 1,
         scope: 'future',
         id: 'future-id',
-        type: 'ml-dsa-87',
+        type: 'future-pq-sig',
         publicKey: new Uint8Array(32),
         createdAt: Date.now(),
       })
@@ -270,7 +271,21 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     await expect(futureScope.list()).rejects.toMatchObject({ code: 'incompatible' })
     expect(await scope.list()).toHaveLength(1)
 
-    // 9. Wipe always recovers even from corrupted/incompatible storage
+    // 9. Truncated ciphertext (<16B GCM tag) and wrong-length wrappedMlKemSeed fail at parse time
+    const badCtKey = structuredClone(validKey) as { sealed: { ciphertext: Uint8Array } }
+    badCtKey.sealed.ciphertext = new Uint8Array(15)
+    await putRawKey(name, badCtKey)
+    await expect(scope.list()).rejects.toMatchObject({ code: 'corrupted' })
+    await putRawKey(name, validKey)
+
+    const badSeedHeader = structuredClone(validHeader) as {
+      protection: { wrappedMlKemSeed: Uint8Array }
+    }
+    badSeedHeader.protection.wrappedMlKemSeed = new Uint8Array(16)
+    await putRawHeader(name, badSeedHeader)
+    await expect(vault.state()).rejects.toMatchObject({ code: 'corrupted' })
+
+    // 10. Wipe always recovers even from corrupted/incompatible storage
     await deleteRawHeader(name)
     await vault.wipe()
     expect(await vault.state()).toBe('empty')
@@ -380,7 +395,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       '01000000026869030000000800000000000000010200000002abcd',
     )
 
-    const id = await keyId('scope', 'ed25519', copyBytes(new Uint8Array(32)))
+    const id = keyId('scope', 'ed25519', copyBytes(new Uint8Array(32)))
     expect(id).toBe('ULE3eDhtjYBFh1QzsvgpfLydi4DhFWqTL-VvUzGass0')
 
     const aadWithoutLabel = keyAad({
@@ -400,7 +415,10 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       createdAt: 1700000000000,
       label: 'L',
     })
-    expect(aadWithLabel.byteLength).toBeGreaterThan(aadWithoutLabel.byteLength)
+    const expectedNoLabel =
+      '010000000c7661756c742f76312f6b657903000000080000000000000001010000000173010000002b554c4533654468746a5942466831517a73766770664c796469344468465771544c2d5676557a47617373300100000007656432353531390200000020000000000000000000000000000000000000000000000000000000000000000003000000080000018bcfe56800'
+    expect(toHex(aadWithoutLabel)).toBe(expectedNoLabel)
+    expect(toHex(aadWithLabel)).toBe(`${expectedNoLabel}01000000056c6162656c01000000014c`)
 
     const protAad = protectionAad(
       1,
@@ -411,6 +429,129 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     expect(toHex(protAad)).toBe(
       '010000000f7661756c742f76312f6865616465720300000008000000000000000102000000020102020000000203040100000007706173736b65790200000002050602000000020708',
     )
+  })
+
+  it('classifies transient WebCrypto and IndexedDB infrastructure errors as unavailable and preserves programming errors', async () => {
+    const name = uniqueDbName('error-classification')
+    const vault = await Vault.open({ name })
+    const scope = vault.scope('app')
+    const ed = await scope.generate('ed25519')
+    const msg = new Uint8Array([1, 2, 3])
+
+    // 1. Transient failure inside crypto.subtle.sign('Ed25519', ...) -> retryable unavailable (NOT corrupted)
+    const origSign = crypto.subtle.sign.bind(crypto.subtle)
+    let signFailedOnce = false
+    Object.defineProperty(crypto.subtle, 'sign', {
+      value: async (...args: Parameters<typeof crypto.subtle.sign>) => {
+        if (!signFailedOnce) {
+          signFailedOnce = true
+          throw new DOMException('Transient sign hiccup', 'OperationError')
+        }
+        return origSign(...args)
+      },
+      writable: true,
+      configurable: true,
+    })
+    try {
+      await expect(scope.sign(ed, msg)).rejects.toMatchObject({
+        code: 'unavailable',
+        retryable: true,
+      })
+      // Retrying succeeds with the intact key
+      expect((await scope.sign(ed, msg)).bytes).toHaveLength(64)
+    } finally {
+      Object.defineProperty(crypto.subtle, 'sign', {
+        value: origSign,
+        writable: true,
+        configurable: true,
+      })
+    }
+
+    // 2. Transient failure during ephemeral ECDH keygen inside protect() reseal -> unavailable (NOT corrupted)
+    const webauthn = new FakeWebAuthn()
+    webauthn.install()
+    const origGen = crypto.subtle.generateKey.bind(crypto.subtle)
+    let ecdhCalls = 0
+    Object.defineProperty(crypto.subtle, 'generateKey', {
+      value: async (...args: Parameters<typeof crypto.subtle.generateKey>) => {
+        const alg = args[0] as { name?: string }
+        if (alg?.name === 'ECDH') {
+          ecdhCalls += 1
+          // Call 1 is the new wrapping key pair; call 2 is the ephemeral key inside reseal()
+          if (ecdhCalls === 2) {
+            throw new DOMException('Transient ECDH hiccup', 'OperationError')
+          }
+        }
+        return origGen(...args)
+      },
+      writable: true,
+      configurable: true,
+    })
+    try {
+      await expect(vault.protect()).rejects.toMatchObject({
+        code: 'unavailable',
+        retryable: true,
+      })
+    } finally {
+      Object.defineProperty(crypto.subtle, 'generateKey', {
+        value: origGen,
+        writable: true,
+        configurable: true,
+      })
+      webauthn.uninstall()
+    }
+
+    // 3. Programming TypeError inside transact() callback propagates as TypeError (not unavailable)
+    const rawDb = await openRawDb(name)
+    try {
+      await expect(
+        transact(rawDb, [META_STORE], 'readonly', async () => {
+          throw new TypeError('bug inside tx callback')
+        }),
+      ).rejects.toThrow(TypeError)
+    } finally {
+      rawDb.close()
+    }
+
+    // 4. Schema inspection transaction error -> unavailable with cause (not corrupted)
+    const origTx = IDBDatabase.prototype.transaction
+    let failInspect = true
+    IDBDatabase.prototype.transaction = function (...args: Parameters<IDBDatabase['transaction']>) {
+      if (failInspect) {
+        failInspect = false
+        throw new DOMException('Disk busy', 'UnknownError')
+      }
+      return origTx.apply(this, args)
+    }
+    try {
+      await expect(openDatabase(name, () => {})).rejects.toMatchObject({
+        code: 'unavailable',
+        retryable: true,
+        cause: { name: 'UnknownError' },
+      })
+    } finally {
+      IDBDatabase.prototype.transaction = origTx
+    }
+
+    // 5. IndexedDB getter throwing SecurityError -> rejected VaultError('unavailable')
+    const savedIdb = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB')
+    Object.defineProperty(globalThis, 'indexedDB', {
+      get() {
+        throw new DOMException('Sandboxed iframe', 'SecurityError')
+      },
+      configurable: true,
+    })
+    try {
+      await expect(openDatabase('blocked-origin', () => {})).rejects.toMatchObject({
+        code: 'unavailable',
+        retryable: true,
+        cause: { name: 'SecurityError' },
+      })
+    } finally {
+      if (savedIdb) Object.defineProperty(globalThis, 'indexedDB', savedIdb)
+    }
+
+    vault.close()
   })
 
   it('catches attacker-sealed key substitution, corrupt unprotected ML-KEM seed, and invalid sealed secp256k1 scalar', async () => {

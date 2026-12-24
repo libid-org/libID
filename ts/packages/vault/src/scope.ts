@@ -13,7 +13,7 @@ import {
   type SignOptionsOf,
 } from './key-types.js'
 import { corrupted, type Fields } from './readers.js'
-import { isLabel, keyId, MAX_LABEL_LENGTH, parseKeyRecord, parseKeyShape } from './records.js'
+import { isLabel, keyId, MAX_LABEL_LENGTH, parseKeyRecord } from './records.js'
 import { MAX_ATTEMPTS, untilUnchanged } from './retry.js'
 import {
   equalWrappingPublicKey,
@@ -60,7 +60,7 @@ type SignArgs<T extends KeyTypeName> = [IsUnion<T>] extends [false]
 
 /** Public information about a stored key; readable without unlocking. */
 export type KeyInfo<T extends KeyTypeName = KeyTypeName> = {
-  [U in T]: Simplify<
+  [U in KeyTypeName]: Simplify<
     {
       readonly id: string
       /** Name of the scope owning this key. */
@@ -82,7 +82,7 @@ export interface GenerateOptions {
 
 /** Signature produced by `Scope.sign`, discriminated by key type. */
 export type Signature<T extends KeyTypeName = KeyTypeName> = {
-  [U in T]: Simplify<{ readonly type: U } & SignatureOf<U>>
+  [U in KeyTypeName]: Simplify<{ readonly type: U } & SignatureOf<U>>
 }[T]
 
 /** Sign options accepted by key type `T` (or `undefined` when none are accepted). */
@@ -153,7 +153,7 @@ export class Scope {
     if (this.#connection.closed) throw closedError()
     const pending = fromKeyType(kind.add(this.#name), ADD_FAILED)
     const presented = await pending
-    const id = await keyId(this.#name, type, presented.identity)
+    const id = keyId(this.#name, type, presented.identity)
     let record = await this.#findKey(id)
     if (record) {
       if (presented.verifyStored && !presented.verifyStored(record)) {
@@ -181,7 +181,7 @@ export class Scope {
       },
     )
     this.#unlock.see(header)
-    const records = await Promise.all(values.map(parseKeyRecord))
+    const records = values.map(parseKeyRecord)
     return records
       .sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
       .map(keyInfo)
@@ -204,6 +204,12 @@ export class Scope {
     const parsedOptions = kind.parseSignOptions
       ? kind.parseSignOptions(args[0], message)
       : undefined
+    if (kind.identityFromRef) {
+      const refIdentity = kind.identityFromRef(fields)
+      if (keyId(this.#name, type, refIdentity) !== id) {
+        throw new TypeError(`Key ${id} does not match the supplied key reference`)
+      }
+    }
     if (this.#connection.closed) throw closedError()
     const load = async (): Promise<StoredKey> => {
       const stored = await this.#loadKey(id)
@@ -224,12 +230,14 @@ export class Scope {
       'readwrite',
       async (tx) => {
         const header = await readHeader(tx)
+        // Check protected-header consistency BEFORE mutating storage so a tampered header aborts the tx.
+        this.#unlock.assertHeaderConsistent(header)
         const raw = await getKeyRecord(tx, this.#name, id)
         if (raw === undefined) {
           return { header, otherType: undefined, deleted: false }
         }
-        // Synchronous shape check fails closed on corrupted records or unknown newer key types.
-        const stored = parseKeyShape(raw)
+        // Full synchronous parse + deterministic keyId verification fails closed before deletion.
+        const stored = parseKeyRecord(raw)
         if (stored.type !== type) {
           return { header, otherType: stored.type, deleted: false }
         }
@@ -279,7 +287,7 @@ export class Scope {
     )
     this.#unlock.see(header)
     if (value === undefined || !header) throw new VaultError('not-found', `No key ${id}`)
-    const record = await parseKeyRecord(value)
+    const record = parseKeyRecord(value)
     return { header, record, wrappingPrivateKey: () => this.#unlock.wrappingPrivateKey(header) }
   }
 
@@ -330,6 +338,7 @@ export class Scope {
           'readwrite',
           async (tx) => {
             const current = await readHeader(tx)
+            this.#unlock.assertHeaderConsistent(current)
             if (reuseExisting && current !== undefined) {
               const existing = await getKeyRecord(tx, record.scope, record.id)
               if (existing !== undefined) {
@@ -352,7 +361,7 @@ export class Scope {
         this.#unlock.see(committed.header)
         if (committed.status === 'retry') return undefined
         if (committed.status === 'existing') {
-          const parsed = await parseKeyRecord(committed.existing)
+          const parsed = parseKeyRecord(committed.existing)
           if (!equalBytes(parsed.publicKey, record.publicKey)) {
             throw corrupted(`stored key ${parsed.id} does not match the recovered public key`)
           }
@@ -376,7 +385,7 @@ export class Scope {
     generated: NewKey,
   ): Promise<KeyRecord<KeyTypeName>> {
     const scope = this.#name
-    const id = await keyId(scope, type, generated.identity)
+    const id = keyId(scope, type, generated.identity)
     const fields: KeyFields<KeyTypeName> = {
       v: FORMAT_VERSION,
       scope,
@@ -400,6 +409,7 @@ export class Scope {
       'readwrite',
       async (tx) => {
         const current = await readHeader(tx)
+        this.#unlock.assertHeaderConsistent(current)
         if (!current) {
           if (!isNew) return { written: false, header: undefined }
           addHeader(tx, header)

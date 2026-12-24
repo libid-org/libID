@@ -1,3 +1,4 @@
+import { sha256 } from '@noble/hashes/sha2.js'
 import { type Bytes, encode, isString, toBase64Url } from './bytes.js'
 import { FORMAT_VERSION } from './db.js'
 import { VaultError } from './errors.js'
@@ -16,9 +17,11 @@ import {
 } from './readers.js'
 import {
   AES_GCM_256,
+  AES_GCM_TAG_LENGTH,
   IV_LENGTH,
   isMlKemPublicKey,
   ML_KEM_PUBLIC_KEY_LENGTH,
+  ML_KEM_SEED_LENGTH,
   type WrappingPublicKey,
 } from './seal.js'
 import type { HeaderRecord, KeyRecord, UnprotectedHeaderProtection } from './types.js'
@@ -164,20 +167,27 @@ function parseProtection(value: unknown): HeaderRecord['protection'] {
       EXPECTED_MLKEM_WRAP_KEY,
     ),
     mlKemIv: readBytes(protection.mlKemIv, 'header.protection.mlKemIv', IV_LENGTH),
-    wrappedMlKemSeed: readBytes(protection.wrappedMlKemSeed, 'header.protection.wrappedMlKemSeed'),
+    wrappedMlKemSeed: readBytes(
+      protection.wrappedMlKemSeed,
+      'header.protection.wrappedMlKemSeed',
+      ML_KEM_SEED_LENGTH + AES_GCM_TAG_LENGTH,
+    ),
   }
   return unprotected
 }
 
-/** Synchronous shape validation of a stored key record (safe inside an open IDB transaction). */
-export function parseKeyShape(value: unknown): KeyRecord<KeyTypeName> {
+/**
+ * Synchronously parses an untrusted key record and verifies its deterministic `id` matches its
+ * identity (safe inside an open IndexedDB transaction with zero async crypto).
+ */
+export function parseKeyRecord(value: unknown): KeyRecord<KeyTypeName> {
   const key = readObject(value, 'key')
   const v = readVersion(key.v, 'key.v')
   // Check type before checking remaining fields so a newer key type surfaces as `incompatible`.
   const type = readKeyType(key.type, 'key.type')
   const kind = keyType(type)
   assertOnlyFields(key, 'key', [...KEY_FIELDS, ...kind.fields])
-  return {
+  const record: KeyRecord<KeyTypeName> = {
     v,
     scope: readScopeName(key.scope, 'key.scope'),
     id: readString(key.id, 'key.id'),
@@ -187,23 +197,12 @@ export function parseKeyShape(value: unknown): KeyRecord<KeyTypeName> {
     ...(Object.hasOwn(key, 'label') && { label: readLabel(key.label, 'key.label') }),
     ...kind.parse(key),
   }
-}
-
-/** Parses an untrusted key record and verifies that its deterministic `id` matches its identity. */
-export async function parseKeyRecord(value: unknown): Promise<KeyRecord<KeyTypeName>> {
-  const record = parseKeyShape(value)
-  const expected = await keyId(record.scope, record.type, keyType(record.type).identity(record))
+  const expected = keyId(record.scope, record.type, kind.identity(record))
   if (record.id !== expected) throw corrupted('key.id does not match its identity')
   return record
 }
 
 /** Deterministic key identifier: base64url(SHA-256(encode(DOMAIN_KEY_ID, scope, type, identity))). */
-export async function keyId(scope: string, type: KeyTypeName, identity: Bytes): Promise<string> {
-  const input = encode(DOMAIN_KEY_ID, scope, type, identity)
-  try {
-    const digest = await crypto.subtle.digest('SHA-256', input)
-    return toBase64Url(new Uint8Array(digest))
-  } catch (cause) {
-    throw new VaultError('unavailable', 'WebCrypto SHA-256 is unavailable', { cause })
-  }
+export function keyId(scope: string, type: KeyTypeName, identity: Bytes): string {
+  return toBase64Url(sha256(encode(DOMAIN_KEY_ID, scope, type, identity)))
 }
