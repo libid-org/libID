@@ -235,9 +235,19 @@ async function recording(url = target, finish = () => {}) {
   )
   const port = replyPort()
   prepare(port, url)
-  await expect.poll(() => port.replied('prepared')).toBe(true)
+  await expect.poll(() => port.replied('prepared') || port.replied('error')).toBe(true)
   return { hooks, port, sockets }
 }
+
+it('reports a target it cannot parse and closes without a socket', async () => {
+  const { port, sockets } = await recording('not a url')
+  await expect.poll(() => port.close.mock.calls.length).toBe(1)
+  expect(port.postMessage).toHaveBeenCalledExactlyOnceWith({
+    type: 'error',
+    message: expect.stringContaining('URL'),
+  })
+  expect(sockets).toEqual([])
+})
 
 it.each([
   [

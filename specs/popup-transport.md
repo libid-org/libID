@@ -430,6 +430,12 @@ origins, and the fallback authentication boundary of ASM-POPUP-06 when used.
   the window request even after endpoint release. A document calling
   `window.close()` directly leaves the endpoint in place until departure
   or another transport end condition.
+
+  A Popup document closing its window after sending SHOULD first wait, for a
+  bounded time, until what it sent has left its process: an isolated Popup's
+  process can end with its window, and a browser may drop what is still in
+  transit. The wait MUST NOT depend on the Application, which may stay suspended
+  until the window closes.
 - REQ-POPUP-CONTROL-07:
   The Carried Protocol MUST invoke closure only for a Popup created as in
   ASM-POPUP-05. A same-tab or full-page presentation MUST NOT be closed
@@ -465,7 +471,9 @@ origins, and the fallback authentication boundary of ASM-POPUP-06 when used.
   window. Protocol Messages and Controls sent meanwhile succeed locally and
   are lost; closure still uses Direct Control while the handle is usable.
   After navigation away the Carrier is retired instead, and sending fails
-  synchronously.
+  synchronously. When the Carried Protocol announces such a departure, the
+  Application Endpoint MAY retire the same way a Carrier that does not prepare
+  its own replacement, and then observes the window under REQ-POPUP-LIFE-07.
 - REQ-POPUP-LIFE-04:
   Any navigation of the Popup outside the transport's own operation loses
   the current Carrier and may report departure under REQ-POPUP-CONTROL-08.
@@ -537,8 +545,7 @@ origins, and the fallback authentication boundary of ASM-POPUP-06 when used.
   workers too. Such a window opens, if at all, where the Application
   Document cannot reach it, in a tab the person may find no way back from.
   This MUST NOT be recorded, and MUST be exposed before any activation, so
-  the application can offer another path. The application MAY let a
-  document try one window anyway, for a creation the person asked for there.
+  the application can offer another path.
 
 ## 10. Continuity
 
@@ -739,7 +746,8 @@ this specification.
   isolation replacement, sends none once the document leaves; a close or
   departure while Continuity is still pending sends one over the Carrier in
   transit; explicit local close still attempts notification and aborts
-  pending work. Application-side
+  pending work. A window closing itself waits for its sent messages to leave,
+  and closes at the bound when nothing shows that they did. Application-side
   navigation away may cause a notification, which the Application ignores on
   its retired Carrier. A failed send
   does not prevent local teardown or create another failure. Non-participating
@@ -823,8 +831,7 @@ this specification.
   in a secure context and with an app's message handlers create no window
   and record nothing; Chrome by its brand, iOS with service workers, iOS
   without message handlers (Safari in Lockdown Mode), a Mac without touch,
-  and an insecure context create one, as does the next creation of a
-  document that asked to try anyway, and only that one.
+  and an insecure context create one.
 
 ## 13. Security Considerations
 

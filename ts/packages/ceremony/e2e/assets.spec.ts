@@ -21,7 +21,7 @@ test('emitted route policies and inert missing paths [CSP-001]', async ({ reques
     expect(a.status()).toBe(200)
     expect(await a.body()).toEqual(await b.body())
     expect(a.headers()['x-content-type-options']).toBe('nosniff')
-    expect(a.headers()['cache-control']).toBe('no-cache')
+    expect(a.headers()['cache-control']).toBe('no-cache, no-transform')
   }
   const fallback = await request.get(`${ccdp}/ccdp/v1/prover/fallback`)
   expect(fallback.headers()['cross-origin-embedder-policy']).toBe('require-corp')
@@ -47,8 +47,9 @@ test('activation reconciles the full managed graph without touching other storag
       ]
       for (const url of keep) await cache.put(url, new Response('retained'))
       await cache.put(key(`${location.origin}/ccdp/assets/obsolete.wasm`), new Response('obsolete'))
+      // An earlier release stored the CRS under the Aztec request bb.js made.
       await cache.put(
-        key('https://external.invalid/crs', 'bytes=0-3'),
+        key('https://crs.aztec-cdn.foundation/g1_compressed.dat', 'bytes=0-4194303'),
         new Response('obsolete range'),
       )
       const unrelated = `${location.origin}/unrelated-cache-entry`
@@ -208,16 +209,10 @@ test('Prefetch leaves before the Worker abandons a silent download and reports i
   const [stall] = await stalls()
   expect(stall).toMatchObject({ file: 'tlsn_wasm_bg.wasm', retry: 'succeeded' })
   expect(stall?.['silent-ms']).toBeGreaterThanOrEqual(30_000)
-  // Engines buffer different amounts of the same Brotli stream before exposing bytes.
   const held = Number(stall?.['bytes-held'])
   expect(held).toBeGreaterThan(0)
   expect(held).toBeLessThan(first.bytes!)
-  const resume = first.bytes! - held < first.wire!
-  expect(stall?.resumed).toBe(resume)
-  expect(await (await request.get(control)).json()).toEqual({
-    count: before + 2,
-    range: resume ? `bytes=${held}-${first.bytes! - 1}` : null,
-  })
+  expect(await (await request.get(control)).json()).toEqual({ count: before + 2, range: null })
 })
 
 test('immutable assets reuse the HTTP cache after Cache Storage eviction [LIBID-ASSET-017] [LIBID-PROVER-016]', async ({
@@ -366,28 +361,20 @@ test('released TLSNotary initializes concurrently from mounted assets [CSP-010] 
   expect(await assetCount(snippet)).toBeGreaterThan(before)
 })
 
-test("Prefetch loads every CRS request its profile declares from the CCDP origin's copy, never Aztec's hosts [LIBID-ASSET-021]", async ({
+test('Prefetch loads every CRS file its profile declares from the CCDP origin [LIBID-ASSET-021]', async ({
   bridge,
   ccdp,
   context,
-  request,
   assetCount,
   googleProvider,
   launch,
 }) => {
-  // The harness proxy counts a request only after its TLS handshake succeeded.
-  const crs = async () =>
-    (await (await request.get(`${ccdp}/qualification-crs`)).json()) as {
-      expected: string[]
-      counts: Record<string, number>
-    }
-  const before = await crs()
-  const declared = artifactRequests('google/1').filter(({ url }) => url.startsWith('https:'))
-  expect(declared.length).toBeGreaterThan(0)
-  const keys = declared.map(({ url, range }) => `${url} ${range ?? ''}`.trim())
-  expect(before.expected).toEqual(expect.arrayContaining(keys))
-  const mirrors = declared.map(({ mirror }) => mirror!)
-  const served = await Promise.all(mirrors.map(assetCount))
+  // Aztec's hosts stay unasked: the harness proxy refuses them, and every test checks that.
+  const urls = artifactRequests('google/1')
+    .map(({ url }) => url)
+    .filter((url) => url.startsWith('/ccdp/assets/crs/'))
+  expect(urls.map((url) => url.split('/').at(-1)).sort()).toEqual(['g1_compressed.dat', 'g2.dat'])
+  const served = await Promise.all(urls.map(assetCount))
   // Consent stays pending, and a CCDP document stays open: WebKit stops a Service Worker's
   // in-flight fetches once no document of its origin remains.
   const keepalive = await context.newPage()
@@ -400,12 +387,10 @@ test("Prefetch loads every CRS request its profile declares from the CCDP origin
   await expect
     .poll(
       async () =>
-        (await Promise.all(mirrors.map(assetCount))).filter((count, i) => count > served[i]).length,
+        (await Promise.all(urls.map(assetCount))).filter((count, i) => count > served[i]).length,
       { timeout: 30_000 },
     )
-    .toBe(mirrors.length)
-  const { counts } = await crs()
-  expect(keys.map((key) => counts[key] ?? 0)).toEqual(keys.map((key) => before.counts[key] ?? 0))
+    .toBe(urls.length)
 })
 
 for (const [first, second] of [
@@ -423,8 +408,7 @@ for (const [first, second] of [
       artifactRequests(profile).find((r) => r.url.endsWith('/g1_compressed.dat'))!
     const a = g1(first)
     const b = g1(second)
-    const before = await assetCount(b.mirror!)
-    const pins = JSON.parse(readFileSync(new URL('./crs.pins.json', import.meta.url), 'utf8'))
+    const before = await assetCount(b.url)
     await page.goto(`${ccdp}/ccdp/v1/seed`)
     await page.evaluate(async (script) => {
       await navigator.serviceWorker.register(script, { scope: '/', type: 'module' })
@@ -433,7 +417,7 @@ for (const [first, second] of [
     await page.waitForFunction(() => !!navigator.serviceWorker.controller)
     for (const spec of [a, b]) {
       const crs = await page.evaluate(
-        async (profile) => {
+        async ({ profile, url }) => {
           const ask = (type: string) =>
             new Promise<Record<string, unknown>>((resolve) => {
               const { port1, port2 } = new MessageChannel()
@@ -444,9 +428,14 @@ for (const [first, second] of [
               navigator.serviceWorker.controller!.postMessage({ type, profile }, [port2])
             })
           await ask('ceremony-prefetch')
+          // Another profile can reuse only a stored range, and storing follows the download. By
+          // then Firefox has the Resource Timing entry too, often milliseconds after the body.
+          const cache = await caches.open('libid-ceremony-assets-v1')
+          const key = `/__libid_ceremony_cache__/${encodeURIComponent(`${location.origin}${url}\n`)}`
+          while (!(await cache.match(key))) await new Promise((resolve) => setTimeout(resolve, 50))
           return (await ask('ceremony-downloads')).crs as Record<string, unknown>
         },
-        spec === a ? first : second,
+        { ...spec, profile: spec === a ? first : second },
       )
       const reused = spec === a ? 0 : 4194304
       expect(crs).toMatchObject({
@@ -457,14 +446,14 @@ for (const [first, second] of [
         'crs-attempts': spec.bytes === reused ? 0 : 1,
         ...(spec.bytes === reused && { 'crs-transfer-bytes': 0 }),
       })
-      // The clean browser profile fetches from the local mirror. Resource Timing includes
-      // overhead, but a suffix must still transfer less than the complete larger mirror.
+      // The clean browser profile fetches from the origin. Resource Timing includes overhead,
+      // but a suffix must still transfer less than the complete larger file.
       if (spec.bytes !== reused) {
         expect(crs['crs-transfer-bytes']).toBeGreaterThanOrEqual(spec.bytes! - reused)
         if (reused) expect(crs['crs-transfer-bytes']).toBeLessThan(spec.bytes!)
       }
-      const result = await page.evaluate(async ({ url, range }) => {
-        const response = await fetch(url, { headers: { Range: range! } })
+      const result = await page.evaluate(async ({ url }) => {
+        const response = await fetch(url)
         const body = await response.arrayBuffer()
         const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', body))
         return {
@@ -473,20 +462,10 @@ for (const [first, second] of [
           hash: Array.from(hash, (v) => v.toString(16).padStart(2, '0')).join(''),
         }
       }, spec)
-      expect(result).toEqual({
-        status: 206,
-        bytes: spec.bytes,
-        hash: pins[`${spec.url} ${spec.range}`],
-      })
-      // Delivery can precede persistence. Wait until this range is reusable by another profile.
-      await page.waitForFunction(async ({ url, range }) => {
-        const cache = await caches.open('libid-ceremony-assets-v1')
-        return cache
-          .match(`/__libid_ceremony_cache__/${encodeURIComponent(`${url}\n${range}`)}`)
-          .then(Boolean)
-      }, spec)
+      // The file is published under the pin of its bytes.
+      expect(result).toEqual({ status: 200, bytes: spec.bytes, hash: spec.url.split('/').at(-2) })
     }
-    const stats = await (await request.get(assetControl(b.mirror!))).json()
+    const stats = await (await request.get(assetControl(b.url))).json()
     if (second === 'google/1')
       expect(stats).toEqual({ count: before + 1, range: 'bytes=4194304-8388607' })
     else expect(stats.count).toBe(before)

@@ -9,6 +9,9 @@ sidebar:
 `HandleEscrow` emits one for every payment. You can read past events or watch
 for new ones.
 
+These events are public, so an indexer, a bot or a dashboard can follow them
+with no permission to ask.
+
 The examples use this setup:
 
 ```js

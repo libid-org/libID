@@ -60,8 +60,7 @@ export interface Prepare {
 }
 
 export type ToWorker =
-  | { type: 'send'; request: ExactHttpRequest }
-  | { type: 'reveal'; reveals: Reveals }
+  { type: 'send'; request: ExactHttpRequest } | { type: 'reveal'; reveals: Reveals }
 
 export type FromWorker =
   /** The SDK runtime has loaded; setup starts now. */

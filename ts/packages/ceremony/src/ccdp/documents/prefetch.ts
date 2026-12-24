@@ -1,5 +1,5 @@
 import { rootWorkerUrl } from 'virtual:ceremony-worker'
-import { type Message, PopupConnection, PopupWindow } from '@libid/popup'
+import { accept, currentWindow, type Message, type PopupConnection } from '@libid/popup'
 import { journalEvent } from '../../assets/journal.js'
 import { profileKey } from '../../assets/keys.js'
 import { dispatchPrefetch, drainJournal, registerRootWorker } from '../../assets/registration.js'
@@ -7,6 +7,7 @@ import { ccdpError, endError, reportFailure } from '../failure.js'
 import type { EventMessage } from '../index.js'
 import { readPrefetch } from '../navigation.js'
 import { messages } from '../uiMessages.js'
+import { loadTiming } from './timing.js'
 import { adoptShell } from './ui.js'
 
 /** A first-wave wait shorter than this keeps the bar indeterminate, so fast links see no flash. */
@@ -15,13 +16,13 @@ const SHOW_PROGRESS_MS = 300
 /** Authenticate the Prefetch page and acknowledge selected fetch dispatch before OAuth navigation. */
 export async function startPrefetch(fragment: string): Promise<void> {
   const started = performance.now()
-  const shell = adoptShell(messages.preparation)
+  const shell = adoptShell()
   const controller = new AbortController()
   let connection: PopupConnection<Message> | undefined
   try {
     const input = readPrefetch(fragment)
     const profile = profileKey(input.platformId, input.platformCeremonyVersion)
-    connection = PopupConnection.accept(PopupWindow.current(fragment, { scope: '/' }), {
+    connection = accept(currentWindow(fragment, { scope: '/' }), {
       connectionId: input.ceremonyId,
       allowedApplicationOrigins: '*',
     })
@@ -34,9 +35,13 @@ export async function startPrefetch(fragment: string): Promise<void> {
     // that Worker's claim arrives first, the Worker stays redundant here though active.
     const worker = await registerRootWorker(rootWorkerUrl, controller.signal)
     const workerReady = performance.now()
+    let dispatched = workerReady
     const [{ assets, firstWaveMs }, marks] = await Promise.all([
       dispatchPrefetch(worker, profile, controller.signal, (received, total, elapsedMs) => {
         if (received < total && elapsedMs >= SHOW_PROGRESS_MS) shell.progress(received, total)
+      }).then((dispatch) => {
+        dispatched = performance.now()
+        return dispatch
       }),
       drainJournal(worker, controller.signal),
     ])
@@ -44,7 +49,6 @@ export async function startPrefetch(fragment: string): Promise<void> {
     const arrived = performance.now()
     // Before readiness: the Application may navigate away as soon as Prefetch finishes.
     for (const mark of marks) connection.send({ type: 'event', ...journalEvent(mark) })
-    const [navigation] = performance.getEntriesByType('navigation') as PerformanceNavigationTiming[]
     // Chromium's estimate of the link: downlink capped at 10 Mbit/s, both rounded.
     const { downlink, rtt } =
       (navigator as { connection?: { downlink?: number; rtt?: number } }).connection ?? {}
@@ -55,29 +59,16 @@ export async function startPrefetch(fragment: string): Promise<void> {
       timestamp: performance.timeOrigin + arrived,
       instrumentation: {
         attributes: {
-          // Navigation to entry execution includes document and module loading.
-          'document-startup-ms': started,
-          // Where that startup waited, on the same clock: a Service Worker (0 when none was
-          // involved), request start, first and last response bytes, and DOM interactive.
-          ...(navigation && {
-            'navigation-worker-ms': navigation.workerStart,
-            'navigation-fetch-ms': navigation.fetchStart,
-            'navigation-response-ms': navigation.responseStart,
-            ...(Number.isFinite(navigation.responseEnd) && {
-              'navigation-response-end-ms': navigation.responseEnd,
-            }),
-            ...(Number.isFinite(navigation.domInteractive) && {
-              'navigation-dom-interactive-ms': navigation.domInteractive,
-            }),
-          }),
+          ...loadTiming(started),
           'connection-ms': connected - started,
           'worker-ready-ms': workerReady - connected,
-          'dispatch-ms': arrived - workerReady - firstWaveMs,
+          'dispatch-ms': dispatched - workerReady - firstWaveMs,
           'first-wave-ms': firstWaveMs,
           // Requests served from Cache Storage, and those fetched or joined to a fetch.
           ...(assets && { 'assets-cached': assets.cached, 'assets-fetched': assets.fetched }),
           ...(Number.isFinite(downlink) && { 'downlink-mbps': downlink }),
           ...(Number.isFinite(rtt) && { 'rtt-ms': rtt }),
+          ...(navigator.hardwareConcurrency > 0 && { 'cpu-cores': navigator.hardwareConcurrency }),
         },
       },
     }

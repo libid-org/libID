@@ -5,9 +5,12 @@ sidebar:
   order: 1
 ---
 
-In this guide you will find the address that holds a GitHub handle, and then
-the handle that address shows as its name. You only read from the chain, so you need no
-wallet and no tokens.
+In this guide you find the address that holds a GitHub handle, and then
+the handle that address shows as its name. You only read from the chain, so
+you need no wallet and no tokens.
+
+Every binding is public and was checked when it was made, so any script can
+read it with no API key, account or libID server.
 
 ## Set up
 

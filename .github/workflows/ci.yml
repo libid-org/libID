@@ -79,6 +79,8 @@ jobs:
   # lint and formatting.
   # ---------------------------------------------------------------------------
   ts:
+    # release.yml's CCDP path requires this job, the ceremony e2e assets job and
+    # the ceremony browser jobs to pass on main, by name.
     name: TypeScript
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -179,16 +181,15 @@ jobs:
       contents: read
     uses: ./.github/workflows/ccdp-image.yml
 
-  # Publications run one at a time and a running one is never cancelled, so
-  # every main commit gets its `sha-<commit sha>` image. A third push while one
-  # runs replaces the queued one; re-run that commit's ccdp-publish before
-  # releasing it.
+  # Publications run one at a time, in order, and none is cancelled, so every
+  # main commit gets its `sha-<commit sha>` image.
   ccdp-publish:
     name: CCDP image (publish)
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     concurrency:
       group: ccdp-publish
       cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       packages: write
@@ -261,17 +262,17 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 11.25.0
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: pnpm
           cache-dependency-path: docs/snippets/pnpm-lock.yaml
 
-      - uses: foundry-rs/foundry-toolchain@908c540300062bd5a7e473851cdb4282204cee09 # v1.9.1
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
         with:
           version: v1.8.5
 
@@ -438,15 +439,6 @@ jobs:
 
       - name: Check browser test types
         run: pnpm -C ts --filter '@libid/${{ matrix.workspace }}' --if-present run typecheck:e2e
-
-      # The CRS the ceremony e2e build caches once (e2e/crs.mjs). The build checks every file
-      # against its pins and downloads again on a mismatch, so a restored cache is never trusted.
-      - name: Restore the cached CRS
-        if: matrix.workspace == 'ceremony'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ts/packages/ceremony/.cache/crs
-          key: ceremony-crs-${{ hashFiles('ts/packages/ceremony/e2e/crs.pins.json') }}
 
       - name: Download the ceremony e2e assets
         if: matrix.workspace == 'ceremony'

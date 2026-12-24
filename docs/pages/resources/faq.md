@@ -7,9 +7,9 @@ sidebar:
 
 ## What is libID?
 
-A way to link a social account, on GitHub, X, Google or Telegram, to a
-wallet address, so that anyone can read the link from the chain. See the
-[Introduction](/docs/).
+An open protocol that links a social account, on GitHub, X, Google or
+Telegram, to a wallet address. The link is kept in a public registry on the
+chain, so anyone can read it. See the [Introduction](/docs/).
 
 ## Who is it for?
 
@@ -21,6 +21,14 @@ accounts, and the people who link their accounts in those apps.
 Yes. It runs on ten mainnets, Ethereum among them, and on three testnets.
 See [Addresses](/docs/reference/addresses/).
 
+## Is it safe?
+
+The chain checks every proof, and the notary is the one libID service
+whose word it accepts. Today an owner key also chooses the verifiers, notary
+keys and key lists and can upgrade the contracts; through these it can
+change a binding (below). Upgrades are planned to end.
+[What protects you](/docs/overview/why-safe/) has each part.
+
 ## Where do I link my account?
 
 In an app built on libID that offers it. One such app is
@@ -28,6 +36,17 @@ In an app built on libID that offers it. One such app is
 way. See [For users](/docs/overview/for-users/#how-you-link-it). libID has no
 sign-up of its own: you sign in to the platform in a popup, then approve the
 transaction your wallet sends.
+
+## What do I need to link an account?
+
+A wallet app, which holds your address and approves transactions; enough of
+the network's coin to pay the fees; and the account you want to link.
+
+## Can linking take money from my wallet?
+
+Only the amount you approve. The transaction pays the fees your wallet shows
+and records the link. It gives no one a right to spend from your wallet
+later.
 
 ## Where can I test today?
 
@@ -64,20 +83,19 @@ Your app then:
    against your Bridge with that domain and data.
 3. Encodes the proof with `encodeTlsNotaryProof` for GitHub and X, or
    `encodeOidcProof` for Google and Telegram.
-4. Reads the fee with `quoteBindFor`, and sends `bind` to `IdentityRegistry`
-   from the holder's wallet.
+4. Reads the fee with `quoteBindFor` (see [Fees](/docs/reference/fees/)),
+   and sends `bind` to `IdentityRegistry` from the holder's wallet.
 
 [Link an account from your app](/docs/get-started/link-an-account/) does
 all four in one web page. See [How binding works](/docs/how-binding-works/).
 
 ## What does it cost?
 
-Reading is free. A binding costs gas plus `quoteBind`, which is zero for
-Google and Telegram and two notary fees for GitHub and X: 0.000562 ETH on
-Ethereum and 0.00036 ETH on Sepolia when this page was written. The owners
-can change it, so read `quoteBind` before you show a price; see
-[Link an account from your app](/docs/get-started/link-an-account/#read-it-from-anywhere).
-An app may add its own fee. The escrow costs gas only.
+Reading a binding is free. Linking pays the network's transaction fee,
+plus a small fee for GitHub and X, set per chain; Google and Telegram have
+none. An app may add its own fee. Paying a handle through the escrow costs
+the transaction fee only. [Fees](/docs/reference/fees/) gives the amounts
+and how to read them.
 
 ## Can I unlink my account?
 

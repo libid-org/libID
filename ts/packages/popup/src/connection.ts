@@ -42,7 +42,7 @@ import {
   routingType,
 } from './message.js'
 import { listenForPopupPorts, PortCarrier, requestApplicationPort } from './port.js'
-import { CurrentWindow, OpenedWindow, type PopupWindow } from './window.js'
+import { CurrentWindow, closeWindow, OpenedWindow, type PopupWindow } from './window.js'
 
 /** How a logical connection ended. */
 export type ConnectionEnd = { outcome: 'closed' } | { outcome: 'failed'; code: PopupErrorCode }
@@ -68,6 +68,11 @@ export interface PopupConnection<Out extends Message, In extends Message = Out> 
    * Unknown before native anchor binding, on the popup side or on older implementations.
    */
   readonly canNavigateAway?: boolean | undefined
+  /**
+   * Application side only. The popup announced that it is replacing itself across origins: retire
+   * its carrier and watch its window until the next participating document connects.
+   */
+  expectDocument?(): void
   send(message: Out): void
   on<N extends In>(message: MessageType<N>, handler: (message: N) => void): () => void
   /**
@@ -636,6 +641,11 @@ class ApplicationEndpoint<Out extends Message, In extends Message> extends Endpo
     this.report('control-direct')
   }
 
+  expectDocument(): void {
+    // A carrier that prepares its own replacement is still needed for that.
+    if (!this.ended && this.carrier && !isNavigationCarrier(this.carrier)) this.dropCarrier()
+  }
+
   async close(): Promise<void> {
     if (this.ended) return
     if (this.popup.direct) {
@@ -1027,8 +1037,23 @@ class PopupEndpoint<Out extends Message, In extends Message> extends Endpoint<Ou
 
   private closePopup(): void {
     this.depart()
-    this.popup.view.close()
+    void closeWindow(this.popup.view)
   }
+}
+
+/**
+ * Constructs the popup endpoint synchronously so handlers registered before
+ * the caller yields precede every delivery; `ready` settles once a carrier
+ * is selected.
+ */
+export function accept<Out extends Message, In extends Message = Out>(
+  popupWindow: PopupWindow,
+  options: AcceptOptions,
+): PopupConnection<Out, In> {
+  if (!(popupWindow instanceof CurrentWindow)) {
+    throw new TypeError('accept requires the PopupWindow returned by PopupWindow.current')
+  }
+  return new PopupEndpoint<Out, In>(popupWindow, options)
 }
 
 export const PopupConnection = {
@@ -1042,18 +1067,6 @@ export const PopupConnection = {
     return new ApplicationEndpoint<Out, In>(popupWindow, options)
   },
 
-  /**
-   * Constructs the popup endpoint synchronously so handlers registered before
-   * the caller yields precede every delivery; `ready` settles once a carrier
-   * is selected.
-   */
-  accept<Out extends Message, In extends Message = Out>(
-    popupWindow: PopupWindow,
-    options: AcceptOptions,
-  ): PopupConnection<Out, In> {
-    if (!(popupWindow instanceof CurrentWindow)) {
-      throw new TypeError('accept requires the PopupWindow returned by PopupWindow.current')
-    }
-    return new PopupEndpoint<Out, In>(popupWindow, options)
-  },
+  /** See {@link accept}. */
+  accept,
 }

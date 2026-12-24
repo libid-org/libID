@@ -2,6 +2,7 @@
 import palette from '../../../../brand/palette.json' with { type: 'json' }
 import { prepareCallback } from './callback.js'
 import {
+  artifactRequests,
   describePopup,
   expect,
   expectApplicationContinues,
@@ -35,14 +36,21 @@ for (const wildcard of [false, true])
       const callbackScripts: string[] = []
       const navigations: string[] = []
       const failedRequests: string[] = []
+      // From navigation requests, not `frame().url()`: Firefox can report a document's scripts
+      // before its commit, so the Prover's would pass for Callback's and be aborted. Callback can
+      // still ask once the Prover's request is out, so scripts from the Bridge, which nothing else
+      // loads, count too.
+      let origin = ''
       await context.route('**/*', async (route) => {
         const request = route.request()
+        const url = new URL(request.url())
+        if (request.isNavigationRequest()) origin = url.origin
         if (
           request.resourceType() === 'script' &&
           !request.serviceWorker() &&
-          new URL(request.frame().url()).origin === bridge
+          [origin, url.origin].includes(bridge)
         ) {
-          callbackScripts.push(new URL(request.url()).pathname)
+          callbackScripts.push(url.pathname)
           await route.abort()
         } else await route.fallback()
       })
@@ -87,7 +95,7 @@ for (const wildcard of [false, true])
         throw error
       }
       await expectIsolatedProver(popup)
-      expect(await popup.evaluate(() => window.closeCalls)).toBe(1)
+      await expect.poll(() => popup.evaluate(() => window.closeCalls)).toBe(1)
       expect(await page.evaluate(() => window.ceremonyClosed)).toBeUndefined()
       await expectApplicationContinues(page)
       expect(errors).toEqual([])
@@ -117,6 +125,36 @@ test('a refused denial close allows another OAuth run only with direct control [
   }
   await expectApplicationContinues(page)
 })
+
+for (const refused of [false, true])
+  test(`a Prover whose code cannot load ${refused ? 'says so where its close is refused' : 'closes and ends the run'} [LIBID-BROWSER-033]`, async ({
+    assetControl,
+    context,
+    page,
+    googleProvider,
+    launch,
+  }) => {
+    if (refused) await refuseClose(context)
+    const chunk = artifactRequests('google/1').find((r) => /\/document-[^/]+\.js$/.test(r.url))!
+    await context.request.get(`${assetControl(chunk.url)}&fail`)
+    await googleProvider()
+    const popup = await launch()
+    if (refused) {
+      await expect(popup.getByRole('status')).toHaveText(
+        'Unable to continue. Return to your application.',
+      )
+      await expect(popup.getByRole('progressbar')).toHaveCount(0)
+      expect(await popup.evaluate(() => window.closeCalls)).toBe(1)
+      expect(await popup.evaluate(() => '__libidCeremonyFragment' in window)).toBe(false)
+      await popup.getByRole('button', { name: 'Close this tab and go back' }).click()
+      expect(await popup.evaluate(() => window.closeCalls)).toBe(2)
+    } else {
+      await expect.poll(() => popup.isClosed()).toBe(true)
+      await expect
+        .poll(() => page.evaluate(() => window.result))
+        .toMatchObject({ status: 'failed' })
+    }
+  })
 
 /** A `#rrggbb` palette color as computed styles report it. */
 const rgb = (hex: string) =>
@@ -154,6 +192,7 @@ test('popup branding stays readable in both system themes and a narrow window', 
     expect(appearance.text).toBe(rgb(palette[colorScheme].text))
     expect(appearance.overflow).toBe(false)
     expect(appearance.externalFonts).toBe(false)
+    await expect(page.locator('.libid-logo')).toBeVisible()
     await expect(page.getByRole('status').first()).toBeVisible()
     await expect(page.getByRole('progressbar')).toBeVisible()
   }

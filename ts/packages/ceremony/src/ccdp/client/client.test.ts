@@ -1,3 +1,4 @@
+import type { PopupConnection } from '@libid/popup'
 import { expect, it, vi } from 'vitest'
 import { VERSIONS_PATH } from '../../assets/keys.js'
 import { createCCDPClient } from './client.js'
@@ -35,8 +36,11 @@ it('creates a client from the Bridge record, then the Distribution list, refusin
       ),
     }
   }
+  // The Bridge alone configures github; the Distribution alone lists x and future.
+  const { platforms } = wireConfig
+  const github = { clientId: 'client', clientCredential: 'credential' }
   const created = create(
-    () => json(wireConfig),
+    () => json({ ...wireConfig, platforms: { ...platforms, github } }),
     () => json({ ccdpVersions: [1], platforms: { google: [1], x: [1], future: [1] } }),
   )
   const client = await created.client
@@ -46,6 +50,12 @@ it('creates a client from the Bridge record, then the Distribution list, refusin
   ])
   expect(client.enabledPlatforms).toEqual(['google'])
   expect(client.enabledVersions('google')).toEqual([1])
+  // A ceremony cannot select a platform left out, whichever of the two records left it out.
+  const conn = { connectionId: crypto.randomUUID() } as PopupConnection<never>
+  for (const platform of ['x', 'github', 'future'])
+    expect(() =>
+      client.new(conn, platform as 'x', 'testnet' as never, new Uint8Array(32), new Uint8Array()),
+    ).toThrow('Invalid ceremony selection')
   for (const [record, list, listRead] of [
     [() => json('Unavailable', 503), () => json({ google: [1] }), false],
     [() => json(wireConfig), () => new Response('Not found', { status: 404 }), true],

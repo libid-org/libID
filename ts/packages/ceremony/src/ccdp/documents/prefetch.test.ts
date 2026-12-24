@@ -13,8 +13,8 @@ const { registerRootWorker, dispatchPrefetch, drainJournal } = vi.hoisted(() => 
 }))
 vi.mock('@libid/popup', async (original) => ({
   ...(await original<typeof import('@libid/popup')>()),
-  PopupConnection: { accept: () => connection },
-  PopupWindow: { current: vi.fn() },
+  accept: () => connection,
+  currentWindow: vi.fn(),
 }))
 vi.mock('../../assets/registration.js', () => ({
   registerRootWorker,
@@ -85,10 +85,32 @@ it('permits OAuth only after authenticated worker dispatch, reporting cache coun
           'first-wave-ms': 0,
           'assets-cached': 3,
           'assets-fetched': 1,
+          'cpu-cores': navigator.hardwareConcurrency,
         },
       },
     },
   ])
+})
+
+it('leaves the wait for a slow journal out of the dispatch time', async () => {
+  let elapsed = 100
+  vi.spyOn(performance, 'now').mockImplementation(() => elapsed)
+  let drained!: (marks: []) => void
+  drainJournal.mockReturnValueOnce(
+    new Promise((resolve) => {
+      drained = resolve
+    }),
+  )
+  const run = startPrefetch(fragment())
+  await vi.waitFor(() => expect(drainJournal).toHaveBeenCalledOnce())
+  await new Promise((resolve) => setTimeout(resolve))
+  elapsed = 900
+  drained([])
+  await run
+  expect(connection.sent.at(-1)).toMatchObject({
+    timestamp: performance.timeOrigin + 900,
+    instrumentation: { attributes: { 'dispatch-ms': 0 } },
+  })
 })
 
 it("holds readiness until the profile's first wave arrives, showing its progress once the wait shows [LIBID-BROWSER-029]", async () => {
@@ -103,7 +125,7 @@ it("holds readiness until the profile's first wave arrives, showing its progress
       arrive = () => resolve({ assets: { cached: 0, fetched: 22 }, firstWaveMs: elapsed })
     })
   })
-  vi.stubGlobal('navigator', { connection: { downlink: 1.45, rtt: 300 } })
+  vi.stubGlobal('navigator', { connection: { downlink: 1.45, rtt: 300 }, hardwareConcurrency: 8 })
   const run = startPrefetch(fragment('x'))
   await vi.waitFor(() => expect(dispatchPrefetch).toHaveBeenCalledOnce())
   // A short wait keeps the indeterminate bar.
@@ -131,6 +153,7 @@ it("holds readiness until the profile's first wave arrives, showing its progress
           // Chromium's link estimate, where the browser has one.
           'downlink-mbps': 1.45,
           'rtt-ms': 300,
+          'cpu-cores': 8,
         }),
       },
     }),

@@ -39,14 +39,13 @@ opens a named popup the same way for an activation without an anchor, with no
 fallback; `event`, the activation's, tells a modified one (Ctrl, Cmd, Shift,
 Alt or the middle button) where `window.event` can't, in a listener in a
 shadow tree. Both return a wrapper even when the browser returns no handle.
-`PopupWindow.supported` is false in an embedded browser its engine tells
-(`PopupWindow.embedded`: an Android WebView, a React Native WebView, or an iOS
-app's WebKit view, without service workers and with the app's message handlers),
-so an application can offer another path before the next activation; while it is
-false both create no window, and their connection fails `popup-unsupported`. A
+`PopupWindow.embedded` is true in a browser built into another app (an Android
+WebView, a React Native WebView, or an iOS app's WebKit view, without service
+workers and with the app's message handlers), so an application can offer another
+path before the next activation; there both create no window, and their
+connection fails `popup-unsupported`. A
 window that fails (`popup-unsupported`) fails only its own connection: nothing is
-kept, and the next creation tries again. `PopupWindow.forget()` lets this
-document's next creation try anyway. `connect`'s `keepsOpener: true` declares that
+kept, and the next creation tries again. `connect`'s `keepsOpener: true` declares that
 the first destination keeps its opener (no isolating COOP), so that, before
 anything loaded, a window lost within 2 s of its creation with the page neither
 hidden nor unfocused or a blank window nobody sees 2 s after its creation
@@ -76,9 +75,7 @@ declare class PopupWindow {
   static fromAnchor(event: MouseEvent, features?: string): PopupWindow
   static open(features?: string, event?: Event): PopupWindow
   static current(fragment?: string, options?: { scope?: string }): PopupWindow
-  static readonly supported: boolean
   static readonly embedded: boolean
-  static forget(): void
 }
 ```
 
@@ -104,6 +101,9 @@ const connection = PopupConnection.accept<Messages>(popupWindow, {
 connection.on(Start, start => { /* ... */ })
 await connection.ready
 ```
+
+`accept` and `currentWindow` are the same functions as named exports. A popup
+document that imports only them leaves the application side out of its bundle.
 
 `accept` returns synchronously and selects its carrier afterwards, so
 handlers registered before the caller yields precede every delivery; `ready`
@@ -143,6 +143,7 @@ interface PopupConnection<Out extends Message, In extends Message = Out> {
   readonly closed: Promise<ConnectionEnd>
   readonly peerOrigin: string | null
   readonly canNavigateAway?: boolean | undefined
+  expectDocument?(): void
   send(message: Out): void
   on<N extends In>(
     message: MessageType<N>,
@@ -181,13 +182,24 @@ it stays private to the endpoint that performs it, which is why no control
 exists for it and why an isolated popup, whose application has lost direct
 control, must initiate its own departure. `close` uses an
 available retained handle and otherwise uses popup control. It releases the
-connection even if the browser refuses to close the window.
+connection even if the browser refuses to close the window. A popup document that
+sends its last message and closes without ending its connection, so a refused close
+leaves it usable, calls `closeWindow()` instead of `window.close()`: it first lets the
+message leave the popup's process, which can end with the window.
 
 On the application endpoint, `canNavigateAway` samples whether direct window
 control is available. A port can still carry `navigate` after isolation makes
 this false. The value is unknown before native anchor binding, on the popup
 endpoint and with older implementations. A positive snapshot can change.
 Handle a later rejection of `navigateAway` as usual.
+
+A popup that replaces itself across origins cannot keep its port, and the
+application cannot tell that it left. When your protocol announces that departure,
+call `expectDocument` on the application endpoint. It retires the old carrier, so
+closing the window before the next document connects ends the connection with
+`popup-unavailable`. Without the call, that closure goes unnoticed. The call keeps a
+fallback carrier that prepares its own replacement. Popup endpoints and older
+implementations lack the method.
 
 ## Observing closure
 

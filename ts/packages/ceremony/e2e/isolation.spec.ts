@@ -73,7 +73,7 @@ test('Prover rejects a changed Application origin in the same opener window [TES
   })
   const popup = await launch()
   await expect(popup.locator('body')).toContainText('connection failed authentication')
-  expect(await popup.evaluate(() => window.closeCalls)).toBe(1)
+  await expect.poll(() => popup.evaluate(() => window.closeCalls)).toBe(1)
   expect(await popup.evaluate(() => location.hash)).toBe('')
   expect(new URL(page.url()).origin).toBe(ccdp)
 })

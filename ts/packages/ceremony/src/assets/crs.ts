@@ -1,4 +1,6 @@
 import { hasExactKeys } from '../primitives.js'
+import type { AssetRequest } from './index.js'
+import { ASSETS_PREFIX } from './keys.js'
 
 /** G1 observations contain only bounded scalars, never a URL or cache key. */
 export type CrsReport = {
@@ -9,6 +11,26 @@ export type CrsReport = {
   'crs-attempts': number
   'crs-transfer-bytes'?: number
 }
+
+const PINNED = new RegExp(`^${ASSETS_PREFIX}crs/([0-9a-f]{64})/[^/]+$`)
+
+/** The hex SHA-256 a CRS file is published under, `/ccdp/assets/crs/<sha256>/<name>`. */
+export const crsPin = (spec: AssetRequest): string | undefined =>
+  PINNED.exec(new URL(spec.url, 'https://ccdp.invalid').pathname)?.[1]
+
+/** Compressed G1 points: every published size is a prefix of the same points. */
+export const isG1 = (spec: AssetRequest): spec is AssetRequest & { bytes: number } =>
+  !!spec.bytes && !!crsPin(spec) && spec.url.endsWith('/g1_compressed.dat')
+
+/** The report for a G1 file already stored at exactly the requested size. */
+export const storedCrs = (bytes: number): CrsReport => ({
+  'crs-source': 'exact',
+  'crs-size': bytes,
+  'crs-reused-bytes': bytes,
+  'crs-fetch-bytes': 0,
+  'crs-attempts': 0,
+  'crs-transfer-bytes': 0,
+})
 
 export function isCrsReport(value: unknown): value is CrsReport {
   return (
