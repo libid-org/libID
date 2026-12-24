@@ -248,10 +248,17 @@ async function buildDistribution({
       ),
       responseHeaders('openerCause', { inline: [openerCauseCode] }),
     )
+  // The Worker serves its build's Prover documents, so its hash covers them too.
+  const documents = Object.fromEntries(
+    [route('prover'), route('prover/fallback')].map((path) => {
+      const { bytes, headers } = records.get(path)!
+      return [path, { body: bytes.toString(), headers }]
+    }),
+  )
   // Hash the final, self-contained bytes before building the Prefetch that pins them.
   const worker = await bundle('src/assets/worker.entry.ts', data, {
     selfContained: true,
-    manifest,
+    manifest: { ...manifest, documents },
   })
   const code = singleEntry(worker.output, 'The root worker')
   const rootWorkerUrl = `/ccdp/worker.${hash(code)}.js`

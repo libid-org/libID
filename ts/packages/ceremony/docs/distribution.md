@@ -54,9 +54,9 @@ Unknown routes return 404 with no SPA fallback and an explicit error policy
 leave a 404 heuristically cacheable.
 
 The Worker is built before Prefetch and named by the full lowercase SHA-256 of
-its final uncompressed script, including its resource graph. Prefetch embeds that
-exact URL. The Worker response is immutable; unrelated document changes do not
-change it. Its one registration remains at root scope across replacements.
+its final uncompressed script, including its resource graph and the Prover documents it
+serves. Prefetch embeds that exact URL. The Worker response is immutable; other document
+changes do not change it. Its one registration remains at root scope across replacements.
 
 ## Version catalog
 

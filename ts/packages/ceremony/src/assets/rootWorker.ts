@@ -1,4 +1,4 @@
-import { allowedRequests, requestsByProfile } from 'virtual:ceremony-assets'
+import { allowedRequests, documents, requestsByProfile } from 'virtual:ceremony-assets'
 import { installPortKeeper } from '@libid/popup/worker'
 import { now } from '../events.js'
 import { hasExactKeys, isRecord } from '../primitives.js'
@@ -13,19 +13,23 @@ const PROGRESS_INTERVAL_MS = 250
 /** Only codes with a lifetime under a minute can need a pause. A vanished client cannot renew it. */
 const MAX_PAUSE_MS = 60_000
 
-/** Page loads bypass this Worker, which serves only allowlisted assets (Static Routing API). */
+/**
+ * Page loads bypass this Worker (Static Routing API), except the Prover documents it serves from
+ * its own script. The first matching rule wins.
+ */
 function routeNavigations(event: ExtendableEvent): Promise<void> {
   const install = event as ExtendableEvent & { addRoutes?: (rule: object) => Promise<void> }
-  try {
-    const routed = install.addRoutes?.({
-      condition: { requestMode: 'navigate' },
-      source: 'network',
-    })
-    return routed?.catch(() => {}) ?? Promise.resolve()
-  } catch {
-    // Without routes, page loads keep dispatching to the fetch handler, which declines them.
-    return Promise.resolve()
-  }
+  const rules = [
+    ...Object.keys(documents).map((path) => ({
+      condition: { urlPattern: `${path}#*` },
+      source: 'fetch-event',
+    })),
+    { condition: { requestMode: 'navigate' }, source: 'network' },
+  ]
+  // Each rule alone, so a refused one, thrown or rejected, drops no other. Page loads that no
+  // rule matches dispatch to the fetch handler.
+  const add = async (rule: object) => install.addRoutes?.(rule)
+  return Promise.all(rules.map((rule) => add(rule).catch(() => {}))).then(() => {})
 }
 
 /** Install the emitted fetch allowlist, cache delivery and popup-owned port continuity. */
@@ -284,10 +288,14 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
     )
   })
   scope.addEventListener('fetch', (event) => {
-    // Without static routes, a page load reaches this Worker before the network.
-    // The page load goes on to the network; the hold only keeps this Worker until it is marked.
+    // Without static routes, a page load reaches this Worker before the network. Apart from a
+    // Prover document, it goes on there; the hold only keeps this Worker until it is marked.
     if (event.request.mode === 'navigate') event.waitUntil(mark('root-worker-navigation').written)
     if (event.request.method !== 'GET') return
+    const page =
+      event.request.mode === 'navigate' ? documents[new URL(event.request.url).pathname] : undefined
+    // This build's own Prover document, never another image's from the network.
+    if (page) return event.respondWith(new Response(page.body, { headers: page.headers }))
     const spec = allowed.get(
       requestKey({
         url: event.request.url,

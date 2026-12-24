@@ -39,7 +39,8 @@ for (const wildcard of [false, true])
       // From navigation requests, not `frame().url()`: Firefox can report a document's scripts
       // before its commit, so the Prover's would pass for Callback's and be aborted. Callback can
       // still ask once the Prover's request is out, so scripts from the Bridge, which nothing else
-      // loads, count too.
+      // loads, count too. The root Worker answers the Prover's own load, which routing never sees,
+      // so `origin` stays the Bridge's; this holds while the Worker serves every Prover script too.
       let origin = ''
       await context.route('**/*', async (route) => {
         const request = route.request()

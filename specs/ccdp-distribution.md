@@ -117,7 +117,7 @@ markup, executable code, or styling input is part of this contract.
 | Prover | top-level HTML | `Document-Isolation-Policy: isolate-and-require-corp`, `Cross-Origin-Opener-Policy: unsafe-none`, and no COEP. |
 | Opener cause | top-level HTML at `/ccdp/v{CCDPVersion}/diag/no-opener` and `/ccdp/v{CCDPVersion}/diag/opener-timeout`, where a Callback with no answering opener moves | Identical bytes at both paths: Callback's own failure text and a close button; the page closes its window once drawn. CSP admits its inline script hash and the document stylesheet and font, and no connect, worker or frame source. The request count per path estimates each cause; anyone can request either path. |
 | Prover isolation fallback | top-level HTML at `/ccdp/v{CCDPVersion}/prover/fallback` | `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. Same Prover entrypoint, fragment contract, and non-isolation response rules. |
-| [Worker](#worker-selection) | self-contained module Service Worker JavaScript at `/ccdp/worker.{hash}.js` | `text/javascript; charset=utf-8`, immutable caching, and `Service-Worker-Allowed: /`. Every Prefetch in a release registers this same script with `scope: '/'`; it remains compatible with every included CCDP version and passes unrelated requests through unchanged. Code is same-origin; `connect-src` admits only `'self'`. |
+| [Worker](#worker-selection) | self-contained module Service Worker JavaScript at `/ccdp/worker.{hash}.js` | `text/javascript; charset=utf-8`, immutable caching, and `Service-Worker-Allowed: /`. Every Prefetch in a release registers this same script with `scope: '/'`; it remains compatible with every included CCDP version, answers page loads of both Prover routes with the documents of its own release, and passes unrelated requests through unchanged. Code is same-origin; `connect-src` admits only `'self'`. |
 
 The Distribution may publish smaller Brotli and gzip transfer representations.
 It selects an available representation admitted by `Accept-Encoding` (including
@@ -376,11 +376,11 @@ version arrays, duplicates, or non-ascending arrays refuse the whole resource.
 
 `/ccdp/worker.{hash}.js` serves the exact self-contained Worker script identified
 by `hash`: the lowercase hexadecimal SHA-256 of its uncompressed JavaScript
-bytes, including its embedded complete resource graph. This is a Worker-content
-hash, not a distribution-build, release, or commit identifier. Unchanged Worker
-bytes retain their URL; changes to its code or embedded graph produce a new URL.
-Other distribution changes alone do not change it. This path is an immutable
-file, not a query-based cache buster or an alias to the latest Worker.
+bytes, including its embedded complete resource graph and Prover documents. This is a
+Worker-content hash, not a distribution-build, release, or commit identifier. Unchanged
+Worker bytes retain their URL; changes to its code, embedded graph or Prover documents
+produce a new URL. Other distribution changes alone do not change it. This path is an
+immutable file, not a query-based cache buster or an alias to the latest Worker.
 
 Prefetch uses the URL embedded in its own code, without a discovery request or
 a forced network update check for an already matching Worker. It registers with
