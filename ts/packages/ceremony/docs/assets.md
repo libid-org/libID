@@ -72,7 +72,8 @@ missing, even when a new flight has already started at the same URL.
 Two independent clocks handle silence. Prefetch moves on to OAuth after
 **10 seconds** without progress, leaving downloads and their ordering intact.
 The Worker gives each network attempt **30 seconds** without new
-bytes, including the wait for headers. Each chunk resets that clock. A download
+bytes, including the wait for headers. A chunk of any download resets that clock,
+since a server can hold one file back until others are sent. A download
 can take minutes while bytes keep arriving. Paused time does not count.
 A profile without later requests has no first wave.
 

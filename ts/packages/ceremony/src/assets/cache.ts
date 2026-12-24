@@ -1,5 +1,5 @@
 import { type CrsObservation, type CrsReport, isG1 } from './crs.js'
-import { Download, Stalled } from './download.js'
+import { Download, type Link, Stalled } from './download.js'
 import type { AssetRequest } from './index.js'
 import { requestKey } from './keys.js'
 import { AssetStorage, forRequest } from './storage.js'
@@ -71,6 +71,7 @@ export class AssetCache {
   private readonly fetched = new Map<string, Span>()
   /** Requests of a taken pause: a retrieval started for one waits for its `resume`. */
   private readonly holding = new Set<string>()
+  private readonly link: Link = { lastBytes: 0 }
   private readonly storage: AssetStorage
 
   constructor(
@@ -203,7 +204,7 @@ export class AssetCache {
     if (existing) return existing
     const dispatched = Promise.withResolvers<AssetSource>()
     let stage: ReturnType<PendingLoad['stage']> = 'lookup'
-    const download = new Download()
+    const download = new Download(this.link)
     const held = stalled?.held
     if (this.holding.has(key)) download.pause()
     let writing: Promise<void> | undefined

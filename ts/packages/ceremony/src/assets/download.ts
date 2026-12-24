@@ -146,6 +146,9 @@ function rangeFrom(spec: AssetRequest, from: number): string | undefined {
   return spec.range
 }
 
+/** The link that a Worker's downloads share: when any of them last received bytes. */
+export type Link = { lastBytes: number }
+
 /** One network retrieval, including the attempts that follow a pause or a dropped response. */
 export class Download {
   read = 0
@@ -161,24 +164,29 @@ export class Download {
   private lastProgress = 0
   private readonly expired = Promise.withResolvers<never>()
 
+  constructor(private readonly link: Link) {}
+
   /** The bytes held so far, where a new request can ask for the rest. */
   get held(): PartialBody | undefined {
     return this.prefix && this.read ? { ...this.prefix, from: this.read } : undefined
   }
 
-  /** Give up on the running attempt after `DOWNLOAD_SILENCE_MS` without bytes, headers included. */
+  /**
+   * Give up on the running attempt after `DOWNLOAD_SILENCE_MS` without bytes, headers included.
+   * A server sends some files after others, so bytes of any download restart the wait.
+   */
   private arm(): void {
     if (!this.running || this.paused) return
     clearTimeout(this.timer)
     this.lastProgress = performance.now()
     const check = () => {
-      const silent = performance.now() - this.lastProgress
-      const left = DOWNLOAD_SILENCE_MS - silent
+      const now = performance.now()
+      const left = DOWNLOAD_SILENCE_MS - (now - Math.max(this.lastProgress, this.link.lastBytes))
       if (left > 0) {
         this.timer = setTimeout(check, left)
         return
       }
-      const error = new Stalled(this.read, silent)
+      const error = new Stalled(this.read, now - this.lastProgress)
       this.expired.reject(error)
       this.running?.abort(error)
     }
@@ -233,7 +241,7 @@ export class Download {
       received,
       spec,
       (length) => {
-        if (length > this.read) this.lastProgress = performance.now()
+        if (length > this.read) this.lastProgress = this.link.lastBytes = performance.now()
         this.fetched += length - this.read
         this.read = length
       },

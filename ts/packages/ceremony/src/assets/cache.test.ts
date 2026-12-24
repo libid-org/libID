@@ -1278,6 +1278,33 @@ it('continues a silent CRS download from the bytes it holds [LIBID-BROWSER-029]'
   expect(initOf(fetching, 1).headers).toEqual({ Range: 'bytes=2-3' })
 })
 
+it('lets a download wait while another receives bytes, and gives up 30 seconds after the last of them [LIBID-BROWSER-029]', async () => {
+  vi.useFakeTimers()
+  memoryCaches()
+  const busy = new TransformStream<Uint8Array, Uint8Array>()
+  const writer = busy.writable.getWriter()
+  const waiting = vi
+    .fn(async (_init: RequestInit) => new Response(new Uint8Array(4)))
+    .mockReturnValueOnce(new Promise(() => {}))
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) =>
+    url === local.url ? waiting(init) : new Response(busy.readable),
+  )
+  const cache = new AssetCache('https://ccdp.example')
+  const queued = cache.load(local)
+  const ahead = cache.load({ url: 'https://ccdp.example/ahead', bytes: 3 })
+  for (let n = 0; n < 3; n++) {
+    await vi.advanceTimersByTimeAsync(20_000)
+    await writer.write(new Uint8Array([n]))
+  }
+  await writer.close()
+  await ahead.response
+  await vi.advanceTimersByTimeAsync(29_999)
+  expect(waiting).toHaveBeenCalledOnce()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(waiting).toHaveBeenCalledTimes(2)
+  expect((await (await queued.response).arrayBuffer()).byteLength).toBe(4)
+})
+
 it('leaves a slow download alone while bytes keep arriving [LIBID-BROWSER-029]', async () => {
   vi.useFakeTimers()
   memoryCaches()
