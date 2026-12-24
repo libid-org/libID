@@ -14,21 +14,8 @@ Your app encodes it and asks the user's wallet to send `bind`, step 4.
 both halves. This page explains what happens, so you know what a binding
 rests on. The full rules are in the [specification](/specs/).
 
-```mermaid
-flowchart TD
-  U["User in the browser"] -- "signs in" --> P["Platform<br>(trusted)"]
-  P -- "Google, Telegram" --> G["Proof that the<br>platform signed<br>the token"]
-  P -- "GitHub, X" --> N["Notary signs<br>two TLS sessions<br>(trusted)"]
-  N --> Z["Proof that one<br>token opened both"]
-  G --> B["Holder sends bind"]
-  Z --> B
-  B --> V["Proof verifier and<br>platform verifier<br>(trusted)"]
-  V --> I["IdentityRegistry<br>stores the binding<br>(public)"]
-  K["Keeper"] -- "notarized<br>key readings" --> J["GoogleJwtRoots,<br>TelegramJwtRoots"]
-  J -- "signing keys" --> V
-  class P,N,V trusted
-  class I public
-```
+![The platforms, Google, Telegram, GitHub and X, are trusted gentlemen in top hats; they know your handle, not your wallet. 1: in your browser, your app asks for a binding for your wallet. 2: you sign in; Google and Telegram sign your id and handle, and GitHub and X sign-ins run through the notary. 3: your browser collects the evidence. For GitHub and X, the notary, trusted, a stick man in glasses at a desk with a stamp, hands back stamped, sealed records; today, in Proxy mode, it sees your session: handle and account id, and an MPC mode, already built, hides it from the notary. Your browser makes a zero-knowledge proof that the platform signed in this account for your wallet; your id and handle stay sealed and only their prints leave. 4: your wallet sends bind. 5: the chain, public, checks the proof and the platform's key. 6: it records your wallet with the account's prints; your handle shows only if you reveal it.](./diagrams/how-binding-works.svg)
+![The platforms, Google, Telegram, GitHub and X, are trusted gentlemen in top hats; they know your handle, not your wallet. 1: in your browser, your app asks for a binding for your wallet. 2: you sign in; Google and Telegram sign your id and handle, and GitHub and X sign-ins run through the notary. 3: your browser collects the evidence. For GitHub and X, the notary, trusted, a stick man in glasses at a desk with a stamp, hands back stamped, sealed records; today, in Proxy mode, it sees your session: handle and account id, and an MPC mode, already built, hides it from the notary. Your browser makes a zero-knowledge proof that the platform signed in this account for your wallet; your id and handle stay sealed and only their prints leave. 4: your wallet sends bind. 5: the chain, public, checks the proof and the platform's key. 6: it records your wallet with the account's prints; your handle shows only if you reveal it.](./diagrams/how-binding-works.dark.svg)
 
 The parties marked trusted must behave: the platform says who owns the
 account, the notary signs only true records, and the verifiers and their
@@ -46,6 +33,9 @@ notary-signed reading of that platform's key list. The
 submits those readings. A false notary signature
 there lets a fake key bind any account on that platform. See
 [What you rely on](/docs/security/whom-you-trust/#what-you-rely-on).
+
+![1: the notary, trusted, reads and stamps Google's and Telegram's key lists as read today. 2: the keeper, a program anyone can run, carries them on chain. 3: the chain, public, keeps them in GoogleJwtRoots and TelegramJwtRoots, and the verifiers check every platform signature against them.](./diagrams/platform-keys.svg)
+![1: the notary, trusted, reads and stamps Google's and Telegram's key lists as read today. 2: the keeper, a program anyone can run, carries them on chain. 3: the chain, public, keeps them in GoogleJwtRoots and TelegramJwtRoots, and the verifiers check every platform signature against them.](./diagrams/platform-keys.dark.svg)
 
 ## What it costs
 
