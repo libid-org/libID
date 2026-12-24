@@ -64,19 +64,29 @@ async function g1Points(points: number, url: string): Promise<Uint8Array> {
  * which ZK-Honk/Keccak proofs never read, and requests Aztec's hosts; this repeats the rest of
  * that setup with the profile's SRS files, overlapping WASM thread-pool startup with loading them
  * and keeping decompressed-point caching off the proving critical path. A failed setup releases
- * the backend, including one that resolves afterwards.
+ * the backend, including one that resolves afterwards. `retried` names the error of a first
+ * attempt that only the retry recovered from.
  */
 async function bn254Backend(
   threads: number,
   { wasmPath, srsPoints, g1Url, g2Url }: Preload,
-): Promise<{ api: Api; caching: Promise<void> }> {
+): Promise<{ api: Api; caching: Promise<void>; retried?: string }> {
   const options = { backend: BackendType.Wasm, threads, wasmPath, skipSrsInit: true }
   // bb.js reserves 4 GiB of shared memory unless the user agent names an iPhone or iPad. Safari on
   // an iPad asking for desktop sites names a Mac, and WebKit throws RangeError "Out of memory" at
-  // that reservation. Retry with the 1 GiB bb.js gives iOS, where every circuit proves.
+  // that reservation. Chrome on Android never refuses it: it reserves less, down to the 2.5 MiB
+  // bb.js starts with, and bb's first allocation traps, RuntimeError "unreachable". That trap
+  // comes before bb starts its threads, so the failed attempt holds only memory the collector
+  // frees. Retry once with the 1 GiB bb.js gives iOS, where every circuit proves. On 64-bit, V8
+  // then steps down through 768, 513 and 258 MiB, which the 4 GiB request skips: X and GitHub
+  // (145 MiB peak) prove at each, Google and Telegram need 513 and fail while proving at 258.
+  // 32-bit Chrome already caps the first request at 1 GiB, so there the retry repeats it and
+  // helps only if memory was freed meanwhile.
+  let retried: string | undefined
   const creating = loading(wasmPath, () =>
     Barretenberg.new(options).catch((error: unknown) => {
-      if (!(error instanceof RangeError)) throw error
+      if (!(error instanceof RangeError || error instanceof WebAssembly.RuntimeError)) throw error
+      retried = error instanceof RangeError ? 'RangeError' : 'RuntimeError'
       return Barretenberg.new({ ...options, memory: { maximum: IOS_MAX_MEMORY_PAGES } })
     }),
   )
@@ -102,7 +112,7 @@ async function bn254Backend(
             .then(() => set(DECOMPRESSED_G1, pointsBuf))
             .catch(() => {})
         : Promise.resolve()
-    return { api, caching }
+    return { api, caching, retried }
   } catch (error) {
     await api.destroy().catch(() => {})
     throw error
@@ -173,7 +183,21 @@ class EngineWorker {
     const threads = workerThreads(message.threads)
     if (!Number.isInteger(threads) || threads < MIN_PROOF_THREADS)
       throw new Error('Multithreaded backend unavailable')
-    this.#backend = span('proof-backend-initialization', () => bn254Backend(threads, message))
+    // An operation() span whose finish names the error a retried backend recovered from.
+    const event = 'proof-backend-initialization'
+    emit({ event, phase: 'started', timestamp: now() })
+    this.#backend = bn254Backend(threads, message).then(
+      ({ retried, ...backend }) => {
+        const recovered = retried !== undefined && {
+          instrumentation: { attributes: { error: retried } },
+        }
+        emit({ event, phase: 'finished', timestamp: now(), ...recovered })
+        return backend
+      },
+      (error: unknown) => {
+        throw toCeremonyError(error, event)
+      },
+    )
     this.#resources = loadResources(message)
     const [, { compiled }] = await Promise.all([this.#backend, this.#resources])
     if (this.#proving || this.#done) return

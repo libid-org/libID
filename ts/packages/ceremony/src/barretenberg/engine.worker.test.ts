@@ -468,14 +468,64 @@ it.each([
   expect(w.errors()).toEqual([])
 })
 
-it('retries a backend whose memory reservation WebKit refuses with the iOS 1 GiB maximum', async () => {
-  mocks.initialize.mockRejectedValueOnce(new RangeError('Out of memory'))
+/** The instrumentation of the worker's `proof-backend-initialization` finish. */
+const initialized = (w: Awaited<ReturnType<typeof worker>>) =>
+  w.postMessage.mock.calls.find(
+    ([m]) => m.event?.event === 'proof-backend-initialization' && m.event?.phase === 'finished',
+  )?.[0].event.instrumentation
+
+it.each([
+  // WebKit refuses the reservation.
+  ['RangeError', new RangeError('Out of memory')],
+  // Chrome on Android reserves less, and bb's first allocation traps.
+  ['RuntimeError', new WebAssembly.RuntimeError('unreachable')],
+])(
+  'retries a backend whose memory falls short, a %s, once with the iOS 1 GiB maximum, and reports it',
+  async (name, error) => {
+    mocks.initialize.mockRejectedValueOnce(error)
+    const w = await worker()
+    await expect.poll(() => w.finished('proof-backend-initialization')).toBe(true)
+    expect(mocks.create).toHaveBeenCalledTimes(2)
+    expect(mocks.create.mock.calls[0][0].memory).toBeUndefined()
+    expect(mocks.create.mock.calls[1][0]).toEqual({
+      backend: 'Wasm',
+      threads: 4,
+      wasmPath: '/bb.wasm',
+      skipSrsInit: true,
+      memory: { maximum: 2 ** 14 },
+    })
+    expect(initialized(w)).toEqual({ attributes: { error: name } })
+    // The failed attempt returned nothing to release; the retry's backend proves and is released.
+    expect(mocks.destroy).not.toHaveBeenCalled()
+    await expect.poll(() => w.loaded()).toBe(true)
+    w.prove({})
+    await expect.poll(() => w.has('result')).toBe(true)
+    expect(mocks.prove).toHaveBeenCalledOnce()
+    expect(mocks.destroy).toHaveBeenCalledOnce()
+    expect(w.errors()).toEqual([])
+  },
+)
+
+it('fails backend initialization as before when the retry traps too', async () => {
+  mocks.initialize
+    .mockRejectedValueOnce(new WebAssembly.RuntimeError('unreachable'))
+    .mockRejectedValueOnce(new WebAssembly.RuntimeError('unreachable'))
+  const w = await worker()
+  await expect.poll(() => w.has('error')).toBe(true)
+  expect(w.errors()).toEqual([
+    { type: 'error', event: 'proof-backend-initialization', message: 'unreachable' },
+  ])
+  expect(mocks.create).toHaveBeenCalledTimes(2)
+  expect(mocks.srsInit).not.toHaveBeenCalled()
+  expect(mocks.destroy).not.toHaveBeenCalled()
+  expect(w.finished('proof-backend-initialization')).toBe(false)
+})
+
+it('reports no retry for a backend created at once', async () => {
   const w = await worker()
   await expect.poll(() => w.finished('proof-backend-initialization')).toBe(true)
-  expect(mocks.create).toHaveBeenCalledTimes(2)
-  expect(mocks.create.mock.calls[0][0].memory).toBeUndefined()
-  expect(mocks.create.mock.calls[1][0]).toMatchObject({ threads: 4, memory: { maximum: 2 ** 14 } })
-  expect(w.errors()).toEqual([])
+  expect(mocks.create).toHaveBeenCalledOnce()
+  expect(initialized(w)).toBeUndefined()
 })
 
 it.each([
@@ -493,8 +543,18 @@ it.each([
   expect(w.errors()[0].message).toMatch(new RegExp(`^Load failed \\(${file} after \\d+\\.\\d s\\)`))
 })
 
-it('does not retry a backend failure other than a refused memory reservation', async () => {
-  mocks.initialize.mockRejectedValueOnce(new Error('wasm fetch failed'))
+it.each([
+  [
+    'another failure creating it',
+    () => mocks.initialize.mockRejectedValueOnce(new Error('wasm fetch failed')),
+  ],
+  // A short reservation traps at creation, at bb's first allocation; a later trap is not one.
+  [
+    'a trap loading its SRS',
+    () => mocks.srsInit.mockRejectedValueOnce(new WebAssembly.RuntimeError('unreachable')),
+  ],
+])('does not retry the backend after %s', async (_, fail) => {
+  fail()
   const w = await worker()
   await expect.poll(() => w.has('error')).toBe(true)
   expect(mocks.create).toHaveBeenCalledOnce()
