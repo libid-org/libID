@@ -11,7 +11,13 @@ transaction, and then sees the chain name their address by that account.
 
 - **Your own OAuth Bridge,** with `http://localhost:5173` in its
   `allowedAppOrigins`, and for GitHub and X a notary. See
-  [What you run](/docs/link-accounts/#what-you-run).
+  [What you run](/docs/link-accounts/#what-you-run). On your own machine,
+  `pnpm -C ts dev` in the [libID repository](https://github.com/libid-org/libID/tree/main/ts/apps/dev)
+  starts a Bridge at `http://localhost:4682` and a notary at
+  `http://localhost:4687`; first add `http://localhost:5173` to
+  `allowed_app_origins` in `ts/apps/dev/bridge-config.toml`. That notary signs
+  with a development key, and Sepolia takes a GitHub or X proof only from a
+  notary its `NotaryService` accepts.
 - **A browser wallet on Sepolia** with a little Sepolia ETH from a Sepolia
   faucet.
 - [Node.js](https://nodejs.org) 22.12 or later.

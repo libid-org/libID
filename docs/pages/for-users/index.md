@@ -80,6 +80,14 @@ Read more: [Who does what](/docs/security/whom-you-trust/#who-does-what),
 [A disclosure is permanent](/docs/use-handles/primary-handle/#a-disclosure-is-permanent),
 [Security considerations](/specs/ceremony-common/#12-security-considerations).
 
+## If someone paid you before you linked
+
+The money waits in a contract until you link that username and claim it. The
+sender can take it back 30 days after their last payment to you, so claim it
+before then.
+
+Read more: [Send funds to a handle](/docs/use-handles/pay-a-handle/).
+
 ## If someone takes over your account
 
 They can link your account to their own wallet, and the newest link wins.

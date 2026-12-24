@@ -12,8 +12,8 @@ does it in one short program.
 | You want to | Use | Guide |
 | --- | --- | --- |
 | Let a user type a handle to pay | `resolveHandle` | [Resolve a handle](/docs/use-handles/resolve-handle/) |
-| Show who an address is | `primaryHandleOf`, or `identitiesOf` for every identity's nodes | [Look up a wallet](/docs/use-handles/lookup-wallet/) |
-| Remember a person across renames | the id node: `resolveId` | [Ids stay](#ids-stay) |
+| Show who an address is | `primaryHandleOf`, or `identitiesOf` for the [nodes](/docs/link-accounts/platforms/#nodes) of every identity | [Look up a wallet](/docs/use-handles/lookup-wallet/) |
+| Remember a person across renames | their [id node](/docs/link-accounts/platforms/#nodes), a hash of the id: `resolveId` | [Ids stay](#ids-stay) |
 | Check a handle still leads to the person you paid before | `resolveHandleAndId` with the saved id node | [Notice a new holder](/docs/use-handles/resolve-handle/#notice-a-new-holder) |
 | Pay someone who has not joined yet | the handle, through `HandleEscrow` | [Send funds to a handle](/docs/use-handles/pay-a-handle/) |
 | Let only verified accounts call your contract | `handleBinding` or `idBinding` | [Gate a contract](/docs/use-handles/gate-contract/) |

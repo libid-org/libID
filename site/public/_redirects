@@ -49,3 +49,11 @@
 /docs/resources/glossary/ /docs/get-started/glossary/ 301
 /docs/resources/security /docs/security/audits/ 301
 /docs/resources/security/ /docs/security/audits/ 301
+/docs/get-started /docs/ 302
+/docs/get-started/ /docs/ 302
+/docs/reference /docs/reference/identity-registry/ 302
+/docs/reference/ /docs/reference/identity-registry/ 302
+/docs/protocol /docs/protocol/ceremony/ 302
+/docs/protocol/ /docs/protocol/ceremony/ 302
+/docs/use-handles/ens /docs/use-handles/ens/names/ 302
+/docs/use-handles/ens/ /docs/use-handles/ens/names/ 302

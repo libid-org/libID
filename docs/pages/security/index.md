@@ -3,13 +3,12 @@ title: Why it is safe
 description: What a libID binding proves, what it does not prove, and what it puts on chain for everyone to read.
 ---
 
-libID is built so that the chain, not a company, decides what counts. The
-chain checks every proof, anyone can read a binding, and anyone can run the
-open services around it. The notary is the one libID service whose word the
-chain accepts; the plan is to spread it across independent operators.
-Today an owner key chooses the verifiers, the notary keys and the key lists,
-and can upgrade the contracts; upgrades are planned to end as the protocol
-matures.
+The chain checks every proof before it records a binding, anyone can read a
+binding, and anyone can run the open services around it. The notary is the
+one libID service whose word the chain accepts; the plan is to spread it
+across independent operators. Today an owner key can still change the rules:
+it chooses the verifiers, the notary keys and the key lists, and can upgrade
+the contracts. Upgrades are planned to end as the protocol matures.
 
 | You want to know | Read |
 | --- | --- |

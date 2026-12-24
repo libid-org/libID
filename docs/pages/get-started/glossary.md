@@ -19,9 +19,9 @@ description: Terms used in these docs.
 - **Escrow**: a contract that holds funds until the right person claims
   them. In libID, that is `HandleEscrow`.
 - **Fingerprint**: a hash of a value. The same value always gives the same
-  fingerprint, and the fingerprint cannot be turned back into the value, but
-  anyone who has the value can compute it and compare. The pages for users
-  say fingerprint for a **Node**.
+  fingerprint. It does not hide a value that can be guessed: whoever guesses
+  it computes the same fingerprint, and a GitHub id is guessed by counting.
+  The pages for users say fingerprint for a **Node**.
 - **Folding**: lowercasing `A` to `Z` in a handle before it is hashed.
   Nothing else changes, so `@octocat` and `octocat` are different handles.
 - **Gas**: the fee a chain charges to run a transaction, paid in its coin.

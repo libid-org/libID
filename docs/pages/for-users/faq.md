@@ -55,6 +55,12 @@ upgrade the registry, and either way move a binding. Each such change is a
 public transaction and takes effect at once. See
 [Current status](/docs/security/whom-you-trust/#the-owner-key).
 
+## Can money sent to my handle be gone before I claim it?
+
+Yes. If you have not linked the handle yet, the sender can take the money
+back 30 days after their last payment to it. Link the handle and claim before
+then; see [If someone paid you before you linked](/docs/for-users/#if-someone-paid-you-before-you-linked).
+
 ## What happens if someone's account is hacked?
 
 The attacker can bind the account to their own address, and payments to the
