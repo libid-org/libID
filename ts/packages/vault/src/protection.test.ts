@@ -366,16 +366,22 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     await putRawHeader(name, swappedHeader)
     await expect(tabB.state()).rejects.toMatchObject({ code: 'corrupted' })
 
-    // 2. Intervening malformed header causes readHeader() to throw -> must NOT clear observed fingerprint!
+    // 2. Intervening malformed header causes readHeader() to throw -> must NOT clear observed fingerprint,
+    //    AND must wipe held secrets in an unlocked tab!
     await putRawHeader(name, { ...originalHeader, extraField: true })
     await expect(tabB.state()).rejects.toMatchObject({ code: 'corrupted' })
+    await expect(tabA.state()).rejects.toMatchObject({ code: 'corrupted' })
 
     // 3. Restoring the swapped header must STILL fail closed on generate()
     await putRawHeader(name, swappedHeader)
     await expect(tabB.scope('app').generate('ed25519')).rejects.toMatchObject({ code: 'corrupted' })
 
-    // 4. Restore valid header; inject a transient IDB failure on state() in unlocked tabA -> must stay unlocked!
+    // 4. Restore valid header; tabA was locked by the earlier corrupted header read, re-unlock it,
+    //    then inject a transient IDB failure on state() -> transient error must keep tabA unlocked!
     await putRawHeader(name, originalHeader)
+    expect(await tabA.state()).toBe('locked')
+    await tabA.unlock()
+    expect(await tabA.state()).toBe('unlocked')
     const origTx = IDBDatabase.prototype.transaction
     let injected = false
     IDBDatabase.prototype.transaction = function (...args: Parameters<IDBDatabase['transaction']>) {

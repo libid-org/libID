@@ -179,6 +179,16 @@ export class Unlock {
     }
   }
 
+  /**
+   * Called when `readHeader()` itself rejects with `corrupted` (e.g. an unparseable header in
+   * storage): wipes held unlock material and invalidates in-flight unlocks while preserving the
+   * `#observedProtected` tamper fingerprint. Transient `unavailable` errors never call this.
+   */
+  onCorruptedHeader(): void {
+    this.#wipeHeld()
+    this.#headerEpoch += 1
+  }
+
   isUnlocked(header: HeaderRecord | undefined): boolean {
     return this.#heldFor(header) !== undefined
   }
@@ -265,12 +275,23 @@ export class Unlock {
   }
 }
 
-/** Reads `meta/header` and reconciles `unlock` state without erasing prior tamper fingerprints on read errors. */
+/**
+ * Reads `meta/header` and reconciles `unlock` state without erasing prior tamper fingerprints on
+ * read errors. On a corrupted header read, wipes held secrets and invalidates in-flight unlocks.
+ */
 export async function readHeaderInto(
   connection: Connection,
   unlock: Unlock,
 ): Promise<HeaderRecord | undefined> {
-  const header = await connection.transact([META_STORE, KEYS_STORE], 'readonly', readHeader)
+  let header: HeaderRecord | undefined
+  try {
+    header = await connection.transact([META_STORE, KEYS_STORE], 'readonly', readHeader)
+  } catch (error) {
+    if (error instanceof VaultError && error.code === 'corrupted') {
+      unlock.onCorruptedHeader()
+    }
+    throw error
+  }
   unlock.see(header)
   return header
 }

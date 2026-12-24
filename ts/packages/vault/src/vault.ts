@@ -98,7 +98,8 @@ export class Vault {
   /**
    * Atomically upgrades an empty or unprotected vault to passkey protection.
    * Starts passkey creation synchronously before any await on an unprotected vault so it can run
-   * directly from a user gesture. Rotates the hybrid wrapping key pair and re-seals all keys in one tx.
+   * directly from a user gesture. Rotates the hybrid wrapping key pair, re-seals all keys outside
+   * any transaction, and commits the new header and re-sealed keys in one strict transaction.
    */
   async protect(): Promise<void> {
     if (this.#connection.closed) throw closedError()
