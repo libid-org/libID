@@ -11,7 +11,7 @@ what the chain accepts. This page names each one, then the few you rely on.
 | Who | Does | Sees | Cannot |
 | --- | --- | --- | --- |
 | You | choose the account, sign in and send the proof from your wallet | everything about your own account | — |
-| The app | runs the sign-in, builds the transaction and sets its service fee | your account's id and handle | change the account or wallet a proof names |
+| The app | starts the sign-in for the wallet it chooses, builds the transaction and sets its service fee | your account's id and handle | change the account or the wallet once the proof is made |
 | The platform (Google, X, GitHub, Telegram) | confirms you own the account | that you signed in to this app | vouch for another platform's accounts |
 | The notary | watches X and GitHub sign-ins and signs what it saw; signs readings of Google's and Telegram's published keys | the sign-in, including the access token the platform issues, which can read your profile (and on X, your posts) | sign anything that counts once its key is removed |
 | The OAuth Bridge, the server holding the app's sign-in registrations | gives the app its sign-in settings, names the CCDP Distribution, relays Telegram sign-ins; anyone can run one | Telegram accounts it relays; Google's answer reaches only the callback page it serves, in your browser, not its server | decide what the chain accepts |

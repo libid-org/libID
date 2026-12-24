@@ -84,13 +84,8 @@ response and the reading's time before applying it whole
   days after the last reading that listed it
   ([REQ-PLAT-72](/specs/platform-ceremonies/#34-signing-key-lifecycle),
   [`JwtRootsBase.sol:800-801`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L800-L801)).
-  `GoogleJwtRoots` still runs the code of libID-contracts v0.22.0 (v0.24.1
-  on Avalanche C-Chain, OP Mainnet, Monad, Arc and Polygon PoS): a key
-  Google drops stays trusted for up to 30 days after the last reading that
-  listed it, where v0.27.0 trusts it for at most 2 hours after the block
-  that admits the reading that replaced it
-  ([`GoogleJwtRoots.sol:346-351`](https://github.com/libid-org/libid-contracts/blob/v0.22.0/solidity/contracts/ceremony/GoogleJwtRoots.sol#L346-L351),
-  [`:725-728`](https://github.com/libid-org/libid-contracts/blob/v0.22.0/solidity/contracts/ceremony/GoogleJwtRoots.sol#L725-L728)).
+  `GoogleJwtRoots` runs an earlier build, which keeps such a key longer
+  ([Deployed versions](/docs/reference/addresses/#deployed-versions)).
 - **An old reading cannot roll a list back.** Anyone may submit, so a
   reading must be at most an hour old and strictly newer than that list's
   current reading. Within its hour the same reading can update any list
@@ -123,7 +118,7 @@ What a key list accepts from any submitter, the keeper included, is in
 - [Platform ceremonies §3.4](/specs/platform-ceremonies/#34-signing-key-lifecycle)
   and [§6a.3](/specs/platform-ceremonies/#6a3-signing-keys): the key lists'
   rules for Google and Telegram.
-- [How Google and Telegram sign-in is proved](/docs/protocol/google-and-telegram/):
+- [Google and Telegram sign-in](/docs/protocol/google-and-telegram/):
   how a proof uses the key list.
 - The keeper's [README](https://github.com/libid-org/keeper/blob/v0.9.0/README.md):
   configuration, the fee cap and its end-to-end test.

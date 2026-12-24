@@ -23,7 +23,9 @@ the contract line behind each one.
 
 **The app**
 
-- The app cannot swap the account or the wallet a proof names.
+- Once the proof is made, nobody can change the account or the wallet in it.
+  The app chooses that wallet when it starts the sign-in, so sign in only
+  from an app you trust.
 - The app sets the transaction's service fee, and nothing else checks it:
   read it in your wallet before you approve.
 - Unless your handle is shown, the chain keeps only its fingerprint. Anyone

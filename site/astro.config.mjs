@@ -116,7 +116,21 @@ export default defineConfig({
                 page('reference/examples'),
               ],
             },
-            group('Protocol', 'protocol'),
+            {
+              label: 'Protocol',
+              collapsed: true,
+              items: [
+                page('protocol/ceremony'),
+                page('protocol/notary'),
+                page('protocol/google-and-telegram'),
+                page('protocol/proofs'),
+                page('protocol/oauth-bridge'),
+                page('protocol/distribution'),
+                page('protocol/contracts'),
+                page('protocol/keeper'),
+                page('protocol/protections'),
+              ],
+            },
             {
               label: 'For users',
               items: [page('for-users'), page('for-users/faq')],
