@@ -1,0 +1,248 @@
+import { ed25519 } from '@noble/curves/ed25519.js'
+import { p256 } from '@noble/curves/nist.js'
+import { secp256k1 } from '@noble/curves/secp256k1.js'
+import { sha256 } from '@noble/hashes/sha2.js'
+import { keccak_256 } from '@noble/hashes/sha3.js'
+import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js'
+import { type KeyInfo, type KeyTypeName, Vault, VaultError } from '../src/index.js'
+
+const elState = document.getElementById('vault-state')!
+const elSupport = document.getElementById('protection-support')!
+const elScope = document.getElementById('scope-input') as HTMLInputElement
+const elKeyType = document.getElementById('key-type') as HTMLSelectElement
+const elKeyLabel = document.getElementById('key-label') as HTMLInputElement
+const elMessage = document.getElementById('sign-message') as HTMLInputElement
+const elContext = document.getElementById('sign-context') as HTMLInputElement
+const elSecpPrehashed = document.getElementById('secp-prehashed') as HTMLInputElement
+const elKeyList = document.getElementById('key-list')!
+const elOutput = document.getElementById('output')!
+
+const utf8 = new TextEncoder()
+
+function hex(bytes: Uint8Array, limit = 16): string {
+  const full = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+  return bytes.byteLength > limit
+    ? `${full.slice(0, limit * 2)}… (${bytes.byteLength} B)`
+    : `${full} (${bytes.byteLength} B)`
+}
+
+function log(message: string): void {
+  const line = `[${new Date().toLocaleTimeString()}] ${message}`
+  elOutput.textContent = `${line}\n${elOutput.textContent ?? ''}`
+}
+
+function describeError(error: unknown): string {
+  if (error instanceof VaultError) {
+    return `VaultError(${error.code}, retryable=${String(error.retryable)}): ${error.message}`
+  }
+  return error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+}
+
+const vault = await Vault.open({ name: 'libid-vault-demo' })
+elSupport.textContent = await Vault.protectionSupport()
+
+function currentScope() {
+  return vault.scope(elScope.value.trim() || 'https://app.example')
+}
+
+async function refresh(): Promise<void> {
+  try {
+    const state = await vault.state()
+    elState.textContent = state
+    const keys = await currentScope().list()
+    renderKeys(keys)
+  } catch (error) {
+    elState.textContent = 'error'
+    log(describeError(error))
+  }
+}
+
+function renderKeys(keys: KeyInfo[]): void {
+  elKeyList.replaceChildren()
+  if (keys.length === 0) {
+    const empty = document.createElement('li')
+    empty.className = 'key-item'
+    empty.textContent = 'No keys in this scope.'
+    elKeyList.append(empty)
+    return
+  }
+  for (const key of keys) {
+    const li = document.createElement('li')
+    li.className = 'key-item'
+
+    const meta = document.createElement('div')
+    meta.className = 'key-meta'
+    const title = document.createElement('strong')
+    title.textContent = `${key.type}${key.label ? ` — ${key.label}` : ''}`
+    const idCode = document.createElement('code')
+    idCode.textContent = `id: ${key.id}`
+    const pkCode = document.createElement('code')
+    pkCode.textContent = `pk: ${hex(key.publicKey)}`
+    meta.append(title, idCode, pkCode)
+
+    const actions = document.createElement('div')
+    actions.className = 'actions'
+    const btnSign = document.createElement('button')
+    btnSign.type = 'button'
+    btnSign.textContent = 'Sign & Verify'
+    btnSign.addEventListener('click', () => {
+      // Called directly from click listener so passkey sign preserves user gesture activation.
+      void handleSign(key)
+    })
+
+    const btnDelete = document.createElement('button')
+    btnDelete.type = 'button'
+    btnDelete.className = 'danger'
+    btnDelete.textContent = 'Delete'
+    btnDelete.addEventListener('click', async () => {
+      try {
+        await currentScope().delete(key)
+        log(`Deleted ${key.type} key ${key.id}`)
+      } catch (error) {
+        log(describeError(error))
+      }
+    })
+
+    actions.append(btnSign, btnDelete)
+    li.append(meta, actions)
+    elKeyList.append(li)
+  }
+}
+
+async function handleSign(key: KeyInfo): Promise<void> {
+  const scope = currentScope()
+  const rawMessage = utf8.encode(elMessage.value)
+  try {
+    if (key.type === 'ed25519') {
+      const sig = await scope.sign(key, rawMessage)
+      const ok = ed25519.verify(sig.bytes, rawMessage, key.publicKey, { zip215: false })
+      log(`Signed ed25519 (${hex(sig.bytes)}) -> independent verify=${String(ok)}`)
+    } else if (key.type === 'secp256k1') {
+      if (elSecpPrehashed.checked) {
+        const digest = keccak_256(rawMessage)
+        const sig = await scope.sign(key, digest, { prehashed: true })
+        const ok = secp256k1.verify(sig.bytes, digest, key.publicKey, {
+          prehash: false,
+          lowS: true,
+          format: 'compact',
+        })
+        const recovered = secp256k1.Signature.fromBytes(sig.bytes, 'compact')
+          .addRecoveryBit(sig.recovery)
+          .recoverPublicKey(digest)
+        const ethAddress = `0x${Array.from(
+          keccak_256(recovered.toBytes(false).subarray(1)).subarray(12),
+          (b) => b.toString(16).padStart(2, '0'),
+        ).join('')}`
+        log(
+          `Signed secp256k1 prehashed keccak256 (recovery=${sig.recovery}, v=${27 + sig.recovery}, ${hex(sig.bytes)}) -> verify=${String(ok)}, ecrecover=${ethAddress}`,
+        )
+      } else {
+        const sig = await scope.sign(key, rawMessage)
+        const ok = secp256k1.verify(sig.bytes, rawMessage, key.publicKey, {
+          prehash: true,
+          lowS: true,
+          format: 'compact',
+        })
+        log(
+          `Signed secp256k1 SHA-256 (recovery=${sig.recovery}, ${hex(sig.bytes)}) -> verify=${String(ok)}`,
+        )
+      }
+    } else if (key.type === 'ml-dsa-65') {
+      const ctxText = elContext.value
+      const context = ctxText.length > 0 ? utf8.encode(ctxText) : undefined
+      const sig = await scope.sign(key, rawMessage, context ? { context } : undefined)
+      const ok = ml_dsa65.verify(
+        sig.bytes,
+        rawMessage,
+        key.publicKey,
+        context ? { context } : undefined,
+      )
+      log(`Signed ml-dsa-65 (${hex(sig.bytes)}) -> independent FIPS 204 verify=${String(ok)}`)
+    } else {
+      const sig = await scope.sign(key, rawMessage)
+      const hash = sha256(sig.clientDataJSON)
+      const signed = new Uint8Array(sig.authenticatorData.byteLength + hash.byteLength)
+      signed.set(sig.authenticatorData)
+      signed.set(hash, sig.authenticatorData.byteLength)
+      const ok = p256.verify(sig.signature, signed, key.publicKey.subarray(26), {
+        prehash: true,
+        lowS: false,
+        format: 'der',
+      })
+      log(`Signed passkey (${hex(sig.signature)}) -> independent ES256 verify=${String(ok)}`)
+    }
+  } catch (error) {
+    log(describeError(error))
+  }
+}
+
+document.getElementById('btn-generate')!.addEventListener('click', () => {
+  const type = elKeyType.value as KeyTypeName
+  const label = elKeyLabel.value.trim()
+  const pending = currentScope().generate(type, label ? { label } : undefined)
+  void pending.then(
+    (key) => {
+      log(`Generated ${key.type} key ${key.id}`)
+      elKeyLabel.value = ''
+    },
+    (error) => log(describeError(error)),
+  )
+})
+
+document.getElementById('btn-add-passkey')!.addEventListener('click', () => {
+  const label = elKeyLabel.value.trim()
+  const pending = currentScope().add('passkey', label ? { label } : undefined)
+  void pending.then(
+    (key) => {
+      log(`Adopted passkey ${key.id} (${hex(key.publicKey)})`)
+      elKeyLabel.value = ''
+    },
+    (error) => log(describeError(error)),
+  )
+})
+
+document.getElementById('btn-protect')!.addEventListener('click', () => {
+  const pending = vault.protect()
+  void pending.then(
+    () => log('Vault upgraded to passkey PRF protection (unlocked in this tab).'),
+    (error) => log(describeError(error)),
+  )
+})
+
+document.getElementById('btn-unlock')!.addEventListener('click', () => {
+  const pending = vault.unlock()
+  void pending.then(
+    async () => {
+      log('Vault unlocked in this tab.')
+      await refresh()
+    },
+    (error) => log(describeError(error)),
+  )
+})
+
+document.getElementById('btn-lock')!.addEventListener('click', () => {
+  try {
+    vault.lock()
+    log('Vault locked in this tab.')
+    void refresh()
+  } catch (error) {
+    log(describeError(error))
+  }
+})
+
+document.getElementById('btn-wipe')!.addEventListener('click', () => {
+  void vault.wipe().then(
+    () => log('Vault wiped.'),
+    (error) => log(describeError(error)),
+  )
+})
+
+elScope.addEventListener('change', () => {
+  void refresh()
+})
+
+vault.onChange(() => {
+  void refresh()
+})
+
+await refresh()

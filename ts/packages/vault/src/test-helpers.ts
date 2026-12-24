@@ -1,0 +1,411 @@
+import { p256 } from '@noble/curves/nist.js'
+import { hmac } from '@noble/hashes/hmac.js'
+import { sha256 } from '@noble/hashes/sha2.js'
+import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
+import { type Bytes, concatBytes, copyBytes, equalBytes, toBase64Url } from './bytes.js'
+import { p256PointToSpki } from './p256-spki.js'
+import { HEADER_KEY, KEYS_STORE, META_STORE } from './storage.js'
+
+/** Installs a fresh isolated `fake-indexeddb` global per test. */
+export function installFakeIndexedDb(): void {
+  const factory = new IDBFactory()
+  Object.defineProperty(globalThis, 'indexedDB', {
+    value: factory,
+    writable: true,
+    configurable: true,
+  })
+  Object.defineProperty(globalThis, 'IDBKeyRange', {
+    value: IDBKeyRange,
+    writable: true,
+    configurable: true,
+  })
+}
+
+let dbCounter = 0
+export function uniqueDbName(prefix = 'vault-test'): string {
+  dbCounter += 1
+  return `${prefix}-${Date.now()}-${dbCounter}`
+}
+
+export function openRawDb(name: string, version?: number): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = version === undefined ? indexedDB.open(name) : indexedDB.open(name, version)
+    req.onsuccess = () => resolve(req.result)
+    req.onerror = () => reject(req.error)
+  })
+}
+
+export async function withRawStore<T>(
+  dbName: string,
+  storeName: typeof META_STORE | typeof KEYS_STORE,
+  mode: IDBTransactionMode,
+  fn: (store: IDBObjectStore) => IDBRequest<T> | undefined,
+): Promise<T> {
+  const db = await openRawDb(dbName)
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      const tx = db.transaction(storeName, mode)
+      const store = tx.objectStore(storeName)
+      let result: T | undefined
+      const req = fn(store)
+      if (req) {
+        req.onsuccess = () => {
+          result = req.result
+        }
+        req.onerror = () => reject(req.error)
+      }
+      tx.oncomplete = () => resolve(result as T)
+      tx.onerror = () => reject(tx.error)
+      tx.onabort = () => reject(tx.error)
+    })
+  } finally {
+    db.close()
+  }
+}
+
+export function readRawHeader(dbName: string): Promise<unknown> {
+  return withRawStore(dbName, META_STORE, 'readonly', (store) => store.get(HEADER_KEY))
+}
+
+export function putRawHeader(dbName: string, value: unknown): Promise<void> {
+  return withRawStore(dbName, META_STORE, 'readwrite', (store) => {
+    store.put(value, HEADER_KEY)
+    return undefined
+  })
+}
+
+export function deleteRawHeader(dbName: string): Promise<void> {
+  return withRawStore(dbName, META_STORE, 'readwrite', (store) => {
+    store.delete(HEADER_KEY)
+    return undefined
+  })
+}
+
+export function readRawKey(dbName: string, scope: string, id: string): Promise<unknown> {
+  return withRawStore(dbName, KEYS_STORE, 'readonly', (store) => store.get([scope, id]))
+}
+
+export function putRawKey(dbName: string, value: unknown): Promise<void> {
+  return withRawStore(dbName, KEYS_STORE, 'readwrite', (store) => {
+    store.put(value)
+    return undefined
+  })
+}
+
+// ── Simulated WebAuthn Authenticator (real P-256 ES256 + HMAC-SHA-256 PRF) ──
+
+interface StoredCredential {
+  readonly id: Bytes
+  readonly userId: Bytes
+  readonly secretKey: Bytes
+  readonly publicKeySpki: Bytes
+  readonly prfKey: Bytes
+  signCount: number
+}
+
+export interface FakeAuthenticatorConfig {
+  /** Whether PRF works at all (default: true). */
+  prfMode: 'inline' | 'two-step' | 'unsupported'
+  /** Whether authenticator sets the UV flag (default: true). */
+  userVerified: boolean
+  /** Simulate Safari 27.2 omitting `getPublicKey()` when extensions are present. */
+  omitPublicKeyOnCreateWithExtensions: boolean
+  /** Override `PublicKeyCredential.getClientCapabilities()['extension:prf']`. */
+  clientCapabilityPrf: boolean | undefined
+  /** If set, the next `create()` rejects with this error. */
+  nextCreateError?: Error
+  /** If set, the next `get()` rejects with this error. */
+  nextGetError?: Error
+  /** Override credential selected on next `get()` (e.g. to simulate wrong credential). */
+  forceCredentialId?: Bytes
+  /** Override `origin` written into `clientDataJSON`. */
+  origin: string
+  /** Hook invoked synchronously when `credentials.create` is called. */
+  onCreate?: () => void
+  /** Hook invoked synchronously when `credentials.get` is called. */
+  onGet?: () => void
+}
+
+class FakeAttestationResponse {
+  readonly #publicKeySpki: Bytes | null
+  readonly #alg: number
+
+  constructor(publicKeySpki: Bytes | null, alg = -7) {
+    this.#publicKeySpki = publicKeySpki
+    this.#alg = alg
+  }
+
+  getPublicKey(): ArrayBuffer | null {
+    return this.#publicKeySpki ? copyBytes(this.#publicKeySpki).buffer : null
+  }
+
+  getPublicKeyAlgorithm(): number {
+    return this.#alg
+  }
+}
+
+class FakeAssertionResponse {
+  readonly authenticatorData: ArrayBuffer
+  readonly clientDataJSON: ArrayBuffer
+  readonly signature: ArrayBuffer
+  readonly userHandle: ArrayBuffer | null
+
+  constructor(params: {
+    authenticatorData: Bytes
+    clientDataJSON: Bytes
+    signature: Bytes
+    userHandle: Bytes | null
+  }) {
+    this.authenticatorData = params.authenticatorData.buffer
+    this.clientDataJSON = params.clientDataJSON.buffer
+    this.signature = params.signature.buffer
+    this.userHandle = params.userHandle ? params.userHandle.buffer : null
+  }
+}
+
+class FakePublicKeyCredential {
+  readonly rawId: ArrayBuffer
+  readonly response: FakeAttestationResponse | FakeAssertionResponse
+  readonly #extensions: Record<string, unknown>
+
+  constructor(
+    rawId: Bytes,
+    response: FakeAttestationResponse | FakeAssertionResponse,
+    extensions: Record<string, unknown>,
+  ) {
+    this.rawId = rawId.buffer
+    this.response = response
+    this.#extensions = extensions
+  }
+
+  getClientExtensionResults(): Record<string, unknown> {
+    return this.#extensions
+  }
+
+  static getClientCapabilities: (() => Promise<Record<string, boolean | undefined>>) | undefined
+}
+
+export class FakeWebAuthn {
+  readonly credentials: StoredCredential[] = []
+  readonly config: FakeAuthenticatorConfig = {
+    prfMode: 'inline',
+    userVerified: true,
+    omitPublicKeyOnCreateWithExtensions: false,
+    clientCapabilityPrf: true,
+    origin: 'https://vault.example',
+  }
+  createCalls = 0
+  getCalls = 0
+
+  #savedGlobals: Record<string, PropertyDescriptor | undefined> = {}
+
+  install(): void {
+    const globals = [
+      'PublicKeyCredential',
+      'AuthenticatorAttestationResponse',
+      'AuthenticatorAssertionResponse',
+      'navigator',
+      'location',
+    ] as const
+    for (const key of globals) {
+      this.#savedGlobals[key] = Object.getOwnPropertyDescriptor(globalThis, key)
+    }
+
+    FakePublicKeyCredential.getClientCapabilities = async () => ({
+      'extension:prf': this.config.clientCapabilityPrf,
+    })
+
+    Object.defineProperty(globalThis, 'PublicKeyCredential', {
+      value: FakePublicKeyCredential,
+      writable: true,
+      configurable: true,
+    })
+    Object.defineProperty(globalThis, 'AuthenticatorAttestationResponse', {
+      value: FakeAttestationResponse,
+      writable: true,
+      configurable: true,
+    })
+    Object.defineProperty(globalThis, 'AuthenticatorAssertionResponse', {
+      value: FakeAssertionResponse,
+      writable: true,
+      configurable: true,
+    })
+    Object.defineProperty(globalThis, 'location', {
+      value: {
+        hostname: new URL(this.config.origin).hostname,
+        origin: this.config.origin,
+      },
+      writable: true,
+      configurable: true,
+    })
+    Object.defineProperty(globalThis, 'navigator', {
+      value: {
+        credentials: {
+          create: (opts: CredentialCreationOptions) => this.#create(opts),
+          get: (opts: CredentialRequestOptions) => this.#get(opts),
+        },
+        storage: {
+          persist: () => {
+            throw new Error('Vault must never call navigator.storage.persist()')
+          },
+        },
+      },
+      writable: true,
+      configurable: true,
+    })
+  }
+
+  uninstall(): void {
+    for (const [key, desc] of Object.entries(this.#savedGlobals)) {
+      if (desc) {
+        Object.defineProperty(globalThis, key, desc)
+      } else {
+        delete (globalThis as Record<string, unknown>)[key]
+      }
+    }
+    this.#savedGlobals = {}
+  }
+
+  deleteCredential(id: Uint8Array): void {
+    const idx = this.credentials.findIndex((c) => equalBytes(c.id, id))
+    if (idx !== -1) this.credentials.splice(idx, 1)
+  }
+
+  #create(options: CredentialCreationOptions): Promise<Credential> {
+    this.createCalls += 1
+    this.config.onCreate?.()
+    if (this.config.nextCreateError) {
+      const err = this.config.nextCreateError
+      this.config.nextCreateError = undefined
+      return Promise.reject(err)
+    }
+    const pk = options.publicKey
+    if (!pk) return Promise.reject(new TypeError('Missing publicKey options'))
+    const userId = toBytes(pk.user.id)
+    // Discoverable credentials overwrite an existing credential with the exact same user.id.
+    const existingIdx = this.credentials.findIndex((c) => equalBytes(c.userId, userId))
+    if (existingIdx !== -1) this.credentials.splice(existingIdx, 1)
+
+    const { secretKey, publicKey } = p256.keygen()
+    const uncompressed = p256.getPublicKey(secretKey, false)
+    const publicKeySpki = p256PointToSpki(uncompressed)
+    const id = crypto.getRandomValues(new Uint8Array(new ArrayBuffer(32)))
+    const prfKey = crypto.getRandomValues(new Uint8Array(new ArrayBuffer(32)))
+    void publicKey
+
+    const cred: StoredCredential = {
+      id,
+      userId,
+      secretKey,
+      publicKeySpki,
+      prfKey,
+      signCount: 0,
+    }
+    this.credentials.push(cred)
+
+    const prfInput = extractPrfInput(pk.extensions)
+    const extensions: Record<string, unknown> = {}
+    if (prfInput !== undefined) {
+      if (this.config.prfMode === 'inline') {
+        extensions.prf = {
+          enabled: true,
+          results: { first: copyBytes(hmac(sha256, prfKey, prfInput)).buffer },
+        }
+      } else if (this.config.prfMode === 'two-step') {
+        extensions.prf = { enabled: true }
+      } else {
+        extensions.prf = { enabled: false }
+      }
+    }
+
+    const omitPk = this.config.omitPublicKeyOnCreateWithExtensions && pk.extensions !== undefined
+    const response = new FakeAttestationResponse(omitPk ? null : publicKeySpki)
+    return Promise.resolve(
+      new FakePublicKeyCredential(copyBytes(id), response, extensions) as unknown as Credential,
+    )
+  }
+
+  #get(options: CredentialRequestOptions): Promise<Credential> {
+    this.getCalls += 1
+    this.config.onGet?.()
+    if (this.config.nextGetError) {
+      const err = this.config.nextGetError
+      this.config.nextGetError = undefined
+      return Promise.reject(err)
+    }
+    const pk = options.publicKey
+    if (!pk) return Promise.reject(new TypeError('Missing publicKey options'))
+
+    const allowIds = (pk.allowCredentials ?? []).map((item) => toBytes(item.id))
+    let selected: StoredCredential | undefined
+    if (this.config.forceCredentialId) {
+      selected = this.credentials.find((c) => equalBytes(c.id, this.config.forceCredentialId!))
+      this.config.forceCredentialId = undefined
+    } else if (allowIds.length > 0) {
+      selected = this.credentials.find((c) => allowIds.some((id) => equalBytes(c.id, id)))
+    } else {
+      selected = this.credentials[this.credentials.length - 1]
+    }
+    if (!selected) {
+      return Promise.reject(new DOMException('No matching credential', 'NotAllowedError'))
+    }
+
+    selected.signCount += 1
+    const challenge = toBytes(pk.challenge)
+    const clientDataJSON = new TextEncoder().encode(
+      JSON.stringify({
+        type: 'webauthn.get',
+        challenge: toBase64Url(challenge),
+        origin: this.config.origin,
+      }),
+    )
+    const rpIdHash = sha256(new TextEncoder().encode(new URL(this.config.origin).hostname))
+    const flags = 0x01 | (this.config.userVerified ? 0x04 : 0x00)
+    const counter = new Uint8Array(4)
+    new DataView(counter.buffer).setUint32(0, selected.signCount, false)
+    const authenticatorData = concatBytes(rpIdHash, Uint8Array.of(flags), counter)
+
+    const signed = concatBytes(authenticatorData, sha256(clientDataJSON))
+    const signature = p256.sign(signed, selected.secretKey, {
+      prehash: true,
+      lowS: false,
+      format: 'der',
+      extraEntropy: true,
+    })
+
+    const prfInput = extractPrfInput(pk.extensions)
+    const extensions: Record<string, unknown> = {}
+    if (prfInput !== undefined && this.config.prfMode !== 'unsupported') {
+      extensions.prf = {
+        results: { first: copyBytes(hmac(sha256, selected.prfKey, prfInput)).buffer },
+      }
+    }
+
+    const response = new FakeAssertionResponse({
+      authenticatorData,
+      clientDataJSON: copyBytes(clientDataJSON),
+      signature,
+      userHandle: copyBytes(selected.userId),
+    })
+    return Promise.resolve(
+      new FakePublicKeyCredential(
+        copyBytes(selected.id),
+        response,
+        extensions,
+      ) as unknown as Credential,
+    )
+  }
+}
+
+function toBytes(source: BufferSource): Bytes {
+  if (ArrayBuffer.isView(source)) {
+    return copyBytes(new Uint8Array(source.buffer, source.byteOffset, source.byteLength))
+  }
+  return copyBytes(new Uint8Array(source))
+}
+
+function extractPrfInput(extensions: unknown): Bytes | undefined {
+  const first = (extensions as { prf?: { eval?: { first?: BufferSource } } } | undefined)?.prf?.eval
+    ?.first
+  return first ? toBytes(first) : undefined
+}

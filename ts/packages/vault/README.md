@@ -1,0 +1,75 @@
+# `@libid/vault`
+
+Browser-native, post-quantum-resistant private-key vault over IndexedDB with strict ACID guarantees.
+
+- **No plaintext keys at rest:** sealed keys (`ed25519`, `secp256k1`, `ml-dsa-65`) are encrypted under a per-vault hybrid **ECDH P-256 + FIPS 203 ML-KEM-768 → HKDF-SHA-256 → AES-256-GCM** envelope.
+- **Optional, upgradeable passkey protection:** works silently without a passkey; `vault.protect()` atomically upgrades a populated vault (rotating wrapping keys and re-sealing every key in one transaction) under WebAuthn PRF.
+- **Cheap to add, gated to use:** generating sealed keys never prompts or unlocks, even while a protected vault is locked.
+- **Pluggable key types:** `ed25519` (RFC 8032), `secp256k1` (SHA-256 or prehashed 32-byte digest with `recovery` for EVM `ecrecover`), `ml-dsa-65` (FIPS 204 post-quantum), and `passkey` (WebAuthn ES256 with UV verification and fresh-device 2-assertion recovery).
+- **Fail-closed & multi-tab safe:** strict record validation, single-transaction ACID mutations, optimistic retry convergence, and `BroadcastChannel` change notifications.
+
+See [DESIGN.md](DESIGN.md) for the threat model, cryptographic construction, state machine, concurrency model, and trade-offs.
+
+## Usage
+
+```ts
+import { keccak_256 } from '@noble/hashes/sha3.js'
+import { Vault } from '@libid/vault'
+
+const vault = await Vault.open()
+const scope = vault.scope('https://app.example')
+
+// Generate classical & post-quantum keys (no prompt, no unlock)
+const edKey = await scope.generate('ed25519', { label: 'Primary' })
+const secpKey = await scope.generate('secp256k1', { label: 'EVM Session' })
+const pqKey = await scope.generate('ml-dsa-65', { label: 'PQ Root' })
+
+// Sign (private key material never leaves the vault)
+const msg = new TextEncoder().encode('hello')
+const edSig = await scope.sign(edKey, msg)
+const pqSig = await scope.sign(pqKey, msg, { context: new TextEncoder().encode('app.v1') })
+const ethSig = await scope.sign(secpKey, keccak_256(msg), { prehashed: true })
+// ethSig = { type: 'secp256k1', bytes: Uint8Array(64), recovery: 0 | 1 }
+
+// Passkey keys & vault protection (call directly from click handlers)
+const passkey = await scope.generate('passkey', { label: 'Laptop' })
+const assertion = await scope.sign(passkey, msg)
+const adopted = await scope.add('passkey') // fresh device recovery
+
+if ((await Vault.protectionSupport()) === 'unknown') {
+  await vault.protect()
+}
+await vault.unlock()
+vault.lock()
+```
+
+## Develop, Build & Test
+
+Run from `ts/packages/vault` (or via `pnpm -C ts --filter @libid/vault <script>`):
+
+```sh
+pnpm build            # emit dist/ ESM + .d.ts declarations
+pnpm typecheck        # strict TypeScript check on src/
+pnpm typecheck:e2e    # strict TypeScript check on e2e/ and demo/
+pnpm test             # Vitest unit tests (crypto, corruption, mocked WebAuthn, concurrency)
+pnpm test:coverage    # unit tests with V8 coverage
+pnpm test:e2e         # Playwright E2E across Chromium, Firefox, and WebKit
+pnpm demo             # start interactive local demo page via Vite
+pnpm build:demo       # build static demo bundle into demo/dist/
+```
+
+Workspace-wide checks from `ts/`:
+
+```sh
+pnpm lint             # Biome + Oxlint
+pnpm fmt:check        # Biome format check
+pnpm test:packages    # pack npm tarball and verify TS 5, TS 7, and Vite consumers
+```
+
+## Browser Support Matrix
+
+| Capability | Chromium | Firefox | WebKit / Safari |
+|---|---|---|---|
+| IndexedDB ACID, multi-tab sync, hybrid `P-256 + ML-KEM-768` sealing, `ed25519`, `secp256k1`, `ml-dsa-65` | Supported (automated E2E) | Supported (automated E2E) | Supported (automated E2E; retries WebKit's ~0.7% Ed25519 `OperationError` and validates P-256 SPKI & Ed25519 strictly) |
+| Passkey keys (`generate`, `sign`, fresh-device `add`, UV check) | Supported (automated via CDP virtual authenticator) | Supported (manual check needed for live authenticators) | Supported (waits briefly for page focus on chained second prompt in Safari 27.2+) |
+| Passkey PRF protection (`protect`, 1-prompt `unlock`) | Supported (1 prompt with inline PRF; 2 prompts on `hmac-secret`-only security keys; automated via CDP) | 2 prompts on `protect()` for `hmac-secret` security keys; 1 prompt on `unlock()`. Hybrid phone prompts may cancel cleanly without changing vault. | Supported on platform/hybrid passkeys (1 prompt) and Safari 26.4+ security keys (2 prompts on `protect()`, 1 on `unlock()`). Safari < 26.4 with security keys fails cleanly with `unsupported`. |

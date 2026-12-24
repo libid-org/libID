@@ -8,8 +8,9 @@ ts/apps/*/dist/
 .env
 .env.local
 
-# @libid/popup e2e bundles and Playwright output
-ts/packages/popup/e2e/dist/
+# Package e2e bundles, demo builds, and Playwright output
+ts/packages/*/e2e/dist/
+ts/packages/*/demo/dist/
 ts/packages/*/test-results/
 ts/packages/*/playwright-report/
 ts/packages/*/coverage/

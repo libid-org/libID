@@ -1,0 +1,165 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { openDatabase } from './db.js'
+import { Vault } from './index.js'
+import { FakeWebAuthn, installFakeIndexedDb, uniqueDbName } from './test-helpers.js'
+
+describe('Concurrency, multi-context convergence, notifications, and database lifecycle', () => {
+  let webauthn: FakeWebAuthn
+
+  beforeEach(() => {
+    installFakeIndexedDb()
+    webauthn = new FakeWebAuthn()
+    webauthn.install()
+  })
+
+  afterEach(() => {
+    webauthn.uninstall()
+  })
+
+  it('converges on concurrent first-time generate() across contexts with zero lost keys', async () => {
+    const name = uniqueDbName('concurrent-init')
+    const [v1, v2, v3] = await Promise.all([
+      Vault.open({ name }),
+      Vault.open({ name }),
+      Vault.open({ name }),
+    ])
+
+    const [k1, k2, k3] = await Promise.all([
+      v1.scope('app').generate('ed25519', { label: 'K1' }),
+      v2.scope('app').generate('secp256k1', { label: 'K2' }),
+      v3.scope('app').generate('ml-dsa-65', { label: 'K3' }),
+    ])
+
+    const listed = await v1.scope('app').list()
+    expect(listed.map((k) => k.id).sort()).toEqual([k1.id, k2.id, k3.id].sort())
+
+    // Every concurrently created key opens and signs cleanly under the converged header
+    const msg = new TextEncoder().encode('converged')
+    await v2.scope('app').sign(k1, msg)
+    await v3.scope('app').sign(k2, msg)
+    await v1.scope('app').sign(k3, msg)
+
+    v1.close()
+    v2.close()
+    v3.close()
+  })
+
+  it('keeps generate() and protect() racing concurrently consistent with zero lost keys', async () => {
+    const name = uniqueDbName('race-protect')
+    const v1 = await Vault.open({ name })
+    const v2 = await Vault.open({ name })
+    const s1 = v1.scope('app')
+    const s2 = v2.scope('app')
+
+    const initial = await s1.generate('ed25519', { label: 'Before' })
+
+    const [, concurrent] = await Promise.all([
+      v1.protect(),
+      s2.generate('ml-dsa-65', { label: 'During' }),
+    ])
+
+    expect(await v1.state()).toBe('unlocked')
+    expect(await v2.state()).toBe('locked')
+
+    const listed = await s1.list()
+    expect(listed.map((k) => k.id).sort()).toEqual([initial.id, concurrent.id].sort())
+
+    // Both keys open under the protected wrapping key
+    const msg = new TextEncoder().encode('after race')
+    await s1.sign(initial, msg)
+    await s1.sign(concurrent, msg)
+
+    v1.close()
+    v2.close()
+  })
+
+  it('delivers data-free onChange notifications across contexts and ignores forged messages', async () => {
+    const name = uniqueDbName('changes')
+    const v1 = await Vault.open({ name })
+    const v2 = await Vault.open({ name })
+
+    let count1 = 0
+    let count2 = 0
+    const stop1 = v1.onChange(() => {
+      count1 += 1
+    })
+    // Register a throwing listener alongside a healthy one to confirm isolation
+    v2.onChange(() => {
+      throw new Error('listener boom')
+    })
+    v2.onChange(() => {
+      count2 += 1
+    })
+
+    // Forged/unexpected messages on BroadcastChannel must be ignored
+    const rogue = new BroadcastChannel(`libid-vault:${name}`)
+    rogue.postMessage({ malicious: true })
+    rogue.postMessage('not-changed')
+    await new Promise((r) => setTimeout(r, 30))
+    expect(count1).toBe(0)
+    expect(count2).toBe(0)
+    rogue.close()
+
+    const key = await v1.scope('app').generate('ed25519')
+    await new Promise((r) => setTimeout(r, 30))
+    expect(count1).toBe(1)
+    expect(count2).toBe(1)
+
+    stop1()
+    await v1.scope('app').delete(key)
+    await new Promise((r) => setTimeout(r, 30))
+    expect(count1).toBe(1)
+    expect(count2).toBe(2)
+
+    await v1.wipe()
+    await new Promise((r) => setTimeout(r, 30))
+    expect(count2).toBe(3)
+
+    v1.close()
+    v2.close()
+  })
+
+  it('rejects blocked opens as retryable unavailable and closes any late connection', async () => {
+    let closedLate = false
+    const fakeRequest: Partial<IDBOpenDBRequest> = {}
+    const saved = indexedDB
+    Object.defineProperty(globalThis, 'indexedDB', {
+      value: {
+        open: () => {
+          queueMicrotask(() => {
+            const req = fakeRequest as IDBOpenDBRequest
+            fakeRequest.onblocked?.call(req, new Event('blocked') as IDBVersionChangeEvent)
+            // Simulate a late onsuccess firing after the blocking tab closes
+            Object.defineProperty(fakeRequest, 'result', {
+              value: {
+                objectStoreNames: { contains: () => true },
+                close: () => {
+                  closedLate = true
+                },
+              },
+            })
+            fakeRequest.onsuccess?.call(req, new Event('success'))
+          })
+          return fakeRequest
+        },
+      },
+      writable: true,
+      configurable: true,
+    })
+
+    try {
+      await expect(openDatabase('blocked-db', () => {})).rejects.toMatchObject({
+        code: 'unavailable',
+        retryable: true,
+      })
+      await new Promise((r) => setTimeout(r, 10))
+      expect(closedLate).toBe(true)
+    } finally {
+      Object.defineProperty(globalThis, 'indexedDB', {
+        value: saved,
+        writable: true,
+        configurable: true,
+      })
+    }
+  })
+})

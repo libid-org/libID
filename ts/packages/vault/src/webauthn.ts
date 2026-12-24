@@ -1,0 +1,153 @@
+import type { Bytes } from './bytes.js'
+import { VaultError } from './errors.js'
+
+export const ES256_ALG = -7
+const CREATE_CHALLENGE_LENGTH = 32
+const RP_NAME = 'Vault'
+// authenticatorData: 32-byte rpIdHash followed by 1-byte flags; bit 2 is User Verified (WebAuthn §6.1).
+const FLAGS_OFFSET = 32
+const FLAG_UV = 0x04
+// Safari 27.2 returns focus to the page ~575ms after a security-key prompt before allowing a chained prompt.
+const FOCUS_WAIT_MS = 2000
+
+/** Starts a WebAuthn ceremony prompt. */
+export type StartPrompt = () => Promise<Credential | null>
+
+/** Narrow internal shape for WebAuthn PRF extension outputs (compatible with TS 5 & TS 7 DOM libs). */
+export interface PrfExtensionResult {
+  readonly enabled?: boolean
+  readonly results?: {
+    readonly first?: BufferSource
+  }
+}
+
+export interface PrfExtensionInput {
+  readonly prf: {
+    readonly eval: {
+      readonly first: Bytes
+    }
+  }
+}
+
+/** Reads the `prf` extension output from a PublicKeyCredential safely across DOM lib versions. */
+export function readPrfExtension(credential: PublicKeyCredential): PrfExtensionResult | undefined {
+  const results = credential.getClientExtensionResults() as { prf?: PrfExtensionResult }
+  return results.prf
+}
+
+/** Standard discoverable ES256 credential creation options requiring user verification. */
+export function creationOptions(
+  userId: Bytes,
+  name: string,
+  extensions?: PrfExtensionInput,
+): PublicKeyCredentialCreationOptions {
+  const hostname =
+    typeof globalThis.location === 'object' && typeof globalThis.location.hostname === 'string'
+      ? globalThis.location.hostname
+      : ''
+  return {
+    rp: { ...(hostname !== '' && { id: hostname }), name: RP_NAME },
+    user: { id: userId, name, displayName: name },
+    challenge: crypto.getRandomValues(new Uint8Array(new ArrayBuffer(CREATE_CHALLENGE_LENGTH))),
+    pubKeyCredParams: [{ type: 'public-key', alg: ES256_ALG }],
+    authenticatorSelection: {
+      residentKey: 'required',
+      requireResidentKey: true,
+      userVerification: 'required',
+    },
+    attestation: 'none',
+    ...(extensions !== undefined && {
+      extensions: extensions as unknown as AuthenticationExtensionsClientInputs,
+    }),
+  }
+}
+
+/** Awaits a WebAuthn promise and classifies browser DOMExceptions into VaultError codes. */
+export async function prompt(pending: Promise<Credential | null>): Promise<Credential | null> {
+  try {
+    return await pending
+  } catch (cause) {
+    const name = cause instanceof DOMException ? cause.name : undefined
+    if (name === 'NotAllowedError') {
+      throw new VaultError('cancelled', `The passkey prompt ended with ${name}`, { cause })
+    }
+    if (name === 'NotSupportedError' || name === 'ConstraintError') {
+      throw new VaultError('unsupported', `The passkey prompt ended with ${name}`, { cause })
+    }
+    throw new VaultError('unavailable', 'The passkey prompt failed', { cause })
+  }
+}
+
+/**
+ * Starts a chained second passkey prompt (`add`, two-step `protect`).
+ * Waits briefly for page focus on engines like Safari that reclaim focus asynchronously after a prompt.
+ */
+export async function secondPrompt(start: StartPrompt): Promise<Credential | null> {
+  const hasDocument =
+    typeof globalThis.document === 'object' && typeof globalThis.document.hasFocus === 'function'
+  if (hasDocument && !globalThis.document.hasFocus() && !(await focusWithin(FOCUS_WAIT_MS))) {
+    throw noFocus()
+  }
+  try {
+    return await prompt(start())
+  } catch (error) {
+    if (
+      error instanceof VaultError &&
+      error.code === 'cancelled' &&
+      hasDocument &&
+      !globalThis.document.hasFocus()
+    ) {
+      throw noFocus(error.cause)
+    }
+    throw error
+  }
+}
+
+function noFocus(cause?: unknown): VaultError {
+  return new VaultError(
+    'unavailable',
+    'The second passkey prompt could not start because the page did not regain focus',
+    { cause },
+  )
+}
+
+function focusWithin(ms: number): Promise<boolean> {
+  if (typeof globalThis.window !== 'object') return Promise.resolve(false)
+  return new Promise((resolve) => {
+    const settle = (focused: boolean) => {
+      clearTimeout(timer)
+      globalThis.window.removeEventListener('focus', onFocus)
+      resolve(focused)
+    }
+    const onFocus = () => settle(true)
+    const timer = setTimeout(() => settle(false), ms)
+    globalThis.window.addEventListener('focus', onFocus)
+  })
+}
+
+export function extractCreatedCredential(credential: Credential | null): {
+  credentialId: Bytes
+  response: AuthenticatorAttestationResponse
+} {
+  if (
+    typeof PublicKeyCredential === 'undefined' ||
+    typeof AuthenticatorAttestationResponse === 'undefined' ||
+    !(credential instanceof PublicKeyCredential) ||
+    !(credential.response instanceof AuthenticatorAttestationResponse)
+  ) {
+    throw new VaultError('unavailable', 'The browser returned no passkey credential')
+  }
+  return { credentialId: new Uint8Array(credential.rawId), response: credential.response }
+}
+
+export function isUserVerified(authenticatorData: Uint8Array): boolean {
+  const flags = authenticatorData[FLAGS_OFFSET]
+  return flags !== undefined && (flags & FLAG_UV) !== 0
+}
+
+export function noUserVerification(subject: string): VaultError {
+  return new VaultError(
+    'unsupported',
+    `${subject}: authenticator did not perform user verification`,
+  )
+}
