@@ -1,7 +1,8 @@
+import { ed25519 } from '@noble/curves/ed25519.js'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Connection } from './connection.js'
 import { openDatabase } from './db.js'
-import { Vault } from './index.js'
+import { type KeyInfo, Vault, VaultError } from './index.js'
 import { FakeWebAuthn, installFakeIndexedDb, uniqueDbName } from './test-helpers.js'
 
 describe('Concurrency, multi-context convergence, notifications, and database lifecycle', () => {
@@ -278,6 +279,127 @@ describe('Concurrency, multi-context convergence, notifications, and database li
         writable: true,
         configurable: true,
       })
+    }
+  })
+
+  it('preserves ACID and cross-tab convergence across randomized concurrent multi-tab waves', async () => {
+    const rng = (() => {
+      let state = 0x51a7_2026
+      return () => {
+        state |= 0
+        state = (state + 0x6d2b79f5) | 0
+        let t = Math.imul(state ^ (state >>> 15), 1 | state)
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+      }
+    })()
+    const pick = <T>(items: readonly T[]): T => items[Math.floor(rng() * items.length)]!
+    const msg = new Uint8Array([1, 2, 3, 4])
+
+    const verifySorted = (keys: readonly KeyInfo[]) => {
+      for (let i = 1; i < keys.length; i++) {
+        const prev = keys[i - 1]!
+        const cur = keys[i]!
+        const dt = prev.createdAt.getTime() - cur.createdAt.getTime()
+        expect(dt < 0 || (dt === 0 && prev.id < cur.id)).toBe(true)
+      }
+    }
+
+    const runOneOp = async (tab: Vault, scopeName: string, known: Map<string, KeyInfo>) => {
+      const scope = tab.scope(scopeName)
+      const candidates = () => [...known.values()].filter((k) => k.scope === scopeName)
+      const ops: readonly (() => Promise<void>)[] = [
+        async () => {
+          const k = await scope.generate('ed25519')
+          known.set(k.id, k)
+        },
+        async () => {
+          const k = await scope.generate('secp256k1')
+          known.set(k.id, k)
+        },
+        async () => {
+          const k = await scope.generate('passkey')
+          known.set(k.id, k)
+        },
+        async () => verifySorted(await scope.list()),
+        async () => {
+          const pool = candidates()
+          if (pool.length === 0) return
+          const k = pick(pool)
+          const sig = await scope.sign(k, msg)
+          if (k.type === 'ed25519' && sig.type === 'ed25519') {
+            expect(ed25519.verify(sig.bytes, msg, k.publicKey, { zip215: false })).toBe(true)
+          }
+        },
+        async () => {
+          const pool = candidates()
+          if (pool.length > 0) await scope.delete(pick(pool))
+        },
+        () => tab.protect(),
+        () => tab.unlock(),
+        async () => tab.lock(),
+        () => tab.wipe(),
+        async () => {
+          await tab.state()
+        },
+      ]
+      try {
+        await pick(ops)()
+      } catch (error) {
+        if (error instanceof VaultError) {
+          expect(error.code).not.toBe('corrupted')
+          expect(error.code).not.toBe('incompatible')
+        } else {
+          throw error
+        }
+      }
+    }
+
+    for (let run = 0; run < 20; run++) {
+      installFakeIndexedDb()
+      webauthn.credentials.length = 0
+      const name = uniqueDbName(`stateful-${run}`)
+      const tabs = [await Vault.open({ name }), await Vault.open({ name })]
+      const known = new Map<string, KeyInfo>()
+
+      for (let waveIdx = 0; waveIdx < 8; waveIdx++) {
+        const batchSize = 1 + Math.floor(rng() * 3)
+        await Promise.all(
+          Array.from({ length: batchSize }, () =>
+            runOneOp(tabs[rng() < 0.5 ? 0 : 1]!, rng() < 0.7 ? 'a' : 'b', known),
+          ),
+        )
+
+        // Post-wave global consistency invariants across both tabs
+        const [s0, s1] = await Promise.all([tabs[0]!.state(), tabs[1]!.state()])
+        const norm = (s: string) => (s === 'unlocked' ? 'locked' : s)
+        expect(norm(s0)).toBe(norm(s1))
+
+        for (const sc of ['a', 'b'] as const) {
+          const l0 = await tabs[0]!.scope(sc).list()
+          const l1 = await tabs[1]!.scope(sc).list()
+          expect(l0.map((k) => k.id)).toEqual(l1.map((k) => k.id))
+          if (s0 === 'empty') expect(l0).toHaveLength(0)
+          if (s0 === 'unprotected' || s0 === 'unlocked') {
+            for (const k of l0) {
+              const sig = await tabs[0]!.scope(sc).sign(k, msg)
+              if (k.type === 'ed25519' && sig.type === 'ed25519') {
+                expect(ed25519.verify(sig.bytes, msg, k.publicKey, { zip215: false })).toBe(true)
+              }
+            }
+          } else if (s0 === 'locked') {
+            for (const k of l0) {
+              if (k.type !== 'passkey') {
+                await expect(tabs[0]!.scope(sc).sign(k, msg)).rejects.toMatchObject({
+                  code: 'locked',
+                })
+              }
+            }
+          }
+        }
+      }
+
+      for (const tab of tabs) tab.close()
     }
   })
 })

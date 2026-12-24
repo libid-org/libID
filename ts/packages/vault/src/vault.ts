@@ -112,6 +112,7 @@ export class Vault {
       if (current?.protection.kind === UNLOCK_KIND) {
         throw new VaultError('protected', 'The vault is already protected')
       }
+      if (this.#connection.closed) throw closedError()
     }
     const pending = createUnlockPasskey()
     const secret = await pending

@@ -101,6 +101,8 @@ async function tryProtect(
   try {
     outcome = await connection.transact([META_STORE, KEYS_STORE], 'readwrite', async (tx) => {
       const current = await readHeader(tx)
+      // Fail closed if this context already latched a protected header inconsistent with `current`.
+      unlock.assertHeaderConsistent(current)
       if (current && current.protection.kind !== 'none') {
         return { status: 'protected' as const, header: current }
       }
