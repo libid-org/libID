@@ -102,11 +102,7 @@ response and the reading's time before applying it whole
   days after the last reading that listed it
   ([REQ-PLAT-72](/specs/platform-ceremonies/#34-signing-key-lifecycle),
   [`JwtRootsBase.sol:800-801`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L800-L801)).
-  On Monad, `GoogleJwtRoots` still runs the code of libID-contracts
-  v0.24.1: a key Google drops stays trusted for up to 30 days after the
-  last reading that listed it ([v0.24.1 `JwtRootsBase.sol:364-368`](https://github.com/libid-org/libid-contracts/blob/v0.24.1/solidity/contracts/ceremony/JwtRootsBase.sol#L364-L368)), where v0.27.0, on every other
-  network, trusts it for at most 2 hours after the block that admits the
-  reading that replaced it.
+  `GoogleJwtRoots` keeps a Google key by the same rule.
 - **An old reading cannot roll a list back.** Anyone may submit, so a
   reading must be at most an hour old and strictly newer than that list's
   current reading. Within its hour the same reading can update any list

@@ -10,13 +10,9 @@ misbehaved, and the mechanism that bounds it. Every protection links to the
 [specification](/specs/) section that requires it and the contract line that
 enforces it. Contract links show the [`libid-contracts`
 v0.27.0](https://github.com/libid-org/libid-contracts/tree/v0.27.0) release.
-`GoogleJwtRoots` runs v0.27.0 on every network but Monad, which runs
-v0.24.1: there a Google key that a new reading replaces stays trusted up to
-30 days after the last reading that listed it, unless Google rotates its
-keys again first ([v0.24.1 `JwtRootsBase.sol:364-368`](https://github.com/libid-org/libid-contracts/blob/v0.24.1/solidity/contracts/ceremony/JwtRootsBase.sol#L364-L368)); v0.27.0 cuts that to two hours
-([v0.27.0 `JwtRootsBase.sol:800-801`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L800-L801)). `NotaryService`, the GitHub verifier and, on eight
-networks, the Google verifier run earlier builds, so their deployed code can
-differ from the lines linked here. One difference: the Google verifier on
+`NotaryService`, the GitHub verifier and, on eight networks, the Google
+verifier run earlier builds, so their deployed code can differ from the lines
+linked here. One difference: the Google verifier on
 Ethereum, Arbitrum One, Base, BNB Smart Chain, Eden and the three testnets
 runs v0.22.0's code, which checks no `AUTHORITY`, so there the owners can
 set any key list ([v0.22.0

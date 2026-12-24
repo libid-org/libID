@@ -224,13 +224,8 @@ stateDiagram-v2
 - **Any other key** is not trusted
   ([`JwtRootsBase.sol:380-385`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L380-L385)).
 
-`TelegramJwtRoots` runs these v0.27.0 rules, and so does `GoogleJwtRoots` on
-every network but Monad. Monad's `GoogleJwtRoots` runs the code of
-libID-contracts v0.24.1: a Google key that a new reading replaces stays
-trusted up to 30 days after the last reading that listed it, unless Google
-rotates its keys again first ([v0.24.1 `JwtRootsBase.sol:364-368`](https://github.com/libid-org/libid-contracts/blob/v0.24.1/solidity/contracts/ceremony/JwtRootsBase.sol#L364-L368)), where v0.27.0 trusts it until the
-earlier of its own 30 days and two hours after the block that replaced it
-([v0.27.0 `JwtRootsBase.sol:800-801`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L800-L801)). `NotaryService`,
+Both root lists run these v0.27.0 rules on every network
+([`JwtRootsBase.sol:800-801`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L800-L801)). `NotaryService`,
 the GitHub verifier and, on eight networks, the Google verifier run earlier
 builds, so their deployed code can differ from the lines linked here. One
 difference: the Google verifier on Ethereum, Arbitrum One, Base, BNB Smart
