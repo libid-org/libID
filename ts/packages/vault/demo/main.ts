@@ -18,6 +18,8 @@ const elKeyList = document.getElementById('key-list')!
 const elOutput = document.getElementById('output')!
 
 const utf8 = new TextEncoder()
+// RFC 5480 DER SPKI prefix length preceding the 65-byte uncompressed P-256 point.
+const P256_SPKI_PREFIX_BYTES = 26
 
 function hex(bytes: Uint8Array, limit = 16): string {
   const full = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
@@ -96,7 +98,7 @@ function renderKeys(keys: KeyInfo[]): void {
     btnDelete.textContent = 'Delete'
     btnDelete.addEventListener('click', async () => {
       try {
-        await currentScope().delete(key)
+        await vault.scope(key.scope).delete(key)
         log(`Deleted ${key.type} key ${key.id}`)
       } catch (error) {
         log(describeError(error))
@@ -110,7 +112,7 @@ function renderKeys(keys: KeyInfo[]): void {
 }
 
 async function handleSign(key: KeyInfo): Promise<void> {
-  const scope = currentScope()
+  const scope = vault.scope(key.scope)
   const rawMessage = utf8.encode(elMessage.value)
   try {
     if (key.type === 'ed25519') {
@@ -164,11 +166,16 @@ async function handleSign(key: KeyInfo): Promise<void> {
       const signed = new Uint8Array(sig.authenticatorData.byteLength + hash.byteLength)
       signed.set(sig.authenticatorData)
       signed.set(hash, sig.authenticatorData.byteLength)
-      const ok = p256.verify(sig.signature, signed, key.publicKey.subarray(26), {
-        prehash: true,
-        lowS: false,
-        format: 'der',
-      })
+      const ok = p256.verify(
+        sig.signature,
+        signed,
+        key.publicKey.subarray(P256_SPKI_PREFIX_BYTES),
+        {
+          prehash: true,
+          lowS: false,
+          format: 'der',
+        },
+      )
       log(`Signed passkey (${hex(sig.signature)}) -> independent ES256 verify=${String(ok)}`)
     }
   } catch (error) {
@@ -177,28 +184,36 @@ async function handleSign(key: KeyInfo): Promise<void> {
 }
 
 document.getElementById('btn-generate')!.addEventListener('click', () => {
-  const type = elKeyType.value as KeyTypeName
-  const label = elKeyLabel.value.trim()
-  const pending = currentScope().generate(type, label ? { label } : undefined)
-  void pending.then(
-    (key) => {
-      log(`Generated ${key.type} key ${key.id}`)
-      elKeyLabel.value = ''
-    },
-    (error) => log(describeError(error)),
-  )
+  try {
+    const type = elKeyType.value as KeyTypeName
+    const label = elKeyLabel.value.trim()
+    const pending = currentScope().generate(type, label ? { label } : undefined)
+    void pending.then(
+      (key) => {
+        log(`Generated ${key.type} key ${key.id}`)
+        elKeyLabel.value = ''
+      },
+      (error) => log(describeError(error)),
+    )
+  } catch (error) {
+    log(describeError(error))
+  }
 })
 
 document.getElementById('btn-add-passkey')!.addEventListener('click', () => {
-  const label = elKeyLabel.value.trim()
-  const pending = currentScope().add('passkey', label ? { label } : undefined)
-  void pending.then(
-    (key) => {
-      log(`Adopted passkey ${key.id} (${hex(key.publicKey)})`)
-      elKeyLabel.value = ''
-    },
-    (error) => log(describeError(error)),
-  )
+  try {
+    const label = elKeyLabel.value.trim()
+    const pending = currentScope().add('passkey', label ? { label } : undefined)
+    void pending.then(
+      (key) => {
+        log(`Adopted passkey ${key.id} (${hex(key.publicKey)})`)
+        elKeyLabel.value = ''
+      },
+      (error) => log(describeError(error)),
+    )
+  } catch (error) {
+    log(describeError(error))
+  }
 })
 
 document.getElementById('btn-protect')!.addEventListener('click', () => {

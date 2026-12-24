@@ -1,6 +1,6 @@
 import { type DSA, ml_dsa65 } from '@noble/post-quantum/ml-dsa.js'
-import { type Bytes, copyBytes, wipeBytes } from '../bytes.js'
-import { type SealedSignature, sealedKeyType } from './sealed.js'
+import { type Bytes, copyBytes, isUint8Array, wipeBytes } from '../bytes.js'
+import { type SealedKeyType, type SealedSignature, sealedKeyType } from './sealed.js'
 
 const MAX_CONTEXT_LENGTH = 255
 
@@ -15,7 +15,9 @@ export interface MlDsaSignOptions {
  * Persists only the 32-byte FIPS 204 seed `ξ` inside the hybrid-sealed ciphertext and
  * deterministically expands the signing key on demand, wiping both seed and expanded key on exit.
  */
-export function createMlDsaKeyType(scheme: DSA) {
+export function createMlDsaKeyType(
+  scheme: DSA,
+): SealedKeyType<SealedSignature, MlDsaSignOptions | undefined> {
   const seedLength = scheme.lengths.seed!
   const publicKeyLength = scheme.lengths.publicKey!
 
@@ -35,7 +37,7 @@ export function createMlDsaKeyType(scheme: DSA) {
       }
       const { context } = obj
       if (context === undefined) return undefined
-      if (!(context instanceof Uint8Array)) {
+      if (!isUint8Array(context)) {
         throw new TypeError('ML-DSA sign option context must be a Uint8Array')
       }
       if (context.byteLength > MAX_CONTEXT_LENGTH) {

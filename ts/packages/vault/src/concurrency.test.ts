@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { Connection } from './connection.js'
 import { openDatabase } from './db.js'
 import { Vault } from './index.js'
 import { FakeWebAuthn, installFakeIndexedDb, uniqueDbName } from './test-helpers.js'
@@ -153,6 +154,62 @@ describe('Concurrency, multi-context convergence, notifications, and database li
         retryable: true,
       })
       await new Promise((r) => setTimeout(r, 10))
+      expect(closedLate).toBe(true)
+    } finally {
+      Object.defineProperty(globalThis, 'indexedDB', {
+        value: saved,
+        writable: true,
+        configurable: true,
+      })
+    }
+  })
+
+  it('rejects in-flight blocked opens immediately on close() and aborts any late onupgradeneeded', async () => {
+    let upgradeAborted = false
+    let closedLate = false
+    const fakeRequest: Partial<IDBOpenDBRequest> = {}
+    const saved = indexedDB
+    Object.defineProperty(globalThis, 'indexedDB', {
+      value: {
+        open: () => fakeRequest,
+      },
+      writable: true,
+      configurable: true,
+    })
+
+    try {
+      const conn = new Connection('closing-db')
+      const pending = conn.open()
+      // Wait a microtask so openDatabase() has registered its handlers
+      await Promise.resolve()
+      conn.close()
+      await expect(pending).rejects.toMatchObject({ name: 'InvalidStateError' })
+
+      // Simulate a late onupgradeneeded firing after close() -> must abort transaction so DB isn't recreated
+      Object.defineProperty(fakeRequest, 'transaction', {
+        value: {
+          abort: () => {
+            upgradeAborted = true
+          },
+        },
+        configurable: true,
+      })
+      fakeRequest.onupgradeneeded?.call(
+        fakeRequest as IDBOpenDBRequest,
+        new Event('upgradeneeded') as IDBVersionChangeEvent,
+      )
+      expect(upgradeAborted).toBe(true)
+
+      // And if onsuccess also somehow fires late, close the late connection
+      Object.defineProperty(fakeRequest, 'result', {
+        value: {
+          close: () => {
+            closedLate = true
+          },
+        },
+        configurable: true,
+      })
+      fakeRequest.onsuccess?.call(fakeRequest as IDBOpenDBRequest, new Event('success'))
       expect(closedLate).toBe(true)
     } finally {
       Object.defineProperty(globalThis, 'indexedDB', {

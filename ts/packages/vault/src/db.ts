@@ -10,8 +10,13 @@ export const FORMAT_VERSION = 1
  * Opens the vault database, creating its object stores on first use.
  * `onGone` fires when the connection must be discarded (another context's upgrade
  * or deletion, or an unexpected browser close).
+ * `isClosed` guards against creating/leaking a database if `close()` ran while open was blocked.
  */
-export function openDatabase(name: string, onGone: () => void): Promise<IDBDatabase> {
+export function openDatabase(
+  name: string,
+  onGone: () => void,
+  isClosed: () => boolean = () => false,
+): Promise<IDBDatabase> {
   if (typeof indexedDB === 'undefined') {
     return Promise.reject(new VaultError('unavailable', 'IndexedDB is unavailable'))
   }
@@ -25,6 +30,14 @@ export function openDatabase(name: string, onGone: () => void): Promise<IDBDatab
     }
     let settled = false
     request.onupgradeneeded = () => {
+      if (isClosed()) {
+        try {
+          request.transaction?.abort()
+        } catch {
+          // Already aborting.
+        }
+        return
+      }
       const db = request.result
       if (!db.objectStoreNames.contains('meta')) {
         db.createObjectStore('meta')
@@ -35,15 +48,16 @@ export function openDatabase(name: string, onGone: () => void): Promise<IDBDatab
     }
     request.onsuccess = () => {
       const db = request.result
-      if (settled) {
-        // A late success after onblocked would leak an untracked connection and block future upgrades.
+      if (settled || isClosed()) {
+        // Close any late or post-close connection so it cannot leak or block future upgrades.
         db.close()
         return
       }
       settled = true
-      if (!db.objectStoreNames.contains('meta') || !db.objectStoreNames.contains('keys')) {
+      const schemaFault = validateDatabaseSchema(db)
+      if (schemaFault !== undefined) {
         db.close()
-        reject(corrupted('database has no Vault stores'))
+        reject(corrupted(schemaFault))
         return
       }
       db.onversionchange = () => {
@@ -73,8 +87,39 @@ export function openDatabase(name: string, onGone: () => void): Promise<IDBDatab
   })
 }
 
+function validateDatabaseSchema(db: IDBDatabase): string | undefined {
+  if (!db.objectStoreNames.contains('meta') || !db.objectStoreNames.contains('keys')) {
+    return 'database has no Vault stores'
+  }
+  let tx: IDBTransaction
+  try {
+    tx = db.transaction(['meta', 'keys'], 'readonly')
+  } catch {
+    return 'database stores could not be inspected'
+  }
+  const meta = tx.objectStore('meta')
+  const keys = tx.objectStore('keys')
+  const validMeta = meta.keyPath === null && meta.autoIncrement === false
+  const validKeys =
+    Array.isArray(keys.keyPath) &&
+    keys.keyPath.length === 2 &&
+    keys.keyPath[0] === 'scope' &&
+    keys.keyPath[1] === 'id' &&
+    keys.autoIncrement === false
+  if (!validMeta || !validKeys) {
+    try {
+      tx.abort()
+    } catch {
+      // Ignore abort on readonly inspection tx.
+    }
+    return 'database has incompatible Vault store schema'
+  }
+  return undefined
+}
+
 /**
  * Runs `body` inside a single IndexedDB transaction and resolves only after `oncomplete`.
+ * Uses `{ durability: 'strict' }` for `readwrite` transactions to enforce strict ACID durability.
  * If `body` throws, the transaction is aborted and nothing is persisted.
  * `body` MUST await only IndexedDB requests: awaiting WebCrypto, timers, or other macrotasks
  * causes Firefox and WebKit to auto-commit the transaction early.
@@ -87,13 +132,17 @@ export async function transact<T>(
 ): Promise<T> {
   let tx: IDBTransaction
   try {
-    tx = db.transaction(stores, mode)
+    tx =
+      mode === 'readwrite'
+        ? db.transaction(stores, mode, { durability: 'strict' })
+        : db.transaction(stores, mode)
   } catch (cause) {
     throw unavailable(cause)
   }
   const committed = new Promise<void>((resolve, reject) => {
     tx.oncomplete = () => resolve()
-    tx.onerror = () => reject(unavailable(tx.error))
+    // Listen to `onabort` (not `onerror`, which fires earlier while `tx.error` is still null)
+    // so the real failing request's DOMException (e.g. ConstraintError / QuotaExceededError) is preserved.
     tx.onabort = () => reject(unavailable(tx.error))
   })
   // Prevent unhandled rejection if `body` throws before `committed` is awaited.

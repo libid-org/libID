@@ -1,12 +1,15 @@
 import { wipeBytes } from './bytes.js'
-import type { Connection } from './connection.js'
+import { type Connection, closedError } from './connection.js'
 import { FORMAT_VERSION } from './db.js'
 import { VaultError } from './errors.js'
 import { type KeyTypeName, keyType } from './key-types.js'
 import { protectWrappingKey, type UnlockProtection, type UnlockSecret } from './protection.js'
+import { corrupted } from './readers.js'
 import { parseKeyRecord } from './records.js'
 import { MAX_ATTEMPTS, untilUnchanged } from './retry.js'
 import {
+  createSealBatchContext,
+  createUnsealBatchContext,
   equalWrappingPublicKey,
   generateWrappingKeyPair,
   type WrappingPrivateKey,
@@ -21,10 +24,13 @@ import {
   putKeyRecord,
   readHeader,
 } from './storage.js'
-import type { HeaderRecord, KeyRecord } from './types.js'
+import type { HeaderRecord, KeyRecord, ResealBatch } from './types.js'
 import type { Unlock } from './unlock.js'
 
 type ProtectedHeaderRecord = HeaderRecord & { readonly protection: UnlockProtection }
+
+// Bounded concurrency for batch re-sealing avoids unbounded WebCrypto / buffer spikes on large vaults.
+const RESEAL_BATCH_SIZE = 8
 
 /**
  * Atomically upgrades an empty or unprotected vault to passkey protection.
@@ -35,12 +41,17 @@ export async function protectVault(
   connection: Connection,
   unlock: Unlock,
   secret: UnlockSecret,
+  startEpoch: number,
 ): Promise<void> {
   const written = await untilUnchanged(MAX_ATTEMPTS, () => tryProtect(connection, unlock, secret))
   if (!written) {
     throw new VaultError('unavailable', 'The vault kept changing while enabling protection')
   }
-  unlock.hold(written.header, written.privateKey)
+  if (connection.closed) {
+    wipeBytes(written.privateKey.mlKemSeed)
+    throw closedError()
+  }
+  unlock.hold(written.header, written.privateKey, startEpoch)
 }
 
 async function tryProtect(
@@ -57,7 +68,12 @@ async function tryProtect(
   if (read.header && read.header.protection.kind !== 'none') throw protectedError()
   const records = await Promise.all(read.values.map(parseKeyRecord))
 
-  const wrapping = await generateWrappingKeyPair(true)
+  let wrapping: Awaited<ReturnType<typeof generateWrappingKeyPair>>
+  try {
+    wrapping = await generateWrappingKeyPair(true)
+  } catch (cause) {
+    throw new VaultError('unavailable', 'WebCrypto failed to generate wrapping keys', { cause })
+  }
   let protectedKey: { protection: UnlockProtection; privateKey: WrappingPrivateKey }
   let resealed: KeyRecord<KeyTypeName>[]
   try {
@@ -109,19 +125,46 @@ async function resealAll(
   unlock: Unlock,
   wrappingPublicKey: WrappingPublicKey,
 ): Promise<KeyRecord<KeyTypeName>[]> {
-  if (!header) return []
-  const resealed = await Promise.all(
-    records.map(async (record) => {
-      const stored = {
-        record,
-        header,
-        wrappingPrivateKey: () => unlock.wrappingPrivateKey(header),
+  if (!header || records.length === 0) return []
+  // Pre-expand the old decapsulation key and new encapsulation key ONCE across all records.
+  const lease = await unlock.wrappingPrivateKey(header)
+  let unsealCtx: ReturnType<typeof createUnsealBatchContext> | undefined
+  let sealCtx: Awaited<ReturnType<typeof createSealBatchContext>> | undefined
+  try {
+    try {
+      unsealCtx = createUnsealBatchContext(lease, header.wrappingPublicKey)
+    } catch (cause) {
+      throw corrupted('header.protection does not match header.wrappingPublicKey', cause)
+    }
+    sealCtx = await createSealBatchContext(wrappingPublicKey)
+    const batch: ResealBatch = { unseal: unsealCtx, seal: sealCtx }
+    const out: KeyRecord<KeyTypeName>[] = []
+    for (let i = 0; i < records.length; i += RESEAL_BATCH_SIZE) {
+      const slice = records.slice(i, i + RESEAL_BATCH_SIZE)
+      const parts = await Promise.all(
+        slice.map(async (record) => {
+          const stored = {
+            record,
+            header,
+            wrappingPrivateKey: () => unlock.wrappingPrivateKey(header),
+          }
+          const part = await keyType(record.type).reseal(stored, wrappingPublicKey, batch)
+          return part === undefined ? undefined : { ...record, ...part }
+        }),
+      )
+      for (const item of parts) {
+        if (item !== undefined) out.push(item)
       }
-      const part = await keyType(record.type).reseal(stored, wrappingPublicKey)
-      return part === undefined ? undefined : { ...record, ...part }
-    }),
-  )
-  return resealed.filter((record): record is KeyRecord<KeyTypeName> => record !== undefined)
+    }
+    return out
+  } catch (cause) {
+    if (cause instanceof VaultError) throw cause
+    throw new VaultError('unavailable', 'Failed to re-seal vault keys', { cause })
+  } finally {
+    sealCtx?.release()
+    unsealCtx?.release()
+    lease.release()
+  }
 }
 
 function sameHeader(a: HeaderRecord | undefined, b: HeaderRecord | undefined): boolean {

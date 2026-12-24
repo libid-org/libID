@@ -12,9 +12,14 @@ export class Changes {
 
   constructor(name: string) {
     if (typeof BroadcastChannel === 'function') {
-      this.#channel = new BroadcastChannel(`${CHANNEL_PREFIX}${name}`)
-      this.#channel.onmessage = (event: MessageEvent<unknown>) => {
-        if (event.data === CHANGED) this.#dispatch()
+      try {
+        this.#channel = new BroadcastChannel(`${CHANNEL_PREFIX}${name}`)
+        this.#channel.onmessage = (event: MessageEvent<unknown>) => {
+          if (event.data === CHANGED) this.#dispatch()
+        }
+      } catch {
+        // Best-effort: opaque or sandboxed origins may disallow BroadcastChannel.
+        this.#channel = undefined
       }
     }
   }
@@ -30,14 +35,22 @@ export class Changes {
   /** Broadcasts to other contexts and invokes local listeners. Call only after commit. */
   notify(): void {
     if (this.#closed) return
-    this.#channel?.postMessage(CHANGED)
+    try {
+      this.#channel?.postMessage(CHANGED)
+    } catch {
+      // Best-effort: never fail an already-committed write.
+    }
     this.#dispatch()
   }
 
   close(): void {
     this.#closed = true
     this.#listeners.clear()
-    this.#channel?.close()
+    try {
+      this.#channel?.close()
+    } catch {
+      // Ignore already-closed channel.
+    }
   }
 
   #dispatch(): void {

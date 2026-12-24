@@ -10,7 +10,9 @@ import {
   putRawHeader,
   readRawHeader,
   uniqueDbName,
+  withRawStore,
 } from './test-helpers.js'
+import { KEYS_STORE } from './storage.js'
 
 describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detection', () => {
   let webauthn: FakeWebAuthn
@@ -156,11 +158,13 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     await vault.protect()
     expect(await vault.state()).toBe('unlocked')
 
+    const createsBefore = webauthn.createCalls
     await expect(vault.protect()).rejects.toMatchObject({ code: 'protected', retryable: false })
+    expect(webauthn.createCalls).toBe(createsBefore)
     vault.close()
   })
 
-  it('leaves the vault unchanged when protect() fails due to unsupported PRF, missing UV, or cancel', async () => {
+  it('leaves the vault unchanged when protect() fails due to unsupported PRF, malformed PRF, missing UV, or cancel', async () => {
     const name = uniqueDbName('protect-fail')
     const vault = await Vault.open({ name })
     const scope = vault.scope('app')
@@ -170,14 +174,29 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     await expect(vault.protect()).rejects.toMatchObject({ code: 'unsupported' })
     expect(await vault.state()).toBe('unprotected')
 
+    // Malformed / wrong-length PRF outputs must fail closed as unsupported (never zero-fill HKDF)
     webauthn.config.prfMode = 'inline'
+    for (const badPrf of [{}, 'not-bytes', new Uint8Array(16)]) {
+      webauthn.config.prfResultOverride = { value: badPrf }
+      await expect(vault.protect()).rejects.toMatchObject({ code: 'unsupported' })
+      expect(await vault.state()).toBe('unprotected')
+    }
+    webauthn.config.prfResultOverride = undefined
+
     webauthn.config.nextCreateError = new DOMException('User declined', 'NotAllowedError')
     await expect(vault.protect()).rejects.toMatchObject({ code: 'cancelled' })
     expect(await vault.state()).toBe('unprotected')
 
-    webauthn.config.prfMode = 'two-step'
+    // Missing UV on inline create() -> caught in attestation data
+    webauthn.config.prfMode = 'inline'
     webauthn.config.userVerified = false
     await expect(vault.protect()).rejects.toMatchObject({ code: 'unsupported' })
+    expect(await vault.state()).toBe('unprotected')
+
+    // Missing UV on two-step create() -> also caught
+    webauthn.config.prfMode = 'two-step'
+    await expect(vault.protect()).rejects.toMatchObject({ code: 'unsupported' })
+    webauthn.config.userVerified = true
     expect(await vault.state()).toBe('unprotected')
 
     // Existing key still signs cleanly
@@ -207,10 +226,13 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     await expect(vault.unlock()).rejects.toMatchObject({ code: 'not-found' })
     expect(await vault.state()).toBe('locked')
 
-    // 3. No UV -> unsupported, still locked
+    // 3. No UV or malformed PRF on unlock -> unsupported, still locked
     webauthn.config.userVerified = false
     await expect(vault.unlock()).rejects.toMatchObject({ code: 'unsupported' })
     webauthn.config.userVerified = true
+    webauthn.config.prfResultOverride = { value: new Uint8Array(16) }
+    await expect(vault.unlock()).rejects.toMatchObject({ code: 'unsupported' })
+    webauthn.config.prfResultOverride = undefined
     expect(await vault.state()).toBe('locked')
 
     // 4. Tampered wrappedMlKemSeed -> corrupted, still locked (never downgraded)
@@ -262,8 +284,113 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
 
     // Unlocked tab immediately catches the swap on generate() BEFORE sealing any new key to the attacker!
     await expect(scope.generate('secp256k1')).rejects.toMatchObject({ code: 'corrupted' })
-    expect(await scope.list()).toEqual([])
+    // Tamper latch persists on subsequent calls until wipe or full header replacement
+    await expect(scope.generate('ed25519')).rejects.toMatchObject({ code: 'corrupted' })
+    await expect(scope.list()).rejects.toMatchObject({ code: 'corrupted' })
+    // Raw storage confirms zero keys were ever written to the attacker's public key
+    const rawKeys = await withRawStore(name, KEYS_STORE, 'readonly', (store) => store.getAll())
+    expect(rawKeys).toEqual([])
     vault.close()
+  })
+
+  it('catches a swapped header.wrappingPublicKey even in a locked context and latches until wipe', async () => {
+    const name = uniqueDbName('swapped-pk-locked')
+    const tabA = await Vault.open({ name })
+    await tabA.protect()
+    const tabB = await Vault.open({ name })
+    expect(await tabB.state()).toBe('locked')
+
+    const header = (await readRawHeader(name)) as {
+      v: number
+      wrappingPublicKey: { p256: Uint8Array; mlKem768: Uint8Array }
+      protection: Record<string, unknown>
+    }
+    const attacker = await generateWrappingKeyPair(false)
+    try {
+      await putRawHeader(name, {
+        ...header,
+        wrappingPublicKey: {
+          p256: copyBytes(attacker.publicKey.p256),
+          mlKem768: copyBytes(attacker.publicKey.mlKem768),
+        },
+      })
+    } finally {
+      attacker.erase()
+    }
+
+    // Locked context observed the original protected header on open/state and catches the swap on generate()
+    await expect(tabB.scope('app').generate('ed25519')).rejects.toMatchObject({ code: 'corrupted' })
+    await expect(tabB.scope('app').generate('secp256k1')).rejects.toMatchObject({
+      code: 'corrupted',
+    })
+    const rawKeys = await withRawStore(name, KEYS_STORE, 'readonly', (store) => store.getAll())
+    expect(rawKeys).toEqual([])
+
+    // Wipe cleanly clears the tamper latch and recovers the vault
+    await tabB.wipe()
+    expect(await tabB.state()).toBe('empty')
+
+    tabA.close()
+    tabB.close()
+  })
+
+  it('refreshes cold credential cache on cross-tab protect() followed by unlock()', async () => {
+    const name = uniqueDbName('cold-cache-unlock')
+    const tabA = await Vault.open({ name })
+    // tabB opens BEFORE tabA protects, so tabB has no cached credentialId yet
+    const tabB = await Vault.open({ name })
+    await tabA.scope('app').generate('ed25519')
+    await tabA.protect()
+
+    // Calling unlock() directly on tabB (without calling tabB.state() first) must refresh and succeed
+    await tabB.unlock()
+    expect(await tabB.state()).toBe('unlocked')
+
+    tabA.close()
+    tabB.close()
+  })
+
+  it('prevents in-flight unlock() and protect() from reviving state after lock() or close()', async () => {
+    const name = uniqueDbName('lock-close-race')
+    const vault = await Vault.open({ name })
+    await vault.protect()
+    vault.lock()
+
+    // 1. lock() while unlock() prompt is in flight -> must stay locked after unlock() settles
+    webauthn.config.onGet = () => {
+      vault.lock()
+    }
+    await vault.unlock()
+    webauthn.config.onGet = undefined
+    expect(await vault.state()).toBe('locked')
+
+    // 2. close() while unlock() prompt is in flight -> must reject with InvalidStateError
+    webauthn.config.onGet = () => {
+      vault.close()
+    }
+    await expect(vault.unlock()).rejects.toMatchObject({ name: 'InvalidStateError' })
+    webauthn.config.onGet = undefined
+
+    // 3. lock() while protect() is in flight -> vault protects in storage, caller stays locked
+    const name2 = uniqueDbName('protect-lock-race')
+    const v2 = await Vault.open({ name: name2 })
+    await v2.scope('app').generate('ed25519')
+    webauthn.config.onCreate = () => {
+      v2.lock()
+    }
+    await v2.protect()
+    webauthn.config.onCreate = undefined
+    expect(await v2.state()).toBe('locked')
+
+    // 4. close() while protect() is in flight -> rejects with InvalidStateError
+    const name3 = uniqueDbName('protect-close-race')
+    const v3 = await Vault.open({ name: name3 })
+    webauthn.config.onCreate = () => {
+      v3.close()
+    }
+    await expect(v3.protect()).rejects.toMatchObject({ name: 'InvalidStateError' })
+    webauthn.config.onCreate = undefined
+    v2.close()
   })
 
   it('cleanly re-locks an unlocked tab when another tab legitimately wipes and re-protects', async () => {

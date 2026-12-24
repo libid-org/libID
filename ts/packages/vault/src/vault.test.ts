@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import vm from 'node:vm'
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { keccak_256 } from '@noble/hashes/sha3.js'
@@ -7,8 +8,16 @@ import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { toHex } from './bytes.js'
 import { VaultError } from './errors.js'
-import { Vault } from './index.js'
-import { installFakeIndexedDb, uniqueDbName } from './test-helpers.js'
+import { type KeyInfo, Vault } from './index.js'
+import { KEYS_STORE } from './storage.js'
+import {
+  FakeWebAuthn,
+  installFakeIndexedDb,
+  putRawKey,
+  readRawKey,
+  uniqueDbName,
+  withRawStore,
+} from './test-helpers.js'
 
 describe('Vault core API and key types', () => {
   beforeEach(() => {
@@ -268,5 +277,119 @@ describe('Vault core API and key types', () => {
     ] as const) {
       expect(new VaultError(code, 'x').retryable).toBe(false)
     }
+  })
+
+  it('rejects unknown OpenOptions, null key refs, and closed-vault passkey ops before prompting', async () => {
+    await expect(Vault.open({ unknown: 1 } as never)).rejects.toThrow(TypeError)
+
+    const webauthn = new FakeWebAuthn()
+    webauthn.install()
+    try {
+      const vault = await Vault.open({ name: uniqueDbName('closed-passkey') })
+      const scope = vault.scope('app')
+      const pk = await scope.generate('passkey')
+      await expect(scope.sign(null as never, new Uint8Array([1]))).rejects.toThrow(TypeError)
+      await expect(scope.delete(null as never)).rejects.toThrow(TypeError)
+
+      const createsBefore = webauthn.createCalls
+      const getsBefore = webauthn.getCalls
+      vault.close()
+
+      await expect(scope.generate('passkey')).rejects.toMatchObject({ name: 'InvalidStateError' })
+      await expect(scope.add('passkey')).rejects.toMatchObject({ name: 'InvalidStateError' })
+      await expect(scope.sign(pk, new Uint8Array([1]))).rejects.toMatchObject({
+        name: 'InvalidStateError',
+      })
+      expect(webauthn.createCalls).toBe(createsBefore)
+      expect(webauthn.getCalls).toBe(getsBefore)
+    } finally {
+      webauthn.uninstall()
+    }
+  })
+
+  it('snapshots non-zero byteOffset subarrays and accepts cross-realm Uint8Array inputs', async () => {
+    const vault = await Vault.open({ name: uniqueDbName('bytes-edge') })
+    const scope = vault.scope('app')
+    const ed = await scope.generate('ed25519')
+    const pq = await scope.generate('ml-dsa-65')
+
+    // Non-zero byteOffset subarray mutated immediately after calling sign()
+    const backing = new Uint8Array([0, 0, 10, 20, 30, 40, 0, 0])
+    const view = backing.subarray(2, 6)
+    const snapshot = new Uint8Array(view)
+    const pending = scope.sign(ed, view)
+    view.fill(0xff)
+    const sig = await pending
+    expect(ed25519.verify(sig.bytes, snapshot, ed.publicKey, { zip215: false })).toBe(true)
+
+    // Cross-realm Uint8Array from another VM realm (fails `instanceof Uint8Array` across realms)
+    const crossData = vm.runInNewContext('new Uint8Array([1, 2, 3, 4])') as Uint8Array
+    const crossCtx = vm.runInNewContext('new Uint8Array([7, 8, 9])') as Uint8Array
+    const pqSig = await scope.sign(pq, crossData, { context: crossCtx })
+    expect(
+      ml_dsa65.verify(pqSig.bytes, new Uint8Array([1, 2, 3, 4]), pq.publicKey, {
+        context: new Uint8Array([7, 8, 9]),
+      }),
+    ).toBe(true)
+
+    // Compile-time type check: unnarrowed KeyInfo union signs without options, rejects option bags
+    const keys: KeyInfo[] = await scope.list()
+    for (const k of keys) {
+      await scope.sign(k, snapshot)
+      if (false as boolean) {
+        // @ts-expect-error options are disallowed when signing an unnarrowed KeyInfo union
+        await scope.sign(k, snapshot, { prehashed: true })
+        // @ts-expect-error ed25519 does not accept options
+        await scope.sign(ed, snapshot, {})
+      }
+    }
+    vault.close()
+  })
+
+  it('fails closed on corrupted/incompatible records in delete() and emits zero onChange for missing keys', async () => {
+    const name = uniqueDbName('delete-guards')
+    const vault = await Vault.open({ name })
+    const scope = vault.scope('app')
+    const key = await scope.generate('ed25519')
+
+    // Invalid key.type -> TypeError
+    await expect(scope.delete({ ...key, type: 'bogus' as 'ed25519' })).rejects.toThrow(TypeError)
+
+    // Corrupted record at target slot -> corrupted (must not silently erase evidence)
+    const raw = (await readRawKey(name, 'app', key.id)) as Record<string, unknown>
+    await putRawKey(name, { ...raw, extraField: true })
+    await expect(scope.delete(key)).rejects.toMatchObject({ code: 'corrupted' })
+    await putRawKey(name, raw)
+
+    // Future unknown key type at target slot -> incompatible
+    await withRawStore(name, KEYS_STORE, 'readwrite', (store) => {
+      store.put({
+        v: 1,
+        scope: 'app',
+        id: 'future-id',
+        type: 'ml-dsa-87',
+        publicKey: new Uint8Array(32),
+        createdAt: Date.now(),
+      })
+      return undefined
+    })
+    await expect(scope.delete({ ...key, id: 'future-id' })).rejects.toMatchObject({
+      code: 'incompatible',
+    })
+
+    // Missing key delete emits zero onChange events
+    let changes = 0
+    vault.onChange(() => {
+      changes += 1
+    })
+    await scope.delete({ ...key, id: 'does-not-exist' })
+    await new Promise((r) => setTimeout(r, 20))
+    expect(changes).toBe(0)
+
+    await scope.delete(key)
+    await new Promise((r) => setTimeout(r, 20))
+    expect(changes).toBe(1)
+
+    vault.close()
   })
 })

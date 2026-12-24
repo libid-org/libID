@@ -1,6 +1,6 @@
-import { type Bytes, copyBytes } from './bytes.js'
+import { type Bytes, copyBytes, equalBytes, isUint8Array } from './bytes.js'
 import type { Changes } from './changes.js'
-import type { Connection } from './connection.js'
+import { type Connection, closedError } from './connection.js'
 import { FORMAT_VERSION } from './db.js'
 import { VaultError } from './errors.js'
 import {
@@ -12,8 +12,8 @@ import {
   type SignatureOf,
   type SignOptionsOf,
 } from './key-types.js'
-import type { Fields } from './readers.js'
-import { isLabel, keyId, MAX_LABEL_LENGTH, parseKeyRecord } from './records.js'
+import { corrupted, type Fields } from './readers.js'
+import { isLabel, keyId, MAX_LABEL_LENGTH, parseKeyRecord, parseKeyShape } from './records.js'
 import { MAX_ATTEMPTS, untilUnchanged } from './retry.js'
 import {
   equalWrappingPublicKey,
@@ -44,6 +44,19 @@ import type { Unlock } from './unlock.js'
 const ADD_FAILED = 'The browser failed to add the presented key'
 
 type Simplify<T> = { [K in keyof T]: T[K] }
+
+type IsUnion<T, Copy = T> = T extends unknown ? ([Copy] extends [T] ? false : true) : never
+
+/**
+ * Key-type-specific options tuple for `Scope.sign`.
+ * Disallows options on unnarrowed unions (`KeyInfo`) because options are contravariant inputs;
+ * narrow to a single key type first to pass type-specific options.
+ */
+type SignArgs<T extends KeyTypeName> = [IsUnion<T>] extends [false]
+  ? SignOptionsOf<T> extends undefined
+    ? []
+    : [options?: SignOptionsOf<T>]
+  : []
 
 /** Public information about a stored key; readable without unlocking. */
 export type KeyInfo<T extends KeyTypeName = KeyTypeName> = {
@@ -109,10 +122,11 @@ export class Scope {
   ): Promise<KeyInfo<T>> {
     if (!isKeyTypeName(type)) throw new TypeError(`Unknown key type: ${String(type)}`)
     const label = readLabelOption(options)
+    if (this.#connection.closed) throw closedError()
     const request: NewKeyRequest = { scope: this.#name, ...(label !== undefined && { label }) }
     const kind = keyType(type)
     const record = kind.prompts
-      ? (await this.#storeAsIs(type, label, generateKey(kind, request), false)).record
+      ? (await this.#storePrompted(type, label, generateKey(kind, request), false)).record
       : await this.#storeUntilUnchanged(type, label, () => generateKey(kind, request))
     if (!record) {
       throw new VaultError('unavailable', 'The vault kept changing during key generation')
@@ -123,8 +137,8 @@ export class Scope {
 
   /**
    * Adopts an existing external key (such as a passkey on a fresh device) into this scope.
-   * Starts its prompt before any await. If the scope already holds this key, returns the
-   * stored record without a second prompt or write.
+   * Starts its prompt before any await. If the scope already holds this key, verifies the
+   * stored public key against the presented assertion and returns it without a second prompt.
    */
   async add<T extends AddableKeyTypeName>(
     type: T,
@@ -136,21 +150,27 @@ export class Scope {
       throw new TypeError(`A key of type ${type} cannot be added, only generated`)
     }
     const label = readLabelOption(options)
+    if (this.#connection.closed) throw closedError()
     const pending = fromKeyType(kind.add(this.#name), ADD_FAILED)
     const presented = await pending
     const id = await keyId(this.#name, type, presented.identity)
     let record = await this.#findKey(id)
-    if (!record) {
-      const completed = fromKeyType(presented.complete(), ADD_FAILED)
-      const outcome = await this.#storeAsIs(type, label, completed, true)
-      record = outcome.record
-      if (outcome.created) this.#changes.notify()
+    if (record) {
+      if (presented.verifyStored && !presented.verifyStored(record)) {
+        throw corrupted(`stored key ${record.id} does not match the presented credential`)
+      }
+      return keyInfo(record) as KeyInfo<T>
     }
+    const completed = fromKeyType(presented.complete(), ADD_FAILED)
+    const outcome = await this.#storePrompted(type, label, completed, true)
+    record = outcome.record
+    if (outcome.created) this.#changes.notify()
     return keyInfo(record) as KeyInfo<T>
   }
 
   /** Lists every key in this scope, oldest first (tie-broken by key id). Never prompts or unlocks. */
   async list(): Promise<KeyInfo[]> {
+    if (this.#connection.closed) throw closedError()
     const { header, values } = await this.#connection.transact(
       [META_STORE, KEYS_STORE],
       'readonly',
@@ -174,16 +194,17 @@ export class Scope {
   async sign<K extends KeyInfo>(
     key: K,
     data: Uint8Array,
-    ...args: SignOptionsOf<K['type']> extends undefined ? [] : [options?: SignOptionsOf<K['type']>]
+    ...args: SignArgs<K['type']>
   ): Promise<Signature<K['type']>> {
     const { id, type, fields } = this.#readKeyRef(key)
     if (!isKeyTypeName(type)) throw new TypeError(`Unknown key type: ${String(type)}`)
-    if (!(data instanceof Uint8Array)) throw new TypeError('data must be a Uint8Array')
+    if (!isUint8Array(data)) throw new TypeError('data must be a Uint8Array')
     const message: Bytes = copyBytes(data)
     const kind = keyType(type)
     const parsedOptions = kind.parseSignOptions
       ? kind.parseSignOptions(args[0], message)
       : undefined
+    if (this.#connection.closed) throw closedError()
     const load = async (): Promise<StoredKey> => {
       const stored = await this.#loadKey(id)
       if (stored.record.type !== type) throw typeMismatch(id, stored.record.type)
@@ -193,28 +214,38 @@ export class Scope {
     return { ...signature, type } as Signature<K['type']>
   }
 
-  /** Deletes `key` from this scope. Deleting a missing key is a no-op; fails closed on corrupt storage. */
+  /** Deletes `key` from this scope. Deleting a missing key is a no-op; fails closed on corrupt or incompatible storage. */
   async delete(key: KeyInfo): Promise<void> {
     const { id, type } = this.#readKeyRef(key)
-    const { header, otherType } = await this.#connection.transact(
+    if (!isKeyTypeName(type)) throw new TypeError(`Unknown key type: ${String(type)}`)
+    if (this.#connection.closed) throw closedError()
+    const { header, otherType, deleted } = await this.#connection.transact(
       [META_STORE, KEYS_STORE],
       'readwrite',
       async (tx) => {
         const header = await readHeader(tx)
-        const stored = storedKeyType(await getKeyRecord(tx, this.#name, id))
-        if (stored !== undefined && stored !== type) {
-          return { header, otherType: stored }
+        const raw = await getKeyRecord(tx, this.#name, id)
+        if (raw === undefined) {
+          return { header, otherType: undefined, deleted: false }
+        }
+        // Synchronous shape check fails closed on corrupted records or unknown newer key types.
+        const stored = parseKeyShape(raw)
+        if (stored.type !== type) {
+          return { header, otherType: stored.type, deleted: false }
         }
         deleteKeyRecord(tx, this.#name, id)
-        return { header, otherType: undefined }
+        return { header, otherType: undefined, deleted: true }
       },
     )
     this.#unlock.see(header)
     if (otherType !== undefined) throw typeMismatch(id, otherType)
-    this.#changes.notify()
+    if (deleted) this.#changes.notify()
   }
 
   #readKeyRef(key: unknown): { id: string; type: unknown; fields: Fields } {
+    if (typeof key !== 'object' || key === null || Array.isArray(key)) {
+      throw new TypeError('key must be an object')
+    }
     const fields = key as Fields
     const { id, scope, type } = fields
     if (typeof id !== 'string') throw new TypeError('key.id must be a string')
@@ -278,7 +309,12 @@ export class Scope {
     })
   }
 
-  async #storeAsIs(
+  /**
+   * Commits an already-prompted key without re-prompting on concurrent header races.
+   * Reads the real header first (avoiding throwaway hybrid wrapping key generation when populated),
+   * and on concurrent `add()` convergence verifies that the existing record's publicKey matches.
+   */
+  async #storePrompted(
     type: KeyTypeName,
     label: string | undefined,
     pending: Promise<NewKey>,
@@ -286,30 +322,48 @@ export class Scope {
   ): Promise<{ record: KeyRecord<KeyTypeName>; created: boolean }> {
     const generated = await pending
     try {
-      const fallbackHeader = await createUnprotectedHeader()
-      const record = await this.#prepareKeyRecord(type, label, fallbackHeader, generated)
-      const committed = await this.#connection.transact(
-        [META_STORE, KEYS_STORE],
-        'readwrite',
-        async (tx) => {
-          const current = await readHeader(tx)
-          if (reuseExisting && current !== undefined) {
-            const existing = await getKeyRecord(tx, record.scope, record.id)
-            if (existing !== undefined) {
-              return { header: current, existing, created: false }
+      const outcome = await untilUnchanged(MAX_ATTEMPTS, async () => {
+        const { header, isNew } = await this.#headerForWrite()
+        const record = await this.#prepareKeyRecord(type, label, header, generated)
+        const committed = await this.#connection.transact(
+          [META_STORE, KEYS_STORE],
+          'readwrite',
+          async (tx) => {
+            const current = await readHeader(tx)
+            if (reuseExisting && current !== undefined) {
+              const existing = await getKeyRecord(tx, record.scope, record.id)
+              if (existing !== undefined) {
+                return { status: 'existing' as const, header: current, existing }
+              }
             }
+            if (!current) {
+              if (!isNew) return { status: 'retry' as const, header: undefined }
+              addHeader(tx, header)
+              addKeyRecord(tx, record)
+              return { status: 'written' as const, header }
+            }
+            if (!equalWrappingPublicKey(current.wrappingPublicKey, header.wrappingPublicKey)) {
+              return { status: 'retry' as const, header: current }
+            }
+            addKeyRecord(tx, record)
+            return { status: 'written' as const, header: current }
+          },
+        )
+        this.#unlock.see(committed.header)
+        if (committed.status === 'retry') return undefined
+        if (committed.status === 'existing') {
+          const parsed = await parseKeyRecord(committed.existing)
+          if (!equalBytes(parsed.publicKey, record.publicKey)) {
+            throw corrupted(`stored key ${parsed.id} does not match the recovered public key`)
           }
-          const finalHeader = current ?? fallbackHeader
-          if (!current) addHeader(tx, fallbackHeader)
-          addKeyRecord(tx, record)
-          return { header: finalHeader, existing: undefined, created: true }
-        },
-      )
-      this.#unlock.see(committed.header)
-      if (!committed.created) {
-        return { record: await parseKeyRecord(committed.existing), created: false }
+          return { record: parsed, created: false }
+        }
+        return { record, created: true }
+      })
+      if (!outcome) {
+        throw new VaultError('unavailable', 'The vault kept changing while storing the key')
       }
-      return { record, created: true }
+      return outcome
     } finally {
       generated.erase()
     }
@@ -398,24 +452,31 @@ function readLabelOption(options: unknown): string | undefined {
 }
 
 async function createUnprotectedHeader(): Promise<HeaderRecord> {
-  const wrapping = await generateWrappingKeyPair(false)
   try {
-    const wrappedMlKem = await wrapUnprotectedMlKemSeed(
-      FORMAT_VERSION,
-      wrapping.publicKey,
-      wrapping.mlKemSeed,
-    )
-    return {
-      v: FORMAT_VERSION,
-      wrappingPublicKey: wrapping.publicKey,
-      protection: {
-        kind: 'none',
-        p256PrivateKey: wrapping.p256PrivateKey,
-        ...wrappedMlKem,
-      },
+    const wrapping = await generateWrappingKeyPair(false)
+    try {
+      const wrappedMlKem = await wrapUnprotectedMlKemSeed(
+        FORMAT_VERSION,
+        wrapping.publicKey,
+        wrapping.mlKemSeed,
+      )
+      return {
+        v: FORMAT_VERSION,
+        wrappingPublicKey: wrapping.publicKey,
+        protection: {
+          kind: 'none',
+          p256PrivateKey: wrapping.p256PrivateKey,
+          ...wrappedMlKem,
+        },
+      }
+    } finally {
+      wrapping.erase()
     }
-  } finally {
-    wrapping.erase()
+  } catch (cause) {
+    if (cause instanceof VaultError) throw cause
+    throw new VaultError('unavailable', 'WebCrypto failed to initialize vault wrapping keys', {
+      cause,
+    })
   }
 }
 
@@ -432,14 +493,6 @@ function keyInfo(record: KeyRecord<KeyTypeName>): KeyInfo {
     createdAt,
     ...(label !== undefined && { label }),
   } as KeyInfo
-}
-
-function storedKeyType(value: unknown): KeyTypeName | undefined {
-  const type =
-    typeof value === 'object' && value !== null && 'type' in value
-      ? (value as { type: unknown }).type
-      : undefined
-  return isKeyTypeName(type) ? type : undefined
 }
 
 function typeMismatch(id: string, stored: KeyTypeName): TypeError {

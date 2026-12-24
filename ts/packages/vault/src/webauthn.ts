@@ -17,7 +17,7 @@ export type StartPrompt = () => Promise<Credential | null>
 export interface PrfExtensionResult {
   readonly enabled?: boolean
   readonly results?: {
-    readonly first?: BufferSource
+    readonly first?: unknown
   }
 }
 
@@ -42,7 +42,9 @@ export function creationOptions(
   extensions?: PrfExtensionInput,
 ): PublicKeyCredentialCreationOptions {
   const hostname =
-    typeof globalThis.location === 'object' && typeof globalThis.location.hostname === 'string'
+    typeof globalThis.location === 'object' &&
+    globalThis.location !== null &&
+    typeof globalThis.location.hostname === 'string'
       ? globalThis.location.hostname
       : ''
   return {
@@ -84,7 +86,9 @@ export async function prompt(pending: Promise<Credential | null>): Promise<Crede
  */
 export async function secondPrompt(start: StartPrompt): Promise<Credential | null> {
   const hasDocument =
-    typeof globalThis.document === 'object' && typeof globalThis.document.hasFocus === 'function'
+    typeof globalThis.document === 'object' &&
+    globalThis.document !== null &&
+    typeof globalThis.document.hasFocus === 'function'
   if (hasDocument && !globalThis.document.hasFocus() && !(await focusWithin(FOCUS_WAIT_MS))) {
     throw noFocus()
   }
@@ -112,7 +116,9 @@ function noFocus(cause?: unknown): VaultError {
 }
 
 function focusWithin(ms: number): Promise<boolean> {
-  if (typeof globalThis.window !== 'object') return Promise.resolve(false)
+  if (typeof globalThis.window !== 'object' || globalThis.window === null) {
+    return Promise.resolve(false)
+  }
   return new Promise((resolve) => {
     const settle = (focused: boolean) => {
       clearTimeout(timer)
@@ -125,7 +131,10 @@ function focusWithin(ms: number): Promise<boolean> {
   })
 }
 
-export function extractCreatedCredential(credential: Credential | null): {
+export function extractCreatedCredential(
+  credential: Credential | null,
+  subject: string,
+): {
   credentialId: Bytes
   response: AuthenticatorAttestationResponse
 } {
@@ -137,7 +146,14 @@ export function extractCreatedCredential(credential: Credential | null): {
   ) {
     throw new VaultError('unavailable', 'The browser returned no passkey credential')
   }
-  return { credentialId: new Uint8Array(credential.rawId), response: credential.response }
+  const { response } = credential
+  if (typeof response.getAuthenticatorData === 'function') {
+    const authData = new Uint8Array(response.getAuthenticatorData())
+    if (!isUserVerified(authData)) {
+      throw noUserVerification(subject)
+    }
+  }
+  return { credentialId: new Uint8Array(credential.rawId), response }
 }
 
 export function isUserVerified(authenticatorData: Uint8Array): boolean {

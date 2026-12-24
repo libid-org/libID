@@ -1,4 +1,5 @@
 import { type Bytes, encode } from '../bytes.js'
+import { VaultError } from '../errors.js'
 import { isP256Spki } from '../p256-spki.js'
 import { assertOnlyFields, corrupted, readBytes, readObject } from '../readers.js'
 import {
@@ -9,7 +10,7 @@ import {
   seal,
   unseal,
 } from '../seal.js'
-import type { HeaderRecord, KeyFields, KeyType, StoredKey } from '../types.js'
+import type { HeaderRecord, KeyFields, KeyType, ResealBatch, StoredKey } from '../types.js'
 
 // Storage format v1 AAD domain separator and optional label tag for sealed key records.
 const DOMAIN_KEY_AAD = 'vault/v1/key'
@@ -17,7 +18,7 @@ const AAD_LABEL_TAG = 'label'
 
 /** Default signature shape returned by sealed key types whose output is raw signature bytes. */
 export interface SealedSignature {
-  readonly bytes: Bytes
+  readonly bytes: Uint8Array<ArrayBuffer>
 }
 
 /** What a key type whose private material Vault generates and seals at rest implements. */
@@ -50,7 +51,6 @@ export type SealedKeyType<Sig extends object = SealedSignature, SignOpts = undef
 > & {
   readonly canAdd: false
   readonly prompts: false
-  readonly scheme: SealedScheme<Sig, SignOpts>
 }
 
 /** Wraps a `SealedScheme` into a full pluggable `KeyType` with hybrid PQ sealing, AAD, and post-sign verification. */
@@ -58,7 +58,6 @@ export function sealedKeyType<Sig extends object = SealedSignature, SignOpts = u
   scheme: SealedScheme<Sig, SignOpts>,
 ): SealedKeyType<Sig, SignOpts> {
   return {
-    scheme,
     canAdd: false,
     prompts: false,
     fields: ['sealed'],
@@ -97,14 +96,38 @@ export function sealedKeyType<Sig extends object = SealedSignature, SignOpts = u
       return signature
     },
 
-    async reseal(stored, wrappingPublicKey) {
+    async reseal(stored, wrappingPublicKey, batch?: ResealBatch) {
       const { record, header } = stored
-      const lease = await stored.wrappingPrivateKey()
       const aad = keyAad(record)
+      if (batch?.unseal !== undefined) {
+        try {
+          const from = await unseal(
+            { p256PrivateKey: batch.unseal.p256PrivateKey, mlKemSeed: new Uint8Array(0) },
+            header.wrappingPublicKey,
+            record.sealed,
+            aad,
+            batch.unseal,
+          )
+          const sealed = await seal(
+            wrappingPublicKey,
+            aad,
+            (to) => scheme.reseal(record.sealed.ciphertext, from, to),
+            batch.seal,
+          )
+          return { sealed }
+        } catch (cause) {
+          throw corrupted(`key ${record.id} does not decrypt`, cause)
+        }
+      }
+
+      const lease = await stored.wrappingPrivateKey()
       try {
         const from = await unseal(lease, header.wrappingPublicKey, record.sealed, aad)
-        const sealed = await seal(wrappingPublicKey, aad, (to) =>
-          scheme.reseal(record.sealed.ciphertext, from, to),
+        const sealed = await seal(
+          wrappingPublicKey,
+          aad,
+          (to) => scheme.reseal(record.sealed.ciphertext, from, to),
+          batch?.seal,
         )
         return { sealed }
       } catch (cause) {
@@ -158,10 +181,11 @@ async function sealFields(
   try {
     return await seal(header.wrappingPublicKey, keyAad(fields), (cipher) => generated.seal(cipher))
   } catch (cause) {
+    if (cause instanceof VaultError) throw cause
     if (cause instanceof DOMException && cause.name === 'DataError') {
       throw corrupted('wrapping public key', cause)
     }
-    throw cause
+    throw new VaultError('unavailable', 'WebCrypto failed to seal key material', { cause })
   }
 }
 
