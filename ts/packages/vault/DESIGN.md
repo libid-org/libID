@@ -12,8 +12,8 @@
 |---|---|
 | Sealed private keys (`ed25519`, `secp256k1`, `ml-dsa-65`) | IndexedDB, sealed to the vault's hybrid wrapping public key (`P-256 + ML-KEM-768`); never returned by any API |
 | Passkey private keys & unlock passkey | Hardware/platform authenticator only |
-| Hybrid wrapping private key pair (opens all sealed keys) | **Unprotected:** non-extractable WebCrypto ECDH P-256 `CryptoKey` + ML-KEM-768 64-byte seed encrypted under a non-extractable WebCrypto AES-256-GCM `CryptoKey`. **Protected:** P-256 private key wrapped (`wrapKey('pkcs8')`) and ML-KEM-768 seed encrypted under domain-separated AES-256-GCM KEKs derived from the unlock passkey's PRF secret |
-| Unlock passkey PRF secret | Memory only during `protect()` / `unlock()`, imported as a non-extractable HKDF `CryptoKey` and source bytes wiped |
+| Hybrid wrapping private key pair (opens all sealed keys) | **Unprotected:** non-extractable WebCrypto ECDH P-256 `CryptoKey` + ML-KEM-768 64-byte seed encrypted under a non-extractable WebCrypto AES-256-GCM `CryptoKey`. **Protected:** P-256 private key wrapped (`wrapKey('pkcs8')`) and ML-KEM-768 seed encrypted under domain-separated AES-256-GCM KEKs derived from the unlock passkey's 32-byte PRF output |
+| Unlock passkey PRF secret | Memory only during `protect()` / `unlock()`, validated to be 32 bytes, imported as a non-extractable HKDF `CryptoKey`, and source bytes wiped |
 | Public key metadata (`id`, `scope`, `type`, `publicKey`, `createdAt`, `label`) | IndexedDB in the clear; not secret |
 
 ### 1.2 Adversaries & Guarantees
@@ -23,15 +23,15 @@ Trusted base: the browser engine, WebCrypto, IndexedDB, OS process isolation, an
 | Adversary or event | Mode | Guaranteed | Not guaranteed | Verification |
 |---|---|---|---|---|
 | **Offline copy of browser profile or disk** (including harvest-now-decrypt-later quantum adversary) | Unprotected | No raw private key or seed bytes are stored in plaintext; the wrapping secrets are held behind non-extractable WebCrypto `CryptoKey`s and sealed under hybrid `P-256 + ML-KEM-768`. | **Not protected against disk compromise:** the browser stores non-extractable `CryptoKey` backing bytes inside the profile, so a profile copy can open sealed keys. | [`src/storage.test.ts`](src/storage.test.ts) |
-| | Protected | Both wrapping private halves are encrypted at rest under `HKDF-SHA-256(WebAuthn PRF) -> AES-256-GCM`, and every sealed key is additionally encrypted under hybrid `P-256 + ML-KEM-768 -> AES-256-GCM`. `protect()` rotates both wrapping key pairs so pre-upgrade profile copies cannot open keys generated after upgrade. | A profile copy **plus** the unlock passkey (or the cloud account syncing it) opens sealed keys. A profile copy taken **before** `protect()` still opens keys that existed before `protect()`. | [`src/protection.test.ts`](src/protection.test.ts), [`e2e/passkey.spec.ts`](e2e/passkey.spec.ts) |
-| **Storage writer** (same-origin script or profile editor) adds, modifies, swaps, or deletes records | Both | Every read is strictly parsed and fails closed with `corrupted` (unknown fields, wrong `v`, bad `CryptoKey` attributes/usages, invalid public keys, keys without header). `list()` catches edits to `id`, `scope`, `type`, `publicKey`, or `credentialId`; `sign()` catches edits to `label`, `createdAt`, ciphertext, or swapped keys via AAD + post-sign verification. An **unlocked** context immediately catches a swapped `header.wrappingPublicKey` (when `header.protection` is unchanged) before sealing any new key to an attacker's key. | Generating a sealed key needs no secret, so a freshly synthesized, self-consistent injected key cannot be distinguished from a legitimate one. Silent record deletion is not detected. Replacing the **entire** header (new `credentialId`, `salt`, and `wrappingPublicKey`) is indistinguishable from another tab wiping and re-protecting until `unlock()` fails. Passkey `label` and `createdAt` are not authenticated. | [`src/storage.test.ts`](src/storage.test.ts), [`src/protection.test.ts`](src/protection.test.ts), [`e2e/vault.spec.ts`](e2e/vault.spec.ts), [`e2e/passkey.spec.ts`](e2e/passkey.spec.ts) |
+| | Protected | Both wrapping private halves are encrypted at rest under `HKDF-SHA-256(WebAuthn PRF) -> AES-256-GCM`, and every sealed key is additionally encrypted under hybrid `P-256 + ML-KEM-768 -> AES-256-GCM`. `protect()` rotates both wrapping key pairs so pre-upgrade wrapping keys cannot open keys generated after upgrade. | A profile copy **plus** the unlock passkey (or the cloud account syncing it) opens sealed keys. IndexedDB overwrites (`protect()`, `delete()`, `wipe()`) are logical: Chromium's LevelDB/SQLite files and SSD flash blocks may retain pre-upgrade unprotected headers or old records until compacted/overwritten. For maximum confidentiality, call `protect()` on an empty vault before generating sensitive keys. | [`src/protection.test.ts`](src/protection.test.ts), [`e2e/passkey.spec.ts`](e2e/passkey.spec.ts) |
+| **Storage writer** (same-origin script or profile editor) adds, modifies, swaps, or deletes records | Both | Every read (and `delete()`) is strictly parsed and fails closed with `corrupted` (unknown fields, wrong `v`, out-of-range `createdAt`, wrong store schema/`keyPath`, bad `CryptoKey` attributes/usages, invalid public keys, keys without header). `list()` catches `id`, `scope`, `type`, or sealed `publicKey` edits (and passkey `credentialId` edits); `sign()` catches edits to `label`, `createdAt`, ciphertext, or key substitution via AAD + post-sign verification; `add('passkey')` verifies any existing record's `publicKey` against the live assertion. Any context that has already observed a protected header (locked or unlocked) catches a swapped `header.wrappingPublicKey` (when `header.protection` fields stay unchanged) and continues failing closed. | Generating a sealed key needs no secret, so a freshly synthesized, self-consistent injected key cannot be distinguished from a legitimate one. Silent record deletion is not detected. A `wrappingPublicKey` swap performed **before** a locked context opens (where an attacker later re-seals the new key back to the original public key and restores the header) cannot be detected without a secret. Replacing the **entire** header (new `credentialId`, `salt`, and `wrappingPublicKey`) is indistinguishable from another tab wiping and re-protecting until `unlock()` fails. A passkey record's `publicKey` is not authenticated by `list()` alone (only by `sign()` or `add()`), and its `label`/`createdAt` are not authenticated. | [`src/storage.test.ts`](src/storage.test.ts), [`src/protection.test.ts`](src/protection.test.ts), [`src/passkey.test.ts`](src/passkey.test.ts), [`e2e/vault.spec.ts`](e2e/vault.spec.ts), [`e2e/passkey.spec.ts`](e2e/passkey.spec.ts) |
 | **Older consistent snapshot restored** | Both | — | **Not detected.** IndexedDB is the sole persistent store, so no external monotonic counter exists: deleted keys reappear and newer keys vanish. | Not protected |
-| **Malicious same-origin script** | Unprotected | No API returns private key bytes; `Scope` exposes no reference to `Vault` or sibling scopes. | **Not a same-origin sandbox:** same-origin code can call `sign()` or read IndexedDB directly. Cross-consumer isolation requires separate origins (e.g. hosting Vault in a dedicated origin behind `@libid/popup`). | [`src/vault.test.ts`](src/vault.test.ts) |
-| | Protected | While locked, same-origin code cannot sign with sealed keys. While unlocked, P-256 wrapping private key stays non-extractable inside WebCrypto and unlocked state lives only in private fields of one `Vault` instance until `lock()` or `close()`. | **Not protected while unlocked:** same-origin code sharing the unlocked `Vault` handle can sign until `lock()` / `close()`, or prompt the user via `unlock()`. | [`src/unlock.ts`](src/unlock.ts), [`src/protection.test.ts`](src/protection.test.ts) |
+| **Malicious same-origin script or untrusted subdomain** | Unprotected | No API returns private key bytes; `Scope` exposes no reference to `Vault` or sibling scopes. | **Not a same-origin sandbox:** same-origin code can call `sign()` or read IndexedDB directly. Cross-consumer isolation requires separate origins (e.g. hosting Vault in a dedicated origin behind `@libid/popup`). | [`src/vault.test.ts`](src/vault.test.ts) |
+| | Protected | While locked, same-origin code cannot sign with sealed keys. While unlocked, the P-256 wrapping private key stays non-extractable inside WebCrypto and unlocked state lives only in private fields of one `Vault` instance until `lock()` or `close()`. | **Not protected against active same-origin XSS:** the PRF input is a public constant, so malicious same-origin code that hooks or invokes `navigator.credentials.get()` during one user-approved prompt can capture the raw PRF output and decrypt current and future sealed keys offline (and because `rp.id` is `location.hostname`, subdomains or other ports on the same host share the RP ID; host Vault on a dedicated hostname with no untrusted subdomains). Rotation requires `wipe()`. | [`src/unlock.ts`](src/unlock.ts), [`src/protection.test.ts`](src/protection.test.ts) |
 | **Lost, deleted, or replaced unlock passkey** | Protected | Failed `unlock()` writes nothing and never downgrades (`cancelled` if missing/declined, `not-found` if replaced). Listing and generating new keys still work; `wipe()` resets the vault. | **All sealed keys are permanently unrecoverable** (no recovery/backup mechanism). | [`src/protection.test.ts`](src/protection.test.ts) |
 | **Lost, deleted, or replaced passkey key** | Both | Key stays listed; `sign()` fails with `cancelled`. Caller can remove it via `scope.delete()`. | Browsers report both user decline and missing credential as `NotAllowedError` (`cancelled`); replaced credential is not protected. | [`src/passkey.test.ts`](src/passkey.test.ts) |
-| **Secrets in memory** | Both | `ed25519` private keys, P-256 wrapping private keys, and PRF HKDF keys exist only as WebCrypto `CryptoKey`s. `secp256k1` scalars, `ml-dsa-65` seeds/expanded keys, `ml-kem-768` seeds/decapsulation keys, and raw PRF output buffers are zeroed via `wipeBytes()` in `finally` blocks and on `lock()` / `close()`. In unprotected mode, the ML-KEM-768 seed is decrypted only for the duration of one `unseal()` lease and wiped immediately after. | **Best-effort in JS:** JavaScript engines do not guarantee zeroization against GC copies, JIT spills, or swap, and `CryptoKey` handles remain alive until collected. | [`src/seal.ts`](src/seal.ts), [`src/unlock.ts`](src/unlock.ts), [`src/key-types/secp256k1.ts`](src/key-types/secp256k1.ts), [`src/key-types/ml-dsa.ts`](src/key-types/ml-dsa.ts) |
-| **Crash or tab close mid-operation** | Both | Every multi-record mutation (`generate` + header init, `protect`, `wipe`) commits in one IndexedDB transaction after all crypto finishes. | OS/disk hardware failure outside IndexedDB's own durability guarantees is not tested. | [`e2e/crash.spec.ts`](e2e/crash.spec.ts) |
+| **Secrets in memory** | Both | `ed25519` private keys, P-256 wrapping private keys, and PRF HKDF keys exist only as WebCrypto `CryptoKey`s. `secp256k1` scalars, `ml-dsa-65` seeds/expanded keys, `ml-kem-768` seeds/decapsulation keys, and raw PRF output buffers are zeroed via `wipeBytes()` in `finally` blocks and on `lock()` / `close()`. In unprotected mode, the ML-KEM-768 seed is decrypted only for one `unseal()` lease and wiped immediately. `lock()`/`close()` invalidate any in-flight `unlock()` or `protect()` via a monotonic epoch so completed async work never re-unlocks or retains secrets. | **Best-effort in JS:** JavaScript engines do not guarantee zeroization against GC copies, JIT spills, immutable `BigInt` temporaries created inside `@noble/curves` during `secp256k1` signing, or OS swap; `CryptoKey` handles remain alive until collected. | [`src/seal.ts`](src/seal.ts), [`src/unlock.ts`](src/unlock.ts), [`src/protection.test.ts`](src/protection.test.ts) |
+| **Crash or tab close mid-operation** | Both | Every multi-record mutation commits in one IndexedDB `readwrite` transaction with `{ durability: 'strict' }` after all crypto finishes. | Hardware/OS failure beneath IndexedDB's own `strict` durability implementation is not tested. | [`e2e/crash.spec.ts`](e2e/crash.spec.ts) |
 
 ---
 
@@ -39,15 +39,15 @@ Trusted base: the browser engine, WebCrypto, IndexedDB, OS process isolation, an
 
 ### 2.1 IndexedDB Schema
 
-One IndexedDB database (default `'vault'`), schema version `1`, two object stores:
+One IndexedDB database (default `'vault'`), schema version `1`, two object stores (`meta` with `keyPath: null` and `keys` with `keyPath: ['scope', 'id']`, both validated on open):
 
 | Store | Key | Record contents | Integrity check |
 |---|---|---|---|
-| `meta` | `'header'` | `{ v: 1, wrappingPublicKey: { p256, mlKem768 }, protection }` | Strict shape, on-curve P-256 SPKI, valid FIPS 203 ML-KEM-768 key, exact `CryptoKey` type/extractability/algorithm/usages (unprotected), or dual-KEK AES-GCM AAD over all header fields (protected). Any foreign key in `meta` or keys without a header -> `corrupted`. |
-| `keys` | `[scope, id]` | Sealed key: `{ v: 1, scope, id, type, publicKey, createdAt, label?, sealed: { ephemeralPublicKey, kemCiphertext, iv, ciphertext } }` | `id = base64url(SHA-256(encode('vault/v1/key-id', scope, type, publicKey)))` verified on `list()`; AAD binds every stored field; post-sign verification against `publicKey`. |
-| `keys` | `[scope, id]` | Passkey key: `{ v: 1, scope, id, type, publicKey, credentialId, createdAt, label? }` | `id = base64url(SHA-256(encode('vault/v1/key-id', scope, type, credentialId)))` verified on `list()`; P-256 SPKI validated on read; ES256 assertion + UV + origin + challenge verified on `sign()`. |
+| `meta` | `'header'` | `{ v: 1, wrappingPublicKey: { p256, mlKem768 }, protection }` | Strict shape, on-curve P-256 SPKI, valid FIPS 203 §7.2 ML-KEM-768 modulus check, exact `CryptoKey` type/extractability/algorithm/usages (unprotected), or dual-KEK AES-GCM AAD over all header fields (protected). Any foreign key in `meta` or keys without a header -> `corrupted`. |
+| `keys` | `[scope, id]` | Sealed key: `{ v: 1, scope, id, type, publicKey, createdAt, label?, sealed: { ephemeralPublicKey, kemCiphertext, iv, ciphertext } }` | `id = base64url(SHA-256(encode('vault/v1/key-id', scope, type, publicKey)))` verified on `list()`; AAD binds every stored field; post-sign verification catches key substitution. |
+| `keys` | `[scope, id]` | Passkey key: `{ v: 1, scope, id, type, publicKey, credentialId, createdAt, label? }` | `id = base64url(SHA-256(encode('vault/v1/key-id', scope, type, credentialId)))` verified on `list()`; P-256 SPKI validated on read; ES256 assertion + UV + origin + challenge verified on `sign()` and `add()`. |
 
-All hashed and authenticated tuples use unambiguous binary TLV framing (`1-byte tag || 4-byte uint32 length || payload`, `src/bytes.ts`), preventing boundary ambiguity and type collisions.
+All hashed and authenticated tuples use unambiguous binary TLV framing (`1-byte tag || 4-byte uint32 length || payload`, [`src/bytes.ts`](src/bytes.ts)), preventing boundary ambiguity and type collisions.
 
 ### 2.2 Hybrid Post-Quantum Key Hierarchy
 
@@ -78,20 +78,20 @@ Per-key hybrid sealing (seal.ts):
 
 - **Why Dual-PRF HKDF (`salt = pqSecret`, `IKM = ecdhSecret`, `info = SHA-512(transcript)`):**
   - `HKDF-Extract` computes `HMAC-SHA-256(pqSecret, ecdhSecret)`. If a quantum computer breaks P-256, `pqSecret` keys HMAC-SHA-256 as a 256-bit PRF; if ML-KEM-768 were ever broken, `ecdhSecret` provides ~256 bits of min-entropy extracted by HMAC-SHA-256.
-  - Hashing the full transcript with SHA-512 (64 bytes) provides full post-quantum collision resistance and IND-CCA2 key-commitment binding while staying well under OpenSSL/WebCrypto's 1,024-byte HKDF `info` cap.
+  - Hashing the transcript with SHA-512 (64 bytes) binds both public keys and both ciphertexts while staying well under OpenSSL/WebCrypto's 1,024-byte HKDF `info` cap. (Note: AES-GCM itself is not key-committing; key substitution against a sealed record is caught by post-sign signature verification against `record.publicKey`.)
   - Every symmetric cipher is AES-256-GCM (128-bit post-quantum security against Grover's algorithm).
 
 ### 2.3 Passkey Keys & Fresh-Device Recovery
 
-Passkey keys are discoverable WebAuthn ES256 credentials (`residentKey: 'required'`, `userVerification: 'required'`). Each credential gets a 32-byte `user.id` consisting of a 16-byte scope mark (`SHA-256(encode('vault/v1/passkey-scope', scope))[0..16]`) plus 16 random bytes so multiple passkeys in one scope never overwrite each other at the authenticator.
+Passkey keys are discoverable WebAuthn ES256 credentials (`residentKey: 'required'`, `userVerification: 'required'`). User verification is checked in `authenticatorData` on both creation (`getAuthenticatorData()`) and assertions. Each credential uses a 32-byte `user.id` of 16-byte scope mark (`SHA-256(encode('vault/v1/passkey-scope', scope))[0..16]`) plus 16 random bytes so multiple passkeys in one scope never overwrite each other at the authenticator.
 
-On a fresh device, `scope.add('passkey')` runs a discoverable `get()`, verifies the scope mark in `userHandle`, and checks if the key is already stored (returning it with 1 prompt if so). Otherwise it issues a second `get()` for that `credentialId` (waiting briefly for page focus on Safari) and recovers the unique P-256 SPKI public key shared by both ECDSA assertions, reconstructing the exact `id` and `publicKey` that `generate('passkey')` originally stored.
+On a fresh device, `scope.add('passkey')` runs a discoverable `get()`, verifies the scope mark in `userHandle`, and checks if the key is already stored (verifying the stored `publicKey` against the live assertion before returning it with 1 prompt). Otherwise it issues a second `get()` for that `credentialId` (waiting briefly for page focus on Safari) and recovers the unique P-256 SPKI public key shared by both ECDSA assertions, reconstructing the exact `id` and `publicKey` that `generate('passkey')` originally stored.
 
 ### 2.4 Versioning, Migration, Eviction & Dependencies
 
-- **Versioning:** `FORMAT_VERSION = 1` governs both the IndexedDB schema version and every record's `v` field. A newer IndexedDB schema rejects `Vault.open()` with `incompatible`. A well-formed unknown key type (`/^[a-z0-9-]{1,32}$/`) rejects only that scope with `incompatible` (adding new key types like `ml-dsa-44` or `ml-dsa-87` needs no format bump). A future v2 schema upgrade would run structural changes inside `onupgradeneeded` and lazily re-seal v1 records outside transactions (since `onupgradeneeded` cannot await WebCrypto).
+- **Versioning:** `FORMAT_VERSION = 1` governs both the IndexedDB schema version and every record's `v` field. A newer IndexedDB schema rejects `Vault.open()` with `incompatible`. A database at version 1 missing the required store schema rejects `Vault.open()` with `corrupted` (such a foreign database is not wiped by Vault). A well-formed unknown key type (`/^[a-z0-9-]{1,32}$/`) rejects reads/deletes in its scope and blocks vault-wide `protect()` with `incompatible` (adding new key types like `ml-dsa-44` or `ml-dsa-87` needs no format bump). A future v2 schema upgrade would run structural changes inside `onupgradeneeded` and lazily re-seal v1 records outside transactions.
 - **Eviction & `navigator.storage.persist()`:** Vault never calls `navigator.storage.persist()` — persistence is origin-wide, prompts in Firefox, and offers no guarantee; the application decides. If storage is evicted (or deleted while open), `onversionchange` drops the connection and the vault cleanly observes `'empty'`. Applications expecting protection should check `await vault.state()` before calling `generate()`.
-- **Dependencies:** Only three pinned, zero-transitive-dependency, independently audited packages from the `@noble` suite:
+- **Dependencies:** Three pinned, zero-transitive-dependency, independently audited packages from the `@noble` suite:
   - `@noble/hashes@2.5.0`: synchronous SHA-256 before WebAuthn prompts (preserving user gestures).
   - `@noble/curves@2.5.0`: `secp256k1` (absent from WebCrypto), strict RFC 8032 `ed25519` verification (avoiding WebKit's verify crash), and P-256 point validation / ECDSA public-key recovery (avoiding WebKit's off-curve raw import quirk).
   - `@noble/post-quantum@0.8.0`: FIPS 203 `ml_kem768` (hybrid storage sealing) and FIPS 204 `ml_dsa65` (post-quantum signatures), absent from WebCrypto.
@@ -103,7 +103,7 @@ On a fresh device, `scope.add('passkey')` runs a discoverable `get()`, verifies 
 ```mermaid
 stateDiagram-v2
   [*] --> Empty
-  Empty --> Unprotected: generate
+  Empty --> Unprotected: generate, add
   Empty --> Protected: protect
   Unprotected --> Protected: protect
   state Protected {
@@ -118,18 +118,18 @@ stateDiagram-v2
 ```
 
 - **No downgrade:** No code path writes an unprotected header over a protected one. Failed `unlock()` writes nothing. Deleting the header while key records exist enters `Corrupted` (never `Empty`), recoverable only via `wipe()`.
-- **User gestures:** Every call that may show a WebAuthn prompt (`generate('passkey')`, `add('passkey')`, `sign(passkeyKey, ...)`, `protect()`, `unlock()`) calls `navigator.credentials.create/get` synchronously before its first `await`.
+- **User gestures:** Every call that may show a WebAuthn prompt (`generate('passkey')`, `add('passkey')`, `sign(passkeyKey, ...)`, `protect()` on an unprotected vault, and `unlock()` with a cached credential id) calls `navigator.credentials.create/get` synchronously before its first `await`.
 
 ---
 
 ## 4. Concurrency & ACID Guarantees
 
-IndexedDB transactions auto-commit in Firefox and WebKit if an `await` settles in a non-IDB task (including `crypto.subtle`). All cryptography therefore executes **outside** IndexedDB transactions, followed by a single atomic `readwrite` transaction over `['meta', 'keys']` that re-checks preconditions:
+IndexedDB transactions auto-commit in Firefox and WebKit if an `await` settles in a non-IDB task (including `crypto.subtle`). All cryptography therefore executes **outside** IndexedDB transactions, followed by a single atomic `readwrite` transaction (`{ durability: 'strict' }`) over `['meta', 'keys']` that re-checks preconditions:
 
 - **Concurrent first-time setup:** Two tabs calling `generate()` on an empty vault each prepare a candidate header and sealed key; the winner inserts the header, the loser detects the mismatch inside its commit transaction and re-seals to the winning header (up to 3 attempts, else retryable `unavailable`).
-- **Atomic `protect()`:** Creates the unlock passkey, generates fresh P-256 + ML-KEM-768 wrapping keys, re-seals every sealed key outside any transaction, then commits the new header + all re-sealed records in one transaction only if the header and key set are unchanged (retrying the re-seal without re-prompting if storage changed concurrently).
-- **Concurrent `add('passkey')`:** Inside its commit transaction, checks if `[scope, id]` was already inserted by another tab and returns the validated existing record instead of failing with `ConstraintError`.
-- **Stale contexts & notifications:** `openDatabase` handles `onblocked` (closing late leaked connections) and `onversionchange` (closing immediately so upgrades/deletes never stall). After every committed write, a data-free `'changed'` message is sent over `BroadcastChannel('libid-vault:' + name)` so other tabs re-read storage.
+- **Atomic `protect()`:** Fast-fails without prompting if this context already observed a protected vault; otherwise creates the unlock passkey (checking UV), generates fresh P-256 + ML-KEM-768 wrapping keys, pre-expands the old decapsulation key and new encapsulation key once across bounded batches of sealed keys outside any transaction, and commits the new header + all re-sealed records in one transaction only if the header and key set are unchanged.
+- **Concurrent `add('passkey')`:** Commits via optimistic header checks without re-prompting, and if another tab inserted the same `[scope, id]` concurrently, verifies the stored record's `publicKey` matches the recovered public key before returning it.
+- **Stale contexts & notifications:** `openDatabase` handles `onblocked`, aborts upgrades if closed mid-open, and closes immediately on `onversionchange` so upgrades/deletes never stall. After every committed write that mutates storage, a best-effort data-free `'changed'` message is sent over `BroadcastChannel('libid-vault:' + name)`.
 
 ---
 
@@ -137,10 +137,13 @@ IndexedDB transactions auto-commit in Firefox and WebKit if an `await` settles i
 
 ```ts
 import { keccak_256 } from '@noble/hashes/sha3.js'
-import { Vault, VaultError } from '@libid/vault'
+import { Vault } from '@libid/vault'
 
 const vault = await Vault.open()
 const scope = vault.scope('https://app.example')
+
+// Check browser PRF capability once on load (outside click handlers)
+const canProtect = (await Vault.protectionSupport()) === 'unknown'
 
 // Classical & post-quantum keys generate without unlocking or prompting
 const edKey = await scope.generate('ed25519', { label: 'Identity' })
@@ -156,19 +159,20 @@ const digest = keccak_256(msg)
 const ethSig = await scope.sign(evmKey, digest, { prehashed: true })
 // ethSig.bytes = 64B compact low-S (r || s), ethSig.recovery = 0 | 1 (v = 27 + recovery)
 
-// Passkeys and protection (callable directly inside click handlers)
+// Passkeys and protection: call directly inside click handlers with no preceding await
 const pk = await scope.generate('passkey', { label: 'Laptop' })
 const pkSig = await scope.sign(pk, msg)
 const adopted = await scope.add('passkey') // fresh device recovery
 
-if ((await Vault.protectionSupport()) === 'unknown') {
-  await vault.protect() // atomic upgrade + hybrid key rotation
+if (canProtect) {
+  await vault.protect() // atomic upgrade + hybrid key rotation (leaves this tab unlocked)
 }
-await vault.unlock() // 1 prompt per context; never persisted
 vault.lock()
+// In a new tab or after lock(), call from a click handler:
+await vault.unlock() // 1 prompt per context; never persisted
 ```
 
-All operational errors are `VaultError` with exhaustive `code` (`unavailable`, `corrupted`, `incompatible`, `not-found`, `cancelled`, `unsupported`, `locked`, `protected`) and `retryable` (`true` only for `unavailable`). Programming errors (closed vault, invalid arguments, unknown sign option) throw `InvalidStateError` or `TypeError` before touching storage.
+All operational errors (IndexedDB, WebCrypto, WebAuthn, corruption, version mismatch) are `VaultError` with exhaustive `code` (`unavailable`, `corrupted`, `incompatible`, `not-found`, `cancelled`, `unsupported`, `locked`, `protected`) and `retryable` (`true` only for `unavailable`). Programming errors (closed vault, invalid arguments, unknown option keys) throw `InvalidStateError` or `TypeError` before touching storage or prompting.
 
 ---
 
@@ -188,6 +192,6 @@ All operational errors are `VaultError` with exhaustive `code` (`unavailable`, `
 ## 7. Known Limitations
 
 - **Single unlock passkey with no recovery:** losing the unlock passkey loses all sealed keys; `wipe()` is the only way to start over.
-- **Orphan credentials at passkey providers:** `scope.delete()` on a passkey key and a failed `protect()` after credential creation leave the credential at the user's authenticator/provider (relevant to YubiKey resident-key slot limits).
-- **Best-effort `BroadcastChannel`:** notifications can be lost if a tab closes immediately after commit; external edits outside Vault are not notified.
+- **Orphan credentials at passkey providers:** `scope.delete()` on a passkey key and a failed `protect()` after credential creation leave the credential at the user's authenticator/provider (relevant to YubiKey resident-key slot limits). Unlock passkeys include their creation date to help users distinguish active from stale credentials.
+- **Best-effort `BroadcastChannel`:** notifications can be lost if a tab closes immediately after commit or in opaque origins; external edits outside Vault are not notified.
 - **Browser passkey/PRF matrix:** Chromium virtual-authenticator WebAuthn/PRF paths are fully automated in Playwright; Firefox and Safari real hardware/platform authenticator quirks (two-step `hmac-secret`, Safari focus delay, Safari < 26.4 lacking security-key PRF) are handled in code and unit-tested via mocks, and require physical authenticators for live verification.

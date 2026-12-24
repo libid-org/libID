@@ -106,6 +106,8 @@ interface StoredCredential {
 export interface FakeAuthenticatorConfig {
   /** Whether PRF works at all (default: true). */
   prfMode: 'inline' | 'two-step' | 'unsupported'
+  /** Optional raw value to return for `prf.results.first` (to test malformed/wrong-length PRF outputs). */
+  prfResultOverride?: { value: unknown }
   /** Whether authenticator sets the UV flag (default: true). */
   userVerified: boolean
   /** Simulate Safari 27.2 omitting `getPublicKey()` when extensions are present. */
@@ -128,11 +130,17 @@ export interface FakeAuthenticatorConfig {
 
 class FakeAttestationResponse {
   readonly #publicKeySpki: Bytes | null
+  readonly #authenticatorData: Bytes
   readonly #alg: number
 
-  constructor(publicKeySpki: Bytes | null, alg = -7) {
+  constructor(publicKeySpki: Bytes | null, authenticatorData: Bytes, alg = -7) {
     this.#publicKeySpki = publicKeySpki
+    this.#authenticatorData = authenticatorData
     this.#alg = alg
+  }
+
+  getAuthenticatorData(): ArrayBuffer {
+    return copyBytes(this.#authenticatorData).buffer
   }
 
   getPublicKey(): ArrayBuffer | null {
@@ -307,9 +315,13 @@ export class FakeWebAuthn {
     const extensions: Record<string, unknown> = {}
     if (prfInput !== undefined) {
       if (this.config.prfMode === 'inline') {
+        const first =
+          this.config.prfResultOverride !== undefined
+            ? this.config.prfResultOverride.value
+            : copyBytes(hmac(sha256, prfKey, prfInput)).buffer
         extensions.prf = {
           enabled: true,
-          results: { first: copyBytes(hmac(sha256, prfKey, prfInput)).buffer },
+          results: { first },
         }
       } else if (this.config.prfMode === 'two-step') {
         extensions.prf = { enabled: true }
@@ -318,8 +330,11 @@ export class FakeWebAuthn {
       }
     }
 
+    const rpIdHash = sha256(new TextEncoder().encode(new URL(this.config.origin).hostname))
+    const flags = 0x01 | (this.config.userVerified ? 0x04 : 0x00)
+    const authenticatorData = concatBytes(rpIdHash, Uint8Array.of(flags), new Uint8Array(4))
     const omitPk = this.config.omitPublicKeyOnCreateWithExtensions && pk.extensions !== undefined
-    const response = new FakeAttestationResponse(omitPk ? null : publicKeySpki)
+    const response = new FakeAttestationResponse(omitPk ? null : publicKeySpki, authenticatorData)
     return Promise.resolve(
       new FakePublicKeyCredential(copyBytes(id), response, extensions) as unknown as Credential,
     )
@@ -376,8 +391,12 @@ export class FakeWebAuthn {
     const prfInput = extractPrfInput(pk.extensions)
     const extensions: Record<string, unknown> = {}
     if (prfInput !== undefined && this.config.prfMode !== 'unsupported') {
+      const first =
+        this.config.prfResultOverride !== undefined
+          ? this.config.prfResultOverride.value
+          : copyBytes(hmac(sha256, selected.prfKey, prfInput)).buffer
       extensions.prf = {
-        results: { first: copyBytes(hmac(sha256, selected.prfKey, prfInput)).buffer },
+        results: { first },
       }
     }
 

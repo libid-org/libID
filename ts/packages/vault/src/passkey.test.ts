@@ -1,11 +1,18 @@
 import { p256 } from '@noble/curves/nist.js'
 import { sha256 } from '@noble/hashes/sha2.js'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { concatBytes, equalBytes } from './bytes.js'
 import { Vault } from './index.js'
 import { publicKeyCandidates, sharedPublicKey } from './key-types/passkey.js'
-import { P256_SPKI_PREFIX } from './p256-spki.js'
-import { FakeWebAuthn, installFakeIndexedDb, uniqueDbName } from './test-helpers.js'
+import { P256_SPKI_PREFIX, p256PointToSpki } from './p256-spki.js'
+import {
+  FakeWebAuthn,
+  installFakeIndexedDb,
+  putRawKey,
+  readRawKey,
+  uniqueDbName,
+} from './test-helpers.js'
+import { secondPrompt } from './webauthn.js'
 
 describe('Passkey keys: multi-passkey, UV verification, and fresh-device recovery', () => {
   let webauthn: FakeWebAuthn
@@ -123,12 +130,22 @@ describe('Passkey keys: multi-passkey, UV verification, and fresh-device recover
     tab2.close()
   })
 
-  it('enforces user verification in authenticatorData and classifies cancelled/lost passkeys', async () => {
-    const vault = await Vault.open({ name: uniqueDbName('uv-check') })
+  it('enforces user verification on create and sign, catches swapped passkey publicKey on add, and classifies lost passkeys', async () => {
+    const dbName = uniqueDbName('uv-check')
+    const vault = await Vault.open({ name: dbName })
     const scope = vault.scope('app')
+
+    // Missing UV on generate('passkey') -> unsupported
+    webauthn.config.userVerified = false
+    await expect(scope.generate('passkey')).rejects.toMatchObject({
+      code: 'unsupported',
+      retryable: false,
+    })
+    webauthn.config.userVerified = true
+
     const pk = await scope.generate('passkey')
 
-    // Authenticator responds without UV flag -> unsupported
+    // Authenticator responds without UV flag on sign -> unsupported
     webauthn.config.userVerified = false
     await expect(scope.sign(pk, new Uint8Array([1]))).rejects.toMatchObject({
       code: 'unsupported',
@@ -142,6 +159,14 @@ describe('Passkey keys: multi-passkey, UV verification, and fresh-device recover
     await expect(scope.sign(pk, new Uint8Array([1]))).rejects.toMatchObject({ code: 'corrupted' })
     webauthn.config.origin = savedOrigin
 
+    // Tampered stored publicKey for passkey is caught by add('passkey') instead of silently returning it
+    const raw = (await readRawKey(dbName, 'app', pk.id)) as Record<string, unknown>
+    const decoy = p256.keygen()
+    const decoySpki = p256PointToSpki(p256.getPublicKey(decoy.secretKey, false))
+    await putRawKey(dbName, { ...raw, publicKey: decoySpki })
+    await expect(scope.add('passkey')).rejects.toMatchObject({ code: 'corrupted' })
+    await putRawKey(dbName, raw)
+
     // Deleted/lost passkey at provider -> stays listed, sign fails with cancelled
     webauthn.deleteCredential(pk.credentialId)
     expect(await scope.list()).toHaveLength(1)
@@ -150,6 +175,59 @@ describe('Passkey keys: multi-passkey, UV verification, and fresh-device recover
       retryable: false,
     })
     vault.close()
+  })
+
+  it('waits for window focus in secondPrompt and throws unavailable if focus never returns', async () => {
+    const savedDoc = Object.getOwnPropertyDescriptor(globalThis, 'document')
+    const savedWin = Object.getOwnPropertyDescriptor(globalThis, 'window')
+    const listeners = new Set<() => void>()
+    let focused = false
+
+    Object.defineProperty(globalThis, 'document', {
+      value: { hasFocus: () => focused },
+      writable: true,
+      configurable: true,
+    })
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        addEventListener: (event: string, fn: () => void) => {
+          if (event === 'focus') listeners.add(fn)
+        },
+        removeEventListener: (event: string, fn: () => void) => {
+          if (event === 'focus') listeners.delete(fn)
+        },
+      },
+      writable: true,
+      configurable: true,
+    })
+
+    try {
+      // 1. Focus arrives within window -> starts prompt and resolves
+      const expected = { id: 'ok' } as unknown as Credential
+      const pending = secondPrompt(() => Promise.resolve(expected))
+      focused = true
+      for (const fn of listeners) fn()
+      expect(await pending).toBe(expected)
+      expect(listeners.size).toBe(0)
+
+      // 2. Focus never returns -> rejects with retryable unavailable after FOCUS_WAIT_MS
+      vi.useFakeTimers()
+      focused = false
+      const timedOut = secondPrompt(() => Promise.resolve(expected))
+      const assertion = expect(timedOut).rejects.toMatchObject({
+        code: 'unavailable',
+        retryable: true,
+      })
+      await vi.advanceTimersByTimeAsync(2500)
+      await assertion
+      expect(listeners.size).toBe(0)
+    } finally {
+      vi.useRealTimers()
+      if (savedDoc) Object.defineProperty(globalThis, 'document', savedDoc)
+      else delete (globalThis as Record<string, unknown>).document
+      if (savedWin) Object.defineProperty(globalThis, 'window', savedWin)
+      else delete (globalThis as Record<string, unknown>).window
+    }
   })
 
   it('handles malformed DER and mismatched signatures cleanly in publicKeyCandidates/sharedPublicKey', () => {

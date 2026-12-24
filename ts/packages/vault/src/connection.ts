@@ -5,6 +5,7 @@ export class Connection {
   readonly #name: string
   #db: Promise<IDBDatabase> | undefined
   #closed = false
+  #closeWaiters = new Set<() => void>()
 
   constructor(name: string) {
     this.#name = name
@@ -19,9 +20,12 @@ export class Connection {
   }
 
   close(): void {
+    if (this.#closed) return
     this.#closed = true
     const pending = this.#db
     this.#db = undefined
+    for (const notify of this.#closeWaiters) notify()
+    this.#closeWaiters.clear()
     pending?.then(
       (db) => db.close(),
       () => {},
@@ -30,7 +34,7 @@ export class Connection {
 
   /**
    * Acquires the live connection right before opening a transaction so calls racing with
-   * `close()` fail with `InvalidStateError` and calls after `versionchange` transparently reopen.
+   * `close()` fail immediately with `InvalidStateError` and calls after `versionchange` reopen.
    */
   async transact<T>(
     stores: readonly Store[],
@@ -45,15 +49,38 @@ export class Connection {
   #connect(): Promise<IDBDatabase> {
     if (this.#closed) return Promise.reject(closedError())
     if (!this.#db) {
-      const pending = openDatabase(this.#name, () => {
-        if (this.#db === pending) this.#db = undefined
-      })
+      const pending = openDatabase(
+        this.#name,
+        () => {
+          if (this.#db === pending) this.#db = undefined
+        },
+        () => this.#closed,
+      )
       this.#db = pending
       pending.catch(() => {
         if (this.#db === pending) this.#db = undefined
       })
     }
-    return this.#db
+    const dbPromise = this.#db
+    // Reject callers immediately if `close()` runs while `indexedDB.open()` is blocked.
+    return new Promise<IDBDatabase>((resolve, reject) => {
+      const onClose = () => reject(closedError())
+      this.#closeWaiters.add(onClose)
+      dbPromise.then(
+        (db) => {
+          this.#closeWaiters.delete(onClose)
+          if (this.#closed) {
+            reject(closedError())
+          } else {
+            resolve(db)
+          }
+        },
+        (error) => {
+          this.#closeWaiters.delete(onClose)
+          reject(error)
+        },
+      )
+    })
   }
 }
 

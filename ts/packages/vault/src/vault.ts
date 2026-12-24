@@ -2,7 +2,12 @@ import { Changes } from './changes.js'
 import { Connection, closedError } from './connection.js'
 import { VaultError } from './errors.js'
 import { protectVault } from './protect.js'
-import { createUnlockPasskey, type ProtectionSupport, protectionSupport } from './protection.js'
+import {
+  createUnlockPasskey,
+  type ProtectionSupport,
+  protectionSupport,
+  UNLOCK_KIND,
+} from './protection.js'
 import { isScopeName, MAX_SCOPE_NAME_LENGTH } from './records.js'
 import { Scope } from './scope.js'
 import { clearAll, KEYS_STORE, META_STORE } from './storage.js'
@@ -35,11 +40,14 @@ export class Vault {
   /**
    * Opens the vault database without writing to storage.
    * Reads the header to cache the unlock credential id for gesture-safe `unlock()`.
-   * A corrupted vault still opens so `wipe()` remains reachable.
+   * A vault with corrupted records still opens so `wipe()` remains reachable.
    */
   static async open(options: OpenOptions = {}): Promise<Vault> {
     if (typeof options !== 'object' || options === null || Array.isArray(options)) {
       throw new TypeError('options must be an object')
+    }
+    for (const key of Object.keys(options)) {
+      if (key !== 'name') throw new TypeError(`Unknown open option: ${key}`)
     }
     const { name = 'vault' } = options
     if (typeof name !== 'string' || name.length === 0) {
@@ -51,7 +59,8 @@ export class Vault {
     try {
       await readHeaderInto(connection, vault.#unlock)
     } catch (error) {
-      if (!(error instanceof VaultError)) {
+      // Allow opening a corrupted vault so callers can recover via `wipe()`.
+      if (!(error instanceof VaultError && error.code === 'corrupted')) {
         vault.close()
         throw error
       }
@@ -88,15 +97,23 @@ export class Vault {
 
   /**
    * Atomically upgrades an empty or unprotected vault to passkey protection.
-   * Starts passkey creation synchronously before any await so it can run directly from a user gesture.
-   * Rotates the hybrid wrapping key pair and re-seals every sealed key in one transaction.
+   * Starts passkey creation synchronously before any await on an unprotected vault so it can run
+   * directly from a user gesture. Rotates the hybrid wrapping key pair and re-seals all keys in one tx.
    */
   async protect(): Promise<void> {
     if (this.#connection.closed) throw closedError()
+    // Avoid creating an orphan passkey when this context already observed a protected vault.
+    if (this.#unlock.credentialId !== undefined) {
+      const current = await readHeaderInto(this.#connection, this.#unlock)
+      if (current?.protection.kind === UNLOCK_KIND) {
+        throw new VaultError('protected', 'The vault is already protected')
+      }
+    }
+    const startEpoch = this.#unlock.epoch
     const pending = createUnlockPasskey()
     const secret = await pending
-    await protectVault(this.#connection, this.#unlock, secret)
-    this.#changes.notify()
+    await protectVault(this.#connection, this.#unlock, secret, startEpoch)
+    if (!this.#connection.closed) this.#changes.notify()
   }
 
   /**
@@ -116,6 +133,7 @@ export class Vault {
 
   /** Atomically removes every key of every scope and the vault header. Works in any state, including locked or corrupted. */
   async wipe(): Promise<void> {
+    if (this.#connection.closed) throw closedError()
     await this.#connection.transact([META_STORE, KEYS_STORE], 'readwrite', async (tx) => {
       clearAll(tx)
     })
@@ -135,7 +153,7 @@ export class Vault {
 
   /** Locks this context, zeroes in-memory secrets, and closes the underlying database connection. */
   close(): void {
-    this.#unlock.lock()
+    this.#unlock.close()
     this.#connection.close()
     this.#changes.close()
   }

@@ -22,7 +22,7 @@ export interface Secp256k1SignOptions {
 /** Low-S RFC 6979 secp256k1 ECDSA signature with recovery id (`yParity`) for `ecrecover`. */
 export interface Secp256k1Signature {
   /** 64-byte compact `r || s` signature (canonical low-S). */
-  readonly bytes: Bytes
+  readonly bytes: Uint8Array<ArrayBuffer>
   /** Recovery bit (`0 | 1`; Ethereum `v = 27 + recovery`, EIP-1559 `yParity = recovery`). */
   readonly recovery: 0 | 1
 }

@@ -1,6 +1,6 @@
 import { p256 } from '@noble/curves/nist.js'
 import { sha256 } from '@noble/hashes/sha2.js'
-import { type Bytes, copyBytes, encode, equalBytes, toBase64Url } from '../bytes.js'
+import { type Bytes, copyBytes, encode, equalBytes, isUint8Array, toBase64Url } from '../bytes.js'
 import { VaultError } from '../errors.js'
 import { isP256Spki, P256_SPKI_PREFIX, p256PointToSpki } from '../p256-spki.js'
 import { corrupted, readBytes } from '../readers.js'
@@ -25,14 +25,14 @@ const DEFAULT_USER_NAME = 'Vault key'
 const VERIFY_OPTIONS = { prehash: true, lowS: false, format: 'der' } as const
 
 export interface PasskeyPart {
-  readonly credentialId: Bytes
+  readonly credentialId: Uint8Array<ArrayBuffer>
 }
 
 /** WebAuthn ES256 assertion returned by signing with a passkey key (`signature` is ASN.1 DER). */
 export interface PasskeySignature {
-  readonly authenticatorData: Bytes
-  readonly clientDataJSON: Bytes
-  readonly signature: Bytes
+  readonly authenticatorData: Uint8Array<ArrayBuffer>
+  readonly clientDataJSON: Uint8Array<ArrayBuffer>
+  readonly signature: Uint8Array<ArrayBuffer>
 }
 
 type PasskeyKeyType = KeyType<PasskeyPart, PasskeySignature, PasskeyPart, undefined> & {
@@ -116,6 +116,8 @@ export const passkey: PasskeyKeyType = {
     const { credentialId } = first
     return {
       identity: credentialId,
+      // Authenticate an already-stored record's publicKey against the live assertion we just received.
+      verifyStored: (record) => verifyAssertion(first, record.publicKey),
       async complete() {
         const secondChallenge = randomChallenge()
         const allowCredentials = [{ type: 'public-key' as const, id: credentialId }]
@@ -186,7 +188,7 @@ function readCreatedPasskey(credential: Credential | null): {
   credentialId: Bytes
   publicKey: Bytes
 } {
-  const { credentialId, response } = extractCreatedCredential(credential)
+  const { credentialId, response } = extractCreatedCredential(credential, 'The new passkey')
   const spki = response.getPublicKey()
   const publicKey = spki === null ? undefined : new Uint8Array(spki)
   if (
@@ -243,7 +245,9 @@ function checkAssertion(
     return 'the assertion clientDataJSON does not match this challenge'
   }
   const currentOrigin =
-    typeof globalThis.location === 'object' && typeof globalThis.location.origin === 'string'
+    typeof globalThis.location === 'object' &&
+    globalThis.location !== null &&
+    typeof globalThis.location.origin === 'string'
       ? globalThis.location.origin
       : undefined
   if (
@@ -327,6 +331,6 @@ export function sharedPublicKey(
 }
 
 function readCredentialIdArgument(value: unknown): Bytes {
-  if (!(value instanceof Uint8Array)) throw new TypeError('key.credentialId must be a Uint8Array')
+  if (!isUint8Array(value)) throw new TypeError('key.credentialId must be a Uint8Array')
   return copyBytes(value)
 }

@@ -1,15 +1,19 @@
 import { ED25519_TORSION_SUBGROUP } from '@noble/curves/ed25519.js'
+import { ml_kem768 } from '@noble/post-quantum/ml-kem.js'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { copyBytes, encode, fromHex, toHex } from './bytes.js'
+import { transact } from './db.js'
 import { Vault } from './index.js'
 import { keyAad } from './key-types/sealed.js'
 import { P256_SPKI_LENGTH } from './p256-spki.js'
+import { protectionAad } from './protection.js'
 import { keyId } from './records.js'
-import { ML_KEM_CIPHERTEXT_LENGTH, ML_KEM_PUBLIC_KEY_LENGTH } from './seal.js'
+import { isMlKemPublicKey, ML_KEM_CIPHERTEXT_LENGTH, ML_KEM_PUBLIC_KEY_LENGTH } from './seal.js'
 import { KEYS_STORE, META_STORE } from './storage.js'
 import {
   deleteRawHeader,
   installFakeIndexedDb,
+  openRawDb,
   putRawHeader,
   putRawKey,
   readRawHeader,
@@ -240,7 +244,11 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     // Restore valid header
     await putRawHeader(name, validHeader)
 
-    // 7. Small-order Ed25519 public key -> corrupted on list()
+    // 7. Out-of-range createdAt (> JS Date max 8_640_000_000_000_000) -> corrupted on list()
+    await putRawKey(name, { ...validKey, createdAt: 8_640_000_000_000_001 })
+    await expect(scope.list()).rejects.toMatchObject({ code: 'corrupted' })
+
+    // 8. Small-order Ed25519 public key -> corrupted on list()
     const torsion = fromHex(ED25519_TORSION_SUBGROUP[0]!)
     await putRawKey(name, { ...validKey, publicKey: torsion })
     await expect(scope.list()).rejects.toMatchObject({ code: 'corrupted' })
@@ -304,9 +312,67 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       code: 'corrupted',
       retryable: false,
     })
+
+    // Foreign v1 DB with same store names but wrong keyPath on `keys` -> corrupted!
+    const wrongKeyPath = uniqueDbName('wrong-keypath-v1')
+    await new Promise<void>((resolve, reject) => {
+      const req = indexedDB.open(wrongKeyPath, 1)
+      req.onupgradeneeded = () => {
+        req.result.createObjectStore('meta')
+        req.result.createObjectStore('keys', { keyPath: 'id' })
+      }
+      req.onsuccess = () => {
+        req.result.close()
+        resolve()
+      }
+      req.onerror = () => reject(req.error)
+    })
+    await expect(Vault.open({ name: wrongKeyPath })).rejects.toMatchObject({
+      code: 'corrupted',
+      retryable: false,
+    })
   })
 
-  it('pins v1 canonical framing, keyId, and AAD encodings against unintended format drift', async () => {
+  it('validates FIPS 203 ML-KEM-768 12-bit coefficient bounds exactly (q = 3329) and preserves ConstraintError on abort', async () => {
+    // Boundary test: pack two 12-bit values (d1, d2) into the first 3 bytes of a 1184-byte buffer
+    const makePk = (d1: number, d2: number): Uint8Array => {
+      const buf = new Uint8Array(ML_KEM_PUBLIC_KEY_LENGTH)
+      buf[0] = d1 & 0xff
+      buf[1] = ((d1 >> 8) & 0x0f) | ((d2 & 0x0f) << 4)
+      buf[2] = (d2 >> 4) & 0xff
+      return buf
+    }
+    expect(isMlKemPublicKey(makePk(3328, 3328))).toBe(true)
+    expect(isMlKemPublicKey(makePk(3329, 0))).toBe(false)
+    expect(isMlKemPublicKey(makePk(0, 3329))).toBe(false)
+    expect(isMlKemPublicKey(new Uint8Array(ML_KEM_PUBLIC_KEY_LENGTH - 1))).toBe(false)
+    // Cross-check agreement with @noble/post-quantum ml_kem768.prepare()
+    ml_kem768.prepare(makePk(3328, 3328)).clean()
+    expect(() => ml_kem768.prepare(makePk(3329, 0))).toThrow()
+    expect(() => ml_kem768.prepare(makePk(0, 3329))).toThrow()
+
+    // Transaction abort from ConstraintError must preserve ConstraintError (not AbortError) as cause
+    const name = uniqueDbName('constraint-cause')
+    const vault = await Vault.open({ name })
+    await vault.scope('app').generate('ed25519')
+    const db = await openRawDb(name)
+    try {
+      await expect(
+        transact(db, [META_STORE], 'readwrite', async (tx) => {
+          const req = tx.objectStore(META_STORE).add({ dup: true }, 'header')
+          req.onerror = () => {} // Do not preventDefault -> aborts tx with ConstraintError
+        }),
+      ).rejects.toMatchObject({
+        code: 'unavailable',
+        cause: { name: 'ConstraintError' },
+      })
+    } finally {
+      db.close()
+      vault.close()
+    }
+  })
+
+  it('pins v1 canonical framing, keyId, keyAad, and protectionAad encodings against unintended format drift', async () => {
     // 123 (integer) and '123' (string) never collide
     expect(toHex(encode(123))).not.toBe(toHex(encode('123')))
     expect(toHex(encode('a', 'bc'))).not.toBe(toHex(encode('ab', 'c')))
@@ -335,6 +401,16 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       label: 'L',
     })
     expect(aadWithLabel.byteLength).toBeGreaterThan(aadWithoutLabel.byteLength)
+
+    const protAad = protectionAad(
+      1,
+      { p256: copyBytes(new Uint8Array([1, 2])), mlKem768: copyBytes(new Uint8Array([3, 4])) },
+      copyBytes(new Uint8Array([5, 6])),
+      copyBytes(new Uint8Array([7, 8])),
+    )
+    expect(toHex(protAad)).toBe(
+      '010000000f7661756c742f76312f6865616465720300000008000000000000000102000000020102020000000203040100000007706173736b65790200000002050602000000020708',
+    )
   })
 
   it('catches attacker-sealed key substitution, corrupt unprotected ML-KEM seed, and invalid sealed secp256k1 scalar', async () => {

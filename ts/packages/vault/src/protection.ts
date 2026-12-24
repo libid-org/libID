@@ -30,9 +30,9 @@ const DOMAIN_HEADER_AAD = 'vault/v1/header'
 
 export const UNLOCK_KIND = 'passkey'
 const SALT_LENGTH = 32
+const PRF_OUTPUT_LENGTH = 32
 const USER_MARK_LENGTH = 16
 const USER_ID_RANDOM_LENGTH = 16
-const UNLOCK_NAME = 'Vault unlock'
 const UNLOCK_CHALLENGE_LENGTH = 32
 
 const PRF_INPUT = encode(DOMAIN_UNLOCK)
@@ -128,22 +128,23 @@ export async function presentUnlockPasskey(credentialId: Bytes): Promise<Present
 
 /**
  * Creates a new discoverable unlock passkey with PRF enabled.
- * Starts `credentials.create()` before its first await; runs a follow-up assertion if the
- * authenticator reports `prf.enabled === true` without returning an inline PRF result.
+ * Starts `credentials.create()` before its first await; verifies UV in attestation data;
+ * runs a follow-up assertion if the authenticator reports `prf.enabled === true` without an inline result.
  */
 export async function createUnlockPasskey(): Promise<UnlockSecret> {
   if (typeof navigator === 'undefined' || navigator.credentials === undefined) {
     throw new VaultError('unsupported', 'WebAuthn is not available in this environment')
   }
-  const publicKey = creationOptions(unlockUserId(), UNLOCK_NAME, {
+  const label = `Vault unlock (${new Date().toISOString().slice(0, 10)})`
+  const publicKey = creationOptions(unlockUserId(), label, {
     prf: { eval: { first: PRF_INPUT } },
   })
   const pending = navigator.credentials.create({ publicKey })
   const credential = await prompt(pending)
-  // Only the credential id is needed; Safari 27.2 may omit getPublicKey() with extensions on security keys.
-  const { credentialId } = extractCreatedCredential(credential)
+  // Only the credential id and UV flag are needed; Safari 27.2 may omit getPublicKey() with extensions.
+  const { credentialId } = extractCreatedCredential(credential, 'The unlock passkey')
   const prf = credential instanceof PublicKeyCredential ? readPrfExtension(credential) : undefined
-  let result = prf?.results?.first
+  let result: unknown = prf?.results?.first
   if (result === undefined && prf?.enabled === true) {
     const second = await assertUnlock(credentialId, secondPrompt)
     if (!equalBytes(second.credentialId, credentialId)) {
@@ -161,7 +162,7 @@ export async function createUnlockPasskey(): Promise<UnlockSecret> {
 async function assertUnlock(
   credentialId: Bytes,
   ask: (start: StartPrompt) => Promise<Credential | null> = (start) => prompt(start()),
-): Promise<{ credentialId: Bytes; result: BufferSource | undefined }> {
+): Promise<{ credentialId: Bytes; result: unknown }> {
   if (typeof navigator === 'undefined' || navigator.credentials === undefined) {
     throw new VaultError('unsupported', 'WebAuthn is not available in this environment')
   }
@@ -185,7 +186,7 @@ async function assertUnlock(
   if (!isUserVerified(new Uint8Array(credential.response.authenticatorData))) {
     throw noUserVerification('The unlock passkey')
   }
-  const result = readPrfExtension(credential)?.results?.first
+  const result: unknown = readPrfExtension(credential)?.results?.first
   return { credentialId: new Uint8Array(credential.rawId), result }
 }
 
@@ -206,31 +207,38 @@ export async function protectWrappingKey(
   const mlKemIv = crypto.getRandomValues(new Uint8Array(new ArrayBuffer(IV_LENGTH)))
   const aad = protectionAad(v, wrappingPublicKey, credentialId, salt)
 
-  const [kekP256, kekMlKem] = await deriveKeks(unlock.secret, salt)
-  const p256Params: AesGcmParams = { name: 'AES-GCM', iv: p256Iv, additionalData: aad }
-  const mlKemParams: AesGcmParams = { name: 'AES-GCM', iv: mlKemIv, additionalData: aad }
+  try {
+    const [kekP256, kekMlKem] = await deriveKeks(unlock.secret, salt)
+    const p256Params: AesGcmParams = { name: 'AES-GCM', iv: p256Iv, additionalData: aad }
+    const mlKemParams: AesGcmParams = { name: 'AES-GCM', iv: mlKemIv, additionalData: aad }
 
-  const wrappedP256PrivateKey = new Uint8Array(
-    await crypto.subtle.wrapKey('pkcs8', extractableP256PrivateKey, kekP256, p256Params),
-  )
-  const wrappedMlKemSeed = new Uint8Array(
-    await crypto.subtle.encrypt(mlKemParams, kekMlKem, mlKemSeed),
-  )
-  // Re-unwrap P-256 as non-extractable so the unlocked context never holds an extractable CryptoKey.
-  const p256PrivateKey = await unwrapP256PrivateKey(kekP256, p256Params, wrappedP256PrivateKey)
-  const heldSeed = copyBytes(mlKemSeed)
+    const wrappedP256PrivateKey = new Uint8Array(
+      await crypto.subtle.wrapKey('pkcs8', extractableP256PrivateKey, kekP256, p256Params),
+    )
+    const wrappedMlKemSeed = new Uint8Array(
+      await crypto.subtle.encrypt(mlKemParams, kekMlKem, mlKemSeed),
+    )
+    // Re-unwrap P-256 as non-extractable so the unlocked context never holds an extractable CryptoKey.
+    const p256PrivateKey = await unwrapP256PrivateKey(kekP256, p256Params, wrappedP256PrivateKey)
+    const heldSeed = copyBytes(mlKemSeed)
 
-  return {
-    protection: {
-      kind: UNLOCK_KIND,
-      credentialId,
-      salt,
-      p256Iv,
-      wrappedP256PrivateKey,
-      mlKemIv,
-      wrappedMlKemSeed,
-    },
-    privateKey: { p256PrivateKey, mlKemSeed: heldSeed },
+    return {
+      protection: {
+        kind: UNLOCK_KIND,
+        credentialId,
+        salt,
+        p256Iv,
+        wrappedP256PrivateKey,
+        mlKemIv,
+        wrappedMlKemSeed,
+      },
+      privateKey: { p256PrivateKey, mlKemSeed: heldSeed },
+    }
+  } catch (cause) {
+    if (cause instanceof VaultError) throw cause
+    throw new VaultError('unavailable', 'Failed to wrap vault keys under passkey protection', {
+      cause,
+    })
   }
 }
 
@@ -247,7 +255,14 @@ export async function unwrapWrappingKey(
   const { credentialId, salt, p256Iv, wrappedP256PrivateKey, mlKemIv, wrappedMlKemSeed } =
     protection
   const aad = protectionAad(v, wrappingPublicKey, credentialId, salt)
-  const [kekP256, kekMlKem] = await deriveKeks(secret, salt)
+
+  let kekP256: CryptoKey
+  let kekMlKem: CryptoKey
+  try {
+    ;[kekP256, kekMlKem] = await deriveKeks(secret, salt)
+  } catch (cause) {
+    throw new VaultError('unavailable', 'WebCrypto failed to derive unlock keys', { cause })
+  }
 
   try {
     const p256PrivateKey = await unwrapP256PrivateKey(
@@ -309,15 +324,31 @@ function unlockUserId(): Bytes {
   return id
 }
 
-/** Imports the raw WebAuthn PRF output as a non-extractable HKDF key, then wipes the raw bytes. */
-async function importPrfSecret(result: BufferSource): Promise<CryptoKey> {
-  const bytes = ArrayBuffer.isView(result)
-    ? new Uint8Array(result.buffer, result.byteOffset, result.byteLength)
-    : new Uint8Array(result)
-  try {
-    return await crypto.subtle.importKey('raw', bytes, 'HKDF', false, ['deriveKey'])
-  } finally {
+/** Validates that a WebAuthn PRF output is a 32-byte ArrayBuffer/view, imports as HKDF key, and wipes it. */
+async function importPrfSecret(result: unknown): Promise<CryptoKey> {
+  let bytes: Uint8Array
+  if (ArrayBuffer.isView(result)) {
+    bytes = new Uint8Array(result.buffer, result.byteOffset, result.byteLength)
+  } else if (result instanceof ArrayBuffer) {
+    bytes = new Uint8Array(result)
+  } else {
+    throw new VaultError('unsupported', 'The authenticator returned a malformed PRF output')
+  }
+  if (bytes.byteLength !== PRF_OUTPUT_LENGTH) {
     wipeBytes(bytes)
+    throw new VaultError(
+      'unsupported',
+      `The authenticator returned a ${bytes.byteLength}-byte PRF output (expected ${PRF_OUTPUT_LENGTH})`,
+    )
+  }
+  const keyBytes = copyBytes(bytes)
+  wipeBytes(bytes)
+  try {
+    return await crypto.subtle.importKey('raw', keyBytes, 'HKDF', false, ['deriveKey'])
+  } catch (cause) {
+    throw new VaultError('unavailable', 'WebCrypto failed to import the PRF secret', { cause })
+  } finally {
+    wipeBytes(keyBytes)
   }
 }
 

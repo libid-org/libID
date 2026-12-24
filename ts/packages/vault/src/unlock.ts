@@ -1,5 +1,5 @@
 import { type Bytes, copyBytes, equalBytes, wipeBytes } from './bytes.js'
-import type { Connection } from './connection.js'
+import { type Connection, closedError } from './connection.js'
 import { VaultError } from './errors.js'
 import {
   type PresentedUnlock,
@@ -19,80 +19,135 @@ import {
 import { KEYS_STORE, META_STORE, readHeader } from './storage.js'
 import type { HeaderRecord } from './types.js'
 
-interface HeldUnlock {
+interface ObservedProtectedHeader {
   readonly wrappingPublicKey: WrappingPublicKey
   readonly credentialId: Bytes
   readonly salt: Bytes
   readonly wrappedP256PrivateKey: Bytes
+}
+
+interface HeldUnlock {
+  readonly wrappingPublicKey: WrappingPublicKey
   readonly privateKey: WrappingPrivateKey
 }
 
 /**
  * Per-context in-memory unlock state shared by a `Vault` instance and all of its `Scope`s.
- * Never persisted or broadcast; zeroing the held ML-KEM seed on `lock()`, `close()`, or header change.
+ * Never persisted or broadcast; zeroes the held ML-KEM seed on `lock()`, `close()`, or header change.
  */
 export class Unlock {
   #held: HeldUnlock | undefined
-  #credentialId: Bytes | undefined
+  #observedProtected: ObservedProtectedHeader | undefined
+  #epoch = 0
+  #closed = false
 
-  /** Unlock credential id observed in this context's last header read or write. */
+  /** Unlock credential id observed in this context's last protected header read or write. */
   get credentialId(): Bytes | undefined {
-    return this.#credentialId
+    return this.#observedProtected?.credentialId
   }
 
-  /** Stores unwrapped private material for a protected header in this context only. */
+  /** Monotonic counter incremented on every `lock()`, `close()`, or header transition. */
+  get epoch(): number {
+    return this.#epoch
+  }
+
+  /**
+   * Stores unwrapped private material for a protected header in this context only.
+   * If `lock()` or `close()` occurred after `expectedEpoch` was captured, wipes the secret
+   * immediately instead of re-unlocking a locked or closed context.
+   */
   hold(
     header: HeaderRecord & { readonly protection: UnlockProtection },
     privateKey: WrappingPrivateKey,
+    expectedEpoch: number,
   ): void {
+    if (this.#closed) {
+      wipeBytes(privateKey.mlKemSeed)
+      throw closedError()
+    }
+    if (this.#epoch !== expectedEpoch) {
+      wipeBytes(privateKey.mlKemSeed)
+      return
+    }
     this.#wipeHeld()
-    this.#credentialId = header.protection.credentialId
-    this.#held = {
+    this.#observedProtected = {
       wrappingPublicKey: header.wrappingPublicKey,
       credentialId: header.protection.credentialId,
       salt: header.protection.salt,
       wrappedP256PrivateKey: header.protection.wrappedP256PrivateKey,
+    }
+    this.#held = {
+      wrappingPublicKey: header.wrappingPublicKey,
       privateKey,
     }
   }
 
-  /** Locks this context and zeroes any in-memory secret material. */
+  /** Locks this context, invalidates in-flight unlocks, and zeroes any in-memory secret material. */
   lock(): void {
+    this.#epoch += 1
     this.#wipeHeld()
   }
 
+  /** Permanently marks this unlock state closed and zeroes all in-memory secret material. */
+  close(): void {
+    this.#closed = true
+    this.#epoch += 1
+    this.#wipeHeld()
+    this.#observedProtected = undefined
+  }
+
   /**
-   * Reconciles in-memory unlock state against the latest `header` read from IndexedDB.
-   * - Updates the cached unlock credential id for gesture-safe `unlock()`.
-   * - If this context is unlocked and detects that `wrappingPublicKey` was swapped while keeping
-   *   the same protection material (`credentialId`, `salt`, or `wrappedP256PrivateKey`), fails
-   *   closed with `corrupted` immediately before any new key can be sealed to an attacker's key.
-   * - Drops and zeroes held secrets if another context wiped or re-protected the vault.
+   * Reconciles in-memory state against the latest `header` read from IndexedDB.
+   * - Remembers protected header public fields across both locked and unlocked states.
+   * - If `wrappingPublicKey` changes while any protection field (`credentialId`, `salt`, or
+   *   `wrappedP256PrivateKey`) stays the same, wipes held secrets, keeps the observed fingerprint
+   *   so subsequent calls keep failing closed, and throws `corrupted`.
+   * - Drops and zeroes held secrets if another context wiped or legitimately re-protected the vault.
    */
   see(header: HeaderRecord | undefined): void {
-    const held = this.#held
+    const prev = this.#observedProtected
     if (
-      held !== undefined &&
+      prev !== undefined &&
       header?.protection.kind === UNLOCK_KIND &&
-      !equalWrappingPublicKey(held.wrappingPublicKey, header.wrappingPublicKey) &&
-      (equalBytes(held.credentialId, header.protection.credentialId) ||
-        equalBytes(held.salt, header.protection.salt) ||
-        equalBytes(held.wrappedP256PrivateKey, header.protection.wrappedP256PrivateKey))
+      !equalWrappingPublicKey(prev.wrappingPublicKey, header.wrappingPublicKey) &&
+      (equalBytes(prev.credentialId, header.protection.credentialId) ||
+        equalBytes(prev.salt, header.protection.salt) ||
+        equalBytes(prev.wrappedP256PrivateKey, header.protection.wrappedP256PrivateKey))
     ) {
+      this.#epoch += 1
       this.#wipeHeld()
-      this.#credentialId = undefined
       throw corrupted('header.wrappingPublicKey was modified while protection remained unchanged')
     }
-    this.#credentialId =
-      header?.protection.kind === UNLOCK_KIND ? header.protection.credentialId : undefined
+
+    if (header?.protection.kind === UNLOCK_KIND) {
+      const sameProtected =
+        prev !== undefined &&
+        equalWrappingPublicKey(prev.wrappingPublicKey, header.wrappingPublicKey) &&
+        equalBytes(prev.credentialId, header.protection.credentialId)
+      if (!sameProtected) {
+        this.#epoch += 1
+        this.#observedProtected = {
+          wrappingPublicKey: header.wrappingPublicKey,
+          credentialId: header.protection.credentialId,
+          salt: header.protection.salt,
+          wrappedP256PrivateKey: header.protection.wrappedP256PrivateKey,
+        }
+      }
+    } else if (prev !== undefined) {
+      this.#epoch += 1
+      this.#observedProtected = undefined
+    }
+
     if (this.#heldFor(header) === undefined) {
       this.#wipeHeld()
     }
   }
 
-  /** Clears the cached credential id after a failed header read so `unlock()` re-reads before prompting. */
+  /** Clears cached observed header after a failed storage read. */
   forgetCredential(): void {
-    this.#credentialId = undefined
+    this.#epoch += 1
+    this.#wipeHeld()
+    this.#observedProtected = undefined
   }
 
   isUnlocked(header: HeaderRecord | undefined): boolean {
@@ -102,7 +157,7 @@ export class Unlock {
   /**
    * Acquires a short-lived lease over the wrapping private material for `header`.
    * - Unprotected mode: transiently decrypts the ML-KEM seed under the non-extractable AES key and wipes it on `release()`.
-   * - Protected mode: returns a view over this context's unlocked material, or throws `locked`.
+   * - Protected mode: returns a copy of this context's unlocked material (wiped on `release()`), or throws `locked`.
    */
   async wrappingPrivateKey(header: HeaderRecord): Promise<WrappingPrivateKeyLease> {
     if (header.protection.kind === 'none') {
@@ -171,15 +226,20 @@ export async function readHeaderInto(
 }
 
 /**
- * Unlocks this context with at most one passkey prompt started synchronously before any await.
- * Never mutates storage; fails closed on tampering or mismatched credentials.
+ * Unlocks this context with at most one passkey prompt started synchronously before any await
+ * when the unlock credential id is cached. If another tab protected the vault since this instance
+ * last read storage, refreshes the header once before prompting instead of failing with `not-found`.
  */
 export async function unlockVault(connection: Connection, unlock: Unlock): Promise<void> {
-  const asked = unlock.credentialId
+  let asked = unlock.credentialId
   if (asked === undefined) {
-    await readHeaderInto(connection, unlock)
-    throw new VaultError('not-found', 'The vault has no unlock passkey to unlock')
+    const fresh = await readHeaderInto(connection, unlock)
+    if (!fresh || fresh.protection.kind !== UNLOCK_KIND) {
+      throw new VaultError('not-found', 'The vault has no unlock passkey to unlock')
+    }
+    asked = fresh.protection.credentialId
   }
+  const startEpoch = unlock.epoch
   const pending = presentUnlockPasskey(asked)
   let presented: PresentedUnlock
   try {
@@ -205,7 +265,11 @@ export async function unlockVault(connection: Connection, unlock: Unlock): Promi
   }
   const protectedHeader = { ...header, protection: header.protection }
   const privateKey = await unwrapWrappingKey(presented.secret, protectedHeader)
-  unlock.hold(protectedHeader, privateKey)
+  if (connection.closed) {
+    wipeBytes(privateKey.mlKemSeed)
+    throw closedError()
+  }
+  unlock.hold(protectedHeader, privateKey, startEpoch)
 }
 
 async function failIfReplaced(

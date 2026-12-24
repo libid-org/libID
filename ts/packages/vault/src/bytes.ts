@@ -10,10 +10,25 @@ const MAX_UINT32 = 0xffffffff
 
 const utf8 = new TextEncoder()
 
+// Intrinsic %TypedArray%.prototype[Symbol.toStringTag] getter for unspoofable cross-realm Uint8Array checks.
+const typedArrayTag = Object.getOwnPropertyDescriptor(
+  Object.getPrototypeOf(Uint8Array.prototype),
+  Symbol.toStringTag,
+)?.get
+
 export function isString(value: unknown): value is string {
   return typeof value === 'string'
 }
 
+/** Cross-realm check for a Uint8Array (including views over SharedArrayBuffer or other realms). */
+export function isUint8Array(value: unknown): value is Uint8Array {
+  return (
+    ArrayBuffer.isView(value) &&
+    (value instanceof Uint8Array || typedArrayTag?.call(value) === 'Uint8Array')
+  )
+}
+
+/** Strict check for a byte array read from IndexedDB (must be backed by a plain ArrayBuffer). */
 export function isBytes(value: unknown): value is Bytes {
   return value instanceof Uint8Array && value.buffer instanceof ArrayBuffer
 }
@@ -22,7 +37,7 @@ export function isUint(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 }
 
-/** Returns a fresh ArrayBuffer-backed copy of `bytes`. */
+/** Returns a fresh ArrayBuffer-backed copy of `bytes` (respecting byteOffset and byteLength). */
 export function copyBytes(bytes: Uint8Array): Bytes {
   const out = new Uint8Array(new ArrayBuffer(bytes.byteLength))
   out.set(bytes)

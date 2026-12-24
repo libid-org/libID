@@ -2,7 +2,12 @@ import type { Bytes } from './bytes.js'
 import type { FORMAT_VERSION } from './db.js'
 import type { UnlockProtection } from './protection.js'
 import type { Fields } from './readers.js'
-import type { WrappingPrivateKeyLease, WrappingPublicKey } from './seal.js'
+import type {
+  SealBatchContext,
+  UnsealBatchContext,
+  WrappingPrivateKeyLease,
+  WrappingPublicKey,
+} from './seal.js'
 
 /** Unprotected header payload: both private halves protected by non-extractable browser CryptoKeys. */
 export interface UnprotectedHeaderProtection {
@@ -31,7 +36,7 @@ export interface KeyFields<T extends string = string> {
   readonly id: string
   readonly type: T
   readonly publicKey: Bytes
-  /** Milliseconds since the Unix epoch. */
+  /** Milliseconds since the Unix epoch (within valid JS Date range). */
   readonly createdAt: number
   /** Optional caller label set at generation time; immutable thereafter. */
   readonly label?: string
@@ -60,6 +65,8 @@ export interface NewKey<Part extends object = object> {
 /** Existing external key presented by the user during `Scope.add`. */
 export interface PresentedKey<Part extends object = object> {
   readonly identity: Bytes
+  /** Verifies that an already-stored record matches the presented credential (e.g. its live assertion). */
+  verifyStored?(record: KeyFields & Part): boolean
   /** Completes public-key recovery when the scope does not already store this key. */
   complete(): Promise<NewKey<Part>>
 }
@@ -70,6 +77,12 @@ export interface StoredKey<Part extends object = object> {
   readonly header: HeaderRecord
   /** Acquires a short-lived lease over the wrapping private material. Caller must call `release()`. */
   wrappingPrivateKey(): Promise<WrappingPrivateKeyLease>
+}
+
+/** Optional pre-expanded sealing/unsealing state shared across all records during `protect()`. */
+export interface ResealBatch {
+  readonly unseal?: UnsealBatchContext
+  readonly seal?: SealBatchContext
 }
 
 /**
@@ -121,5 +134,9 @@ export interface KeyTypeBase<
     options: SignOpts,
   ): Promise<Sig>
   /** Re-seals the key record to a new `wrappingPublicKey` during `protect()`; returns `undefined` if unsealed. */
-  reseal(stored: StoredKey<Part>, wrappingPublicKey: WrappingPublicKey): Promise<Part | undefined>
+  reseal(
+    stored: StoredKey<Part>,
+    wrappingPublicKey: WrappingPublicKey,
+    batch?: ResealBatch,
+  ): Promise<Part | undefined>
 }

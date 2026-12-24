@@ -29,6 +29,8 @@ const DOMAIN_KEY_ID = 'vault/v1/key-id'
 export const MAX_SCOPE_NAME_LENGTH = 1024
 /** Maximum label length in UTF-16 code units. */
 export const MAX_LABEL_LENGTH = 256
+/** Maximum timestamp representable as a valid JS Date (ECMA-262 §21.4.1.1). */
+const MAX_TIMESTAMP_MS = 8_640_000_000_000_000
 
 const KEY_FIELDS = ['v', 'scope', 'id', 'type', 'publicKey', 'createdAt', 'label'] as const
 
@@ -90,6 +92,12 @@ function readScopeName(value: unknown, name: string): string {
 function readLabel(value: unknown, name: string): string {
   if (!isLabel(value)) throw corrupted(name)
   return value
+}
+
+function readTimestamp(value: unknown, name: string): number {
+  const n = readUint(value, name)
+  if (n > MAX_TIMESTAMP_MS) throw corrupted(name)
+  return n
 }
 
 function readKeyType(value: unknown, name: string): KeyTypeName {
@@ -161,7 +169,8 @@ function parseProtection(value: unknown): HeaderRecord['protection'] {
   return unprotected
 }
 
-function parseKeyShape(value: unknown): KeyRecord<KeyTypeName> {
+/** Synchronous shape validation of a stored key record (safe inside an open IDB transaction). */
+export function parseKeyShape(value: unknown): KeyRecord<KeyTypeName> {
   const key = readObject(value, 'key')
   const v = readVersion(key.v, 'key.v')
   // Check type before checking remaining fields so a newer key type surfaces as `incompatible`.
@@ -174,7 +183,7 @@ function parseKeyShape(value: unknown): KeyRecord<KeyTypeName> {
     id: readString(key.id, 'key.id'),
     type,
     publicKey: readPublicKey(key.publicKey, 'key.publicKey', type),
-    createdAt: readUint(key.createdAt, 'key.createdAt'),
+    createdAt: readTimestamp(key.createdAt, 'key.createdAt'),
     ...(Object.hasOwn(key, 'label') && { label: readLabel(key.label, 'key.label') }),
     ...kind.parse(key),
   }
@@ -191,6 +200,10 @@ export async function parseKeyRecord(value: unknown): Promise<KeyRecord<KeyTypeN
 /** Deterministic key identifier: base64url(SHA-256(encode(DOMAIN_KEY_ID, scope, type, identity))). */
 export async function keyId(scope: string, type: KeyTypeName, identity: Bytes): Promise<string> {
   const input = encode(DOMAIN_KEY_ID, scope, type, identity)
-  const digest = await crypto.subtle.digest('SHA-256', input)
-  return toBase64Url(new Uint8Array(digest))
+  try {
+    const digest = await crypto.subtle.digest('SHA-256', input)
+    return toBase64Url(new Uint8Array(digest))
+  } catch (cause) {
+    throw new VaultError('unavailable', 'WebCrypto SHA-256 is unavailable', { cause })
+  }
 }
