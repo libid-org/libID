@@ -75,6 +75,13 @@ vi.mock('virtual:ceremony-assets', () => ({
     { url: '/asset' },
     { url: '/g1.dat', range: 'bytes=0-1' },
   ],
+  documents: {
+    '/ccdp/v1/prover': { body: 'prover', headers: { 'content-type': 'text/html' } },
+    '/ccdp/v1/prover/fallback': {
+      body: 'fallback',
+      headers: { 'content-type': 'text/html', 'cross-origin-embedder-policy': 'require-corp' },
+    },
+  },
 }))
 
 import { startRootWorker } from './rootWorker.js'
@@ -760,16 +767,18 @@ it.each([
   expect(waitUntil).not.toHaveBeenCalled()
 })
 
-it('routes page loads to the network at install, and marks install and activation [LIBID-BROWSER-029]', async () => {
+it('routes page loads but the Prover documents to the network at install, and marks install and activation [LIBID-BROWSER-029] [CSP-018]', async () => {
   const waits: Promise<unknown>[] = []
-  const addRoutes = vi.fn(async () => {})
+  const addRoutes = vi.fn(async (_: object) => {})
   const dispatch = start({ skipWaiting: async () => {}, clients: { claim: async () => {} } })
   expect(marks()).toEqual(['root-worker-start'])
   dispatch('install', { waitUntil: (p: Promise<unknown>) => waits.push(p), addRoutes })
-  expect(addRoutes).toHaveBeenCalledWith({
-    condition: { requestMode: 'navigate' },
-    source: 'network',
-  })
+  // The first matching rule wins.
+  expect(addRoutes.mock.calls).toEqual([
+    [{ condition: { urlPattern: '/ccdp/v1/prover#*' }, source: 'fetch-event' }],
+    [{ condition: { urlPattern: '/ccdp/v1/prover/fallback#*' }, source: 'fetch-event' }],
+    [{ condition: { requestMode: 'navigate' }, source: 'network' }],
+  ])
   // A browser activates only once installation settles.
   await Promise.all(waits)
   dispatch('activate', { waitUntil: (p: Promise<unknown>) => waits.push(p) })
@@ -797,14 +806,48 @@ it.each([
     },
   ],
   ['refuses asynchronously', async () => Promise.reject(new TypeError('invalid rule'))],
-])('still installs when the browser %s', async (_, addRoutes) => {
+])('still installs when the browser %s', async (_, refuse) => {
   const waits: Promise<unknown>[] = []
+  const addRoutes = refuse && vi.fn(refuse)
   start({ skipWaiting: async () => {} })('install', {
     waitUntil: (p: Promise<unknown>) => waits.push(p),
     addRoutes,
   })
   await Promise.all(waits)
+  // A refused rule drops no other.
+  if (addRoutes) expect(addRoutes).toHaveBeenCalledTimes(3)
   expect(marks()).toContain('root-worker-install/finished')
+})
+
+it('serves its own Prover documents to page loads, and nothing else [CSP-018]', async () => {
+  const fetch = start()
+  const served = async (request: object) => {
+    const respondWith = vi.fn()
+    fetch('fetch', {
+      request: { method: 'GET', mode: 'navigate', headers: new Headers(), ...request },
+      respondWith,
+      waitUntil: vi.fn(),
+    })
+    const response: Response | undefined = respondWith.mock.calls[0]?.[0]
+    return (
+      response && { body: await response.text(), headers: Object.fromEntries(response.headers) }
+    )
+  }
+  expect(await served({ url: 'https://ccdp.example/ccdp/v1/prover#ceremonyId=a' })).toEqual({
+    body: 'prover',
+    headers: { 'content-type': 'text/html' },
+  })
+  expect(await served({ url: 'https://ccdp.example/ccdp/v1/prover/fallback' })).toEqual({
+    body: 'fallback',
+    headers: { 'content-type': 'text/html', 'cross-origin-embedder-policy': 'require-corp' },
+  })
+  for (const request of [
+    { url: 'https://ccdp.example/ccdp/v1/prover/' },
+    { url: 'https://ccdp.example/ccdp/v1/prover', method: 'POST' },
+    { url: 'https://ccdp.example/ccdp/v1/prover', mode: 'same-origin' },
+  ])
+    expect(await served(request)).toBeUndefined()
+  expect(marks().filter((m) => m === 'root-worker-navigation')).toHaveLength(4)
 })
 
 it('marks page loads that reach the fetch handler, which still declines them', () => {

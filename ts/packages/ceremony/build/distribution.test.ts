@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { test } from 'node:test'
+import { runInNewContext } from 'node:vm'
 import { brotliDecompressSync, gunzipSync } from 'node:zlib'
 import { parse, type TomlTable } from 'smol-toml'
 import type { DistributionMetadata } from './distribution.ts'
@@ -47,6 +48,32 @@ test('Prefetch is self-contained, pins the exact immutable Worker body, and omit
   ])
     assert.ok(!prefetch.includes(asset), asset)
   assert.equal(Object.hasOwn(metadata.files, '/ccdp/v1/worker.js'), false)
+})
+
+test('the Worker body embeds both Prover documents, so its URL covers them [CSP-018]', () => {
+  const code = readFileSync(join(out, 'public', workerPath), 'utf8')
+  const routes = ['/ccdp/v1/prover', '/ccdp/v1/prover/fallback']
+  const expected = Object.fromEntries(
+    routes.map((path) => [
+      path,
+      {
+        body: readFileSync(join(out, 'public', metadata.files[path]), 'utf8'),
+        headers: metadata.headers[path],
+      },
+    ]),
+  )
+  // The minifier rewrites the table's quoting, so evaluate the smallest literal that parses.
+  const start = code.indexOf(`{${JSON.stringify(routes[0])}:`)
+  assert.ok(start >= 0)
+  let embedded: unknown
+  for (let end = code.indexOf('}', start); end > 0 && !embedded; end = code.indexOf('}', end + 1)) {
+    try {
+      embedded = JSON.parse(runInNewContext(`JSON.stringify(${code.slice(start, end + 1)})`))
+    } catch {
+      // A prefix that ends inside the table does not parse yet.
+    }
+  }
+  assert.deepEqual(embedded, expected)
 })
 
 test('popup documents bundle only the popup side of the connection', () => {

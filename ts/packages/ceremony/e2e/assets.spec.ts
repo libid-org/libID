@@ -133,6 +133,45 @@ test("moves a returning browser to the next release's worker and joins a pending
   await expectApplicationContinues(page)
 })
 
+test('the Worker serves both Prover documents from its own script [CSP-018]', async ({
+  page,
+  context,
+  ccdp,
+  request,
+  assetControl,
+  googleProvider,
+  launch,
+  browserName,
+}) => {
+  // The run reaches the Prover only if these documents never come from the network.
+  for (const path of ['/ccdp/v1/prover', '/ccdp/v1/prover/fallback'])
+    await request.get(`${assetControl(path)}&fail=1`)
+  await googleProvider()
+  await launch()
+  await expect
+    .poll(() => page.evaluate(() => ({ result: window.result, failure: window.failureMessage })))
+    .toEqual({ result: { status: 'denied' } })
+  const events = await page.evaluate(() =>
+    window.events.flatMap((event) => ('event' in event ? [event.event] : [])),
+  )
+  expect(events).toContain('prover')
+  // Chromium isolates the served /prover itself; other engines take the served fallback.
+  expect(events.includes('prover-fallback')).toBe(browserName !== 'chromium')
+  if (browserName !== 'chromium') return
+  // Chromium sends the fallback to the Worker only by its static route; the run above never loads it.
+  await refuseClose(context)
+  const fallback = await context.newPage()
+  expect((await fallback.goto(`${ccdp}/ccdp/v1/prover/fallback`))?.status()).toBe(200)
+  expect(
+    await fallback.evaluate(() => ({
+      isolated: crossOriginIsolated,
+      worker:
+        (performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming).workerStart >
+        0,
+    })),
+  ).toEqual({ isolated: true, worker: true })
+})
+
 test("holds X's authorization until its notary client arrives, showing the download [LIBID-BROWSER-029]", async ({
   page,
   request,

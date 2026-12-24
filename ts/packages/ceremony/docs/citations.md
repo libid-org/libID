@@ -23,7 +23,7 @@ with `pnpm exec vitest run src/testing/traceability.test.ts -u`.
 | CSP-015 | [build/profiles.test.ts](../build/profiles.test.ts) |
 | CSP-016 | [src/barretenberg/engine.worker.test.ts](../src/barretenberg/engine.worker.test.ts), [src/ccdp/documents/prover.test.ts](../src/ccdp/documents/prover.test.ts) |
 | CSP-017 | [src/assets/rootWorker.test.ts](../src/assets/rootWorker.test.ts) |
-| CSP-018 | [build/distribution.test.ts](../build/distribution.test.ts) |
+| CSP-018 | [build/distribution.test.ts](../build/distribution.test.ts), [e2e/assets.spec.ts](../e2e/assets.spec.ts), [src/assets/rootWorker.test.ts](../src/assets/rootWorker.test.ts) |
 | CSP-019 | [src/assets/cache.test.ts](../src/assets/cache.test.ts) |
 | CSP-020 | [e2e/platforms.spec.ts](../e2e/platforms.spec.ts) |
 | KIT-001A | [build/distribution.test.ts](../build/distribution.test.ts), [build/sws.test.ts](../build/sws.test.ts) |

@@ -25,12 +25,14 @@ of every supported profile: exact URL/range entries still referenced stay intact
 obsolete entries are deleted. Other origin storage is untouched. Storage denial
 or deletion failure never fails a ceremony. Install uses `skipWaiting`, except when it
 reinstalls the build already active, which WebKit's update check does; that copy waits so the
-active Worker keeps any port a Prover handed it. Where the
-browser supports static routing, routes page loads (`requestMode: 'navigate'`) to the
-network so no document load waits on this Worker to start or activate; it serves only
-allowlisted assets. Activation also uses `clients.claim`, and Prover
-explicitly joins root-worker control before readiness. Failure to establish the
-required registration or control is terminal.
+active Worker keeps any port a Prover handed it. The Worker serves only allowlisted assets
+and both Prover documents, which its script embeds: a Prover load it answers skips the
+network and comes from the build whose Prefetch registered it. A miss (no active Worker, a
+cache-bypassing reload, a refused route) loads from the network as before. Where the browser supports static routing,
+it routes every other page load (`requestMode: 'navigate'`) to the network, so no other
+document load waits on this Worker to start or activate. Activation also uses
+`clients.claim`, and Prover explicitly joins root-worker control before readiness. Failure
+to establish the required registration or control is terminal.
 
 The private Worker message accepts an asset profile, never caller-supplied URLs.
 The dispatch acknowledgement means every selected request has a cache hit, a
@@ -118,9 +120,9 @@ different G1 sizes remain independent.
 
 Fetches use `force-cache`, so Cache Storage misses or denial can still reuse the
 browser HTTP cache. The Worker fetches without credentials and only intercepts
-GETs in the build's exact URL/range allowlist. It does not cache OAuth, Bridge
-configuration/token exchange, platform HTTP requests or ceremony HTML. Native
-requests outside that allowlist remain untouched.
+GETs in the build's exact URL/range allowlist, and Prover page loads. It does not cache OAuth, Bridge
+configuration/token exchange, platform HTTP requests or ceremony HTML. Other native
+requests remain untouched.
 
 Completed bodies use one shared immutable-asset cache namespace; there is no
 per-release cache deletion. Repeated URLs remain reusable across platforms and
