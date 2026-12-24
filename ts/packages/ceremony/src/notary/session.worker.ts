@@ -11,7 +11,7 @@ import {
   planNotarization,
 } from './notarize.js'
 import type { CommitmentOpening, FromWorker, Prepare, ToWorker } from './protocol.js'
-import type { TlsnModule, TlsnOpening } from './tlsn.js'
+import type { Io, TlsnModule, TlsnOpening } from './tlsn.js'
 import {
   decodeAttestationFrame,
   deriveNotaryWebSocketUrl,
@@ -20,7 +20,7 @@ import {
   socketIo,
   waitForOpen,
 } from './transport.js'
-import { SetupTurns } from './turns.js'
+import { DATA, FrameReader, SetupTurns, SMALL_TURN_BYTES } from './turns.js'
 
 const copy = (openings: readonly TlsnOpening[]): HashOpening[] =>
   openings.map((o) => ({ hash: Uint8Array.from(o.hash), blinder: Uint8Array.from(o.blinder) }))
@@ -61,6 +61,101 @@ function initialize(data: Prepare): Promise<TlsnModule> {
     return tlsn
   })()
   return runtime
+}
+
+/**
+ * The notary closes a socket that carries no session data 15 s after its upgrade (its default
+ * setup deadline, deployed unchanged); the upgrade comes after the socket is made, at least two
+ * round trips later. A socket made ahead of its session is used only while younger than this,
+ * leaving seconds for setup's first frame; an older one is closed and replaced. Token setups
+ * this slow happen on uplinks where X's code is at risk; they keep today's timing.
+ */
+const EARLY_SOCKET_MS = 10_000
+
+/** A notary socket as the SDK's Io, its setup turns, and its open, awaited as it is made. */
+function connect(notaryAddress: string) {
+  const made = performance.now()
+  const ws = new WebSocket(deriveNotaryWebSocketUrl(notaryAddress))
+  const turns = new SetupTurns()
+  // Listening before the open is awaited lets a failure name the close.
+  const io = socketIo(ws, turns)
+  const opened = waitForOpen(ws)
+  // An early socket may never be awaited.
+  void opened.catch(() => {})
+  return { ws, turns, io, opened, made }
+}
+
+/** The session that opened an early socket: its request once written, and its own connect. */
+interface Ahead {
+  request: Promise<void>
+  connectMs: number
+}
+
+/** Made by a session prepared with `connectNext`, for the session prepared after it. */
+let early: (ReturnType<typeof connect> & { ahead: Ahead }) | undefined
+
+/**
+ * The early socket while it can still carry a session, else a new one. One that cannot is closed
+ * once its replacement is made: the notary drops an idle socket the browser closes without
+ * answering the close, and Firefox then delays the next connection to it by 200-400 ms. One still
+ * connecting is waited for: behind a token upload that queued the uplink it may be a round trip
+ * from open, where a replacement needs every round trip and, as a browser holds a second handshake
+ * to one host until the first ends, its close first. One stalled by loss is waited for too.
+ */
+function socketFor(notaryAddress: string): ReturnType<typeof connect> & { ahead?: Ahead } {
+  const spare = early
+  early = undefined
+  const state = spare?.ws.readyState
+  if (
+    spare &&
+    (state === WebSocket.CONNECTING || state === WebSocket.OPEN) &&
+    performance.now() - spare.made < EARLY_SOCKET_MS
+  )
+    return spare
+  const socket = connect(notaryAddress)
+  void spare?.io.close()
+  return socket
+}
+
+/**
+ * `io` for a session on the socket opened while `ahead` set up. Its first turns, about 150 bytes
+ * up and 4 KB down, go at once; from its first Data frame of 1 KiB or more, its upload waits until `ahead`
+ * has written its request, which would otherwise queue behind the upload on the uplink. It waits
+ * at most the part of a connect this session skipped: no later than on a socket of its own.
+ */
+function behind(io: SocketIo, ahead: Ahead, waitedMs: number): Io {
+  const maxMs = ahead.connectMs - waitedMs
+  if (maxMs <= 0) return io
+  const frames = new FrameReader()
+  // Undefined until the upload starts, then its writes; null once they may go.
+  let held: Uint8Array[] | null | undefined
+  const release = () => {
+    const chunks = held ?? []
+    held = null
+    try {
+      for (const chunk of chunks) void io.write(chunk)
+    } catch {
+      // A closed socket ends the session through its reads, which name the close.
+    }
+  }
+  void ahead.request.then(release)
+  return {
+    read: () => io.read(),
+    close: () => io.close(),
+    unread: (data) => io.unread(data),
+    write(data) {
+      if (
+        held === undefined &&
+        frames.frames(data).some(({ tag, length }) => tag === DATA && length >= SMALL_TURN_BYTES)
+      ) {
+        held = []
+        setTimeout(release, maxMs)
+      }
+      if (!held) return io.write(data)
+      held.push(data.slice())
+      return Promise.resolve()
+    },
+  }
 }
 
 /** Diagnostic counts only; transcript contents never leave through attributes. */
@@ -106,14 +201,17 @@ async function notarize(prepare: Prepare): Promise<void> {
     const tlsn = await initialize(prepare)
     reply({ type: 'initialized' })
     const connecting = performance.now()
-    const ws = new WebSocket(deriveNotaryWebSocketUrl(prepare.notaryAddress))
-    const turns = new SetupTurns()
-    const channel = socketIo(ws, turns)
-    io = channel
-    await waitForOpen(ws)
+    const socket = socketFor(prepare.notaryAddress)
+    const { ws, turns, opened } = socket
+    io = socket.io
+    await opened
     // The peer may close between the open event and this continuation.
     if (ws.readyState !== WebSocket.OPEN) throw new Error('Notary WebSocket closed')
     const connectMs = performance.now() - connecting
+    // Only now: a browser may hold a second handshake to one host until the first completes.
+    if (prepare.connectNext)
+      early = { ...connect(prepare.notaryAddress), ahead: { request: turns.request, connectMs } }
+    const channel = socket.ahead ? behind(socket.io, socket.ahead, connectMs) : socket.io
     const prover = new tlsn.Prover({
       server_name: url.hostname,
       mode: 'Proxy',

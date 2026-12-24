@@ -106,11 +106,13 @@ export async function notarizeOAuth(options: {
   const notarySignal = AbortSignal.any([options.signal, notaryAbort.signal])
   const notary = new NotaryRuntime(options.notaryAddress, notarySignal, emit)
   const tokenPrepared = branch(
-    notary.prepare(tokenRequest.url, {
-      setup: 'token-setup',
-      fetch: 'token-fetch',
-      attestation: 'token-attestation',
-    }),
+    notary.prepare(
+      tokenRequest.url,
+      { setup: 'token-setup', fetch: 'token-fetch', attestation: 'token-attestation' },
+      // A short-lived code's identity session sets up on a socket opened meanwhile, its upload
+      // held until the token request is written.
+      { connectNext: options.tokenFirst },
+    ),
     'token-fetch',
   )
   const prepareIdentity = () =>
