@@ -131,6 +131,18 @@ IndexedDB transactions auto-commit in Firefox and WebKit if an `await` settles i
 - **Concurrent `add('passkey')`:** Commits via optimistic header checks without re-prompting, and if another tab inserted the same `[scope, id]` concurrently, verifies the stored record's `publicKey` matches the recovered public key before returning it.
 - **Stale contexts & notifications:** `openDatabase` handles `onblocked`, aborts upgrades if closed mid-open, and closes immediately on `onversionchange` so upgrades/deletes never stall. After every committed write that mutates storage, a best-effort data-free `'changed'` message is sent over `BroadcastChannel('libid-vault:' + name)`.
 
+### 4.1 Formal Verification (Quint / TLC)
+
+The concurrent protocol, adversarial storage-writer model, and IndexedDB connection lifecycle are formally specified in [Quint](https://quint-lang.org/) under `spec/` and verified with `quint test`, the Rust simulator (`quint run`), and exhaustive TLC breadth-first model checking (`quint verify --backend=tlc --search-observations`):
+
+| Spec | Scope | Key Invariants Verified Exhaustively (0 states left on queue) |
+|---|---|---|
+| [`spec/vault.qnt`](spec/vault.qnt) | Two-tab concurrent protocol (`generate`, `add`, `protect`, `unlock` incl. `failIfReplaced`, `sign`, `delete`, `state`, `lock`, `wipe`, `close`, late post-close `see`) | No keys without header, every sealed key matches current header's wrapping key (zero torn rotation), no direct downgrade, closed tabs hold neither `#held` nor `#observedProtected`, zero WebAuthn prompts after `close()`, `sign()` racing `close()` never misclassifies as `locked`, monotonic `lockEpoch`/`headerEpoch` soundness, `failIfReplaced` never hides wiped/replaced unlock passkeys (`vault` exhaustive + `vault_sim` larger bounds). |
+| [`spec/adversary.qnt`](spec/adversary.qnt) | Adversarial storage writer + tamper latch (partial downgrade, protection edit, `wrappingPublicKey` swap, malformed headers, single-key corruption, ABA sequences) | Latched tamper faults block every read and write (including `tryProtect()` commit), no key is sealed to a partially swapped attacker `wrappingPublicKey` across intervening malformed reads, single-key corruption in `Scope.delete()` never locks the vault or aborts concurrent `unlock()`, malformed header reads wipe `#held` while preserving `#observedProtected`. |
+| [`spec/connection.qnt`](spec/connection.qnt) | `Connection` + `openDatabase` + `IDBTransaction` (`onblocked`, `onupgradeneeded`, `onsuccess` valid/bad schema, `onerror`, `onversionchange`, forced-close retry, `close()`) | Zero leaked open `IDBDatabase` handles after `close()`, zero store creation after `close()` or `onblocked`, exact `#closeWaiters` accounting, zero deadlocked waiters after `close()`, coalesced forced-close reconnects. |
+
+Live TypeScript conformance against these invariants is additionally tested by a deterministic multi-tab stateful concurrency suite in [`src/concurrency.test.ts`](src/concurrency.test.ts) and targeted interleaving tests in [`src/protection.test.ts`](src/protection.test.ts).
+
 ---
 
 ## 5. Public API & Usage

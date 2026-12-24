@@ -60,6 +60,10 @@ pnpm typecheck:e2e    # strict TypeScript check on e2e/ and demo/
 pnpm test             # Vitest unit tests (crypto, corruption, mocked WebAuthn, concurrency)
 pnpm test:coverage    # unit tests with V8 coverage
 pnpm test:e2e         # Playwright E2E across Chromium, Firefox, and WebKit
+pnpm spec:typecheck   # Quint type & effect check on spec/*.qnt
+pnpm spec:test        # executable Quint scenario tests
+pnpm spec:run         # high-speed Quint Rust simulator (30k randomized traces)
+pnpm spec:verify      # exhaustive TLC model checking + observation search (requires Java)
 pnpm demo             # start interactive local demo page via Vite
 pnpm build:demo       # build static demo bundle into demo/dist/
 ```

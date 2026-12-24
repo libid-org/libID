@@ -30,6 +30,10 @@
     "test:e2e": "playwright test",
     "test:e2e:install": "playwright install --with-deps chromium firefox webkit",
     "typecheck:e2e": "tsc -p tsconfig.e2e.json",
+    "spec:typecheck": "quint typecheck spec/vault.qnt && quint typecheck spec/adversary.qnt && quint typecheck spec/connection.qnt",
+    "spec:test": "quint test spec/vault.qnt && quint test spec/adversary.qnt && quint test spec/connection.qnt",
+    "spec:run": "quint run --main=vault_sim --max-samples=10000 --max-steps=30 --verbosity=1 spec/vault.qnt && quint run --max-samples=10000 --max-steps=16 --verbosity=1 spec/adversary.qnt && quint run --max-samples=10000 --max-steps=16 --verbosity=1 spec/connection.qnt",
+    "spec:verify": "quint verify --backend=tlc --search-observations spec/connection.qnt && quint verify --backend=tlc --search-observations spec/adversary.qnt && quint verify --backend=tlc --search-observations spec/vault.qnt",
     "demo": "vite demo",
     "build:demo": "vite build demo --outDir dist --emptyOutDir",
     "prepack": "pnpm build"
@@ -40,6 +44,7 @@
     "@noble/post-quantum": "0.8.0"
   },
   "devDependencies": {
+    "@informalsystems/quint": "0.35.0",
     "@playwright/test": "catalog:",
     "@types/node": "catalog:",
     "@vitest/coverage-v8": "catalog:",
