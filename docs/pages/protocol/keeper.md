@@ -17,26 +17,8 @@ links the
 [`libid-contracts` v0.27.0](https://github.com/libid-org/libid-contracts/tree/v0.27.0)
 release.
 
-```mermaid
-sequenceDiagram
-  participant Keeper
-  participant Issuer as Key endpoint<br/>(Google or Telegram)
-  participant Notary
-  participant List as Key list<br/>(each network)
-  participant NS as Notary<br/>Service
-  loop Every hour
-    Keeper->>Issuer: Fetch the<br/>published key set
-    Keeper->>List: How long is each<br/>key trusted?
-    alt A key is untrusted,<br/>expired, expiring or dropped
-      Keeper->>Notary: Read the key set<br/>again, notarized
-      Notary->>Issuer: The same request,<br/>observed over TLS
-      Notary-->>Keeper: Signed reading
-      Keeper->>List: rotate(reading), paying<br/>the Notary Fee
-      List->>NS: Signed by a trusted<br/>notary key?
-      List->>List: Check host, request,<br/>time and keys, then store
-    end
-  end
-```
+![Every hour, 1: the keeper asks Google or Telegram which keys it publishes now. 2: it asks the key list on chain how long it trusts each key: 30 days at most, with one list on each network. 3: if a key is new, gone or near its end, it asks the notary, trusted, to read them again; the notary asks Google or Telegram the same and signs what it saw. 4: the keeper brings the reading and the notary fee to the key list, which checks who signed, the host, the request, the time and the keys, then keeps them. Anyone can do this, not only the keeper. When no key calls for it, it stops after step 2.](../diagrams/keeper-hour.svg)
+![Every hour, 1: the keeper asks Google or Telegram which keys it publishes now. 2: it asks the key list on chain how long it trusts each key: 30 days at most, with one list on each network. 3: if a key is new, gone or near its end, it asks the notary, trusted, to read them again; the notary asks Google or Telegram the same and signs what it saw. 4: the keeper brings the reading and the notary fee to the key list, which checks who signed, the host, the request, the time and the keys, then keeps them. Anyone can do this, not only the keeper. When no key calls for it, it stops after step 2.](../diagrams/keeper-hour.dark.svg)
 
 ## What it does
 

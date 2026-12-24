@@ -13,28 +13,8 @@ The exact rules for the resolver, the gateway and its answers are in the
 
 ## Resolving a name
 
-```mermaid
----
-config:
-  sequence:
-    actorMargin: 24
-    width: 110
----
-sequenceDiagram
-  participant W as Wallet
-  participant E as ENS
-  participant R as Resolver
-  participant G as Gateway
-  W->>E: which resolver?
-  E-->>W: Resolver
-  W->>R: resolve, for Ethereum
-  R-->>W: ask the gateway
-  W->>G: same question
-  Note over G: reads its copy<br/>of IdentityRegistry<br/>on Ethereum
-  G-->>W: signed answer
-  W->>R: resolveWithProof
-  R-->>W: address, or none
-```
+![1: your wallet asks ENS, on chain, who answers for this name; ENS names the resolver set on handles.link. 2: your wallet asks that resolver, HandleResolver, for the name's address on Ethereum; it says: ask the gateway. 3: your wallet asks the gateway, trusted, the same question; it looks in its copy of the registry and signs the answer. 4: your wallet asks HandleResolver whether the signed answer is good; it checks the signature and gives the address, or none. All of it only reads, so it costs no gas. A signed answer is good for 5 minutes.](../../diagrams/ens-resolving.svg)
+![1: your wallet asks ENS, on chain, who answers for this name; ENS names the resolver set on handles.link. 2: your wallet asks that resolver, HandleResolver, for the name's address on Ethereum; it says: ask the gateway. 3: your wallet asks the gateway, trusted, the same question; it looks in its copy of the registry and signs the answer. 4: your wallet asks HandleResolver whether the signed answer is good; it checks the signature and gives the address, or none. All of it only reads, so it costs no gas. A signed answer is good for 5 minutes.](../../diagrams/ens-resolving.dark.svg)
 
 The wallet names the chain it will send on, here Ethereum mainnet, and gets
 the holder on that chain only. `Resolver` is `HandleResolver`,

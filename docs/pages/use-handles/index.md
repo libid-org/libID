@@ -26,26 +26,8 @@ An identity is a platform account proved to a holder: the address it is bound
 to. Each identity has an id, which never changes, and a handle, which can.
 Your app should know which of the two it relies on.
 
-```mermaid
-flowchart TB
-  subgraph s1["1. Alice proves alice"]
-    direction LR
-    a1["Identity, id 1001"] -- handle --> h1["alice"]
-    a1 -- holder --> w1["Address A"]
-  end
-  subgraph s2["2. Alice renames to alice2 and proves it"]
-    direction LR
-    a2["Identity, id 1001"] -- handle --> h2["alice2"]
-    a2 -- holder --> w2["Address A"]
-    x2["alice: held by nobody"]
-  end
-  subgraph s3["3. GitHub gives alice to Bob, and Bob proves it"]
-    direction LR
-    b3["Identity, id 2002"] -- handle --> h3["alice"]
-    b3 -- holder --> w3["Address B"]
-  end
-  s1 --> s2 --> s3
-```
+![1: Alice links her account: the handle alice and the id 1001 lead to address A. The id never changes; the handle can. 2: Alice renames and links again: alice2 and the id 1001 lead to address A, and alice leads to nobody. 3: Bob takes the name alice and links: alice and the id 2002 lead to address B. Paying alice now pays Bob. Alice's id still leads to her.](../diagrams/identities-and-handles.svg)
+![1: Alice links her account: the handle alice and the id 1001 lead to address A. The id never changes; the handle can. 2: Alice renames and links again: alice2 and the id 1001 lead to address A, and alice leads to nobody. 3: Bob takes the name alice and links: alice and the id 2002 lead to address B. Paying alice now pays Bob. Alice's id still leads to her.](../diagrams/identities-and-handles.dark.svg)
 
 Alice's identity keeps id 1001 through steps 1 and 2. In step 3 the handle
 `alice` moves to Bob's identity, id 2002.

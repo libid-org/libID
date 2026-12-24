@@ -19,19 +19,8 @@ release that pins it.
 
 ## Where the proof is made and checked
 
-```mermaid
-flowchart TB
-  Token[ID token<br/>in browser memory] --> Prover
-  Keys[Issuer's key set] --> Prover
-  subgraph Browser
-    Prover[Prover<br/>Noir circuit, Barretenberg<br/>in a worker]
-  end
-  Prover -->|proof and its values| Bind[bind call]
-  subgraph Chain
-    Bind --> PV[Platform Verifier<br/>rebuilds the public inputs]
-    PV --> Honk[Honk verifier<br/>pinned by code hash]
-  end
-```
+![1: in your browser, two things go in: your sign-in token, with your id and your handle, and the platform's keys, published for all. 2: it proves that the token is signed with this key. Out come the digest, a hash of the app's client id, two hashes for id and handle, a time and the key; none of them is your id or your handle. 3: your wallet sends the proof with bind. 4: on chain, the platform verifier builds these values again and asks: is the key on the list, and is it still in time? 5: the circuit verifier, made from this very circuit, its code hash checked each time, asks: does the proof fit them? Both verifiers are trusted, and so are their owners.](../diagrams/proof.svg)
+![1: in your browser, two things go in: your sign-in token, with your id and your handle, and the platform's keys, published for all. 2: it proves that the token is signed with this key. Out come the digest, a hash of the app's client id, two hashes for id and handle, a time and the key; none of them is your id or your handle. 3: your wallet sends the proof with bind. 4: on chain, the platform verifier builds these values again and asks: is the key on the list, and is it still in time? 5: the circuit verifier, made from this very circuit, its code hash checked each time, asks: does the proof fit them? Both verifiers are trusted, and so are their owners.](../diagrams/proof.dark.svg)
 
 The browser proves; the chain verifies. The prover runs the
 [Noir](https://noir-lang.org/) circuit with Barretenberg in a dedicated

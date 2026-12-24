@@ -38,13 +38,8 @@ registry, which checks it and records the binding. Your sign-in itself
 never goes on chain. [How binding works](/docs/how-binding-works/) walks
 through each step.
 
-```mermaid
-flowchart TD
-  S["You sign in to X, GitHub,<br>Google or Telegram"] --> P["Your browser makes a proof"]
-  P --> W["Your wallet records the link<br>in the libID registry"]
-  W --> U["Apps and contracts read it"]
-  class W public
-```
+![1: you sign in to X, GitHub, Google or Telegram. 2: your browser makes a proof that the account is yours. 3: your wallet sends the proof to the libID registry, on chain and public, which keeps your account next to your wallet. 4: an app, a contract or another wallet reads it, for free.](./diagrams/introduction.svg)
+![1: you sign in to X, GitHub, Google or Telegram. 2: your browser makes a proof that the account is yours. 3: your wallet sends the proof to the libID registry, on chain and public, which keeps your account next to your wallet. 4: an app, a contract or another wallet reads it, for free.](./diagrams/introduction.dark.svg)
 
 ## Start here
 

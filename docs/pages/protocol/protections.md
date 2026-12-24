@@ -42,21 +42,8 @@ set any key list ([v0.22.0
 
 ## The trust boundaries
 
-```mermaid
-flowchart TB
-  Bridge[OAuth Bridge<br/>settings and callback] --> App
-  subgraph Browser
-    App --> Runtime[Ceremony runtime<br/>from the Distribution]
-  end
-  Runtime --> Platforms[Platforms, and the<br/>notary for X and GitHub]
-  Platforms -->|their answer, as a proof<br/>sent from the holder's wallet| Registry
-  subgraph Chain
-    Registry[IdentityRegistry] --> Verifiers[Proof and Platform<br/>Verifiers]
-    Verifiers --> Trust[Notary Service<br/>and key lists]
-  end
-  Owners[Contract owners] -.->|choose verifiers,<br/>notary keys, key lists| Verifiers
-  Keeper[Keeper] -->|key readings| Trust
-```
+![Your browser prepares the proof and decides nothing. 1: your app starts the ceremony, with settings and a page from the OAuth Bridge. 2: you sign in, and the ceremony makes the proof with the platforms and the notary, all trusted. 3: your wallet sends the proof. The chain, public, decides. 4: the verifiers, trusted, check proof, evidence and time by the keys. 5: the registry writes the binding. The keys are the notary's and the platforms' key lists; the keeper, or anyone, brings fresh key readings. The owners, trusted, choose verifiers, keys and lists, and can upgrade it all.](../diagrams/who-decides.svg)
+![Your browser prepares the proof and decides nothing. 1: your app starts the ceremony, with settings and a page from the OAuth Bridge. 2: you sign in, and the ceremony makes the proof with the platforms and the notary, all trusted. 3: your wallet sends the proof. The chain, public, decides. 4: the verifiers, trusted, check proof, evidence and time by the keys. 5: the registry writes the binding. The keys are the notary's and the platforms' key lists; the keeper, or anyone, brings fresh key readings. The owners, trusted, choose verifiers, keys and lists, and can upgrade it all.](../diagrams/who-decides.dark.svg)
 
 Everything in the Browser box prepares a proof but decides nothing on chain.
 The Chain box decides: the registry accepts a binding only after the Platform

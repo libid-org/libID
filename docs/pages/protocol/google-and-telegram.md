@@ -22,33 +22,8 @@ and what each party is trusted for is on
 
 ## The flow
 
-```mermaid
-flowchart TB
-  subgraph Browser
-    App --> Runtime[Ceremony runtime]
-    Runtime --> Prover[Prover<br/>circuit in a worker]
-  end
-  subgraph Issuers
-    Google[Google<br/>ID token in the redirect]
-    Telegram[Telegram<br/>code swapped by the Bridge]
-    JWKS[Published key sets]
-  end
-  Bridge[OAuth Bridge]
-  Keeper[Keeper, or anyone]
-  Notary[Notary]
-  subgraph Chain
-    Registry[IdentityRegistry] --> ProofVerifier[Proof Verifier]
-    ProofVerifier --> PV[Google or Telegram<br/>Platform Verifier]
-    PV --> Honk[Pinned circuit verifier]
-    PV --> Roots[GoogleJwtRoots or<br/>TelegramJwtRoots]
-  end
-  Runtime --> Google
-  Runtime --> Bridge --> Telegram
-  Keeper -->|reads, through| Notary
-  Notary -. observes .-> JWKS
-  Keeper -->|notarized reading| Roots
-  App -->|bind call with the proof| Registry
-```
+![1: you sign in at Google or Telegram, trusted for their accounts, and a signed token comes back to your browser; Telegram's comes through the OAuth Bridge. 2: your browser proves the token; the token stays there. 3: your wallet sends the proof. 4: on chain, the verifier, trusted with its owners, asks: is the proof good, and still in time, and is its key on the list right now? The list gets its keys on a way of its own. a: the notary, trusted, reads the keys Google and Telegram publish, and signs. b: the keeper, or anyone, brings the reading to the key list, GoogleJwtRoots or TelegramJwtRoots.](../diagrams/google-telegram.svg)
+![1: you sign in at Google or Telegram, trusted for their accounts, and a signed token comes back to your browser; Telegram's comes through the OAuth Bridge. 2: your browser proves the token; the token stays there. 3: your wallet sends the proof. 4: on chain, the verifier, trusted with its owners, asks: is the proof good, and still in time, and is its key on the list right now? The list gets its keys on a way of its own. a: the notary, trusted, reads the keys Google and Telegram publish, and signs. b: the keeper, or anyone, brings the reading to the key list, GoogleJwtRoots or TelegramJwtRoots.](../diagrams/google-telegram.dark.svg)
 
 The issuers and the Bridge reach only the browser. What the chain accepts
 depends on three things: the proof, the time it carries, and the key list.
@@ -205,14 +180,8 @@ The list keeps the current key set and the set it replaced, nothing else
 ([REQ-PLAT-72](/specs/platform-ceremonies/#34-signing-key-lifecycle),
 [`JwtRootsBase.sol:790-807`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L790-L807)).
 
-```mermaid
-stateDiagram-v2
-  direction TB
-  [*] --> Current: first reading
-  Current --> Current: newer reading, same keys<br/>restarts its 30 days
-  Current --> Replaced: newer reading, other keys
-  Replaced --> [*]: next change of keys,<br/>or its trust ends
-```
+![1: a first reading lists the key: it is trusted for 30 days. 2: a newer reading with the same keys: the 30 days start again. 3: a newer reading with other keys replaces it: it is trusted for 2 hours more, never past its own 30 days, and gone at the next change of keys. 4: then it is not trusted, and nobody can bind with it. Google's list runs an older version, where a replaced key keeps its own 30 days, not 2 hours.](../diagrams/key-life.svg)
+![1: a first reading lists the key: it is trusted for 30 days. 2: a newer reading with the same keys: the 30 days start again. 3: a newer reading with other keys replaces it: it is trusted for 2 hours more, never past its own 30 days, and gone at the next change of keys. 4: then it is not trusted, and nobody can bind with it. Google's list runs an older version, where a replaced key keeps its own 30 days, not 2 hours.](../diagrams/key-life.dark.svg)
 
 - **A key the current set lists** is trusted until 30 days after the
   notary time of the latest reading of that set. A newer reading of the

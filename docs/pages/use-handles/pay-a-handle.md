@@ -9,14 +9,8 @@ If not, the escrow holds them. Then one of two things happens: Carol proves
 the handle and claims the funds, or, after 30 days, the sender takes them
 back first.
 
-```mermaid
-flowchart TD
-  D["Sender deposits to carol"] --> Q["Is carol bound?"]
-  Q -- yes --> F["Carol is paid at once"]
-  Q -- no --> H["The escrow holds the funds"]
-  H -- "Carol binds,<br>then claims" --> C["Carol is paid"]
-  H -- "30 days on, the<br>sender refunds first" --> R["The sender is<br>paid back"]
-```
+![1: you pay the handle carol into the escrow, on chain and public. It asks: has Carol linked the handle? 2a: if yes, it passes the money straight on, and Carol is paid at once. If not yet, it holds the money until one of two things happens. 2b: Carol links the handle, then claims the money. 2c: or, after 30 days, you take it back.](../diagrams/pay-a-handle.svg)
+![1: you pay the handle carol into the escrow, on chain and public. It asks: has Carol linked the handle? 2a: if yes, it passes the money straight on, and Carol is paid at once. If not yet, it holds the money until one of two things happens. 2b: Carol links the handle, then claims the money. 2c: or, after 30 days, you take it back.](../diagrams/pay-a-handle.dark.svg)
 
 A paid deposit emits `Forwarded`, a held one `Deposited`. Held funds end one
 of two ways, `Claimed` or `Refunded`, whichever comes first.

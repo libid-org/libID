@@ -14,19 +14,8 @@ release. Each function's arguments, events and errors are in the
 [HandleEscrow](/docs/reference/handle-escrow/) references, and each chain's
 addresses in [Addresses](/docs/reference/addresses/).
 
-```mermaid
-flowchart TB
-  Holder[Holder's wallet] -->|bind call: proof,<br/>handle, fee| Registry[IdentityRegistry]
-  Registry -->|verify, at<br/>the quote| PV[CeremonyProofVerifier]
-  PV --> PlatV[Platform Verifier<br/>one per platform and version]
-  PlatV -->|X, GitHub: one fee<br/>per attestation| NS[NotaryService]
-  PlatV -->|Google, Telegram| Keys[GoogleJwtRoots<br/>TelegramJwtRoots]
-  Registry -->|optional<br/>service fee| Fee[Fee receiver]
-  Fee -. a referrer's<br/>share .-> Escrow[HandleEscrow]
-  Sender[Anyone] -->|deposit to<br/>a handle| Escrow
-  Escrow -->|who holds<br/>this handle?| Registry
-  Resolver[HandleResolver] -. a gateway<br/>reads .-> Registry
-```
+![1: you call bind on the IdentityRegistry, with the proof; it keeps which wallet holds which account. 2: it asks the CeremonyProofVerifier whether it is true, which picks the platform's verifier, one for each platform. 3: that one asks who signed: the NotaryService for X and GitHub, the key list for Google and Telegram. 4: the registry pays a fee, if any, to the fee receiver named in the call. Beside it, HandleResolver gives handles ENS names, and its gateway reads the registry; anyone can send money to a handle in the HandleEscrow, which asks the registry who holds it.](../diagrams/contracts.svg)
+![1: you call bind on the IdentityRegistry, with the proof; it keeps which wallet holds which account. 2: it asks the CeremonyProofVerifier whether it is true, which picks the platform's verifier, one for each platform. 3: that one asks who signed: the NotaryService for X and GitHub, the key list for Google and Telegram. 4: the registry pays a fee, if any, to the fee receiver named in the call. Beside it, HandleResolver gives handles ENS names, and its gateway reads the registry; anyone can send money to a handle in the HandleEscrow, which asks the registry who holds it.](../diagrams/contracts.dark.svg)
 
 ## At a glance
 
@@ -122,19 +111,8 @@ A binding is two records, one per node: who holds it and the watermark of
 the proof that last wrote it. Short of an upgrade, every change comes from a
 newer proof, sent by the wallet it names, or from a holder's own name calls.
 
-```mermaid
-stateDiagram-v2
-  direction LR
-  [*] --> Held: bind
-  Held --> Held: a newer proof, by any wallet
-  Held --> Retired: its account proves another handle
-  Retired --> Held: a newer proof of this handle
-  state Held {
-    direction LR
-    Unnamed --> Named: publish, or bind with primary
-    Named --> Unnamed: unpublish, or the node moves
-  }
-```
+![1: bind: the handle alice leads to wallet A, which can show it as its name, or take that back. 2: a newer proof from another wallet: alice moves to wallet B, and wallet A no longer shows it as its name. 3: the account now proves another handle: alice is retired and leads to nobody; money no longer goes there. 4: a newer proof of the old handle: whoever has it now can hold it again, here wallet C. An older proof never replaces a newer one.](../diagrams/binding-life.svg)
+![1: bind: the handle alice leads to wallet A, which can show it as its name, or take that back. 2: a newer proof from another wallet: alice moves to wallet B, and wallet A no longer shows it as its name. 3: the account now proves another handle: alice is retired and leads to nobody; money no longer goes there. 4: a newer proof of the old handle: whoever has it now can hold it again, here wallet C. An older proof never replaces a newer one.](../diagrams/binding-life.dark.svg)
 
 - **A newer proof replaces, an older one never does.** A write must be
   strictly newer than both nodes' watermarks
