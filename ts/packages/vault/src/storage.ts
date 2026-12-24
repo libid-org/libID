@@ -85,7 +85,9 @@ function formatIdbKey(key: IDBValidKey): string {
   return `bytes ${toHex(bytes)}`
 }
 
-// In IndexedDB key ordering, arrays sort after all strings, so [scope]..[scope, []] bounds one scope exactly.
+// `scope + '\0'` is the smallest UTF-16 string strictly greater than `scope`, so the half-open
+// bound `[[scope], [scope + '\0'])` matches every compound key `[scope, id]` for ANY valid IDB
+// key type (including malformed array-valued IDs) while excluding all other scopes.
 function scopeRange(scope: string): IDBKeyRange {
-  return IDBKeyRange.bound([scope], [scope, []])
+  return IDBKeyRange.bound([scope], [`${scope}\0`], false, true)
 }

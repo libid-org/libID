@@ -2,7 +2,7 @@ import { ED25519_TORSION_SUBGROUP } from '@noble/curves/ed25519.js'
 import { ml_kem768 } from '@noble/post-quantum/ml-kem.js'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { copyBytes, encode, fromHex, toHex } from './bytes.js'
-import { openDatabase, transact } from './db.js'
+import { beginTransaction, openDatabase, runTransaction } from './db.js'
 import { Vault } from './index.js'
 import { keyAad } from './key-types/sealed.js'
 import { P256_SPKI_LENGTH } from './p256-spki.js'
@@ -271,12 +271,30 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     await expect(futureScope.list()).rejects.toMatchObject({ code: 'incompatible' })
     expect(await scope.list()).toHaveLength(1)
 
-    // 9. Truncated ciphertext (<16B GCM tag) and wrong-length wrappedMlKemSeed fail at parse time
+    // 9. Impossible ciphertext lengths (tag-only 16B or wrong fixed length) and >1023B credentialId fail at parse time
+    const secpKey = await scope.generate('secp256k1')
+    const rawSecp = (await readRawKey(name, 'app', secpKey.id)) as {
+      sealed: { ciphertext: Uint8Array }
+    }
+    const badSecp = structuredClone(rawSecp)
+    badSecp.sealed.ciphertext = new Uint8Array(16)
+    await putRawKey(name, badSecp)
+    await expect(scope.list()).rejects.toMatchObject({ code: 'corrupted' })
+    await putRawKey(name, rawSecp)
+
     const badCtKey = structuredClone(validKey) as { sealed: { ciphertext: Uint8Array } }
-    badCtKey.sealed.ciphertext = new Uint8Array(15)
+    badCtKey.sealed.ciphertext = new Uint8Array(16)
     await putRawKey(name, badCtKey)
     await expect(scope.list()).rejects.toMatchObject({ code: 'corrupted' })
     await putRawKey(name, validKey)
+
+    // Non-empty array-valued malformed key id in scope must be caught by scoped list()!
+    const arrayScope = vault.scope('array-id-scope')
+    await withRawStore(name, KEYS_STORE, 'readwrite', (store) => {
+      store.put({ v: 1, scope: 'array-id-scope', id: [1, 2], type: 'ed25519' })
+      return undefined
+    })
+    await expect(arrayScope.list()).rejects.toMatchObject({ code: 'corrupted' })
 
     const badSeedHeader = structuredClone(validHeader) as {
       protection: { wrappedMlKemSeed: Uint8Array }
@@ -373,7 +391,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     const db = await openRawDb(name)
     try {
       await expect(
-        transact(db, [META_STORE], 'readwrite', async (tx) => {
+        runTransaction(beginTransaction(db, [META_STORE], 'readwrite'), async (tx) => {
           const req = tx.objectStore(META_STORE).add({ dup: true }, 'header')
           req.onerror = () => {} // Do not preventDefault -> aborts tx with ConstraintError
         }),
@@ -501,11 +519,33 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       webauthn.uninstall()
     }
 
-    // 3. Programming TypeError inside transact() callback propagates as TypeError (not unavailable)
+    // 3. Missing WebCrypto algorithm (NotSupportedError) -> non-retryable unsupported
+    const origGenerate = crypto.subtle.generateKey.bind(crypto.subtle)
+    Object.defineProperty(crypto.subtle, 'generateKey', {
+      value: async () => {
+        throw new DOMException('Ed25519 not supported', 'NotSupportedError')
+      },
+      writable: true,
+      configurable: true,
+    })
+    try {
+      await expect(scope.generate('ed25519')).rejects.toMatchObject({
+        code: 'unsupported',
+        retryable: false,
+      })
+    } finally {
+      Object.defineProperty(crypto.subtle, 'generateKey', {
+        value: origGenerate,
+        writable: true,
+        configurable: true,
+      })
+    }
+
+    // 4. Programming TypeError inside runTransaction() callback propagates as TypeError (not unavailable)
     const rawDb = await openRawDb(name)
     try {
       await expect(
-        transact(rawDb, [META_STORE], 'readonly', async () => {
+        runTransaction(beginTransaction(rawDb, [META_STORE], 'readonly'), async () => {
           throw new TypeError('bug inside tx callback')
         }),
       ).rejects.toThrow(TypeError)

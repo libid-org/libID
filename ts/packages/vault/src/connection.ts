@@ -17,7 +17,7 @@ export class Connection {
   }
 
   async open(): Promise<void> {
-    await this.#connect()
+    await this.#acquire()
   }
 
   close(): void {
@@ -36,25 +36,32 @@ export class Connection {
   /**
    * Acquires the live connection right before opening a transaction so calls racing with
    * `close()` fail immediately with `InvalidStateError` and calls after `versionchange` or
-   * a browser-forced connection close reopen cleanly.
+   * a browser-forced connection close reopen cleanly without leaking handles.
    */
   async transact<T>(
     stores: readonly Store[],
     mode: IDBTransactionMode,
     body: (tx: IDBTransaction) => Promise<T>,
   ): Promise<T> {
-    const db = await this.#connect()
+    const first = await this.#acquire()
     if (this.#closed) throw closedError()
     let tx: IDBTransaction
     try {
-      tx = beginTransaction(db, stores, mode)
+      tx = beginTransaction(first.db, stores, mode)
     } catch (error) {
       if (!this.#closed && isClosingConnectionError(error)) {
-        // Connection was forcibly closed before `onclose` arrived; reconnect once before failing.
-        this.#db = undefined
-        const fresh = await this.#connect()
+        // Only clear `#db` if it is still the same dead slot so concurrent callers coalesce onto ONE replacement.
+        if (this.#db === first.slot) {
+          this.#db = undefined
+        }
+        try {
+          first.db.close()
+        } catch {
+          // Already closing/closed.
+        }
+        const retry = await this.#acquire()
         if (this.#closed) throw closedError()
-        tx = beginTransaction(fresh, stores, mode)
+        tx = beginTransaction(retry.db, stores, mode)
       } else {
         throw error
       }
@@ -62,7 +69,7 @@ export class Connection {
     return runTransaction(tx, body)
   }
 
-  #connect(): Promise<IDBDatabase> {
+  #acquire(): Promise<{ readonly slot: Promise<IDBDatabase>; readonly db: IDBDatabase }> {
     if (this.#closed) return Promise.reject(closedError())
     if (!this.#db) {
       const pending = openDatabase(
@@ -77,18 +84,18 @@ export class Connection {
         if (this.#db === pending) this.#db = undefined
       })
     }
-    const dbPromise = this.#db
+    const slot = this.#db
     // Reject callers immediately if `close()` runs while `indexedDB.open()` is blocked.
-    return new Promise<IDBDatabase>((resolve, reject) => {
+    return new Promise((resolve, reject) => {
       const onClose = () => reject(closedError())
       this.#closeWaiters.add(onClose)
-      dbPromise.then(
+      slot.then(
         (db) => {
           this.#closeWaiters.delete(onClose)
           if (this.#closed) {
             reject(closedError())
           } else {
-            resolve(db)
+            resolve({ slot, db })
           }
         },
         (error) => {

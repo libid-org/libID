@@ -1,5 +1,6 @@
 import { type KEMPrepared, ml_kem768 } from '@noble/post-quantum/ml-kem.js'
 import { type Bytes, copyBytes, encode, equalBytes, wipeBytes } from './bytes.js'
+import { VaultError } from './errors.js'
 import { importP256EcdhPublicKey, P256_ECDH } from './p256-spki.js'
 import { corrupted } from './readers.js'
 
@@ -79,6 +80,32 @@ export interface Sealed {
   readonly iv: Bytes
   /** AES-256-GCM ciphertext + 128-bit authentication tag. */
   readonly ciphertext: Bytes
+}
+
+/**
+ * Runs a WebCrypto decrypt/unwrap operation on stored ciphertext.
+ * Maps AES-GCM authentication and PKCS#8 decode failures (`OperationError` / `DataError`) to
+ * `corrupted`, while classifying transient WebCrypto errors (e.g. `UnknownError`) as retryable
+ * `unavailable`.
+ */
+export async function openSealed<T>(
+  decrypt: () => Promise<T>,
+  what = 'sealed key material does not decrypt',
+): Promise<T> {
+  try {
+    return await decrypt()
+  } catch (cause) {
+    if (cause instanceof VaultError) throw cause
+    if (
+      cause instanceof DOMException &&
+      (cause.name === 'OperationError' || cause.name === 'DataError')
+    ) {
+      throw corrupted(what, cause)
+    }
+    throw new VaultError('unavailable', 'WebCrypto failed while unsealing stored material', {
+      cause,
+    })
+  }
 }
 
 /**

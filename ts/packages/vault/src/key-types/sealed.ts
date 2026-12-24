@@ -7,11 +7,14 @@ import {
   type Cipher,
   IV_LENGTH,
   ML_KEM_CIPHERTEXT_LENGTH,
+  openSealed,
   type Sealed,
   seal,
   unseal,
 } from '../seal.js'
 import type { HeaderRecord, KeyFields, KeyType, ResealBatch, StoredKey } from '../types.js'
+
+export { openSealed }
 
 // Storage format v1 AAD domain separator and optional label tag for sealed key records.
 const DOMAIN_KEY_AAD = 'vault/v1/key'
@@ -24,6 +27,8 @@ export interface SealedSignature {
 
 /** What a key type whose private material Vault generates and seals at rest implements. */
 export interface SealedScheme<Sig extends object = SealedSignature, SignOpts = undefined> {
+  /** Exact ciphertext length (plaintext + 16B AES-GCM tag) when fixed-size; omit for variable-length PKCS#8. */
+  readonly ciphertextLength?: number
   isPublicKey(bytes: Bytes): boolean
   parseSignOptions?(options: unknown, data: Bytes): SignOpts
   generate(): Promise<GeneratedKey>
@@ -51,27 +56,6 @@ export type SealedKeyType<Sig extends object = SealedSignature, SignOpts = undef
   SignOpts
 > & {
   readonly canAdd: false
-  readonly prompts: false
-}
-
-/**
- * Runs a WebCrypto decrypt/unwrap operation on stored sealed key material.
- * Maps AES-GCM authentication and PKCS#8 decode failures (`OperationError` / `DataError`) to
- * `corrupted`, while preserving other infrastructure errors for retryable `unavailable` handling.
- */
-export async function openSealed<T>(decrypt: () => Promise<T>): Promise<T> {
-  try {
-    return await decrypt()
-  } catch (cause) {
-    if (cause instanceof VaultError) throw cause
-    if (
-      cause instanceof DOMException &&
-      (cause.name === 'OperationError' || cause.name === 'DataError')
-    ) {
-      throw corrupted('sealed key material does not decrypt', cause)
-    }
-    throw new VaultError('unavailable', 'WebCrypto failed while unsealing key material', { cause })
-  }
 }
 
 /** Wraps a `SealedScheme` into a full pluggable `KeyType` with hybrid PQ sealing, AAD, and post-sign verification. */
@@ -80,9 +64,8 @@ export function sealedKeyType<Sig extends object = SealedSignature, SignOpts = u
 ): SealedKeyType<Sig, SignOpts> {
   return {
     canAdd: false,
-    prompts: false,
     fields: ['sealed'],
-    parse: (record) => ({ sealed: parseSealed(record.sealed) }),
+    parse: (record) => ({ sealed: parseSealed(record.sealed, scheme.ciphertextLength) }),
     isPublicKey: (bytes) => scheme.isPublicKey(bytes),
     identity: (record) => record.publicKey,
     info: () => ({}),
@@ -121,45 +104,22 @@ export function sealedKeyType<Sig extends object = SealedSignature, SignOpts = u
       return signature
     },
 
-    async reseal(stored, wrappingPublicKey, batch?: ResealBatch) {
+    async reseal(stored, wrappingPublicKey, batch: ResealBatch) {
       const { record, header } = stored
       const aad = keyAad(record)
-      if (batch?.unseal !== undefined) {
-        try {
-          const from = await unseal(
-            { p256PrivateKey: batch.unseal.p256PrivateKey, mlKemSeed: new Uint8Array(0) },
-            header.wrappingPublicKey,
-            record.sealed,
-            aad,
-            batch.unseal,
-          )
-          const sealed = await seal(
-            wrappingPublicKey,
-            aad,
-            (to) => scheme.reseal(record.sealed.ciphertext, from, to),
-            batch.seal,
-          )
-          return { sealed }
-        } catch (cause) {
-          if (cause instanceof VaultError) throw cause
-          throw new VaultError(
-            'unavailable',
-            `WebCrypto failed while re-sealing key ${record.id}`,
-            {
-              cause,
-            },
-          )
-        }
-      }
-
-      const lease = await stored.wrappingPrivateKey()
       try {
-        const from = await unseal(lease, header.wrappingPublicKey, record.sealed, aad)
+        const from = await unseal(
+          { p256PrivateKey: batch.unseal.p256PrivateKey, mlKemSeed: new Uint8Array(0) },
+          header.wrappingPublicKey,
+          record.sealed,
+          aad,
+          batch.unseal,
+        )
         const sealed = await seal(
           wrappingPublicKey,
           aad,
           (to) => scheme.reseal(record.sealed.ciphertext, from, to),
-          batch?.seal,
+          batch.seal,
         )
         return { sealed }
       } catch (cause) {
@@ -167,8 +127,6 @@ export function sealedKeyType<Sig extends object = SealedSignature, SignOpts = u
         throw new VaultError('unavailable', `WebCrypto failed while re-sealing key ${record.id}`, {
           cause,
         })
-      } finally {
-        lease.release()
       }
     },
   }
@@ -184,7 +142,7 @@ export function keyAad(fields: KeyFields): Bytes {
   return encode(DOMAIN_KEY_AAD, v, scope, id, type, publicKey, createdAt, ...labelParts)
 }
 
-function parseSealed(value: unknown): Sealed {
+function parseSealed(value: unknown, ciphertextLength?: number): Sealed {
   const sealed = readObject(value, 'key.sealed')
   assertOnlyFields(sealed, 'key.sealed', [
     'ephemeralPublicKey',
@@ -196,6 +154,10 @@ function parseSealed(value: unknown): Sealed {
   if (!isP256Spki(ephemeralPublicKey)) {
     throw corrupted('key.sealed.ephemeralPublicKey')
   }
+  const ciphertext =
+    ciphertextLength !== undefined
+      ? readBytes(sealed.ciphertext, 'key.sealed.ciphertext', ciphertextLength)
+      : readMinBytes(sealed.ciphertext, 'key.sealed.ciphertext', AES_GCM_TAG_LENGTH + 1)
   return {
     ephemeralPublicKey,
     kemCiphertext: readBytes(
@@ -204,7 +166,7 @@ function parseSealed(value: unknown): Sealed {
       ML_KEM_CIPHERTEXT_LENGTH,
     ),
     iv: readBytes(sealed.iv, 'key.sealed.iv', IV_LENGTH),
-    ciphertext: readMinBytes(sealed.ciphertext, 'key.sealed.ciphertext', AES_GCM_TAG_LENGTH),
+    ciphertext,
   }
 }
 

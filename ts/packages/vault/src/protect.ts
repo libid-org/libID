@@ -151,7 +151,8 @@ async function resealAll(
     const out: KeyRecord<KeyTypeName>[] = []
     for (let i = 0; i < records.length; i += RESEAL_BATCH_SIZE) {
       const slice = records.slice(i, i + RESEAL_BATCH_SIZE)
-      const parts = await Promise.all(
+      // Wait for every task in the batch to settle before `finally` zeroes shared batch keys.
+      const settled = await Promise.allSettled(
         slice.map(async (record) => {
           const stored = {
             record,
@@ -162,9 +163,24 @@ async function resealAll(
           return part === undefined ? undefined : { ...record, ...part }
         }),
       )
-      for (const item of parts) {
-        if (item !== undefined) out.push(item)
+      let firstError: unknown
+      let nonRetryableError: VaultError | undefined
+      for (const result of settled) {
+        if (result.status === 'rejected') {
+          if (firstError === undefined) firstError = result.reason
+          if (
+            nonRetryableError === undefined &&
+            result.reason instanceof VaultError &&
+            !result.reason.retryable
+          ) {
+            nonRetryableError = result.reason
+          }
+        } else if (result.value !== undefined) {
+          out.push(result.value)
+        }
       }
+      if (nonRetryableError !== undefined) throw nonRetryableError
+      if (firstError !== undefined) throw firstError
     }
     return out
   } catch (cause) {
@@ -179,10 +195,20 @@ async function resealAll(
 
 function sameHeader(a: HeaderRecord | undefined, b: HeaderRecord | undefined): boolean {
   if (a === undefined || b === undefined) return a === b
-  return (
-    a.protection.kind === b.protection.kind &&
-    equalWrappingPublicKey(a.wrappingPublicKey, b.wrappingPublicKey)
-  )
+  if (
+    a.v !== b.v ||
+    a.protection.kind !== b.protection.kind ||
+    !equalWrappingPublicKey(a.wrappingPublicKey, b.wrappingPublicKey)
+  ) {
+    return false
+  }
+  if (a.protection.kind === 'none' && b.protection.kind === 'none') {
+    return (
+      equalBytes(a.protection.mlKemIv, b.protection.mlKemIv) &&
+      equalBytes(a.protection.wrappedMlKemSeed, b.protection.wrappedMlKemSeed)
+    )
+  }
+  return true
 }
 
 function sameSnapshot(
@@ -192,26 +218,35 @@ function sameSnapshot(
   if (current.keys.length !== previous.keys.length) return false
   for (let i = 0; i < current.keys.length; i++) {
     if (indexedDB.cmp(current.keys[i], previous.keys[i]) !== 0) return false
-    if (!sameRecordIdentity(current.values[i], previous.values[i])) return false
+    if (!sameStoredValue(current.values[i], previous.values[i])) return false
   }
   return true
 }
 
-function sameRecordIdentity(a: unknown, b: unknown): boolean {
-  if (typeof a !== 'object' || a === null || typeof b !== 'object' || b === null) return false
-  const ra = a as Record<string, unknown>
-  const rb = b as Record<string, unknown>
+function sameStoredValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true
+  if (isBytes(a) && isBytes(b)) return equalBytes(a, b)
   if (
-    ra.v !== rb.v ||
-    ra.scope !== rb.scope ||
-    ra.id !== rb.id ||
-    ra.type !== rb.type ||
-    ra.createdAt !== rb.createdAt ||
-    ra.label !== rb.label
+    typeof a !== 'object' ||
+    a === null ||
+    typeof b !== 'object' ||
+    b === null ||
+    Array.isArray(a) ||
+    Array.isArray(b) ||
+    ArrayBuffer.isView(a) ||
+    ArrayBuffer.isView(b)
   ) {
     return false
   }
-  return isBytes(ra.publicKey) && isBytes(rb.publicKey) && equalBytes(ra.publicKey, rb.publicKey)
+  const oa = a as Record<string, unknown>
+  const ob = b as Record<string, unknown>
+  const keysA = Object.keys(oa)
+  if (keysA.length !== Object.keys(ob).length) return false
+  for (const key of keysA) {
+    if (!Object.hasOwn(ob, key)) return false
+    if (!sameStoredValue(oa[key], ob[key])) return false
+  }
+  return true
 }
 
 function protectedError(): VaultError {

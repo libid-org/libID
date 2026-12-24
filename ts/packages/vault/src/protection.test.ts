@@ -425,7 +425,221 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     await expect(vault.state()).rejects.toMatchObject({ code: 'corrupted' })
     await expect(scope.sign(key, new Uint8Array([1]))).rejects.toMatchObject({ code: 'corrupted' })
 
+    // Also catch partial downgrade replacing protection with kind:'none' while keeping wrappingPublicKey unchanged
+    const unprotectedP256 = await crypto.subtle.generateKey(
+      { name: 'ECDH', namedCurve: 'P-256' },
+      false,
+      ['deriveKey'],
+    )
+    const unprotectedWrap = await crypto.subtle.generateKey(
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt'],
+    )
+    await putRawHeader(name, {
+      ...header,
+      protection: {
+        kind: 'none',
+        p256PrivateKey: unprotectedP256.privateKey,
+        mlKemWrapKey: unprotectedWrap,
+        mlKemIv: new Uint8Array(12),
+        wrappedMlKemSeed: new Uint8Array(80),
+      },
+    })
+    await expect(vault.state()).rejects.toMatchObject({ code: 'corrupted' })
+    await expect(scope.generate('ed25519')).rejects.toMatchObject({ code: 'corrupted' })
+
+    // Restore original header -> because tamper wiped held secrets, delete() tamper also wipes #held
+    await putRawHeader(name, header)
+    await vault.unlock()
+    expect(await vault.state()).toBe('unlocked')
+    await putRawHeader(name, tampered)
+    await expect(scope.delete(key)).rejects.toMatchObject({ code: 'corrupted' })
+    await putRawHeader(name, header)
+    // Even after restoring valid header, the earlier tamper in delete() wiped held secrets -> locked!
+    expect(await vault.state()).toBe('locked')
+
     vault.close()
+  })
+
+  it('prevents stale unlock() completions from clobbering newer unlocks or surviving wipes, classifies transient header unwrap errors as unavailable, and wipes PRF on rejected UV', async () => {
+    const name = uniqueDbName('stale-unlock-races')
+    const vault = await Vault.open({ name })
+    const scope = vault.scope('app')
+    await scope.generate('ed25519')
+    await vault.protect()
+    vault.lock()
+
+    // 1. Stale unlock1 delayed during unwrapKey; lock() + unlock2 completes; releasing unlock1 must keep vault UNLOCKED
+    const origUnwrap = crypto.subtle.unwrapKey.bind(crypto.subtle)
+    let releaseFirstUnwrap!: () => void
+    let firstUnwrapEntered!: () => void
+    const firstEntered = new Promise<void>((r) => {
+      firstUnwrapEntered = r
+    })
+    const firstGate = new Promise<void>((r) => {
+      releaseFirstUnwrap = r
+    })
+    let unwrapCount = 0
+    Object.defineProperty(crypto.subtle, 'unwrapKey', {
+      value: async (...args: Parameters<typeof crypto.subtle.unwrapKey>) => {
+        unwrapCount += 1
+        if (unwrapCount === 1) {
+          firstUnwrapEntered()
+          await firstGate
+        }
+        return origUnwrap(...args)
+      },
+      writable: true,
+      configurable: true,
+    })
+    try {
+      const unlock1 = vault.unlock()
+      await firstEntered
+      vault.lock()
+      await vault.unlock()
+      expect(await vault.state()).toBe('unlocked')
+      releaseFirstUnwrap()
+      await unlock1
+      expect(await vault.state()).toBe('unlocked')
+    } finally {
+      Object.defineProperty(crypto.subtle, 'unwrapKey', {
+        value: origUnwrap,
+        writable: true,
+        configurable: true,
+      })
+    }
+
+    // 2. Stale unlock delayed during unwrapKey while wipe() + protect() run -> rejects with not-found, leaves new protect unlocked
+    vault.lock()
+    let releaseWipeUnwrap!: () => void
+    let wipeUnwrapEntered!: () => void
+    const wipeEntered = new Promise<void>((r) => {
+      wipeUnwrapEntered = r
+    })
+    const wipeGate = new Promise<void>((r) => {
+      releaseWipeUnwrap = r
+    })
+    let blockedOnce = false
+    Object.defineProperty(crypto.subtle, 'unwrapKey', {
+      value: async (...args: Parameters<typeof crypto.subtle.unwrapKey>) => {
+        if (!blockedOnce) {
+          blockedOnce = true
+          wipeUnwrapEntered()
+          await wipeGate
+        }
+        return origUnwrap(...args)
+      },
+      writable: true,
+      configurable: true,
+    })
+    try {
+      const staleUnlock = vault.unlock()
+      await wipeEntered
+      await vault.wipe()
+      await vault.protect()
+      expect(await vault.state()).toBe('unlocked')
+      releaseWipeUnwrap()
+      await expect(staleUnlock).rejects.toMatchObject({ code: 'not-found' })
+      expect(await vault.state()).toBe('unlocked')
+    } finally {
+      Object.defineProperty(crypto.subtle, 'unwrapKey', {
+        value: origUnwrap,
+        writable: true,
+        configurable: true,
+      })
+    }
+
+    // 3. Transient UnknownError during protected header unwrap -> retryable unavailable (NOT corrupted)
+    vault.lock()
+    let injectedUnwrap = false
+    Object.defineProperty(crypto.subtle, 'unwrapKey', {
+      value: async (...args: Parameters<typeof crypto.subtle.unwrapKey>) => {
+        if (!injectedUnwrap) {
+          injectedUnwrap = true
+          throw new DOMException('Transient unwrap failure', 'UnknownError')
+        }
+        return origUnwrap(...args)
+      },
+      writable: true,
+      configurable: true,
+    })
+    try {
+      await expect(vault.unlock()).rejects.toMatchObject({ code: 'unavailable', retryable: true })
+      await vault.unlock()
+      expect(await vault.state()).toBe('unlocked')
+    } finally {
+      Object.defineProperty(crypto.subtle, 'unwrapKey', {
+        value: origUnwrap,
+        writable: true,
+        configurable: true,
+      })
+    }
+
+    // 4. Missing UV rejects AND wipes returned PRF buffer bytes
+    vault.lock()
+    const prfBytes = new Uint8Array(32).fill(0xab)
+    webauthn.config.userVerified = false
+    webauthn.config.prfResultOverride = { value: prfBytes }
+    await expect(vault.unlock()).rejects.toMatchObject({ code: 'unsupported' })
+    expect(prfBytes.every((b) => b === 0)).toBe(true)
+    webauthn.config.userVerified = true
+    webauthn.config.prfResultOverride = undefined
+
+    vault.close()
+  })
+
+  it('catches concurrent passkey credentialId mutation during protect() and drains batch reseal cleanly on error', async () => {
+    // 1. Concurrent passkey credentialId edit during protect() must not be ignored by snapshot check
+    const name1 = uniqueDbName('protect-passkey-snapshot')
+    const v1 = await Vault.open({ name: name1 })
+    const pk = await v1.scope('app').generate('passkey')
+    const origGen = crypto.subtle.generateKey.bind(crypto.subtle)
+    let mutated = false
+    Object.defineProperty(crypto.subtle, 'generateKey', {
+      value: async (...args: Parameters<typeof crypto.subtle.generateKey>) => {
+        const res = await origGen(...args)
+        if (!mutated) {
+          mutated = true
+          const raw = (await readRawKey(name1, 'app', pk.id)) as { credentialId: Uint8Array }
+          const edited = structuredClone(raw)
+          edited.credentialId[0] = (edited.credentialId[0] ?? 0) ^ 0xff
+          await putRawKey(name1, edited)
+        }
+        return res
+      },
+      writable: true,
+      configurable: true,
+    })
+    try {
+      await expect(v1.protect()).rejects.toMatchObject({ code: 'corrupted' })
+    } finally {
+      Object.defineProperty(crypto.subtle, 'generateKey', {
+        value: origGen,
+        writable: true,
+        configurable: true,
+      })
+      v1.close()
+    }
+
+    // 2. One corrupted record in a multi-key reseal batch drains all siblings before cleaning batch contexts -> corrupted
+    const name2 = uniqueDbName('protect-batch-drain')
+    const v2 = await Vault.open({ name: name2 })
+    const s2 = v2.scope('app')
+    const keys = await Promise.all([
+      s2.generate('ed25519'),
+      s2.generate('secp256k1'),
+      s2.generate('ml-dsa-65'),
+      s2.generate('ed25519'),
+    ])
+    const rawFirst = (await readRawKey(name2, 'app', keys[0]!.id)) as {
+      sealed: { ciphertext: Uint8Array }
+    }
+    const corruptedFirst = structuredClone(rawFirst)
+    corruptedFirst.sealed.ciphertext[0] = (corruptedFirst.sealed.ciphertext[0] ?? 0) ^ 0xff
+    await putRawKey(name2, corruptedFirst)
+    await expect(v2.protect()).rejects.toMatchObject({ code: 'corrupted', retryable: false })
+    v2.close()
   })
 
   it('prevents cold-cache lock() races with unlock()/protect(), caches credentialId on raced protect(), and checks 0-key corrupt headers', async () => {

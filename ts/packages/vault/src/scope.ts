@@ -125,12 +125,7 @@ export class Scope {
     if (this.#connection.closed) throw closedError()
     const request: NewKeyRequest = { scope: this.#name, ...(label !== undefined && { label }) }
     const kind = keyType(type)
-    const record = kind.prompts
-      ? (await this.#storePrompted(type, label, generateKey(kind, request), false)).record
-      : await this.#storeUntilUnchanged(type, label, () => generateKey(kind, request))
-    if (!record) {
-      throw new VaultError('unavailable', 'The vault kept changing during key generation')
-    }
+    const { record } = await this.#storeGenerated(type, label, generateKey(kind, request), false)
     this.#changes.notify()
     return keyInfo(record) as KeyInfo<T>
   }
@@ -162,7 +157,7 @@ export class Scope {
       return keyInfo(record) as KeyInfo<T>
     }
     const completed = fromKeyType(presented.complete(), ADD_FAILED)
-    const outcome = await this.#storePrompted(type, label, completed, true)
+    const outcome = await this.#storeGenerated(type, label, completed, true)
     record = outcome.record
     if (outcome.created) this.#changes.notify()
     return keyInfo(record) as KeyInfo<T>
@@ -299,30 +294,13 @@ export class Scope {
     return { header: created, isNew: true }
   }
 
-  async #storeUntilUnchanged(
-    type: KeyTypeName,
-    label: string | undefined,
-    generate: () => Promise<NewKey>,
-  ): Promise<KeyRecord<KeyTypeName> | undefined> {
-    return untilUnchanged(MAX_ATTEMPTS, async () => {
-      const { header, isNew } = await this.#headerForWrite()
-      const generated = await generate()
-      try {
-        const record = await this.#prepareKeyRecord(type, label, header, generated)
-        const written = await this.#commitKeyRecord(record, header, isNew)
-        return written ? record : undefined
-      } finally {
-        generated.erase()
-      }
-    })
-  }
-
   /**
-   * Commits an already-prompted key without re-prompting on concurrent header races.
+   * Persists a newly generated or recovered key via optimistic header checks.
    * Reads the real header first (avoiding throwaway hybrid wrapping key generation when populated),
-   * and on concurrent `add()` convergence verifies that the existing record's publicKey matches.
+   * re-seals the same key without regenerating/re-prompting on concurrent header races, and on
+   * concurrent `add()` convergence verifies that the existing record's publicKey matches.
    */
-  async #storePrompted(
+  async #storeGenerated(
     type: KeyTypeName,
     label: string | undefined,
     pending: Promise<NewKey>,
@@ -398,34 +376,6 @@ export class Scope {
     const part = await generated.part(fields, header)
     return { ...fields, ...part }
   }
-
-  async #commitKeyRecord(
-    record: KeyRecord<KeyTypeName>,
-    header: HeaderRecord,
-    isNew: boolean,
-  ): Promise<boolean> {
-    const committed = await this.#connection.transact(
-      [META_STORE, KEYS_STORE],
-      'readwrite',
-      async (tx) => {
-        const current = await readHeader(tx)
-        this.#unlock.assertHeaderConsistent(current)
-        if (!current) {
-          if (!isNew) return { written: false, header: undefined }
-          addHeader(tx, header)
-          addKeyRecord(tx, record)
-          return { written: true, header }
-        }
-        if (!equalWrappingPublicKey(current.wrappingPublicKey, header.wrappingPublicKey)) {
-          return { written: false, header: current }
-        }
-        addKeyRecord(tx, record)
-        return { written: true, header: current }
-      },
-    )
-    this.#unlock.see(committed.header)
-    return committed.written
-  }
 }
 
 function generateKey(
@@ -439,7 +389,10 @@ async function fromKeyType<T>(pending: Promise<T>, message: string): Promise<T> 
   try {
     return await pending
   } catch (cause) {
-    if (cause instanceof VaultError) throw cause
+    if (cause instanceof VaultError || cause instanceof TypeError) throw cause
+    if (cause instanceof DOMException && cause.name === 'NotSupportedError') {
+      throw new VaultError('unsupported', message, { cause })
+    }
     throw new VaultError('unavailable', message, { cause })
   }
 }

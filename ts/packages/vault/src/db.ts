@@ -36,7 +36,7 @@ export function openDatabase(
     }
     let settled = false
     request.onupgradeneeded = () => {
-      if (isClosed()) {
+      if (settled || isClosed()) {
         try {
           request.transaction?.abort()
         } catch {
@@ -175,16 +175,6 @@ export async function runTransaction<T>(
   }
   await committed
   return result
-}
-
-/** Convenience wrapper opening and running a single IndexedDB transaction. */
-export async function transact<T>(
-  db: IDBDatabase,
-  stores: readonly Store[],
-  mode: IDBTransactionMode,
-  body: (tx: IDBTransaction) => Promise<T>,
-): Promise<T> {
-  return runTransaction(beginTransaction(db, stores, mode), body)
 }
 
 export function request<T>(req: IDBRequest<T>): Promise<T> {

@@ -131,30 +131,43 @@ describe('Concurrency, multi-context convergence, notifications, and database li
     v2.close()
   })
 
-  it('reconnects transparently once if a connection was forcibly closed before onclose fired', async () => {
+  it('coalesces concurrent forced-close reconnects onto one replacement handle without leaking connections', async () => {
     const name = uniqueDbName('forced-close-reconnect')
+    const opened: IDBDatabase[] = []
+    const origOpen = indexedDB.open.bind(indexedDB)
+    Object.defineProperty(indexedDB, 'open', {
+      value: (...args: Parameters<IDBFactory['open']>) => {
+        const req = origOpen(...args)
+        req.addEventListener('success', () => opened.push(req.result))
+        return req
+      },
+      writable: true,
+      configurable: true,
+    })
+
     const vault = await Vault.open({ name })
     const scope = vault.scope('app')
     const key = await scope.generate('ed25519')
+    expect(opened).toHaveLength(1)
 
-    const origTx = IDBDatabase.prototype.transaction
-    let simulatedStale = true
-    IDBDatabase.prototype.transaction = function (...args: Parameters<IDBDatabase['transaction']>) {
-      if (simulatedStale) {
-        simulatedStale = false
-        throw new DOMException('The database connection is closing', 'InvalidStateError')
-      }
-      return origTx.apply(this, args)
-    }
-    try {
-      expect((await scope.list()).map((k) => k.id)).toEqual([key.id])
-    } finally {
-      IDBDatabase.prototype.transaction = origTx
-      vault.close()
+    // Force-close the underlying handle without firing onclose, then run 3 concurrent reads
+    opened[0]!.close()
+    const results = await Promise.all([scope.list(), scope.list(), vault.state()])
+    expect((results[0] as { id: string }[]).map((k) => k.id)).toEqual([key.id])
+    expect(results[2]).toBe('unprotected')
+    // All 3 concurrent callers must share ONE replacement connection (total 2 opened, not 4)
+    expect(opened).toHaveLength(2)
+
+    vault.close()
+    await new Promise((r) => setTimeout(r, 10))
+    // Every opened handle is now closed (no leaked handle still accepts transactions)
+    for (const db of opened) {
+      expect(() => db.transaction('keys', 'readonly')).toThrow()
     }
   })
 
-  it('rejects blocked opens as retryable unavailable and closes any late connection', async () => {
+  it('rejects blocked opens as retryable unavailable, aborts late upgrade, and closes any late connection', async () => {
+    let abortedLateUpgrade = false
     let closedLate = false
     const fakeRequest: Partial<IDBOpenDBRequest> = {}
     const saved = indexedDB
@@ -164,6 +177,19 @@ describe('Concurrency, multi-context convergence, notifications, and database li
           queueMicrotask(() => {
             const req = fakeRequest as IDBOpenDBRequest
             fakeRequest.onblocked?.call(req, new Event('blocked') as IDBVersionChangeEvent)
+            // Simulate a late onupgradeneeded firing after blocked rejection -> must abort
+            Object.defineProperty(fakeRequest, 'transaction', {
+              value: {
+                abort: () => {
+                  abortedLateUpgrade = true
+                },
+              },
+              configurable: true,
+            })
+            fakeRequest.onupgradeneeded?.call(
+              req,
+              new Event('upgradeneeded') as IDBVersionChangeEvent,
+            )
             // Simulate a late onsuccess firing after the blocking tab closes
             Object.defineProperty(fakeRequest, 'result', {
               value: {
@@ -188,6 +214,7 @@ describe('Concurrency, multi-context convergence, notifications, and database li
         retryable: true,
       })
       await new Promise((r) => setTimeout(r, 10))
+      expect(abortedLateUpgrade).toBe(true)
       expect(closedLate).toBe(true)
     } finally {
       Object.defineProperty(globalThis, 'indexedDB', {

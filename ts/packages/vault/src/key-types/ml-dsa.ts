@@ -1,6 +1,7 @@
 import { type DSA, ml_dsa65 } from '@noble/post-quantum/ml-dsa.js'
 import { type Bytes, copyBytes, isUint8Array, wipeBytes } from '../bytes.js'
 import { corrupted } from '../readers.js'
+import { AES_GCM_TAG_LENGTH } from '../seal.js'
 import { openSealed, type SealedKeyType, type SealedSignature, sealedKeyType } from './sealed.js'
 
 const MAX_CONTEXT_LENGTH = 255
@@ -23,6 +24,7 @@ export function createMlDsaKeyType(
   const publicKeyLength = scheme.lengths.publicKey!
 
   return sealedKeyType<SealedSignature, MlDsaSignOptions | undefined>({
+    ciphertextLength: seedLength + AES_GCM_TAG_LENGTH,
     isPublicKey: (bytes) => bytes.byteLength === publicKeyLength,
 
     parseSignOptions(options) {
