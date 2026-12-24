@@ -6,9 +6,11 @@ description: How the app and the ceremony popup keep one checked connection whil
 A ceremony runs in a popup, and the popup shows several pages in turn: the
 ceremony's own pages, and the platform's sign-in page between them. The popup
 transport keeps one connection between the app's page and whichever ceremony
-page is showing. Only pages on each side's list of allowed sites can join it,
-and only the app can navigate or close the popup through it. It checks which
-pages are talking. It does not check the user, or anything the popup did
+page is showing. Each end accepts only the sites on its own list, and only
+the app can navigate or close the popup through it. The first ceremony page
+accepts every app: it fetches public files and never sees the sign-in. The
+transport checks which pages are talking. It does not check the user, or
+anything the popup did
 ([§13](/specs/popup-transport/#13-security-considerations)).
 
 ```mermaid
@@ -29,9 +31,11 @@ flowchart TD
 Each dotted line is a browser channel that both ends check before it carries
 anything. A channel moves to the next page only when both pages are on the
 same site, as the callback and the Prover are when the OAuth Bridge and the
-CCDP share one; otherwise the next page opens a fresh one. The specification
-calls the connection the Logical Connection, a channel a Carrier, and each
-end an Endpoint. Here a site is an origin: a scheme, a host and a port.
+CCDP share one; otherwise the next page opens a fresh one. Where the browser
+does not isolate the Prover page, the Prover moves to an isolated copy of
+itself, and its channel moves with it. The specification calls the connection
+the Logical Connection, a channel a Carrier, and each end an Endpoint. Here a
+site is an origin: a scheme, a host and a port.
 
 ## What it does
 
@@ -49,7 +53,9 @@ end an Endpoint. Here a site is an origin: a scheme, a host and a port.
    Through the opener, the app accepts only the window it opened, and the
    popup page only the app that opened it. In a ceremony, the app's list
    holds only the OAuth Bridge site of its redirect and the CCDP site, one
-   entry when they are the same
+   entry when they are the same. Each ceremony page has its own list: the
+   prefetch page accepts every app, the callback page the apps the OAuth
+   Bridge lists, and the Prover only the app the callback page checked
    ([CCDP origin policy](/specs/ccdp/#origin-policy)).
 3. **Messages arrive in order, at most once, with no receipt.** A lost
    channel can drop a message without notice, so the ceremony decides each
@@ -62,8 +68,11 @@ end an Endpoint. Here a site is an origin: a scheme, a host and a port.
    the popup to the platform's sign-in, the app moves the window directly:
    the address goes over no channel, and the current channel closes
    ([§9](/specs/popup-transport/#9-lifecycle-navigation-and-control)).
-5. **Nothing is carried across a gap.** Messages sent while no ceremony page
-   is connected are lost or refused, never queued or replayed
+5. **Nothing is carried across a gap.** While there is no channel, as during
+   the platform's sign-in, what the app sends is lost or refused, never
+   queued or replayed. A channel that moves to the next page leaves no gap:
+   what the app sends during the move waits in the channel. If the next page
+   does not take the channel in time, those messages are lost
    ([§9](/specs/popup-transport/#9-lifecycle-navigation-and-control),
    [§10](/specs/popup-transport/#10-continuity)).
 6. **A failure ends the connection and does nothing else.** It sends no
@@ -85,14 +94,16 @@ transport code and the browser run unmodified and that every listed site is
 trusted: a compromised OAuth Bridge or CCDP site is a full participant.
 
 - **Only listed sites join**, and only after both sides are checked
-  (SP-POPUP-01).
+  (SP-POPUP-01). The prefetch page's list is every site, so any app can
+  connect to that page.
 - **One popup page at a time.** Through the opener, the connection is bound
   to the exact window the app opened, and a page that was not checked cannot
   take it over (SP-POPUP-02).
 - **Messages travel only over a checked channel**, never through a cookie,
-  storage, an address or a request. When a channel moves to the next page on
-  the same site, it carries only the messages that arrived but were not yet
-  handled (SP-POPUP-03).
+  storage, an address or a request (SP-POPUP-03). A channel that moves to the
+  next page on the same site delivers there, in order, the messages that
+  arrived but were not yet handled, then those the app sent during the move
+  ([§10](/specs/popup-transport/#10-continuity)).
 - **Only the app steers the popup through the connection.** No message,
   address or stored value can order it. A ceremony page still moves or
   closes its own window, as the callback page does above
@@ -105,10 +116,14 @@ trusted: a compromised OAuth Bridge or CCDP site is a full participant.
   the ID can take it; such a page is already trusted as much as the ceremony
   page itself ([§13](/specs/popup-transport/#13-security-considerations)).
 
-The lists are the deployment's to set. Listing a site that serves someone
-else's pages, a wildcard others can register under, or every site makes
-those pages participants, and the ceremony must then grant them nothing
-([§13](/specs/popup-transport/#13-security-considerations)).
+The OAuth Bridge's operator sets the callback page's list. Listing a site
+that serves someone else's pages, a wildcard others can register under, or
+every site makes those pages participants, and the ceremony must then grant
+them nothing
+([§13](/specs/popup-transport/#13-security-considerations)). No operator can
+narrow the prefetch page's list. That page gets no sign-in address, no
+sign-in response and no proof input
+([CCDP](/specs/ccdp/#prefetch-get-prefetch)).
 
 ## What it assumes
 
