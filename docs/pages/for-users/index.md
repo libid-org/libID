@@ -1,32 +1,43 @@
 ---
 title: Linking your account, for users
 description: What linking a social account to your wallet does, what you pay, who can see it, what happens if your account is taken over, and what you can change.
-sidebar:
-  order: 3
 ---
 
 libID links your Google, X, GitHub or Telegram account to your wallet, so
 that someone who knows your username can find your wallet and pay you. The
 rest of these docs call this link a binding. The chain checks every proof
-you send; what it checks, and whom you rely on, are in
-[What protects you](/docs/overview/why-safe/).
+you send; what it checks is in
+[What protects you](/docs/security/what-protects-you/), and whom you rely on
+in [Whom you trust](/docs/security/whom-you-trust/).
 
-Read more: [How libID works](/docs/overview/).
+## What you need
+
+- A wallet app, which holds your address and approves transactions.
+- Enough of the network's coin to pay the fees.
+- The account you want to link.
+- An app that uses libID. One such app is
+  [handles.link](https://handles.link); any app that uses libID works the same
+  way. libID has no sign-up of its own.
 
 ## How you link it
 
-You link it inside an app that uses libID. One such app is
-[handles.link](https://handles.link); any app that uses libID works the same
-way. The app opens a window where you sign in to your account as you always
-do. Then your wallet asks you to
-approve one transaction, which pays the fees it shows and records the link.
-It gives no one a right to spend from your wallet later. It carries a proof
-of your sign-in that names your account and your wallet, and the app cannot change
-either. Before you approve, check on the app's page that the account and
-the wallet are yours, and stop if either is wrong.
+1. **Sign in.** The app opens a window where you sign in to Google, X,
+   GitHub or Telegram as you always do, and approve. Google and Telegram
+   answer with a signed statement about your account. For X and GitHub, a
+   notary, a service that watches the sign-in, signs what it saw.
+2. **Make the proof.** Your browser turns that answer into a proof. It names
+   your account and your wallet, and the app cannot change either.
+3. **Send it.** Your wallet asks you to approve one transaction, which pays
+   the fees it shows and records the link. It gives no one a right to spend
+   from your wallet later. Before you approve, check on the app's page that
+   the account and the wallet are yours, and stop if either is wrong.
+4. **Stored.** The chain checks the proof and keeps the link under
+   fingerprints of your account's id and username.
 
-Read more: [From your account to your wallet](/docs/overview/#from-your-account-to-your-wallet),
-[Who does what](/docs/overview/#who-does-what).
+An app then asks the chain for a username, and gets the wallet it is linked to.
+
+Read more: [How binding works](/docs/how-binding-works/),
+[Who does what](/docs/security/whom-you-trust/#who-does-what).
 
 ## What you pay
 
@@ -39,9 +50,8 @@ You pay when you approve the transaction. The amount can have three parts:
 - **The app's own fee**, if it charges one. The app sets it and chooses who
   receives it, so check it before you approve.
 
-Read more: [Fees](/docs/reference/fees/),
+Read more: [Fees](/docs/link-accounts/fees/),
 [What the notary does](/docs/protocol/notary/#what-it-does),
-[step 3](/docs/overview/#from-your-account-to-your-wallet),
 [The app](/docs/protocol/protections/#the-app).
 
 ## Who can see the link
@@ -64,12 +74,10 @@ Read more: [Fees](/docs/reference/fees/),
   including the access the platform grants, which can read your profile
   (and on X, your posts).
 
-Read more: [Who does what](/docs/overview/#who-does-what),
+Read more: [Who does what](/docs/security/whom-you-trust/#who-does-what),
 [What the Bridge assumes](/docs/protocol/oauth-bridge/#what-it-assumes),
-[How libID works](/docs/overview/),
-[step 4](/docs/overview/#from-your-account-to-your-wallet),
 [The app](/docs/protocol/protections/#the-app),
-[A disclosure is permanent](/docs/concepts/primary-handle/#a-disclosure-is-permanent),
+[A disclosure is permanent](/docs/use-handles/primary-handle/#a-disclosure-is-permanent),
 [Security considerations](/specs/ceremony-common/#12-security-considerations).
 
 ## If someone takes over your account
@@ -82,9 +90,9 @@ Once you get the account back, link it again from your own wallet, and the
 link moves back to you. What was paid to them in the meantime is not
 returned, so warn the people who pay you.
 
-Read more: [A platform account is taken over](/docs/concepts/trust/#a-platform-account-is-taken-over),
+Read more: [A platform account is taken over](/docs/security/what-protects-you/#a-platform-account-is-taken-over),
 [Value sent to a handle](/docs/protocol/contracts/#value-sent-to-a-handle),
-[If a binding is wrong](/docs/overview/why-safe/#if-a-binding-is-wrong).
+[If a binding is wrong](/docs/security/what-protects-you/#a-binding-is-wrong).
 
 ## Changing or removing the link
 
@@ -98,4 +106,4 @@ Read more: [A platform account is taken over](/docs/concepts/trust/#a-platform-a
   and what was once written stays in the public record.
 
 Read more: [A binding's life](/docs/protocol/contracts/#a-bindings-life),
-[A disclosure is permanent](/docs/concepts/primary-handle/#a-disclosure-is-permanent).
+[A disclosure is permanent](/docs/use-handles/primary-handle/#a-disclosure-is-permanent).

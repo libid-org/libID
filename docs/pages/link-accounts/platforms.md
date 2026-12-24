@@ -1,8 +1,6 @@
 ---
 title: Platforms and nodes
 description: How a platform, an id and a handle become the keys the contracts use.
-sidebar:
-  order: 1
 ---
 
 The contracts never use an account's name or number directly. They use a
@@ -65,11 +63,11 @@ It prints
 The proving circuit computes both nodes from what the platform sent. The
 proof carries the nodes, and the id and handle stay off chain. A handle
 reaches the chain only if its holder discloses it; see
-[Primary handle](/docs/concepts/primary-handle/).
+[Primary handle](/docs/use-handles/primary-handle/).
 
 A node hides a value only from someone who cannot guess it. The tags are
 public, so anyone can hash a guessed handle or id and look it up. See
-[What becomes public](/docs/concepts/trust/#what-becomes-public).
+[What becomes public](/docs/security/#what-becomes-public).
 
 You rarely compute nodes yourself. The TypeScript package does it locally:
 

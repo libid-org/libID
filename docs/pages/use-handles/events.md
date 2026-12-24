@@ -1,8 +1,6 @@
 ---
 title: Listen to events
 description: Follow new bindings and escrow payments as they happen.
-sidebar:
-  order: 5
 ---
 
 `IdentityRegistry` emits an event every time an address proves an identity.

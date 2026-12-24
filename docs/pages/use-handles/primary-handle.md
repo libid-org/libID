@@ -1,8 +1,6 @@
 ---
 title: Primary handle
 description: The one handle a wallet shows as its name, and how a handle's text reaches the chain.
-sidebar:
-  order: 4
 ---
 
 A wallet can hold many identities, on one platform or on several. To show it
@@ -102,7 +100,7 @@ its text with `HandleEscrow.depositToHandle` discloses it too.
 A handle that was never disclosed is not secret either. Its node is an
 unsalted SHA-256 of a public tag and the handle, so anyone can check a handle
 they know or guess. See
-[What becomes public](/docs/concepts/trust/#what-becomes-public).
+[What becomes public](/docs/security/#what-becomes-public).
 
 ## Primary handle or all identities
 
@@ -111,7 +109,7 @@ they know or guess. See
 | One name to show next to an address | `primaryHandleOf` |
 | Every identity an address holds | `identitiesOf`, which returns nodes, not handles |
 
-See [Look up a wallet](/docs/guides/lookup-wallet/).
+See [Look up a wallet](/docs/use-handles/lookup-wallet/).
 
 ENS names under `handles.link` resolve from name to address only. An address
 has no ENS reverse record.

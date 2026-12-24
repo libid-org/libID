@@ -1,8 +1,6 @@
 ---
 title: Fees
 description: What a bind transaction pays, the amounts on Ethereum and Sepolia, and the calls that read them.
-sidebar:
-  order: 5
 ---
 
 Linking an account takes one transaction, and it pays up to three amounts,
@@ -39,9 +37,10 @@ escrow refuses the deposit.
 
 ## Gas
 
-Most of the gas pays for checking the zero-knowledge proof.
-[What it costs](/docs/how-binding-works/#what-it-costs) gives the gas a bind
-has used.
+Most of the gas pays for checking the zero-knowledge proof. On Sepolia
+in November and December 2026, a bind used about 1.2 million gas for
+Google, 2.0 million for Telegram and 2.4 million for GitHub. The price of
+gas is each network's own.
 
 ## Amounts
 
@@ -57,6 +56,6 @@ Read on 18 December 2026, at Ethereum block 26,660,523 and Sepolia block
 
 Each network sets its own amounts, in its own coin, and the owners can
 change them: read them before you show a price.
-[Read it from anywhere](/docs/get-started/link-an-account/#read-it-from-anywhere)
+[Read it from anywhere](/docs/link-accounts/link-an-account/#read-it-from-anywhere)
 has the code. [Addresses](/docs/reference/addresses/) lists each network's
 contracts.

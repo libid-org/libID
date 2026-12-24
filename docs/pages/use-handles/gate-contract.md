@@ -1,8 +1,6 @@
 ---
 title: Gate a contract
 description: Let only holders of a verified identity call a function.
-sidebar:
-  order: 3
 ---
 
 Your contract can ask `IdentityRegistry` who holds an identity, and allow a
@@ -70,7 +68,7 @@ the holder last proved it. Pick a value that fits what the call is worth.
 
 A proof bound a moment ago can already read up to 65 minutes old on GitHub
 and up to 2 hours on Google, so keep `MAX_AGE` well above that. See
-[Freshness](/docs/concepts/freshness/).
+[Freshness](/docs/link-accounts/freshness/).
 
 ## An airdrop, once per identity
 
@@ -134,7 +132,7 @@ Put the interface and both contracts in `src/Gate.sol` of a
 `pragma solidity ^0.8.24;` at the top. Set `RPC_URL` and
 `IDENTITY_REGISTRY` for [Sepolia](/docs/networks/sepolia/), and
 `PRIVATE_KEY` to a key with Sepolia ETH. Or run all of it on a
-[fork of Sepolia](/docs/guides/local-chain/), where anvil's keys have ETH.
+[fork of Sepolia](/docs/reference/local-chain/), where anvil's keys have ETH.
 Then deploy the guestbook:
 
 ```sh

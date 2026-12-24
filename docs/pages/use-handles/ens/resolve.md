@@ -1,8 +1,6 @@
 ---
 title: Resolve with ENS
 description: Look up a handles.link name with viem or any ENS library.
-sidebar:
-  order: 2
 ---
 
 A `handles.link` name resolves like any other ENS name. Your library needs to
@@ -11,7 +9,7 @@ offchain lookups ([ERC-3668](https://eips.ethereum.org/EIPS/eip-3668)). viem
 and ethers v6 support both.
 
 Check which chains the gateways serve under
-[Which chains are served](/docs/ens/names/#which-chains-are-served).
+[Which chains are served](/docs/use-handles/ens/names/#which-chains-are-served).
 
 ## With viem
 
@@ -59,7 +57,7 @@ const onEden = await client.getEnsAddress({
 
 Both give `0xb2c7c8ea84932a0dadf8f6f0550cfc89a345540c`, which holds
 `testyakly` on both chains. `toCoinType(3735928814)` throws, so the Eden
-testnet's coin type is written out; see [Testnets](/docs/ens/names/#testnets).
+testnet's coin type is written out; see [Testnets](/docs/use-handles/ens/names/#testnets).
 
 ## In a wallet
 
@@ -77,4 +75,4 @@ depends on where the name comes from:
   work in wallets you do not control.
 - Use `IdentityRegistry` from your own code and contracts. It needs no gateway,
   and it can also tell you when the handle was proved. See
-  [Resolve a handle](/docs/guides/resolve-handle/).
+  [Resolve a handle](/docs/use-handles/resolve-handle/).

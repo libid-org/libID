@@ -35,4 +35,4 @@ export FROM_BLOCK=291663483
 The Eden testnet's chain id is larger than `2^31`, so ENS libraries such as
 viem cannot compute its coin type. Pass it by hand to resolve a
 `testnet.handles.link` name for the Eden testnet; see
-[ENS names](/docs/ens/names/#testnets).
+[ENS names](/docs/use-handles/ens/names/#testnets).

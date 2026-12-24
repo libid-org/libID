@@ -1,9 +1,26 @@
 ---
-title: Identities and handles
-description: Why ids are stable and handles are not, and what that means for your app.
-sidebar:
-  order: 2
+title: Use handles
+description: Which call to use to find, show, pay or admit someone by their handle, and why an id is stable and a handle is not.
 ---
+
+Once an account is linked, your app or contract reads it straight from the
+chain: with no API key, and for free. The [Quickstart](/docs/get-started/quickstart/)
+does it in one short program.
+
+## What to use when
+
+| You want to | Use | Guide |
+| --- | --- | --- |
+| Let a user type a handle to pay | `resolveHandle` | [Resolve a handle](/docs/use-handles/resolve-handle/) |
+| Show who an address is | `primaryHandleOf`, or `identitiesOf` for every identity's nodes | [Look up a wallet](/docs/use-handles/lookup-wallet/) |
+| Remember a person across renames | the id node: `resolveId` | [Ids stay](#ids-stay) |
+| Check a handle still leads to the person you paid before | `resolveHandleAndId` with the saved id node | [Notice a new holder](/docs/use-handles/resolve-handle/#notice-a-new-holder) |
+| Pay someone who has not joined yet | the handle, through `HandleEscrow` | [Send funds to a handle](/docs/use-handles/pay-a-handle/) |
+| Let only verified accounts call your contract | `handleBinding` or `idBinding` | [Gate a contract](/docs/use-handles/gate-contract/) |
+| Follow new bindings and payments | `IdentityBound`, `Deposited` and the other events | [Listen to events](/docs/use-handles/events/) |
+| Take a name from any wallet that supports ENS | `octocat.github.handles.link` | [ENS names](/docs/use-handles/ens/names/) |
+
+## Identities and handles
 
 An identity is a platform account proved to a holder: the address it is bound
 to. Each identity has an id, which never changes, and a handle, which can.
@@ -40,7 +57,7 @@ An id is fixed for the life of the platform account. If you need to remember
 a person, remember their id node: store it, count it, or key a mapping by it.
 `identitiesOf` and the `IdentityBound` event give it, and `idNode` in the
 TypeScript package computes it from an id. The
-[airdrop example](/docs/guides/gate-contract/#an-airdrop-once-per-identity)
+[airdrop example](/docs/use-handles/gate-contract/#an-airdrop-once-per-identity)
 does this.
 
 ## Handles move
@@ -60,16 +77,6 @@ three ways:
 Until someone proves a handle again, libID still points it at the last
 identity that did. libID only knows what someone has proved.
 
-## What to use when
-
-| You want to | Use |
-| --- | --- |
-| Let a user type a handle to pay | `resolveHandle` |
-| Show who an address is | `primaryHandleOf`, or `identitiesOf` for every identity's nodes |
-| Remember a person across renames | the id node: `resolveId` |
-| Check a handle still leads to the person you paid before | `resolveHandleAndId` with the saved id node |
-| Pay someone who has not joined yet | the handle, through `HandleEscrow` |
-
 ## One holder, many identities
 
 A holder can prove any number of identities, on the same platform or on
@@ -80,3 +87,9 @@ them by their nodes.
 proved the handle, not whether the two have the same holder. If one holder's
 two identities pass a handle between them, the earlier identity's id no
 longer agrees.
+
+## Reference
+
+[IdentityRegistry](/docs/reference/identity-registry/),
+[HandleEscrow](/docs/reference/handle-escrow/),
+[Packages](/docs/reference/packages/).

@@ -1,34 +1,17 @@
 ---
 title: Link an account from your app
 description: A web page that links a user's social account to their wallet, shows the whole cost before they sign, and reads the link back from the chain.
-sidebar:
-  order: 2
 ---
 
 In this guide you build a web page where a user connects a wallet, signs in to
 GitHub, X, Google or Telegram in a popup, sees what linking costs, signs one
 transaction, and then sees the chain name their address by that account.
 
-Once linked, the account works in every app and contract that reads libID on
-that chain ([what that gives your users](/docs/#why-it-is-new)).
-
-Your app runs its own OAuth Bridge. For X and GitHub it also relies on a
-notary, and each such binding pays the notary's fee
-([Fees](/docs/reference/fees/)).
-
 ## Before you start
 
-- **Your own OAuth Bridge, listing your page's origin.** The sign-in reads
-  its settings from a Bridge, and a Bridge answers only the origins in its
-  `allowedAppOrigins`, so an app runs its own. Anyone can run an OAuth
-  Bridge or a keeper: their code is open and their images are public
-  ([What you rely on](/docs/overview/why-safe/#what-you-rely-on)). Run one from
-  [libID-bridge-rs](https://github.com/libid-org/libID-bridge-rs), with an
-  OAuth app registered at each platform you enable. For this guide, list
-  `http://localhost:5173`.
-- **For X and GitHub, a notary.** It watches the sign-in and signs what it
-  saw. Its key must be one the network's `NotaryService` accepts. Google and
-  Telegram need no notary.
+- **Your own OAuth Bridge,** with `http://localhost:5173` in its
+  `allowedAppOrigins`, and for GitHub and X a notary. See
+  [What you run](/docs/link-accounts/#what-you-run).
 - **A browser wallet on Sepolia** with a little Sepolia ETH from a Sepolia
   faucet.
 - [Node.js](https://nodejs.org) 22.12 or later.
@@ -236,7 +219,7 @@ async function bind(platform: PlatformId, operation: Operation, result: Accepted
 the most per gas the transaction may pay, both passed to the wallet, it gives
 the most the user can pay, shown before the wallet asks them to sign. For the
 gas a bind has used, see
-[What it costs](/docs/how-binding-works/#what-it-costs).
+[What it costs](/docs/link-accounts/fees/#gas).
 
 The `1` in both calls is the verifier version. `CeremonyProofVerifier` keeps
 one verifier per platform and version, and checks the proof with the one the
@@ -352,9 +335,9 @@ testyakly
 
 ## Next steps
 
-- [What a binding proves](/docs/concepts/trust/), and whom your users trust
-  when they link.
+- [What a binding proves](/docs/security/#what-a-binding-proves), and
+  [whom your users trust](/docs/security/whom-you-trust/) when they link.
 - [How binding works](/docs/how-binding-works/) follows one proof
   from the sign-in to the chain.
-- [Send funds to a handle](/docs/guides/pay-a-handle/) pays a handle before
+- [Send funds to a handle](/docs/use-handles/pay-a-handle/) pays a handle before
   its owner links it.

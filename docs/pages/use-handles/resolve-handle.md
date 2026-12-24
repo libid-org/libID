@@ -1,8 +1,6 @@
 ---
 title: Resolve a handle
 description: Find the holder behind a handle, and check how fresh the answer is.
-sidebar:
-  order: 2
 ---
 
 This guide shows how to turn a handle into the address that holds it, how to
@@ -80,7 +78,7 @@ A proof bound a moment ago can already read up to 65 minutes old on GitHub,
 X and Telegram, and up to 2 hours on Google. That is not a delay in the
 chain: `observedAt` is the time the platform or the notary vouched for the
 account, moved back by a fixed allowance, and a proof may reach the chain up
-to an hour after it. See [Freshness](/docs/concepts/freshness/).
+to an hour after it. See [Freshness](/docs/link-accounts/freshness/).
 
 The age says how long ago the account was vouched for. It does not say
 whether the handle has changed hands since; for that, see
@@ -160,4 +158,4 @@ What to do with `false` depends on what the user asked for:
 ## From Solidity
 
 `IdentityRegistry` answers the same calls from a contract. See
-[Gate a contract](/docs/guides/gate-contract/).
+[Gate a contract](/docs/use-handles/gate-contract/).

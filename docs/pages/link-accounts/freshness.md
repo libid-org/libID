@@ -1,8 +1,6 @@
 ---
 title: Freshness
 description: What observedAt means, and how old is too old.
-sidebar:
-  order: 3
 ---
 
 A binding records when the person last proved they hold the account. Your
@@ -61,4 +59,4 @@ libID does not decide this for you. Pick a limit that fits what is at stake:
 - To gate something valuable in a contract, require
   `observedAt + maxAge >= block.timestamp`, with `maxAge` above the ranges in
   the table: at least 2 hours if you accept Google. See
-  [Gate a contract](/docs/guides/gate-contract/).
+  [Gate a contract](/docs/use-handles/gate-contract/).

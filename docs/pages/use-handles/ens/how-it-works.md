@@ -1,8 +1,6 @@
 ---
-title: How it works
+title: How ENS names work
 description: The resolver, the gateway, and what you trust when you resolve a handles.link name.
-sidebar:
-  order: 3
 ---
 
 `handles.link` is a DNS name imported into ENS on Ethereum mainnet. Its
@@ -66,7 +64,7 @@ answers from that copy, not from the chain. Its URL is
 gateway's is `https://testnet.names.handles.link/ens/{sender}/{data}.json`.
 
 The chains it serves are listed by its status endpoint; see
-[Which chains are served](/docs/ens/names/#which-chains-are-served).
+[Which chains are served](/docs/use-handles/ens/names/#which-chains-are-served).
 
 The copy runs a few blocks behind the chain. If it falls too far behind, the
 gateway does not answer for that chain, and the client gets no address.
@@ -90,10 +88,10 @@ When you resolve through ENS, you trust:
 
 On Ethereum mainnet the key that owns the libID contracts also owns
 `handles.link` and `HandleResolver`; see
-[Security](/docs/resources/security/#admin-keys).
+[The owner key](/docs/security/whom-you-trust/#the-owner-key).
 
 When you call `IdentityRegistry` yourself, you skip all of these: your code
 reads the chain directly. You still trust the registry's owners and the
 parties every binding rests on; see
-[What a binding proves](/docs/concepts/trust/#whom-you-trust). Use
+[What you rely on](/docs/security/whom-you-trust/#what-you-rely-on). Use
 `IdentityRegistry` when the amount at stake is large.

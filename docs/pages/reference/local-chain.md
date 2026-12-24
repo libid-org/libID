@@ -1,8 +1,6 @@
 ---
 title: Test on a local chain
 description: Run the guides on a fork of Sepolia, or deploy libID to anvil.
-sidebar:
-  order: 6
 ---
 
 The guides run against [Sepolia](/docs/networks/sepolia/). To try the parts

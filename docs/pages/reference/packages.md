@@ -1,8 +1,6 @@
 ---
 title: Packages
 description: TypeScript and Rust packages for the libID contracts.
-sidebar:
-  order: 4
 ---
 
 ## TypeScript: `@libid/contracts`
@@ -50,7 +48,7 @@ builds the proof in their browser, and hands your app the result to submit
 with `bind`. These docs describe version 0.9.1. `@libid/popup` is a peer
 dependency.
 
-[Link an account from your app](/docs/get-started/link-an-account/) uses it
+[Link an account from your app](/docs/link-accounts/link-an-account/) uses it
 end to end: listing the platforms a Bridge enables, signing in, and turning
 the result into a `bind` call. Its
 [README](https://github.com/libid-org/libID/tree/main/ts/packages/ceremony)
@@ -65,7 +63,7 @@ npm install @libid/ens@0.1.1
 ```
 
 The ENS name of a handle, such as `ensName('github', 'octocat')` for
-`octocat.github.handles.link`. See [ENS names](/docs/ens/names/).
+`octocat.github.handles.link`. See [ENS names](/docs/use-handles/ens/names/).
 
 ## TypeScript: `@libid/ledger`
 

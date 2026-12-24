@@ -1,8 +1,6 @@
 ---
 title: Send funds to a handle
 description: Pay a handle with HandleEscrow, even before anyone holds it.
-sidebar:
-  order: 4
 ---
 
 `HandleEscrow` lets you send ETH or tokens to a handle such as `carol` on
@@ -26,7 +24,7 @@ of two ways, `Claimed` or `Refunded`, whichever comes first.
 In this guide you are the sender. Set `RPC_URL` and `HANDLE_ESCROW` for
 [Sepolia](/docs/networks/sepolia/), and `PRIVATE_KEY` to a key with
 Sepolia ETH. To try it without spending anything, and to skip the 30-day
-wait, run it on a [fork of Sepolia](/docs/guides/local-chain/) instead.
+wait, run it on a [fork of Sepolia](/docs/reference/local-chain/) instead.
 Nobody holds the GitHub handle `carol` on Sepolia, so the escrow keeps what
 you send her.
 
@@ -270,7 +268,7 @@ else, so `@carol` still lands on a node nobody can claim.
 - A wrong node sends funds to a slot nobody can claim. Only the sender can
   get them back, 30 days after its last deposit there.
 - A handle can change holders. Before you send, you can show when the
-  current holder proved it. See [Resolve a handle](/docs/guides/resolve-handle/).
+  current holder proved it. See [Resolve a handle](/docs/use-handles/resolve-handle/).
 - A deposit belongs to the address that sends it. If your contract, a
   router or Multicall3 sends on a user's behalf, the deposit belongs to that
   contract, not the user. See

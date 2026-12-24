@@ -1,8 +1,6 @@
 ---
 title: ENS names
 description: Every libID handle is also an ENS name under handles.link.
-sidebar:
-  order: 1
 ---
 
 Every handle proved in libID is also an ENS name. A user can put
@@ -77,7 +75,7 @@ Eden testnet. Under `handles.link`, `eden` is Eden mainnet.
 The Eden testnet's chain id, `3735928814`, is larger than `2^31`, so viem's
 `toCoinType` refuses it. Pass the coin type by hand. For the Eden testnet it
 is the chain id itself, because `0x80000000 | 3735928814` is `3735928814`. See
-[Resolve with ENS](/docs/ens/resolve/#testnets).
+[Resolve with ENS](/docs/use-handles/ens/resolve/#testnets).
 
 ## Which chains are served
 
@@ -95,6 +93,6 @@ catches up.
 
 Only addresses. Text records and avatars come back empty, and an address
 has no reverse name. To show a handle for an address, use
-[`primaryHandleOf`](/docs/guides/lookup-wallet/#show-a-handle). To list every
-identity a wallet has, use [`identitiesOf`](/docs/guides/lookup-wallet/#list-every-identity).
+[`primaryHandleOf`](/docs/use-handles/lookup-wallet/#show-a-handle). To list every
+identity a wallet has, use [`identitiesOf`](/docs/use-handles/lookup-wallet/#list-every-identity).
 It returns nodes, not handles.

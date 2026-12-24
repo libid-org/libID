@@ -41,7 +41,7 @@ flowchart TB
 | `HandleResolver` | answers ENS names for handles through a signed gateway | set the gateway URLs and signers |
 
 On every network one key owns every upgradeable contract above
-([Security](/docs/resources/security/#admin-keys)). A Google or Telegram
+([The owner key](/docs/security/whom-you-trust/#the-owner-key)). A Google or Telegram
 verifier's owner picks its key list with `setJwtRoots`
 ([`OidcPlatformVerifierBase.sol:125`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/OidcPlatformVerifierBase.sol#L125)).
 

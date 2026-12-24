@@ -38,7 +38,7 @@ set any key list ([v0.22.0
   only limit is that every such change is a public transaction; the
   contracts add no waiting period. The owner key is an AWS KMS key: its
   private key never leaves KMS, and AWS access policies decide who can have
-  it sign ([What you rely on](/docs/overview/why-safe/#what-you-rely-on)).
+  it sign ([What you rely on](/docs/security/whom-you-trust/#what-you-rely-on)).
 
 ## The trust boundaries
 
@@ -168,7 +168,7 @@ platform's published signing keys. It is trusted to sign only what it
 observed, with a true time
 ([ASM-NOTARY-01](/specs/ceremony-common/#3-assumptions)). Its key is an AWS
 KMS key that only the notary service can use
-([What you rely on](/docs/overview/why-safe/#what-you-rely-on)).
+([What you rely on](/docs/security/whom-you-trust/#what-you-rely-on)).
 
 - **Only trusted notary keys count.** The Notary Service accepts an
   attestation only under a key it holds as trusted

@@ -11,7 +11,7 @@ with the app's secret. It decides nothing the chain accepts. The Bridge, the
 application and the [CCDP Distribution](/docs/protocol/distribution/) may
 each have a different operator. Anyone can run an OAuth Bridge or a keeper:
 their code is open and their images are public
-([What you rely on](/docs/overview/why-safe/#what-you-rely-on)).
+([What you rely on](/docs/security/whom-you-trust/#what-you-rely-on)).
 
 ```mermaid
 sequenceDiagram

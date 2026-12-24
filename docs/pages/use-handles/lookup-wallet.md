@@ -1,8 +1,6 @@
 ---
 title: Look up a wallet
 description: Find the handle a wallet shows, and every identity it holds.
-sidebar:
-  order: 1
 ---
 
 A wallet can hold several identities, on one platform or on many. This guide
@@ -41,7 +39,7 @@ Each holder has at most one primary handle, on any platform.
 `primaryHandleOf` returns it with its `platformId`, or `null` if the holder
 has not chosen one. It also returns `null` if the handle now belongs to
 someone else, so you never show a handle the holder has lost. See
-[Primary handle](/docs/concepts/primary-handle/).
+[Primary handle](/docs/use-handles/primary-handle/).
 
 ## List every identity
 
@@ -67,7 +65,7 @@ Each identity has:
   handle. Do not route payments by a handle when this is `false`.
 
 The list has nodes, not the id or the handle as text. See
-[Platforms and nodes](/docs/concepts/platforms-and-nodes/#nodes). To show a
+[Platforms and nodes](/docs/link-accounts/platforms/#nodes). To show a
 handle, use `primaryHandleOf`. To check whether an identity proved a handle
 you already know, compare its `handleNode` with
 `handleNode('github', 'testyakly')` from `@libid/contracts`.

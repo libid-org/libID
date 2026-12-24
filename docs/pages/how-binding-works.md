@@ -1,8 +1,6 @@
 ---
 title: How binding works
 description: The steps from signing in to a platform to a binding on chain.
-sidebar:
-  order: 1
 ---
 
 Binding is how a social account gets linked to a wallet address. The user
@@ -12,7 +10,7 @@ Your app does not build the proof. The
 [libID ceremony](/docs/reference/packages/#typescript-libidceremony) runs
 steps 1 to 3 below in the user's browser and hands your app the result.
 Your app encodes it and asks the user's wallet to send `bind`, step 4.
-[Link an account from your app](/docs/get-started/link-an-account/) shows
+[Link an account from your app](/docs/link-accounts/link-an-account/) shows
 both halves. This page explains what happens, so you know what a binding
 rests on. The full rules are in the [specification](/specs/).
 
@@ -37,7 +35,7 @@ account, the notary signs only true records, and the verifiers and their
 owners check proofs correctly. What the last box stores is public on chain:
 the holder and the nodes of the id and the handle. The handle text is
 stored only if the holder discloses it; see
-[Primary handle](/docs/concepts/primary-handle/).
+[Primary handle](/docs/use-handles/primary-handle/).
 
 The Google and Telegram paths have no notary in the sign-in itself, because
 those platforms sign their tokens. The notary still matters for them: the
@@ -47,22 +45,13 @@ notary-signed reading of that platform's key list. The
 [keeper](https://github.com/libid-org/keeper), a program anyone can run,
 submits those readings. A false notary signature
 there lets a fake key bind any account on that platform. See
-[What a binding proves](/docs/concepts/trust/#whom-you-trust).
+[What you rely on](/docs/security/whom-you-trust/#what-you-rely-on).
 
 ## What it costs
 
-- `quoteBind(platformId, version)` returns the verification fee. It is zero
-  for Google and Telegram. For GitHub and X it is two notary fees, one per
-  recorded session. `quoteBindFor(platformId, version, payload)` is what to
-  send: the same amount, or zero when the proof is the last one the
-  transaction verified, for another contract.
-- The app may add a service fee: `feeAmount` and `feeReceiver` in the `bind`
-  call. The proof does not cover it. The user agrees to it by sending the
-  transaction.
-- Gas. Most of it goes to verifying the zero-knowledge proof. On Sepolia
-  in November and December 2026, a bind used about 1.2 million gas for
-  Google, 2.0 million for Telegram and 2.4 million for GitHub. The price of
-  gas is each network's own.
+A bind pays the network's gas, a verification fee for GitHub and X, and the
+app's own fee if it has one. [Fees](/docs/link-accounts/fees/) gives the calls
+that read them, the amounts and the gas a bind has used.
 
 ## The steps
 
