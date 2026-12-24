@@ -39,7 +39,7 @@ import type {
   NewKeyRequest,
   StoredKey,
 } from './types.js'
-import type { Unlock } from './unlock.js'
+import { readHeaderInto, type Unlock } from './unlock.js'
 
 const ADD_FAILED = 'The browser failed to add the presented key'
 
@@ -290,8 +290,7 @@ export class Scope {
   }
 
   async #headerForWrite(): Promise<{ header: HeaderRecord; isNew: boolean }> {
-    const stored = await this.#connection.transact([META_STORE, KEYS_STORE], 'readonly', readHeader)
-    this.#unlock.see(stored)
+    const stored = await readHeaderInto(this.#connection, this.#unlock)
     if (stored) return { header: stored, isNew: false }
     const created = await createUnprotectedHeader()
     return { header: created, isNew: true }
