@@ -28,3 +28,5 @@ allowBuilds:
   esbuild: true
   # Optional native accelerator for msgpackr (via bb.js); the JS fallback is used.
   msgpackr-extract: false
+  # Transitively pulled by @informalsystems/quint; postinstall is unnecessary at runtime.
+  protobufjs: false
