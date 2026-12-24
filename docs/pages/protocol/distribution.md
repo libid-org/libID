@@ -102,11 +102,13 @@ Callback on the Bridge's
   privacy of the account behind a binding rests on it
   ([System model](/specs/#system-model-and-specification-ownership)).
 
-A Distribution is not trusted to choose the account, change the operation a
-proof authorizes, or extend how long a proof is valid: the platform's
+Once a proof is made, nobody can change its account, its wallet, its
+operation or how long it is valid, a Distribution included: the platform's
 evidence, the Authorization Digest and the Platform Verifier fix those
-([System model](/specs/#system-model-and-specification-ownership),
-[How libID protects a binding](/docs/protocol/protections/#the-app)).
+([System model](/specs/#system-model-and-specification-ownership)). Before
+that, the ceremony code handles the sign-in, so false code could have it
+prove another wallet
+([How libID protects a binding](/docs/protocol/protections/#the-app)).
 
 ## Further reading
 

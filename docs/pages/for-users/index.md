@@ -26,7 +26,9 @@ in [Whom you trust](/docs/security/whom-you-trust/).
    answer with a signed statement about your account. For X and GitHub, a
    notary, a service that watches the sign-in, signs what it saw.
 2. **Make the proof.** Your browser turns that answer into a proof. It names
-   your account and your wallet, and the app cannot change either.
+   your account and a wallet. Once it is made, nobody can change either. The
+   app chooses that wallet when it starts the sign-in, so sign in only from
+   an app you trust.
 3. **Send it.** Your wallet asks you to approve one transaction, which pays
    the fees it shows and records the link. It gives no one a right to spend
    from your wallet later. Before you approve, check on the app's page that

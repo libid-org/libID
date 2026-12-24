@@ -1,5 +1,5 @@
 ---
-title: The Google and Telegram proofs
+title: The circuits for Google and Telegram
 description: What the oidc-google and oidc-telegram circuits prove about an ID token, the public inputs they expose, what they leave to the chain, and how the chain pins the circuit, with the specification section and the code line behind each.
 ---
 
@@ -10,7 +10,7 @@ The proof exposes only what the chain needs: the Authorization Digest, a
 hash of the client, two account nodes, a time and the signing key.
 
 This page covers the circuits. The token, the key list and the chain's other
-checks are on [How Google and Telegram sign-in is proved](/docs/protocol/google-and-telegram/).
+checks are on [Google and Telegram sign-in](/docs/protocol/google-and-telegram/).
 Circuit links show the
 [`libid-circuits` v0.9.0](https://github.com/libid-org/libid-circuits/tree/v0.9.0)
 release, contract links the
@@ -42,7 +42,7 @@ the ceremony result
 | Signing input | ≤ 1280 bytes, payload ≤ 768 | ≤ 2688 bytes |
 | Issuer | `https://accounts.google.com` | `https://oauth.telegram.org` |
 | Account id | `sub`, ≤ 31 bytes | `id`, ≤ 20 digits |
-| Handle | verified `email`, ≤ 62 bytes | username, ≤ 32 bytes |
+| Handle | verified `email`, ≤ 62 bytes | `preferred_username`, ≤ 32 bytes |
 | Audience | `aud`, ≤ 128 bytes | bot id, ≤ 20 bytes |
 | Time | `exp` | `iat` |
 
