@@ -157,20 +157,18 @@ export class Download {
   private prefix?: PartialBody
   private paused?: PromiseWithResolvers<void>
   private running?: AbortController
-  private watched = false
   private timer?: ReturnType<typeof setTimeout>
   private lastProgress = 0
   private readonly expired = Promise.withResolvers<never>()
 
-  /** A first-wave joiner can start the clock, but cannot extend an existing deadline. */
-  watch(): void {
-    if (this.watched) return
-    this.watched = true
-    this.arm()
+  /** The bytes held so far, where a new request can ask for the rest. */
+  get held(): PartialBody | undefined {
+    return this.prefix && this.read ? { ...this.prefix, from: this.read } : undefined
   }
 
+  /** Give up on the running attempt after `DOWNLOAD_SILENCE_MS` without bytes, headers included. */
   private arm(): void {
-    if (!this.watched || !this.running || this.paused) return
+    if (!this.running || this.paused) return
     clearTimeout(this.timer)
     this.lastProgress = performance.now()
     const check = () => {
@@ -235,7 +233,7 @@ export class Download {
       received,
       spec,
       (length) => {
-        if (this.watched && length > this.read) this.lastProgress = performance.now()
+        if (length > this.read) this.lastProgress = performance.now()
         this.fetched += length - this.read
         this.read = length
       },
