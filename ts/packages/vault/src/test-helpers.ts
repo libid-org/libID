@@ -1,7 +1,7 @@
 import { p256 } from '@noble/curves/nist.js'
 import { hmac } from '@noble/hashes/hmac.js'
 import { sha256 } from '@noble/hashes/sha2.js'
-import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
+import { IDBDatabase, IDBFactory, IDBKeyRange } from 'fake-indexeddb'
 import { type Bytes, concatBytes, copyBytes, equalBytes, toBase64Url } from './bytes.js'
 import { p256PointToSpki } from './p256-spki.js'
 import { HEADER_KEY, KEYS_STORE, META_STORE } from './storage.js'
@@ -16,6 +16,11 @@ export function installFakeIndexedDb(): void {
   })
   Object.defineProperty(globalThis, 'IDBKeyRange', {
     value: IDBKeyRange,
+    writable: true,
+    configurable: true,
+  })
+  Object.defineProperty(globalThis, 'IDBDatabase', {
+    value: IDBDatabase,
     writable: true,
     configurable: true,
   })
@@ -107,25 +112,29 @@ export interface FakeAuthenticatorConfig {
   /** Whether PRF works at all (default: true). */
   prfMode: 'inline' | 'two-step' | 'unsupported'
   /** Optional raw value to return for `prf.results.first` (to test malformed/wrong-length PRF outputs). */
-  prfResultOverride?: { value: unknown }
+  prfResultOverride?: { value: unknown } | undefined
   /** Whether authenticator sets the UV flag (default: true). */
   userVerified: boolean
+  /** Simulate an environment missing `AuthenticatorAttestationResponse.prototype.getAuthenticatorData`. */
+  omitAuthenticatorDataOnCreate?: boolean | undefined
   /** Simulate Safari 27.2 omitting `getPublicKey()` when extensions are present. */
   omitPublicKeyOnCreateWithExtensions: boolean
   /** Override `PublicKeyCredential.getClientCapabilities()['extension:prf']`. */
   clientCapabilityPrf: boolean | undefined
   /** If set, the next `create()` rejects with this error. */
-  nextCreateError?: Error
+  nextCreateError?: Error | undefined
   /** If set, the next `get()` rejects with this error. */
-  nextGetError?: Error
+  nextGetError?: Error | undefined
+  /** If set, the next `get()` throws this error synchronously instead of returning a Promise. */
+  nextGetSyncThrow?: Error | undefined
   /** Override credential selected on next `get()` (e.g. to simulate wrong credential). */
-  forceCredentialId?: Bytes
+  forceCredentialId?: Bytes | undefined
   /** Override `origin` written into `clientDataJSON`. */
   origin: string
   /** Hook invoked synchronously when `credentials.create` is called. */
-  onCreate?: () => void
+  onCreate?: (() => void) | undefined
   /** Hook invoked synchronously when `credentials.get` is called. */
-  onGet?: () => void
+  onGet?: (() => void) | undefined
 }
 
 class FakeAttestationResponse {
@@ -133,10 +142,18 @@ class FakeAttestationResponse {
   readonly #authenticatorData: Bytes
   readonly #alg: number
 
-  constructor(publicKeySpki: Bytes | null, authenticatorData: Bytes, alg = -7) {
+  constructor(
+    publicKeySpki: Bytes | null,
+    authenticatorData: Bytes,
+    alg = -7,
+    omitAuthenticatorData = false,
+  ) {
     this.#publicKeySpki = publicKeySpki
     this.#authenticatorData = authenticatorData
     this.#alg = alg
+    if (omitAuthenticatorData) {
+      Object.defineProperty(this, 'getAuthenticatorData', { value: undefined, configurable: true })
+    }
   }
 
   getAuthenticatorData(): ArrayBuffer {
@@ -334,7 +351,12 @@ export class FakeWebAuthn {
     const flags = 0x01 | (this.config.userVerified ? 0x04 : 0x00)
     const authenticatorData = concatBytes(rpIdHash, Uint8Array.of(flags), new Uint8Array(4))
     const omitPk = this.config.omitPublicKeyOnCreateWithExtensions && pk.extensions !== undefined
-    const response = new FakeAttestationResponse(omitPk ? null : publicKeySpki, authenticatorData)
+    const response = new FakeAttestationResponse(
+      omitPk ? null : publicKeySpki,
+      authenticatorData,
+      -7,
+      this.config.omitAuthenticatorDataOnCreate === true,
+    )
     return Promise.resolve(
       new FakePublicKeyCredential(copyBytes(id), response, extensions) as unknown as Credential,
     )
@@ -343,6 +365,11 @@ export class FakeWebAuthn {
   #get(options: CredentialRequestOptions): Promise<Credential> {
     this.getCalls += 1
     this.config.onGet?.()
+    if (this.config.nextGetSyncThrow) {
+      const err = this.config.nextGetSyncThrow
+      this.config.nextGetSyncThrow = undefined
+      throw err
+    }
     if (this.config.nextGetError) {
       const err = this.config.nextGetError
       this.config.nextGetError = undefined

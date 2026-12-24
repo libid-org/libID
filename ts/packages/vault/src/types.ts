@@ -120,6 +120,11 @@ export interface KeyTypeBase<
   isPublicKey(bytes: Bytes): boolean
   /** Extracts the canonical identity bytes used to verify the stored key's deterministic `id`. */
   identity(record: KeyFields & Part): Bytes
+  /**
+   * Optional synchronous extraction of identity bytes from a caller's `KeyInfo` reference
+   * before `sign()` starts any WebAuthn prompt, rejecting mismatched references upfront.
+   */
+  identityFromRef?(fields: Fields): Bytes
   /** Projects public metadata beyond common fields onto `KeyInfo`. */
   info(part: Part): Info
   /** Validates key-type-specific sign options synchronously before storage I/O or prompts. */

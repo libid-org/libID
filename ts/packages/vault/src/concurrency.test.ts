@@ -81,6 +81,12 @@ describe('Concurrency, multi-context convergence, notifications, and database li
 
     let count1 = 0
     let count2 = 0
+    let waitForCount2: (() => void) | undefined
+    const nextNotification = () =>
+      new Promise<void>((resolve) => {
+        waitForCount2 = resolve
+      })
+
     const stop1 = v1.onChange(() => {
       count1 += 1
     })
@@ -90,34 +96,62 @@ describe('Concurrency, multi-context convergence, notifications, and database li
     })
     v2.onChange(() => {
       count2 += 1
+      waitForCount2?.()
+      waitForCount2 = undefined
     })
 
     // Forged/unexpected messages on BroadcastChannel must be ignored
     const rogue = new BroadcastChannel(`libid-vault:${name}`)
     rogue.postMessage({ malicious: true })
     rogue.postMessage('not-changed')
-    await new Promise((r) => setTimeout(r, 30))
+    await new Promise((r) => setTimeout(r, 20))
     expect(count1).toBe(0)
     expect(count2).toBe(0)
     rogue.close()
 
+    const first = nextNotification()
     const key = await v1.scope('app').generate('ed25519')
-    await new Promise((r) => setTimeout(r, 30))
+    await first
     expect(count1).toBe(1)
     expect(count2).toBe(1)
 
     stop1()
+    const second = nextNotification()
     await v1.scope('app').delete(key)
-    await new Promise((r) => setTimeout(r, 30))
+    await second
     expect(count1).toBe(1)
     expect(count2).toBe(2)
 
+    const third = nextNotification()
     await v1.wipe()
-    await new Promise((r) => setTimeout(r, 30))
+    await third
     expect(count2).toBe(3)
 
     v1.close()
     v2.close()
+  })
+
+  it('reconnects transparently once if a connection was forcibly closed before onclose fired', async () => {
+    const name = uniqueDbName('forced-close-reconnect')
+    const vault = await Vault.open({ name })
+    const scope = vault.scope('app')
+    const key = await scope.generate('ed25519')
+
+    const origTx = IDBDatabase.prototype.transaction
+    let simulatedStale = true
+    IDBDatabase.prototype.transaction = function (...args: Parameters<IDBDatabase['transaction']>) {
+      if (simulatedStale) {
+        simulatedStale = false
+        throw new DOMException('The database connection is closing', 'InvalidStateError')
+      }
+      return origTx.apply(this, args)
+    }
+    try {
+      expect((await scope.list()).map((k) => k.id)).toEqual([key.id])
+    } finally {
+      IDBDatabase.prototype.transaction = origTx
+      vault.close()
+    }
   })
 
   it('rejects blocked opens as retryable unavailable and closes any late connection', async () => {

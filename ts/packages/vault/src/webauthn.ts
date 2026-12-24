@@ -4,9 +4,10 @@ import { VaultError } from './errors.js'
 export const ES256_ALG = -7
 const CREATE_CHALLENGE_LENGTH = 32
 const RP_NAME = 'Vault'
-// authenticatorData: 32-byte rpIdHash followed by 1-byte flags; bit 2 is User Verified (WebAuthn §6.1).
+// authenticatorData: 32B rpIdHash || 1B flags || 4B signCount (WebAuthn §6.1, minimum 37 bytes).
+export const MIN_AUTHENTICATOR_DATA_LENGTH = 37
 const FLAGS_OFFSET = 32
-const FLAG_UV = 0x04
+const FLAG_UP_AND_UV = 0x05
 // Safari 27.2 returns focus to the page ~575ms after a security-key prompt before allowing a chained prompt.
 const FOCUS_WAIT_MS = 2000
 
@@ -64,11 +65,15 @@ export function creationOptions(
   }
 }
 
-/** Awaits a WebAuthn promise and classifies browser DOMExceptions into VaultError codes. */
-export async function prompt(pending: Promise<Credential | null>): Promise<Credential | null> {
+/**
+ * Starts a WebAuthn ceremony synchronously before its first await (preserving user gesture
+ * activation) and classifies both synchronous and asynchronous browser DOMExceptions into VaultError.
+ */
+export async function prompt(start: StartPrompt): Promise<Credential | null> {
   try {
-    return await pending
+    return await start()
   } catch (cause) {
+    if (cause instanceof VaultError || cause instanceof TypeError) throw cause
     const name = cause instanceof DOMException ? cause.name : undefined
     if (name === 'NotAllowedError') {
       throw new VaultError('cancelled', `The passkey prompt ended with ${name}`, { cause })
@@ -93,7 +98,7 @@ export async function secondPrompt(start: StartPrompt): Promise<Credential | nul
     throw noFocus()
   }
   try {
-    return await prompt(start())
+    return await prompt(start)
   } catch (error) {
     if (
       error instanceof VaultError &&
@@ -147,18 +152,20 @@ export function extractCreatedCredential(
     throw new VaultError('unavailable', 'The browser returned no passkey credential')
   }
   const { response } = credential
-  if (typeof response.getAuthenticatorData === 'function') {
-    const authData = new Uint8Array(response.getAuthenticatorData())
-    if (!isUserVerified(authData)) {
-      throw noUserVerification(subject)
-    }
+  if (typeof response.getAuthenticatorData !== 'function') {
+    throw noUserVerification(subject)
+  }
+  const authData = new Uint8Array(response.getAuthenticatorData())
+  if (!isUserVerified(authData)) {
+    throw noUserVerification(subject)
   }
   return { credentialId: new Uint8Array(credential.rawId), response }
 }
 
 export function isUserVerified(authenticatorData: Uint8Array): boolean {
+  if (authenticatorData.byteLength < MIN_AUTHENTICATOR_DATA_LENGTH) return false
   const flags = authenticatorData[FLAGS_OFFSET]
-  return flags !== undefined && (flags & FLAG_UV) !== 0
+  return flags !== undefined && (flags & FLAG_UP_AND_UV) === FLAG_UP_AND_UV
 }
 
 export function noUserVerification(subject: string): VaultError {

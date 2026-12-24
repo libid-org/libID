@@ -1,6 +1,6 @@
 import { ed25519 as curve } from '@noble/curves/ed25519.js'
 import type { Bytes } from '../bytes.js'
-import { sealedKeyType } from './sealed.js'
+import { openSealed, type SealedSignature, sealedKeyType } from './sealed.js'
 
 // WebKit sporadically rejects ~0.7% of Ed25519 generations with OperationError.
 // Retrying up to 5 times reduces transient failure probability to ~2e-11.
@@ -13,7 +13,7 @@ const VERIFY_OPTIONS = { zip215: false } as const
  * Ed25519 (RFC 8032): key generation and signing run inside WebCrypto so private key
  * bytes never enter JS; verification uses @noble/curves strict RFC 8032 (avoiding WebKit crashes).
  */
-export const ed25519 = sealedKeyType({
+export const ed25519 = sealedKeyType<SealedSignature>({
   isPublicKey,
 
   async generate() {
@@ -26,27 +26,15 @@ export const ed25519 = sealedKeyType({
   },
 
   async sign(sealed, { key, params }, data) {
-    const privateKey = await crypto.subtle.unwrapKey(
-      'pkcs8',
-      sealed,
-      key,
-      params,
-      'Ed25519',
-      false,
-      ['sign'],
+    const privateKey = await openSealed(() =>
+      crypto.subtle.unwrapKey('pkcs8', sealed, key, params, 'Ed25519', false, ['sign']),
     )
     return { bytes: new Uint8Array(await crypto.subtle.sign('Ed25519', privateKey, data)) }
   },
 
   async reseal(sealed, from, to) {
-    const privateKey = await crypto.subtle.unwrapKey(
-      'pkcs8',
-      sealed,
-      from.key,
-      from.params,
-      'Ed25519',
-      true,
-      ['sign'],
+    const privateKey = await openSealed(() =>
+      crypto.subtle.unwrapKey('pkcs8', sealed, from.key, from.params, 'Ed25519', true, ['sign']),
     )
     return crypto.subtle.wrapKey('pkcs8', privateKey, to.key, to.params)
   },

@@ -6,14 +6,18 @@ import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { keccak_256 } from '@noble/hashes/sha3.js'
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js'
 import { beforeEach, describe, expect, it } from 'vitest'
-import { toHex } from './bytes.js'
+import { copyBytes, toHex } from './bytes.js'
 import { VaultError } from './errors.js'
-import { type KeyInfo, Vault } from './index.js'
+import { type KeyInfo, type KeyTypeName, type Signature, Vault } from './index.js'
+import { keyTypes } from './key-types.js'
+import { generateWrappingKeyPair } from './seal.js'
 import { KEYS_STORE } from './storage.js'
 import {
   FakeWebAuthn,
   installFakeIndexedDb,
+  putRawHeader,
   putRawKey,
+  readRawHeader,
   readRawKey,
   uniqueDbName,
   withRawStore,
@@ -234,7 +238,7 @@ describe('Vault core API and key types', () => {
       'db.ts',
       'connection.ts',
     ]
-    const concreteTypes = ['ed25519', 'secp256k1', 'ml-dsa-65', 'passkey']
+    const concreteTypes = Object.keys(keyTypes)
     for (const file of coreFiles) {
       const source = readFileSync(fileURLToPath(new URL(`./${file}`, import.meta.url)), 'utf8')
       for (const name of concreteTypes) {
@@ -332,7 +336,21 @@ describe('Vault core API and key types', () => {
       }),
     ).toBe(true)
 
-    // Compile-time type check: unnarrowed KeyInfo union signs without options, rejects option bags
+    // Compile-time type check: generic KeyInfo<T> forwarding + unnarrowed union + readonly sig bytes
+    async function signGeneric<T extends KeyTypeName>(k: KeyInfo<T>): Promise<Signature<T>> {
+      return scope.sign(k, snapshot)
+    }
+    async function deleteGeneric<T extends KeyTypeName>(k: KeyInfo<T>): Promise<void> {
+      return scope.delete(k)
+    }
+    void deleteGeneric
+    const genericEdSig = await signGeneric(ed)
+    expect(genericEdSig.type).toBe('ed25519')
+    if (false as boolean) {
+      // @ts-expect-error ed25519 signature bytes are readonly
+      genericEdSig.bytes = new Uint8Array(64)
+    }
+
     const keys: KeyInfo[] = await scope.list()
     for (const k of keys) {
       await scope.sign(k, snapshot)
@@ -346,28 +364,35 @@ describe('Vault core API and key types', () => {
     vault.close()
   })
 
-  it('fails closed on corrupted/incompatible records in delete() and emits zero onChange for missing keys', async () => {
+  it('fails closed before committing in delete() on corrupted/tampered/incompatible records and emits zero onChange for missing keys', async () => {
     const name = uniqueDbName('delete-guards')
     const vault = await Vault.open({ name })
     const scope = vault.scope('app')
     const key = await scope.generate('ed25519')
+    const other = await scope.generate('ed25519')
 
     // Invalid key.type -> TypeError
     await expect(scope.delete({ ...key, type: 'bogus' as 'ed25519' })).rejects.toThrow(TypeError)
 
-    // Corrupted record at target slot -> corrupted (must not silently erase evidence)
+    // Corrupted record shape at target slot -> corrupted AND record survives untouched
     const raw = (await readRawKey(name, 'app', key.id)) as Record<string, unknown>
     await putRawKey(name, { ...raw, extraField: true })
     await expect(scope.delete(key)).rejects.toMatchObject({ code: 'corrupted' })
+    expect(await readRawKey(name, 'app', key.id)).toBeDefined()
+
+    // Valid-looking publicKey swapped from another key (mismatched deterministic id) -> corrupted AND survives
+    await putRawKey(name, { ...raw, publicKey: other.publicKey })
+    await expect(scope.delete(key)).rejects.toMatchObject({ code: 'corrupted' })
+    expect(await readRawKey(name, 'app', key.id)).toBeDefined()
     await putRawKey(name, raw)
 
-    // Future unknown key type at target slot -> incompatible
+    // Future unknown key type at target slot -> incompatible AND survives
     await withRawStore(name, KEYS_STORE, 'readwrite', (store) => {
       store.put({
         v: 1,
         scope: 'app',
         id: 'future-id',
-        type: 'ml-dsa-87',
+        type: 'future-pq-sig',
         publicKey: new Uint8Array(32),
         createdAt: Date.now(),
       })
@@ -376,19 +401,52 @@ describe('Vault core API and key types', () => {
     await expect(scope.delete({ ...key, id: 'future-id' })).rejects.toMatchObject({
       code: 'incompatible',
     })
+    expect(await readRawKey(name, 'app', 'future-id')).toBeDefined()
+    await withRawStore(name, KEYS_STORE, 'readwrite', (store) => {
+      store.delete(['app', 'future-id'])
+      return undefined
+    })
 
-    // Missing key delete emits zero onChange events
+    // Missing key delete emits zero onChange events (local notifications are synchronous)
     let changes = 0
     vault.onChange(() => {
       changes += 1
     })
     await scope.delete({ ...key, id: 'does-not-exist' })
-    await new Promise((r) => setTimeout(r, 20))
     expect(changes).toBe(0)
 
-    await scope.delete(key)
-    await new Promise((r) => setTimeout(r, 20))
+    await scope.delete(other)
     expect(changes).toBe(1)
+
+    // Swapped protected header.wrappingPublicKey aborts delete() BEFORE removing the key!
+    const webauthn = new FakeWebAuthn()
+    webauthn.install()
+    try {
+      await vault.protect()
+      const protHeader = (await readRawHeader(name)) as {
+        v: number
+        wrappingPublicKey: { p256: Uint8Array; mlKem768: Uint8Array }
+        protection: Record<string, unknown>
+      }
+      const attacker = await generateWrappingKeyPair(false)
+      try {
+        await putRawHeader(name, {
+          ...protHeader,
+          wrappingPublicKey: {
+            p256: copyBytes(attacker.publicKey.p256),
+            mlKem768: copyBytes(attacker.publicKey.mlKem768),
+          },
+        })
+      } finally {
+        attacker.erase()
+      }
+      const changesBefore = changes
+      await expect(scope.delete(key)).rejects.toMatchObject({ code: 'corrupted' })
+      expect(await readRawKey(name, 'app', key.id)).toBeDefined()
+      expect(changes).toBe(changesBefore)
+    } finally {
+      webauthn.uninstall()
+    }
 
     vault.close()
   })

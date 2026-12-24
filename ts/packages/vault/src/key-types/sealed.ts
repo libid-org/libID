@@ -1,8 +1,9 @@
 import { type Bytes, encode } from '../bytes.js'
 import { VaultError } from '../errors.js'
 import { isP256Spki } from '../p256-spki.js'
-import { assertOnlyFields, corrupted, readBytes, readObject } from '../readers.js'
+import { assertOnlyFields, corrupted, readBytes, readMinBytes, readObject } from '../readers.js'
 import {
+  AES_GCM_TAG_LENGTH,
   type Cipher,
   IV_LENGTH,
   ML_KEM_CIPHERTEXT_LENGTH,
@@ -53,6 +54,26 @@ export type SealedKeyType<Sig extends object = SealedSignature, SignOpts = undef
   readonly prompts: false
 }
 
+/**
+ * Runs a WebCrypto decrypt/unwrap operation on stored sealed key material.
+ * Maps AES-GCM authentication and PKCS#8 decode failures (`OperationError` / `DataError`) to
+ * `corrupted`, while preserving other infrastructure errors for retryable `unavailable` handling.
+ */
+export async function openSealed<T>(decrypt: () => Promise<T>): Promise<T> {
+  try {
+    return await decrypt()
+  } catch (cause) {
+    if (cause instanceof VaultError) throw cause
+    if (
+      cause instanceof DOMException &&
+      (cause.name === 'OperationError' || cause.name === 'DataError')
+    ) {
+      throw corrupted('sealed key material does not decrypt', cause)
+    }
+    throw new VaultError('unavailable', 'WebCrypto failed while unsealing key material', { cause })
+  }
+}
+
 /** Wraps a `SealedScheme` into a full pluggable `KeyType` with hybrid PQ sealing, AAD, and post-sign verification. */
 export function sealedKeyType<Sig extends object = SealedSignature, SignOpts = undefined>(
   scheme: SealedScheme<Sig, SignOpts>,
@@ -89,9 +110,13 @@ export function sealedKeyType<Sig extends object = SealedSignature, SignOpts = u
       const signature = await signWithStoredKey(scheme, stored, data, options)
       // Anyone holding the vault's public wrapping key can seal an arbitrary private key;
       // post-sign verification against the stored public key catches key substitution.
-      const valid = await scheme
-        .verify(record.publicKey, signature, data, options)
-        .catch(() => false)
+      let valid: boolean
+      try {
+        valid = await scheme.verify(record.publicKey, signature, data, options)
+      } catch (cause) {
+        if (cause instanceof VaultError) throw cause
+        throw new VaultError('unavailable', 'Failed to verify signature', { cause })
+      }
       if (!valid) throw corrupted(`key ${record.id} does not match its public key`)
       return signature
     },
@@ -116,7 +141,14 @@ export function sealedKeyType<Sig extends object = SealedSignature, SignOpts = u
           )
           return { sealed }
         } catch (cause) {
-          throw corrupted(`key ${record.id} does not decrypt`, cause)
+          if (cause instanceof VaultError) throw cause
+          throw new VaultError(
+            'unavailable',
+            `WebCrypto failed while re-sealing key ${record.id}`,
+            {
+              cause,
+            },
+          )
         }
       }
 
@@ -131,7 +163,10 @@ export function sealedKeyType<Sig extends object = SealedSignature, SignOpts = u
         )
         return { sealed }
       } catch (cause) {
-        throw corrupted(`key ${record.id} does not decrypt`, cause)
+        if (cause instanceof VaultError) throw cause
+        throw new VaultError('unavailable', `WebCrypto failed while re-sealing key ${record.id}`, {
+          cause,
+        })
       } finally {
         lease.release()
       }
@@ -169,7 +204,7 @@ function parseSealed(value: unknown): Sealed {
       ML_KEM_CIPHERTEXT_LENGTH,
     ),
     iv: readBytes(sealed.iv, 'key.sealed.iv', IV_LENGTH),
-    ciphertext: readBytes(sealed.ciphertext, 'key.sealed.ciphertext'),
+    ciphertext: readMinBytes(sealed.ciphertext, 'key.sealed.ciphertext', AES_GCM_TAG_LENGTH),
   }
 }
 
@@ -201,7 +236,8 @@ async function signWithStoredKey<Sig extends object, SignOpts>(
     const cipher = await unseal(lease, header.wrappingPublicKey, record.sealed, keyAad(record))
     return await scheme.sign(record.sealed.ciphertext, cipher, data, options)
   } catch (cause) {
-    throw corrupted(`key ${record.id} does not decrypt`, cause)
+    if (cause instanceof VaultError) throw cause
+    throw new VaultError('unavailable', `Failed to sign with key ${record.id}`, { cause })
   } finally {
     lease.release()
   }

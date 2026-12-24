@@ -215,6 +215,11 @@ select:focus-visible {
   flex: 1 1 260px;
 }
 
+.key-title {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 .key-meta code {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 0.8rem;

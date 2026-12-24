@@ -1,9 +1,11 @@
 import { type KEMPrepared, ml_kem768 } from '@noble/post-quantum/ml-kem.js'
 import { type Bytes, copyBytes, encode, equalBytes, wipeBytes } from './bytes.js'
 import { importP256EcdhPublicKey, P256_ECDH } from './p256-spki.js'
+import { corrupted } from './readers.js'
 
 // Storage format v1 hybrid PQ sealing parameters (ECDH P-256 + FIPS 203 ML-KEM-768 + AES-256-GCM).
 export const IV_LENGTH = 12
+export const AES_GCM_TAG_LENGTH = 16
 export const ML_KEM_SEED_LENGTH = ml_kem768.lengths.seed!
 export const ML_KEM_PUBLIC_KEY_LENGTH = ml_kem768.lengths.publicKey!
 export const ML_KEM_CIPHERTEXT_LENGTH = ml_kem768.lengths.cipherText!
@@ -265,9 +267,17 @@ export async function unseal(
   batch?: UnsealBatchContext,
 ): Promise<Cipher> {
   if (sealed.kemCiphertext.byteLength !== ML_KEM_CIPHERTEXT_LENGTH) {
-    throw new Error('Invalid ML-KEM-768 ciphertext length')
+    throw corrupted('key.sealed.kemCiphertext has unexpected length')
   }
-  const ephemeralP256 = await importP256EcdhPublicKey(sealed.ephemeralPublicKey)
+  let ephemeralP256: CryptoKey
+  try {
+    ephemeralP256 = await importP256EcdhPublicKey(sealed.ephemeralPublicKey)
+  } catch (cause) {
+    if (cause instanceof DOMException && cause.name === 'DataError') {
+      throw corrupted('key.sealed.ephemeralPublicKey', cause)
+    }
+    throw cause
+  }
   if (batch) {
     const pqSecret = ml_kem768.decapsulate(sealed.kemCiphertext, batch.mlKemSecretKey)
     try {
@@ -289,7 +299,7 @@ export async function unseal(
   let pqSecret: Bytes | undefined
   try {
     if (!equalBytes(derivedEk, recipientPublicKey.mlKem768)) {
-      throw new Error('ML-KEM-768 wrapping key mismatch')
+      throw corrupted('ML-KEM-768 wrapping key mismatch')
     }
     pqSecret = ml_kem768.decapsulate(sealed.kemCiphertext, dk)
     const sharedKey = await combineSecrets(

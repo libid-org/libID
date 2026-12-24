@@ -2,6 +2,7 @@ import { type Bytes, copyBytes, equalBytes, wipeBytes } from './bytes.js'
 import { type Connection, closedError } from './connection.js'
 import { VaultError } from './errors.js'
 import {
+  equalUnlockProtection,
   type PresentedUnlock,
   presentUnlockPasskey,
   UNLOCK_KIND,
@@ -21,13 +22,12 @@ import type { HeaderRecord } from './types.js'
 
 interface ObservedProtectedHeader {
   readonly wrappingPublicKey: WrappingPublicKey
-  readonly credentialId: Bytes
-  readonly salt: Bytes
-  readonly wrappedP256PrivateKey: Bytes
+  readonly protection: UnlockProtection
 }
 
 interface HeldUnlock {
   readonly wrappingPublicKey: WrappingPublicKey
+  readonly protection: UnlockProtection
   readonly privateKey: WrappingPrivateKey
 }
 
@@ -38,116 +38,103 @@ interface HeldUnlock {
 export class Unlock {
   #held: HeldUnlock | undefined
   #observedProtected: ObservedProtectedHeader | undefined
-  #epoch = 0
+  #lockEpoch = 0
   #closed = false
 
   /** Unlock credential id observed in this context's last protected header read or write. */
   get credentialId(): Bytes | undefined {
-    return this.#observedProtected?.credentialId
+    return this.#observedProtected?.protection.credentialId
   }
 
-  /** Monotonic counter incremented on every `lock()`, `close()`, or header transition. */
-  get epoch(): number {
-    return this.#epoch
+  /** Monotonic counter incremented ONLY on explicit `lock()` and `close()`. */
+  get lockEpoch(): number {
+    return this.#lockEpoch
   }
 
   /**
    * Stores unwrapped private material for a protected header in this context only.
-   * If `lock()` or `close()` occurred after `expectedEpoch` was captured, wipes the secret
-   * immediately instead of re-unlocking a locked or closed context.
+   * Always records the committed protected header's public fingerprint (so subsequent `unlock()`
+   * stays gesture-safe and tamper detection stays active). If `lock()` occurred after
+   * `expectedLockEpoch` was captured, wipes the secret immediately instead of re-unlocking.
    */
   hold(
     header: HeaderRecord & { readonly protection: UnlockProtection },
     privateKey: WrappingPrivateKey,
-    expectedEpoch: number,
+    expectedLockEpoch: number,
   ): void {
     if (this.#closed) {
       wipeBytes(privateKey.mlKemSeed)
       throw closedError()
     }
-    if (this.#epoch !== expectedEpoch) {
+    this.#observedProtected = {
+      wrappingPublicKey: header.wrappingPublicKey,
+      protection: header.protection,
+    }
+    if (this.#lockEpoch !== expectedLockEpoch) {
       wipeBytes(privateKey.mlKemSeed)
+      this.#wipeHeld()
       return
     }
     this.#wipeHeld()
-    this.#observedProtected = {
-      wrappingPublicKey: header.wrappingPublicKey,
-      credentialId: header.protection.credentialId,
-      salt: header.protection.salt,
-      wrappedP256PrivateKey: header.protection.wrappedP256PrivateKey,
-    }
     this.#held = {
       wrappingPublicKey: header.wrappingPublicKey,
+      protection: header.protection,
       privateKey,
     }
   }
 
-  /** Locks this context, invalidates in-flight unlocks, and zeroes any in-memory secret material. */
+  /** Locks this context, invalidates in-flight unlocks/protects, and zeroes any in-memory secret material. */
   lock(): void {
-    this.#epoch += 1
+    this.#lockEpoch += 1
     this.#wipeHeld()
   }
 
   /** Permanently marks this unlock state closed and zeroes all in-memory secret material. */
   close(): void {
     this.#closed = true
-    this.#epoch += 1
+    this.#lockEpoch += 1
     this.#wipeHeld()
     this.#observedProtected = undefined
   }
 
   /**
+   * Pure synchronous check verifying that `header` has not undergone partial tampering relative
+   * to a protected header previously observed by this context. Safe to call inside an open
+   * IndexedDB `readwrite` transaction before mutating storage so tampered writes abort cleanly.
+   */
+  assertHeaderConsistent(header: HeaderRecord | undefined): void {
+    const fault = this.#headerTamperFault(header)
+    if (fault !== undefined) throw corrupted(fault)
+  }
+
+  /**
    * Reconciles in-memory state against the latest `header` read from IndexedDB.
-   * - Remembers protected header public fields across both locked and unlocked states.
-   * - If `wrappingPublicKey` changes while any protection field (`credentialId`, `salt`, or
-   *   `wrappedP256PrivateKey`) stays the same, wipes held secrets, keeps the observed fingerprint
-   *   so subsequent calls keep failing closed, and throws `corrupted`.
+   * - Remembers the full protected header across both locked and unlocked states.
+   * - Catches partial tampering in either direction (`wrappingPublicKey` swapped while protection
+   *   fields remain unchanged, or `protection` fields altered while `wrappingPublicKey` remains
+   *   unchanged), wipes held secrets, keeps the observed fingerprint latched so subsequent calls
+   *   keep failing closed, and throws `corrupted`.
    * - Drops and zeroes held secrets if another context wiped or legitimately re-protected the vault.
    */
   see(header: HeaderRecord | undefined): void {
-    const prev = this.#observedProtected
-    if (
-      prev !== undefined &&
-      header?.protection.kind === UNLOCK_KIND &&
-      !equalWrappingPublicKey(prev.wrappingPublicKey, header.wrappingPublicKey) &&
-      (equalBytes(prev.credentialId, header.protection.credentialId) ||
-        equalBytes(prev.salt, header.protection.salt) ||
-        equalBytes(prev.wrappedP256PrivateKey, header.protection.wrappedP256PrivateKey))
-    ) {
-      this.#epoch += 1
+    const fault = this.#headerTamperFault(header)
+    if (fault !== undefined) {
       this.#wipeHeld()
-      throw corrupted('header.wrappingPublicKey was modified while protection remained unchanged')
+      throw corrupted(fault)
     }
 
     if (header?.protection.kind === UNLOCK_KIND) {
-      const sameProtected =
-        prev !== undefined &&
-        equalWrappingPublicKey(prev.wrappingPublicKey, header.wrappingPublicKey) &&
-        equalBytes(prev.credentialId, header.protection.credentialId)
-      if (!sameProtected) {
-        this.#epoch += 1
-        this.#observedProtected = {
-          wrappingPublicKey: header.wrappingPublicKey,
-          credentialId: header.protection.credentialId,
-          salt: header.protection.salt,
-          wrappedP256PrivateKey: header.protection.wrappedP256PrivateKey,
-        }
+      this.#observedProtected = {
+        wrappingPublicKey: header.wrappingPublicKey,
+        protection: header.protection,
       }
-    } else if (prev !== undefined) {
-      this.#epoch += 1
+    } else {
       this.#observedProtected = undefined
     }
 
     if (this.#heldFor(header) === undefined) {
       this.#wipeHeld()
     }
-  }
-
-  /** Clears cached observed header after a failed storage read. */
-  forgetCredential(): void {
-    this.#epoch += 1
-    this.#wipeHeld()
-    this.#observedProtected = undefined
   }
 
   isUnlocked(header: HeaderRecord | undefined): boolean {
@@ -191,12 +178,34 @@ export class Unlock {
     }
   }
 
+  #headerTamperFault(header: HeaderRecord | undefined): string | undefined {
+    const prev = this.#observedProtected
+    if (prev === undefined || header?.protection.kind !== UNLOCK_KIND) return undefined
+    const samePk = equalWrappingPublicKey(prev.wrappingPublicKey, header.wrappingPublicKey)
+    if (samePk) {
+      if (!equalUnlockProtection(prev.protection, header.protection)) {
+        return 'header.protection was modified while wrappingPublicKey remained unchanged'
+      }
+      return undefined
+    }
+    if (
+      equalBytes(prev.protection.credentialId, header.protection.credentialId) ||
+      equalBytes(prev.protection.salt, header.protection.salt) ||
+      equalBytes(prev.protection.wrappedP256PrivateKey, header.protection.wrappedP256PrivateKey) ||
+      equalBytes(prev.protection.wrappedMlKemSeed, header.protection.wrappedMlKemSeed)
+    ) {
+      return 'header.wrappingPublicKey was modified while protection remained unchanged'
+    }
+    return undefined
+  }
+
   #heldFor(header: HeaderRecord | undefined): HeldUnlock | undefined {
     const held = this.#held
     return held !== undefined &&
       header !== undefined &&
       header.protection.kind === UNLOCK_KIND &&
-      equalWrappingPublicKey(held.wrappingPublicKey, header.wrappingPublicKey)
+      equalWrappingPublicKey(held.wrappingPublicKey, header.wrappingPublicKey) &&
+      equalUnlockProtection(held.protection, header.protection)
       ? held
       : undefined
   }
@@ -209,18 +218,12 @@ export class Unlock {
   }
 }
 
-/** Reads `meta/header` and reconciles `unlock` state; forgets cached credential id on storage error. */
+/** Reads `meta/header` and reconciles `unlock` state without erasing prior tamper fingerprints on read errors. */
 export async function readHeaderInto(
   connection: Connection,
   unlock: Unlock,
 ): Promise<HeaderRecord | undefined> {
-  let header: HeaderRecord | undefined
-  try {
-    header = await connection.transact([META_STORE, KEYS_STORE], 'readonly', readHeader)
-  } catch (error) {
-    unlock.forgetCredential()
-    throw error
-  }
+  const header = await connection.transact([META_STORE, KEYS_STORE], 'readonly', readHeader)
   unlock.see(header)
   return header
 }
@@ -231,6 +234,7 @@ export async function readHeaderInto(
  * last read storage, refreshes the header once before prompting instead of failing with `not-found`.
  */
 export async function unlockVault(connection: Connection, unlock: Unlock): Promise<void> {
+  const startLockEpoch = unlock.lockEpoch
   let asked = unlock.credentialId
   if (asked === undefined) {
     const fresh = await readHeaderInto(connection, unlock)
@@ -239,7 +243,6 @@ export async function unlockVault(connection: Connection, unlock: Unlock): Promi
     }
     asked = fresh.protection.credentialId
   }
-  const startEpoch = unlock.epoch
   const pending = presentUnlockPasskey(asked)
   let presented: PresentedUnlock
   try {
@@ -269,7 +272,7 @@ export async function unlockVault(connection: Connection, unlock: Unlock): Promi
     wipeBytes(privateKey.mlKemSeed)
     throw closedError()
   }
-  unlock.hold(protectedHeader, privateKey, startEpoch)
+  unlock.hold(protectedHeader, privateKey, startLockEpoch)
 }
 
 async function failIfReplaced(
