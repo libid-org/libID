@@ -2,8 +2,9 @@ import { ed25519 } from '@noble/curves/ed25519.js'
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { copyBytes, equalBytes } from './bytes.js'
-import { Vault } from './index.js'
+import { Vault, VaultError } from './index.js'
 import { generateWrappingKeyPair } from './seal.js'
+import { KEYS_STORE } from './storage.js'
 import {
   FakeWebAuthn,
   installFakeIndexedDb,
@@ -14,7 +15,8 @@ import {
   uniqueDbName,
   withRawStore,
 } from './test-helpers.js'
-import { KEYS_STORE } from './storage.js'
+import type { HeaderRecord } from './types.js'
+import { Unlock } from './unlock.js'
 
 describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detection', () => {
   let webauthn: FakeWebAuthn
@@ -900,5 +902,256 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
 
     tabA.close()
     tabB.close()
+  })
+
+  it('keeps vault unlocked and concurrent unlock intact when Scope.delete() hits a single corrupted key record', async () => {
+    const name = uniqueDbName('corrupt-key-delete')
+    const vault = await Vault.open({ name })
+    await vault.protect()
+    const scope = vault.scope('app')
+    const good = await scope.generate('ed25519')
+    const bad = await scope.generate('ed25519')
+
+    const rawBad = (await readRawKey(name, 'app', bad.id)) as Record<string, unknown>
+    await putRawKey(name, { ...rawBad, createdAt: 'not-a-timestamp' })
+
+    // Deleting a single corrupted key fails closed without deleting it and does NOT lock the vault
+    await expect(scope.delete(bad)).rejects.toMatchObject({ code: 'corrupted' })
+    expect(await vault.state()).toBe('unlocked')
+    expect(await readRawKey(name, 'app', bad.id)).toBeDefined()
+    expect((await scope.sign(good, new Uint8Array([1, 2]))).bytes).toHaveLength(64)
+
+    // Nor does it bump headerEpoch and abort a concurrent unlock() with not-found
+    vault.lock()
+    let releaseGet!: () => void
+    const getGate = new Promise<void>((r) => {
+      releaseGet = r
+    })
+    const origGet = navigator.credentials.get.bind(navigator.credentials)
+    let paused = false
+    navigator.credentials.get = async (...args) => {
+      if (!paused) {
+        paused = true
+        await getGate
+      }
+      return origGet(...args)
+    }
+    try {
+      const pendingUnlock = vault.unlock()
+      await expect(scope.delete(bad)).rejects.toMatchObject({ code: 'corrupted' })
+      releaseGet()
+      await pendingUnlock
+      expect(await vault.state()).toBe('unlocked')
+    } finally {
+      navigator.credentials.get = origGet
+    }
+
+    vault.close()
+  })
+
+  it('enforces the tamper latch inside tryProtect() readwrite commit against mid-flight header downgrade', async () => {
+    const name = uniqueDbName('protect-commit-tamper')
+    const vault = await Vault.open({ name })
+    await vault.scope('app').generate('ed25519')
+    const hUnprot = (await readRawHeader(name)) as {
+      v: number
+      wrappingPublicKey: { p256: Uint8Array; mlKem768: Uint8Array }
+    }
+    const fakeProtHeader = {
+      v: 1,
+      wrappingPublicKey: {
+        p256: copyBytes(hUnprot.wrappingPublicKey.p256),
+        mlKem768: copyBytes(hUnprot.wrappingPublicKey.mlKem768),
+      },
+      protection: {
+        kind: 'passkey',
+        credentialId: crypto.getRandomValues(new Uint8Array(new ArrayBuffer(32))),
+        salt: crypto.getRandomValues(new Uint8Array(new ArrayBuffer(32))),
+        p256Iv: crypto.getRandomValues(new Uint8Array(new ArrayBuffer(12))),
+        wrappedP256PrivateKey: crypto.getRandomValues(new Uint8Array(new ArrayBuffer(80))),
+        mlKemIv: crypto.getRandomValues(new Uint8Array(new ArrayBuffer(12))),
+        wrappedMlKemSeed: crypto.getRandomValues(new Uint8Array(new ArrayBuffer(80))),
+      },
+    }
+
+    const origGenKey = crypto.subtle.generateKey.bind(crypto.subtle)
+    let entered!: () => void
+    let resume!: () => void
+    const enteredP = new Promise<void>((r) => {
+      entered = r
+    })
+    const gateP = new Promise<void>((r) => {
+      resume = r
+    })
+    let paused = false
+    Object.defineProperty(crypto.subtle, 'generateKey', {
+      value: async (...args: Parameters<typeof crypto.subtle.generateKey>) => {
+        const alg = args[0] as { name?: string }
+        if (!paused && alg.name === 'ECDH' && args[1] === true) {
+          paused = true
+          entered()
+          await gateP
+        }
+        return origGenKey(...args)
+      },
+      writable: true,
+      configurable: true,
+    })
+
+    try {
+      const pendingProtect = vault.protect()
+      await enteredP
+      // Adversary installs a protected header sharing wp0 (latched by state()), then downgrades back to hUnprot
+      await putRawHeader(name, fakeProtHeader)
+      expect(await vault.state()).toBe('locked')
+      await putRawHeader(name, hUnprot)
+      resume()
+      await expect(pendingProtect).rejects.toMatchObject({ code: 'corrupted' })
+      // Tamper latch must remain latched and storage must not have been overwritten
+      await expect(vault.state()).rejects.toMatchObject({ code: 'corrupted' })
+    } finally {
+      Object.defineProperty(crypto.subtle, 'generateKey', {
+        value: origGenKey,
+        writable: true,
+        configurable: true,
+      })
+      vault.close()
+    }
+  })
+
+  it('never starts WebAuthn prompts or misclassifies sign() as locked after close() races an intermediate read', async () => {
+    const origTx = IDBDatabase.prototype.transaction
+
+    // 1. Vault.protect() pre-check read racing close() after remote wipe -> 0 orphan passkeys created
+    {
+      const name = uniqueDbName('close-protect-precheck')
+      const tabA = await Vault.open({ name })
+      const tabB = await Vault.open({ name })
+      await tabA.protect()
+      expect(await tabB.state()).toBe('locked')
+      await tabA.wipe()
+      const createsBefore = webauthn.createCalls
+      let hooked = false
+      IDBDatabase.prototype.transaction = function (...args) {
+        const tx = origTx.apply(this, args)
+        if (!hooked && args[1] === 'readonly') {
+          hooked = true
+          tx.addEventListener('complete', () => tabB.close())
+        }
+        return tx
+      }
+      try {
+        await expect(tabB.protect()).rejects.toMatchObject({ name: 'InvalidStateError' })
+        expect(webauthn.createCalls).toBe(createsBefore)
+      } finally {
+        IDBDatabase.prototype.transaction = origTx
+        tabA.close()
+        tabB.close()
+      }
+    }
+
+    // 2. Scope.add('passkey') #findKey() racing close() -> 0 second prompts started
+    {
+      const name = uniqueDbName('close-add-passkey')
+      const tabA = await Vault.open({ name })
+      await tabA.scope('app').generate('passkey')
+      await tabA.wipe()
+      const tabB = await Vault.open({ name })
+      const getsBefore = webauthn.getCalls
+      let hooked = false
+      IDBDatabase.prototype.transaction = function (...args) {
+        const tx = origTx.apply(this, args)
+        if (!hooked && args[1] === 'readonly') {
+          hooked = true
+          tx.addEventListener('complete', () => tabB.close())
+        }
+        return tx
+      }
+      try {
+        await expect(tabB.scope('app').add('passkey')).rejects.toMatchObject({
+          name: 'InvalidStateError',
+        })
+        expect(webauthn.getCalls - getsBefore).toBe(1)
+      } finally {
+        IDBDatabase.prototype.transaction = origTx
+        tabA.close()
+        tabB.close()
+      }
+    }
+
+    // 3. Cold Vault.unlock() readHeaderInto() racing close() -> 0 unlock prompts started
+    {
+      const name = uniqueDbName('close-cold-unlock')
+      const tabA = await Vault.open({ name })
+      const tabB = await Vault.open({ name })
+      await tabA.protect()
+      const getsBefore = webauthn.getCalls
+      let hooked = false
+      IDBDatabase.prototype.transaction = function (...args) {
+        const tx = origTx.apply(this, args)
+        if (!hooked && args[1] === 'readonly') {
+          hooked = true
+          tx.addEventListener('complete', () => tabB.close())
+        }
+        return tx
+      }
+      try {
+        await expect(tabB.unlock()).rejects.toMatchObject({ name: 'InvalidStateError' })
+        expect(webauthn.getCalls).toBe(getsBefore)
+      } finally {
+        IDBDatabase.prototype.transaction = origTx
+        tabA.close()
+        tabB.close()
+      }
+    }
+
+    // 4. Scope.sign(sealed) racing close() between #loadKey() and wrappingPrivateKey() -> InvalidStateError (not locked)
+    {
+      const name = uniqueDbName('close-sign-race')
+      const vault = await Vault.open({ name })
+      await vault.protect()
+      const scope = vault.scope('app')
+      const key = await scope.generate('ed25519')
+      let hooked = false
+      IDBDatabase.prototype.transaction = function (...args) {
+        const tx = origTx.apply(this, args)
+        if (!hooked && args[1] === 'readonly') {
+          hooked = true
+          tx.addEventListener('complete', () => {
+            Promise.resolve().then(() => Promise.resolve().then(() => vault.close()))
+          })
+        }
+        return tx
+      }
+      try {
+        await expect(scope.sign(key, new Uint8Array([1, 2, 3]))).rejects.toMatchObject({
+          name: 'InvalidStateError',
+        })
+      } finally {
+        IDBDatabase.prototype.transaction = origTx
+        vault.close()
+      }
+    }
+
+    // 5. Unlock.see() / onCorruptedHeader() after close() keep observed state permanently cleared
+    {
+      const name = uniqueDbName('unlock-closed-see')
+      const vault = await Vault.open({ name })
+      await vault.protect()
+      const header = (await readRawHeader(name)) as HeaderRecord
+      const unlock = new Unlock()
+      unlock.see(header)
+      expect(unlock.credentialId).toBeDefined()
+      unlock.close()
+      unlock.see(header)
+      unlock.onCorruptedHeader()
+      expect(unlock.credentialId).toBeUndefined()
+      expect(unlock.isUnlocked(header)).toBe(false)
+      await expect(unlock.wrappingPrivateKey(header)).rejects.toMatchObject({
+        name: 'InvalidStateError',
+      })
+      expect(new VaultError('locked', 'x').code).toBe('locked')
+      vault.close()
+    }
   })
 })

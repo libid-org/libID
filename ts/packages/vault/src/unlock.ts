@@ -154,6 +154,7 @@ export class Unlock {
    * - Drops and zeroes held secrets if another context wiped or legitimately re-protected the vault.
    */
   see(header: HeaderRecord | undefined): void {
+    if (this.#closed) return
     this.assertHeaderConsistent(header)
 
     const prev = this.#observedProtected
@@ -185,6 +186,7 @@ export class Unlock {
    * `#observedProtected` tamper fingerprint. Transient `unavailable` errors never call this.
    */
   onCorruptedHeader(): void {
+    if (this.#closed) return
     this.#wipeHeld()
     this.#headerEpoch += 1
   }
@@ -199,6 +201,7 @@ export class Unlock {
    * - Protected mode: returns a copy of this context's unlocked material (wiped on `release()`), or throws `locked`.
    */
   async wrappingPrivateKey(header: HeaderRecord): Promise<WrappingPrivateKeyLease> {
+    if (this.#closed) throw closedError()
     if (header.protection.kind === 'none') {
       const { p256PrivateKey, mlKemWrapKey, mlKemIv, wrappedMlKemSeed } = header.protection
       const mlKemSeed = await openSealed(
@@ -301,6 +304,7 @@ export async function unlockVault(connection: Connection, unlock: Unlock): Promi
     if (!fresh || fresh.protection.kind !== UNLOCK_KIND) {
       throw new VaultError('not-found', 'The vault has no unlock passkey to unlock')
     }
+    if (connection.closed) throw closedError()
     asked = fresh.protection.credentialId
   }
   const headerEpoch = unlock.headerEpoch

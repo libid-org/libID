@@ -156,6 +156,7 @@ export class Scope {
       }
       return keyInfo(record) as KeyInfo<T>
     }
+    if (this.#connection.closed) throw closedError()
     const completed = fromKeyType(presented.complete(), ADD_FAILED)
     const outcome = await this.#storeGenerated(type, label, completed, true)
     record = outcome.record
@@ -223,7 +224,7 @@ export class Scope {
     const { id, type } = this.#readKeyRef(key)
     if (!isKeyTypeName(type)) throw new TypeError(`Unknown key type: ${String(type)}`)
     if (this.#connection.closed) throw closedError()
-    const { header, otherType, deleted } = await this.#connection.transact(
+    const { header, otherType, deleted, keyError } = await this.#connection.transact(
       [META_STORE, KEYS_STORE],
       'readwrite',
       async (tx) => {
@@ -232,18 +233,25 @@ export class Scope {
         this.#unlock.assertHeaderConsistent(header)
         const raw = await getKeyRecord(tx, this.#name, id)
         if (raw === undefined) {
-          return { header, otherType: undefined, deleted: false }
+          return { header, otherType: undefined, deleted: false, keyError: undefined }
         }
         // Full synchronous parse + deterministic keyId verification fails closed before deletion.
-        const stored = parseKeyRecord(raw)
+        // Return key-record errors outside `transact()` so single-key corruption does not trigger header-corruption lockouts.
+        let stored: KeyRecord<KeyTypeName>
+        try {
+          stored = parseKeyRecord(raw)
+        } catch (error) {
+          return { header, otherType: undefined, deleted: false, keyError: error }
+        }
         if (stored.type !== type) {
-          return { header, otherType: stored.type, deleted: false }
+          return { header, otherType: stored.type, deleted: false, keyError: undefined }
         }
         deleteKeyRecord(tx, this.#name, id)
-        return { header, otherType: undefined, deleted: true }
+        return { header, otherType: undefined, deleted: true, keyError: undefined }
       },
     )
     this.#unlock.see(header)
+    if (keyError !== undefined) throw keyError
     if (otherType !== undefined) throw typeMismatch(id, otherType)
     if (deleted) this.#changes.notify()
   }
