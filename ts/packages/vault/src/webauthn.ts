@@ -1,15 +1,20 @@
-import type { Bytes } from './bytes.js'
+import { sha256 } from '@noble/hashes/sha2.js'
+import { type Bytes, equalBytes } from './bytes.js'
 import { VaultError } from './errors.js'
 
 export const ES256_ALG = -7
+/** Maximum WebAuthn credential ID length in bytes (WebAuthn §5.8.3 / Credential ID). */
+export const MAX_CREDENTIAL_ID_LENGTH = 1023
 const CREATE_CHALLENGE_LENGTH = 32
 const RP_NAME = 'Vault'
 // authenticatorData: 32B rpIdHash || 1B flags || 4B signCount (WebAuthn §6.1, minimum 37 bytes).
 export const MIN_AUTHENTICATOR_DATA_LENGTH = 37
+const RP_ID_HASH_LENGTH = 32
 const FLAGS_OFFSET = 32
 const FLAG_UP_AND_UV = 0x05
 // Safari 27.2 returns focus to the page ~575ms after a security-key prompt before allowing a chained prompt.
 const FOCUS_WAIT_MS = 2000
+const utf8 = new TextEncoder()
 
 /** Starts a WebAuthn ceremony prompt. */
 export type StartPrompt = () => Promise<Credential | null>
@@ -78,7 +83,7 @@ export async function prompt(start: StartPrompt): Promise<Credential | null> {
     if (name === 'NotAllowedError') {
       throw new VaultError('cancelled', `The passkey prompt ended with ${name}`, { cause })
     }
-    if (name === 'NotSupportedError' || name === 'ConstraintError') {
+    if (name === 'NotSupportedError' || name === 'ConstraintError' || name === 'SecurityError') {
       throw new VaultError('unsupported', `The passkey prompt ended with ${name}`, { cause })
     }
     throw new VaultError('unavailable', 'The passkey prompt failed', { cause })
@@ -152,6 +157,13 @@ export function extractCreatedCredential(
     throw new VaultError('unavailable', 'The browser returned no passkey credential')
   }
   const { response } = credential
+  const credentialId = new Uint8Array(credential.rawId)
+  if (credentialId.byteLength < 1 || credentialId.byteLength > MAX_CREDENTIAL_ID_LENGTH) {
+    throw new VaultError(
+      'unavailable',
+      `${subject}: authenticator returned an invalid credential id`,
+    )
+  }
   if (typeof response.getAuthenticatorData !== 'function') {
     throw noUserVerification(subject)
   }
@@ -159,13 +171,33 @@ export function extractCreatedCredential(
   if (!isUserVerified(authData)) {
     throw noUserVerification(subject)
   }
-  return { credentialId: new Uint8Array(credential.rawId), response }
+  if (!matchesRpIdHash(authData)) {
+    throw new VaultError(
+      'unavailable',
+      `${subject}: authenticator data RP ID hash does not match this origin`,
+    )
+  }
+  return { credentialId, response }
 }
 
 export function isUserVerified(authenticatorData: Uint8Array): boolean {
   if (authenticatorData.byteLength < MIN_AUTHENTICATOR_DATA_LENGTH) return false
   const flags = authenticatorData[FLAGS_OFFSET]
   return flags !== undefined && (flags & FLAG_UP_AND_UV) === FLAG_UP_AND_UV
+}
+
+/** Verifies WebAuthn §7.1 / §7.2 `rpIdHash === SHA-256(rpId)` against the current document hostname. */
+export function matchesRpIdHash(authenticatorData: Uint8Array): boolean {
+  if (authenticatorData.byteLength < MIN_AUTHENTICATOR_DATA_LENGTH) return false
+  const hostname =
+    typeof globalThis.location === 'object' &&
+    globalThis.location !== null &&
+    typeof globalThis.location.hostname === 'string'
+      ? globalThis.location.hostname
+      : ''
+  if (hostname === '') return true
+  const expected = sha256(utf8.encode(hostname))
+  return equalBytes(authenticatorData.subarray(0, RP_ID_HASH_LENGTH), expected)
 }
 
 export function noUserVerification(subject: string): VaultError {

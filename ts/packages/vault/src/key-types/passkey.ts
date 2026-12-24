@@ -10,6 +10,8 @@ import {
   ES256_ALG,
   extractCreatedCredential,
   isUserVerified,
+  MAX_CREDENTIAL_ID_LENGTH,
+  matchesRpIdHash,
   MIN_AUTHENTICATOR_DATA_LENGTH,
   noUserVerification,
   prompt,
@@ -48,9 +50,14 @@ type PasskeyKeyType = KeyType<PasskeyPart, PasskeySignature, PasskeyPart, undefi
  */
 export const passkey: PasskeyKeyType = {
   canAdd: true,
-  prompts: true,
   fields: ['credentialId'],
-  parse: (record) => ({ credentialId: readMinBytes(record.credentialId, 'key.credentialId', 1) }),
+  parse: (record) => {
+    const credentialId = readMinBytes(record.credentialId, 'key.credentialId', 1)
+    if (credentialId.byteLength > MAX_CREDENTIAL_ID_LENGTH) {
+      throw corrupted('key.credentialId')
+    }
+    return { credentialId }
+  },
   isPublicKey: isP256Spki,
   identity: (record) => record.credentialId,
   identityFromRef: (fields) => readCredentialIdArgument(fields.credentialId),
@@ -249,6 +256,9 @@ function checkAssertion(
   }
   if (!isUserVerified(assertion.authenticatorData)) {
     throw noUserVerification(subject)
+  }
+  if (!matchesRpIdHash(assertion.authenticatorData)) {
+    return 'the assertion RP ID hash does not match this origin'
   }
   const clientData = parseClientData(assertion.clientDataJSON)
   if (clientData?.type !== 'webauthn.get' || clientData.challenge !== toBase64Url(challenge)) {

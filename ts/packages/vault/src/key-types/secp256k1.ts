@@ -2,6 +2,7 @@ import { secp256k1 as curve } from '@noble/curves/secp256k1.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { type Bytes, equalBytes, fromHex, wipeBytes } from '../bytes.js'
 import { corrupted } from '../readers.js'
+import { AES_GCM_TAG_LENGTH } from '../seal.js'
 import { openSealed, sealedKeyType } from './sealed.js'
 
 const SCALAR_LENGTH = 32
@@ -33,6 +34,7 @@ export interface Secp256k1Signature {
  * Public key is a 33-byte compressed SEC1 point; sealed payload is the raw 32-byte scalar.
  */
 export const secp256k1 = sealedKeyType<Secp256k1Signature, Secp256k1SignOptions | undefined>({
+  ciphertextLength: SCALAR_LENGTH + AES_GCM_TAG_LENGTH,
   isPublicKey: (bytes) => curve.utils.isValidPublicKey(bytes, true),
 
   parseSignOptions(options, data) {

@@ -9,6 +9,7 @@ import {
   IV_LENGTH,
   ML_KEM_SEED_LENGTH,
   mlKemSeedMatches,
+  openSealed,
   type WrappingPrivateKey,
   type WrappingPublicKey,
 } from './seal.js'
@@ -16,6 +17,8 @@ import {
   creationOptions,
   extractCreatedCredential,
   isUserVerified,
+  MAX_CREDENTIAL_ID_LENGTH,
+  matchesRpIdHash,
   noUserVerification,
   prompt,
   readPrfExtension,
@@ -78,15 +81,19 @@ export function parseUnlockProtection(protection: Fields): UnlockProtection {
     'mlKemIv',
     'wrappedMlKemSeed',
   ])
+  const credentialId = readMinBytes(protection.credentialId, `${name}.credentialId`, 1)
+  if (credentialId.byteLength > MAX_CREDENTIAL_ID_LENGTH) {
+    throw corrupted(`${name}.credentialId`)
+  }
   return {
     kind: UNLOCK_KIND,
-    credentialId: readMinBytes(protection.credentialId, `${name}.credentialId`, 1),
+    credentialId,
     salt: readBytes(protection.salt, `${name}.salt`, SALT_LENGTH),
     p256Iv: readBytes(protection.p256Iv, `${name}.p256Iv`, IV_LENGTH),
     wrappedP256PrivateKey: readMinBytes(
       protection.wrappedP256PrivateKey,
       `${name}.wrappedP256PrivateKey`,
-      AES_GCM_TAG_LENGTH,
+      AES_GCM_TAG_LENGTH + 1,
     ),
     mlKemIv: readBytes(protection.mlKemIv, `${name}.mlKemIv`, IV_LENGTH),
     wrappedMlKemSeed: readBytes(
@@ -157,9 +164,15 @@ export async function createUnlockPasskey(): Promise<UnlockSecret> {
     prf: { eval: { first: PRF_INPUT } },
   })
   const credential = await prompt(() => navigator.credentials.create({ publicKey }))
-  // Only the credential id and UV flag are needed; Safari 27.2 may omit getPublicKey() with extensions.
-  const { credentialId } = extractCreatedCredential(credential, 'The unlock passkey')
   const prf = credential instanceof PublicKeyCredential ? readPrfExtension(credential) : undefined
+  let credentialId: Bytes
+  try {
+    // Only the credential id, UV flag, and rpIdHash are needed; Safari 27.2 may omit getPublicKey() with extensions.
+    ;({ credentialId } = extractCreatedCredential(credential, 'The unlock passkey'))
+  } catch (error) {
+    wipePrfResult(prf?.results?.first)
+    throw error
+  }
   let result: unknown = prf?.results?.first
   if (result === undefined && prf?.enabled === true) {
     const second = await assertUnlock(credentialId, secondPrompt)
@@ -200,10 +213,16 @@ async function assertUnlock(
   ) {
     throw new VaultError('unavailable', 'The browser returned no passkey assertion')
   }
-  if (!isUserVerified(new Uint8Array(credential.response.authenticatorData))) {
+  const result: unknown = readPrfExtension(credential)?.results?.first
+  const authData = new Uint8Array(credential.response.authenticatorData)
+  if (!isUserVerified(authData)) {
+    wipePrfResult(result)
     throw noUserVerification('The unlock passkey')
   }
-  const result: unknown = readPrfExtension(credential)?.results?.first
+  if (!matchesRpIdHash(authData)) {
+    wipePrfResult(result)
+    throw new VaultError('unavailable', 'The unlock passkey RP ID hash does not match this origin')
+  }
   return { credentialId: new Uint8Array(credential.rawId), result }
 }
 
@@ -281,29 +300,33 @@ export async function unwrapWrappingKey(
     throw new VaultError('unavailable', 'WebCrypto failed to derive unlock keys', { cause })
   }
 
-  try {
-    const p256PrivateKey = await unwrapP256PrivateKey(
-      kekP256,
-      { name: 'AES-GCM', iv: p256Iv, additionalData: aad },
-      wrappedP256PrivateKey,
-    )
-    const plainSeed = await crypto.subtle.decrypt(
-      { name: 'AES-GCM', iv: mlKemIv, additionalData: aad },
-      kekMlKem,
-      wrappedMlKemSeed,
-    )
-    const mlKemSeed = new Uint8Array(plainSeed)
-    if (
-      mlKemSeed.byteLength !== ML_KEM_SEED_LENGTH ||
-      !mlKemSeedMatches(mlKemSeed, wrappingPublicKey.mlKem768)
-    ) {
-      wipeBytes(mlKemSeed)
-      throw new Error('Unwrapped ML-KEM-768 seed does not match header public key')
-    }
-    return { p256PrivateKey, mlKemSeed }
-  } catch (cause) {
-    throw corrupted('header.protection does not decrypt', cause)
+  const p256PrivateKey = await openSealed(
+    () =>
+      unwrapP256PrivateKey(
+        kekP256,
+        { name: 'AES-GCM', iv: p256Iv, additionalData: aad },
+        wrappedP256PrivateKey,
+      ),
+    'header.protection does not decrypt',
+  )
+  const plainSeed = await openSealed(
+    () =>
+      crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv: mlKemIv, additionalData: aad },
+        kekMlKem,
+        wrappedMlKemSeed,
+      ),
+    'header.protection does not decrypt',
+  )
+  const mlKemSeed = new Uint8Array(plainSeed)
+  if (
+    mlKemSeed.byteLength !== ML_KEM_SEED_LENGTH ||
+    !mlKemSeedMatches(mlKemSeed, wrappingPublicKey.mlKem768)
+  ) {
+    wipeBytes(mlKemSeed)
+    throw corrupted('header.protection does not decrypt')
   }
+  return { p256PrivateKey, mlKemSeed }
 }
 
 function unwrapP256PrivateKey(

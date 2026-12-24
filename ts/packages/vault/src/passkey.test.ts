@@ -159,14 +159,38 @@ describe('Passkey keys: multi-passkey, UV verification, and fresh-device recover
     ).rejects.toThrow(TypeError)
     expect(webauthn.getCalls).toBe(getsBeforeMismatch)
 
-    // Synchronous NotSupportedError and TypeError from credentials.get() classify cleanly
+    // Synchronous NotSupportedError, SecurityError, and TypeError from credentials.{create,get}() classify cleanly
     webauthn.config.nextGetSyncThrow = new DOMException('No support', 'NotSupportedError')
+    await expect(scope.sign(pk, new Uint8Array([1]))).rejects.toMatchObject({
+      code: 'unsupported',
+      retryable: false,
+    })
+    webauthn.config.nextGetSyncThrow = new DOMException('Invalid domain', 'SecurityError')
     await expect(scope.sign(pk, new Uint8Array([1]))).rejects.toMatchObject({
       code: 'unsupported',
       retryable: false,
     })
     webauthn.config.nextGetSyncThrow = new TypeError('Invalid request options')
     await expect(scope.sign(pk, new Uint8Array([1]))).rejects.toThrow(TypeError)
+    webauthn.config.nextCreateSyncThrow = new TypeError('Invalid creation options')
+    await expect(scope.generate('passkey')).rejects.toThrow(TypeError)
+
+    // Mismatched rpIdHash fails closed on create, protect, sign, and add
+    webauthn.config.rpIdOverride = 'evil.example'
+    await expect(scope.generate('passkey')).rejects.toMatchObject({ code: 'unavailable' })
+    await expect(vault.protect()).rejects.toMatchObject({ code: 'unavailable' })
+    await expect(scope.sign(pk, new Uint8Array([1]))).rejects.toMatchObject({ code: 'corrupted' })
+    webauthn.config.forceCredentialId = pk.credentialId
+    await expect(scope.add('passkey')).rejects.toMatchObject({ code: 'unavailable' })
+    webauthn.config.rpIdOverride = undefined
+
+    // Empty and >1023-byte credential rawId rejected before persisting
+    webauthn.config.rawIdOverride = new Uint8Array(0)
+    await expect(scope.generate('passkey')).rejects.toMatchObject({ code: 'unavailable' })
+    await expect(vault.protect()).rejects.toMatchObject({ code: 'unavailable' })
+    webauthn.config.rawIdOverride = new Uint8Array(1024)
+    await expect(scope.generate('passkey')).rejects.toMatchObject({ code: 'unavailable' })
+    webauthn.config.rawIdOverride = undefined
 
     // Authenticator responds without UV flag on sign -> unsupported
     webauthn.config.userVerified = false

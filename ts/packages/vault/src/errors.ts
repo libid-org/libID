@@ -9,7 +9,7 @@ export type VaultErrorCode =
   | 'not-found'
   /** Passkey prompt was declined, timed out, or the authenticator holds no matching credential. */
   | 'cancelled'
-  /** Browser or authenticator lacks required WebAuthn user verification or PRF support. */
+  /** Browser, origin, algorithm, or authenticator lacks required WebCrypto or WebAuthn support. */
   | 'unsupported'
   /** Operation requires unlocking a protected vault first. */
   | 'locked'

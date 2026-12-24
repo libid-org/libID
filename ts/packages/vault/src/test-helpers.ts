@@ -123,12 +123,18 @@ export interface FakeAuthenticatorConfig {
   clientCapabilityPrf: boolean | undefined
   /** If set, the next `create()` rejects with this error. */
   nextCreateError?: Error | undefined
+  /** If set, the next `create()` throws this error synchronously instead of returning a Promise. */
+  nextCreateSyncThrow?: Error | undefined
   /** If set, the next `get()` rejects with this error. */
   nextGetError?: Error | undefined
   /** If set, the next `get()` throws this error synchronously instead of returning a Promise. */
   nextGetSyncThrow?: Error | undefined
   /** Override credential selected on next `get()` (e.g. to simulate wrong credential). */
   forceCredentialId?: Bytes | undefined
+  /** Override `rawId` returned by `create()` (e.g. to simulate empty or oversized credential id). */
+  rawIdOverride?: Bytes | undefined
+  /** Override RP ID hashed into `authenticatorData` (defaults to `origin` hostname). */
+  rpIdOverride?: string | undefined
   /** Override `origin` written into `clientDataJSON`. */
   origin: string
   /** Hook invoked synchronously when `credentials.create` is called. */
@@ -299,6 +305,11 @@ export class FakeWebAuthn {
   #create(options: CredentialCreationOptions): Promise<Credential> {
     this.createCalls += 1
     this.config.onCreate?.()
+    if (this.config.nextCreateSyncThrow) {
+      const err = this.config.nextCreateSyncThrow
+      this.config.nextCreateSyncThrow = undefined
+      throw err
+    }
     if (this.config.nextCreateError) {
       const err = this.config.nextCreateError
       this.config.nextCreateError = undefined
@@ -314,7 +325,10 @@ export class FakeWebAuthn {
     const { secretKey, publicKey } = p256.keygen()
     const uncompressed = p256.getPublicKey(secretKey, false)
     const publicKeySpki = p256PointToSpki(uncompressed)
-    const id = crypto.getRandomValues(new Uint8Array(new ArrayBuffer(32)))
+    const id =
+      this.config.rawIdOverride !== undefined
+        ? copyBytes(this.config.rawIdOverride)
+        : crypto.getRandomValues(new Uint8Array(new ArrayBuffer(32)))
     const prfKey = crypto.getRandomValues(new Uint8Array(new ArrayBuffer(32)))
     void publicKey
 
@@ -347,7 +361,8 @@ export class FakeWebAuthn {
       }
     }
 
-    const rpIdHash = sha256(new TextEncoder().encode(new URL(this.config.origin).hostname))
+    const rpId = this.config.rpIdOverride ?? new URL(this.config.origin).hostname
+    const rpIdHash = sha256(new TextEncoder().encode(rpId))
     const flags = 0x01 | (this.config.userVerified ? 0x04 : 0x00)
     const authenticatorData = concatBytes(rpIdHash, Uint8Array.of(flags), new Uint8Array(4))
     const omitPk = this.config.omitPublicKeyOnCreateWithExtensions && pk.extensions !== undefined
@@ -401,7 +416,8 @@ export class FakeWebAuthn {
         origin: this.config.origin,
       }),
     )
-    const rpIdHash = sha256(new TextEncoder().encode(new URL(this.config.origin).hostname))
+    const rpId = this.config.rpIdOverride ?? new URL(this.config.origin).hostname
+    const rpIdHash = sha256(new TextEncoder().encode(rpId))
     const flags = 0x01 | (this.config.userVerified ? 0x04 : 0x00)
     const counter = new Uint8Array(4)
     new DataView(counter.buffer).setUint32(0, selected.signCount, false)

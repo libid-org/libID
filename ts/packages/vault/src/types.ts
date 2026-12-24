@@ -79,10 +79,10 @@ export interface StoredKey<Part extends object = object> {
   wrappingPrivateKey(): Promise<WrappingPrivateKeyLease>
 }
 
-/** Optional pre-expanded sealing/unsealing state shared across all records during `protect()`. */
+/** Pre-expanded sealing/unsealing state shared across all records during `protect()`. */
 export interface ResealBatch {
-  readonly unseal?: UnsealBatchContext
-  readonly seal?: SealBatchContext
+  readonly unseal: UnsealBatchContext
+  readonly seal: SealBatchContext
 }
 
 /**
@@ -110,8 +110,6 @@ export interface KeyTypeBase<
   Info extends object,
   SignOpts,
 > {
-  /** Whether generate/sign require an interactive user prompt (started synchronously before any await). */
-  readonly prompts: boolean
   /** Names of stored record fields owned by this key type beyond `KeyFields`. */
   readonly fields: readonly string[]
   /** Parses and validates this key type's stored record fields; throws `corrupted` on any defect. */
@@ -142,6 +140,6 @@ export interface KeyTypeBase<
   reseal(
     stored: StoredKey<Part>,
     wrappingPublicKey: WrappingPublicKey,
-    batch?: ResealBatch,
+    batch: ResealBatch,
   ): Promise<Part | undefined>
 }

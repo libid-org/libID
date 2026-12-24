@@ -3,7 +3,7 @@
 Browser-native, post-quantum-resistant private-key vault over IndexedDB with strict ACID guarantees.
 
 - **No plaintext keys at rest:** sealed keys (`ed25519`, `secp256k1`, `ml-dsa-65`) are encrypted under a per-vault hybrid **ECDH P-256 + FIPS 203 ML-KEM-768 → HKDF-SHA-256 → AES-256-GCM** envelope.
-- **Optional, upgradeable passkey protection:** works silently without a passkey; `vault.protect()` atomically upgrades a populated vault (rotating wrapping keys and re-sealing every key in one `durability: 'strict'` transaction) under WebAuthn PRF.
+- **Optional, upgradeable passkey protection:** works silently without a passkey; `vault.protect()` rotates wrapping keys, re-seals every key outside any transaction, and commits the new header and all re-sealed keys atomically in one `durability: 'strict'` transaction under WebAuthn PRF.
 - **Cheap to add, gated to use:** generating sealed keys never prompts or unlocks, even while a protected vault is locked.
 - **Pluggable key types:** `ed25519` (RFC 8032), `secp256k1` (SHA-256 or prehashed 32-byte digest with `recovery` for EVM `ecrecover`), `ml-dsa-65` (FIPS 204 post-quantum), and `passkey` (WebAuthn ES256 with UV verification and fresh-device 2-assertion recovery).
 - **Fail-closed & multi-tab safe:** strict record validation, single-transaction ACID mutations, optimistic retry convergence, and `BroadcastChannel` change notifications.
