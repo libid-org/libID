@@ -16,7 +16,8 @@ import { adoptShell, failView } from './ui.js'
 
 /** The complete Callback artifact owns clearing and dispatch; the Bridge inserts data only. */
 export function startCallback(): void {
-  const returnedAt = Date.now()
+  // When the platform sent the browser here: loading this document used up the code's time too.
+  const returnedAt = Math.floor(Date.now() - performance.now())
   try {
     const oversized = location.search.length + location.hash.length > MAX_OAUTH_RETURN_CHARS
     const oauthReturn = oversized

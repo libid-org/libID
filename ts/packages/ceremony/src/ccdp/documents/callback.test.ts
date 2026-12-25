@@ -31,13 +31,16 @@ let locationInput: {
 }
 
 const BEGAN = 1_798_174_800_000
+const LOADED_MS = 4_000.5
 
 const cleared = () => expect(locationInput.search + locationInput.hash).toBe('')
 
 beforeEach(() => {
   vi.stubGlobal('window', { close: vi.fn() })
   vi.clearAllMocks()
-  vi.spyOn(Date, 'now').mockReturnValue(BEGAN)
+  // Loading the document took 4 s of the code's time.
+  vi.spyOn(Date, 'now').mockReturnValue(BEGAN + 4_001)
+  vi.spyOn(performance, 'now').mockReturnValue(LOADED_MS)
   vi.spyOn(console, 'error').mockImplementation(() => {})
   connection = fakeConnection({ peerOrigin: 'https://app.test' })
   ui = fakeDocumentUi()
