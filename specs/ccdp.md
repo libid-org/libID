@@ -141,7 +141,7 @@ Worker. Authorization is an external document, not a CCDP resource.
 
 | Property | Contract |
 |---|---|
-| Parameters | <table><tr><th>Name</th><td><code>#ceremonyId</code></td><td><code>#applicationOrigin</code></td><td><code>#oauthQuery</code></td><td><code>#oauthFragment</code></td></tr><tr><th>Values</th><td>lowercase UUIDv4</td><td>exact Application origin authenticated by Callback</td><td>captured OAuth query, including leading <code>?</code> when nonempty</td><td>captured OAuth fragment, including leading <code>#</code> when nonempty</td></tr></table> |
+| Parameters | <table><tr><th>Name</th><td><code>#ceremonyId</code></td><td><code>#applicationOrigin</code></td><td><code>#oauthQuery</code></td><td><code>#oauthFragment</code></td><td><code>#returnedAt</code>, optional</td></tr><tr><th>Values</th><td>lowercase UUIDv4</td><td>exact Application origin authenticated by Callback</td><td>captured OAuth query, including leading <code>?</code> when nonempty</td><td>captured OAuth fragment, including leading <code>#</code> when nonempty</td><td>when Callback began, in whole Unix milliseconds, in decimal without leading zeros</td></tr></table> |
 | Location and context | CCDP origin; versioned, top-level ceremony-popup participant; cross-origin isolated before protocol readiness |
 | Isolation replacement | `/prover/fallback` under the same versioned base path; the same Prover participant, parameters, and protocol, using the popup transport's isolation replacement when the primary response does not isolate |
 | Role | Accepts the logical Application connection during [Callback to Prover](#3-callback-to-prover), then validates the retained OAuth return under the Application-selected profile and runs [Prover execution](#4-prover-execution). The selected platform ceremony owns its proof and evidence semantics. |
@@ -245,8 +245,9 @@ participant relies on document-local state surviving it. These origins may all
 be cross-site, and same-site placement grants no protocol authority.
 
 Internal fragments use URL-search-parameter encoding after `#`. Producers emit
-each named field exactly once in the displayed order. Receivers require the
-exact field set, reject duplicates, and otherwise do not depend on parameter
+each named field exactly once in the displayed order; a field marked optional
+may be left out. Receivers require the exact field set, allow each optional
+field to be absent, reject duplicates, and otherwise do not depend on parameter
 order.
 
 The Prefetch and Prover routes have no query. Their fragments are never sent
