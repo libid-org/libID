@@ -1,5 +1,6 @@
 import { sha256 } from '@noble/hashes/sha2.js'
 import { type Bytes, equalBytes } from './bytes.js'
+import { closedError } from './connection.js'
 import { VaultError } from './errors.js'
 
 export const ES256_ALG = -7
@@ -93,14 +94,21 @@ export async function prompt(start: StartPrompt): Promise<Credential | null> {
 /**
  * Starts a chained second passkey prompt (`add`, two-step `protect`).
  * Waits briefly for page focus on engines like Safari that reclaim focus asynchronously after a prompt.
+ * Checks `isClosed` before and after the focus wait so a closed vault never starts a second prompt.
  */
-export async function secondPrompt(start: StartPrompt): Promise<Credential | null> {
+export async function secondPrompt(
+  start: StartPrompt,
+  isClosed?: () => boolean,
+): Promise<Credential | null> {
+  if (isClosed?.()) throw closedError()
   const hasDocument =
     typeof globalThis.document === 'object' &&
     globalThis.document !== null &&
     typeof globalThis.document.hasFocus === 'function'
-  if (hasDocument && !globalThis.document.hasFocus() && !(await focusWithin(FOCUS_WAIT_MS))) {
-    throw noFocus()
+  if (hasDocument && !globalThis.document.hasFocus()) {
+    const focused = await focusWithin(FOCUS_WAIT_MS)
+    if (isClosed?.()) throw closedError()
+    if (!focused) throw noFocus()
   }
   try {
     return await prompt(start)

@@ -150,14 +150,15 @@ export class Scope {
     const presented = await pending
     const id = keyId(this.#name, type, presented.identity)
     let record = await this.#findKey(id)
+    if (this.#connection.closed) throw closedError()
     if (record) {
       if (presented.verifyStored && !presented.verifyStored(record)) {
         throw corrupted(`stored key ${record.id} does not match the presented credential`)
       }
       return keyInfo(record) as KeyInfo<T>
     }
-    if (this.#connection.closed) throw closedError()
-    const completed = fromKeyType(presented.complete(), ADD_FAILED)
+    const isClosed = () => this.#connection.closed
+    const completed = fromKeyType(presented.complete(isClosed), ADD_FAILED, isClosed)
     const outcome = await this.#storeGenerated(type, label, completed, true)
     record = outcome.record
     if (outcome.created) this.#changes.notify()
@@ -203,8 +204,9 @@ export class Scope {
     } else if (args[0] !== undefined) {
       throw new TypeError(`Key type ${type} does not accept sign options`)
     }
+    let refIdentity: Bytes | undefined
     if (kind.identityFromRef) {
-      const refIdentity = kind.identityFromRef(fields)
+      refIdentity = kind.identityFromRef(fields)
       if (keyId(this.#name, type, refIdentity) !== id) {
         throw new TypeError(`Key ${id} does not match the supplied key reference`)
       }
@@ -215,7 +217,7 @@ export class Scope {
       if (stored.record.type !== type) throw typeMismatch(id, stored.record.type)
       return stored
     }
-    const signature = await kind.sign(fields, message, load, parsedOptions)
+    const signature = await kind.sign(fields, message, load, parsedOptions, refIdentity)
     return { ...signature, type } as Signature<K['type']>
   }
 
@@ -246,14 +248,19 @@ export class Scope {
         if (stored.type !== type) {
           return { header, otherType: stored.type, deleted: false, keyError: undefined }
         }
+        if (this.#connection.closed) throw closedError()
         deleteKeyRecord(tx, this.#name, id)
         return { header, otherType: undefined, deleted: true, keyError: undefined }
       },
     )
+    if (deleted) {
+      if (!this.#connection.closed) this.#unlock.see(header)
+      this.#changes.notify()
+      return
+    }
     this.#unlock.see(header)
     if (keyError !== undefined) throw keyError
     if (otherType !== undefined) throw typeMismatch(id, otherType)
-    if (deleted) this.#changes.notify()
   }
 
   #readKeyRef(key: unknown): { id: string; type: unknown; fields: Fields } {
@@ -299,6 +306,7 @@ export class Scope {
 
   async #headerForWrite(): Promise<{ header: HeaderRecord; isNew: boolean }> {
     const stored = await readHeaderInto(this.#connection, this.#unlock)
+    if (this.#connection.closed) throw closedError()
     if (stored) return { header: stored, isNew: false }
     const created = await createUnprotectedHeader()
     return { header: created, isNew: true }
@@ -333,6 +341,7 @@ export class Scope {
                 return { status: 'existing' as const, header: current, existing }
               }
             }
+            if (this.#connection.closed) throw closedError()
             if (!current) {
               if (!isNew) return { status: 'retry' as const, header: undefined }
               addHeader(tx, header)
@@ -346,6 +355,10 @@ export class Scope {
             return { status: 'written' as const, header: current }
           },
         )
+        if (committed.status === 'written') {
+          if (!this.#connection.closed) this.#unlock.see(committed.header)
+          return { record, created: true }
+        }
         this.#unlock.see(committed.header)
         if (committed.status === 'retry') return undefined
         if (committed.status === 'existing') {
@@ -358,6 +371,7 @@ export class Scope {
         return { record, created: true }
       })
       if (!outcome) {
+        if (this.#connection.closed) throw closedError()
         throw new VaultError('unavailable', 'The vault kept changing while storing the key')
       }
       return outcome
@@ -395,11 +409,18 @@ function generateKey(
   return fromKeyType(kind.generate(request), 'The browser failed to generate a key')
 }
 
-async function fromKeyType<T>(pending: Promise<T>, message: string): Promise<T> {
+async function fromKeyType<T>(
+  pending: Promise<T>,
+  message: string,
+  isClosed?: () => boolean,
+): Promise<T> {
   try {
     return await pending
   } catch (cause) {
     if (cause instanceof TypeError) throw cause
+    if (cause instanceof DOMException && cause.name === 'InvalidStateError' && isClosed?.()) {
+      throw cause
+    }
     throw webCryptoError(message, cause)
   }
 }

@@ -1,5 +1,6 @@
 import { sha256 } from '@noble/hashes/sha2.js'
 import { type Bytes, copyBytes, encode, equalBytes, wipeBytes } from './bytes.js'
+import { closedError } from './connection.js'
 import { VaultError, webCryptoError } from './errors.js'
 import { P256_ECDH } from './p256-spki.js'
 import { assertOnlyFields, corrupted, type Fields, readBytes, readMinBytes } from './readers.js'
@@ -155,7 +156,7 @@ export async function presentUnlockPasskey(credentialId: Bytes): Promise<Present
  * Starts `credentials.create()` before its first await; verifies UV in attestation data;
  * runs a follow-up assertion if the authenticator reports `prf.enabled === true` without an inline result.
  */
-export async function createUnlockPasskey(): Promise<UnlockSecret> {
+export async function createUnlockPasskey(isClosed?: () => boolean): Promise<UnlockSecret> {
   if (typeof navigator === 'undefined' || navigator.credentials === undefined) {
     throw new VaultError('unsupported', 'WebAuthn is not available in this environment')
   }
@@ -165,6 +166,10 @@ export async function createUnlockPasskey(): Promise<UnlockSecret> {
   })
   const credential = await prompt(() => navigator.credentials.create({ publicKey }))
   const prf = credential instanceof PublicKeyCredential ? readPrfExtension(credential) : undefined
+  if (isClosed?.()) {
+    wipePrfResult(prf?.results?.first)
+    throw closedError()
+  }
   let credentialId: Bytes
   try {
     // Only the credential id, UV flag, and rpIdHash are needed; Safari 27.2 may omit getPublicKey() with extensions.
@@ -175,7 +180,7 @@ export async function createUnlockPasskey(): Promise<UnlockSecret> {
   }
   let result: unknown = prf?.results?.first
   if (result === undefined && prf?.enabled === true) {
-    const second = await assertUnlock(credentialId, secondPrompt)
+    const second = await assertUnlock(credentialId, (start) => secondPrompt(start, isClosed))
     if (!equalBytes(second.credentialId, credentialId)) {
       wipePrfResult(second.result)
       throw new VaultError('unavailable', 'The second prompt was answered by another passkey')

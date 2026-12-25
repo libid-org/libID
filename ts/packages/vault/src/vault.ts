@@ -92,6 +92,7 @@ export class Vault {
   /** Returns the current protection and lock state of the vault without prompting. */
   async state(): Promise<VaultState> {
     const header = await readHeaderInto(this.#connection, this.#unlock)
+    if (this.#connection.closed) throw closedError()
     if (!header) return 'empty'
     if (header.protection.kind === 'none') return 'unprotected'
     return this.#unlock.isUnlocked(header) ? 'unlocked' : 'locked'
@@ -109,12 +110,12 @@ export class Vault {
     // Avoid creating an orphan passkey when this context already observed a protected vault.
     if (this.#unlock.credentialId !== undefined) {
       const current = await readHeaderInto(this.#connection, this.#unlock)
+      if (this.#connection.closed) throw closedError()
       if (current?.protection.kind === UNLOCK_KIND) {
         throw new VaultError('protected', 'The vault is already protected')
       }
-      if (this.#connection.closed) throw closedError()
     }
-    const pending = createUnlockPasskey()
+    const pending = createUnlockPasskey(() => this.#connection.closed)
     const secret = await pending
     await protectVault(this.#connection, this.#unlock, secret, startLockEpoch)
     if (!this.#connection.closed) this.#changes.notify()
@@ -141,7 +142,7 @@ export class Vault {
     await this.#connection.transact([META_STORE, KEYS_STORE], 'readwrite', async (tx) => {
       clearAll(tx)
     })
-    this.#unlock.see(undefined)
+    if (!this.#connection.closed) this.#unlock.see(undefined)
     this.#changes.notify()
   }
 

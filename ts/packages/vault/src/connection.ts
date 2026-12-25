@@ -69,8 +69,13 @@ export class Connection {
           throw error
         }
       }
-      return await runTransaction(tx, body)
+      const result = await runTransaction(tx, body)
+      if (mode === 'readonly' && this.#closed) throw closedError()
+      return result
     } catch (error) {
+      if (this.#closed && isClosingConnectionError(error)) {
+        throw closedError()
+      }
       if (error instanceof VaultError && error.code === 'corrupted') {
         this.#onCorrupted?.()
       }

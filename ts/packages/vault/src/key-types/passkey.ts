@@ -83,8 +83,8 @@ export const passkey: PasskeyKeyType = {
     }
   },
 
-  async sign(key, data, load) {
-    const credentialId = readCredentialIdArgument(key.credentialId)
+  async sign(key, data, load, _options, identity) {
+    const credentialId = identity ?? readCredentialIdArgument(key.credentialId)
     requireWebAuthn()
     const challenge = sha256(data)
     const assertion = readAssertion(
@@ -135,17 +135,19 @@ export const passkey: PasskeyKeyType = {
       identity: credentialId,
       // Authenticate an already-stored record's publicKey against the live assertion we just received.
       verifyStored: (record) => verifyAssertion(first, record.publicKey),
-      async complete() {
+      async complete(isClosed) {
         const secondChallenge = randomChallenge()
         const allowCredentials = [{ type: 'public-key' as const, id: credentialId }]
-        const answered = await secondPrompt(() =>
-          navigator.credentials.get({
-            publicKey: {
-              challenge: secondChallenge,
-              allowCredentials,
-              userVerification: 'required',
-            },
-          }),
+        const answered = await secondPrompt(
+          () =>
+            navigator.credentials.get({
+              publicKey: {
+                challenge: secondChallenge,
+                allowCredentials,
+                userVerification: 'required',
+              },
+            }),
+          isClosed,
         )
         const second = readAssertion(answered)
         failAdd(checkAssertion(second, credentialId, secondChallenge, 'The presented passkey'))
