@@ -80,12 +80,14 @@ export function proverFragment(
   ceremonyId: string,
   applicationOrigin: string,
   input: OAuthReturn,
+  returnedAt: number,
 ): URLSearchParams {
   return new URLSearchParams({
     ceremonyId,
     applicationOrigin,
     oauthQuery: input.query,
     oauthFragment: input.fragment,
+    returnedAt: String(returnedAt),
   })
 }
 
