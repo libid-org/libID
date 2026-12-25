@@ -46,6 +46,7 @@ Codecs, document startup, execution and build helpers are private. See the [clie
    never inferred from OAuth fields or allowlist order. After popup connection
    readiness, isolation checks and root-worker claim, Prover requests inputs
    through `prover.started`, runs the selected prover and sends one outcome.
+   If its code cannot load, the page says so and closes.
 
 Bridge admission entries can contain `*` or `*.lib.id` patterns. Callback passes
 them to Popup for matching. A subdomain pattern admits only HTTPS at the default

@@ -4,6 +4,8 @@
 // Everything but `opened` is package-internal and reached through
 // PopupConnection so continuity and control rules always apply.
 
+import { KEEPER_REPLY_TIMEOUT_MS } from './keeper.js'
+
 export interface CurrentOptions {
   /**
    * The exact scope of the registration continuity goes through, resolved
@@ -82,16 +84,6 @@ function embeddedBrowser(): boolean {
   )
 }
 
-/** @internal Whether this document asked to try a window here anyway (`forget`). */
-export const trial = { here: false }
-
-/** Whether this creation may make a window: a trial asked for here covers this one only. */
-function creationSupported(): boolean {
-  const supported = PopupWindow.supported
-  trial.here = false
-  return supported
-}
-
 // Placement is a sequence of launch hints, not a registry of live windows:
 // COOP can make a still-open popup's retained handle report closed.
 let nextLeft = 0
@@ -167,12 +159,10 @@ export class PopupWindow {
    * in a listener in a shadow tree.
    */
   static open(features = '', event?: Event): PopupWindow {
-    // A trial is spent even on a creation that throws.
-    const supported = creationSupported()
     requireOpener(features)
     // REQ-POPUP-LIFE-08: where new windows can't reach this page, none is created; the
     // application goes elsewhere.
-    if (!supported) return new OpenedWindow(null, window, true)
+    if (embeddedBrowser()) return new OpenedWindow(null, window, true)
     const popup = openWindow(windowName(), features) ?? new OpenedWindow(null, window, true)
     if (event) popup.aside ||= modifiedActivation(event as Partial<MouseEvent>)
     return popup
@@ -187,8 +177,6 @@ export class PopupWindow {
    */
   static fromAnchor(event: MouseEvent, features = ''): PopupWindow {
     const anchor = event.currentTarget
-    // A trial is spent even on a creation that throws.
-    const supported = creationSupported()
     try {
       if (typeof HTMLAnchorElement === 'undefined' || !(anchor instanceof HTMLAnchorElement)) {
         throw new TypeError('fromAnchor requires an anchor activation')
@@ -199,7 +187,7 @@ export class PopupWindow {
       }
       requireOpener(features)
       // REQ-POPUP-LIFE-08: no window, and no anchor navigation that could replace this page.
-      if (!supported) {
+      if (embeddedBrowser()) {
         event.preventDefault()
         return new OpenedWindow(null, window, true)
       }
@@ -223,49 +211,8 @@ export class PopupWindow {
     }
   }
 
-  /**
-   * Adopts the current popup document; creates nothing. `fragment` is the
-   * document's URL fragment as the host captured it, for a bootstrap that
-   * clears the URL before importing the package; it defaults to the current
-   * `location.hash`. The package treats it as opaque and keeps a snapshot
-   * only while an isolation fallback may still need it.
-   * `scope` pins continuity to one registration, which need not exist yet.
-   */
-  static current(fragment?: string, options: CurrentOptions = {}): PopupWindow {
-    if (window.top !== window) throw new TypeError('current requires a top-level popup document')
-    const container = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined
-    const controlling = (url: string): Promise<ServiceWorkerRegistration | undefined> =>
-      container?.getRegistration(url).catch(() => undefined) ?? Promise.resolve(undefined)
-    let registrations: (url?: string) => Promise<readonly ServiceWorkerRegistration[]>
-    if (options.scope === undefined) {
-      registrations = async (url) => {
-        if (url === undefined) return container?.getRegistrations().catch(() => []) ?? []
-        const found = await controlling(url)
-        return found ? [found] : []
-      }
-    } else {
-      const scope = new URL(options.scope, window.location.href)
-      if (scope.origin !== window.location.origin) {
-        throw new TypeError('worker scope must be same-origin')
-      }
-      // getRegistration answers with the registration controlling the scope
-      // URL; a shorter scope that merely contains it does not count.
-      registrations = async () => {
-        const found = await controlling(scope.href)
-        return found?.scope === scope.href ? [found] : []
-      }
-    }
-    return new CurrentWindow(window, registrations, fragment ?? window.location.hash)
-  }
-
-  /**
-   * False in a browser built into another app (`embedded`), until `forget` lets the next creation
-   * try. While it is false, `open` and `fromAnchor` create no window. A window that failed
-   * (`popup-unsupported`) fails only its own connection: nothing is kept for the next creation.
-   */
-  static get supported(): boolean {
-    return trial.here || !embeddedBrowser()
-  }
+  /** See {@link currentWindow}. */
+  static readonly current = currentWindow
 
   /**
    * A browser built into another app, as a wallet's, told before any window: an Android WebView, a
@@ -276,14 +223,6 @@ export class PopupWindow {
    */
   static get embedded(): boolean {
     return embeddedBrowser()
-  }
-
-  /**
-   * Lets the next `open` or `fromAnchor` try a window here, though the browser looks embedded, for
-   * that creation only. For a page the person opened to try again, or chose to try in anyway.
-   */
-  static forget(): void {
-    trial.here = true
   }
 
   get opened(): boolean {
@@ -400,7 +339,7 @@ export class OpenedWindow extends PopupWindow {
 }
 
 /** @internal */
-export class CurrentWindow extends PopupWindow {
+export class CurrentWindow implements PopupWindow {
   constructor(
     readonly view: Window,
     /**
@@ -410,14 +349,13 @@ export class CurrentWindow extends PopupWindow {
     readonly registrations: (url?: string) => Promise<readonly ServiceWorkerRegistration[]>,
     fragment = '',
   ) {
-    super()
     this.fragment = fragment.startsWith('#') ? fragment.slice(1) : fragment
   }
 
   /** The captured fragment without its `#`, until `accept` takes it. */
   fragment: string
 
-  override get opened(): boolean {
+  get opened(): boolean {
     return true
   }
 
@@ -444,4 +382,58 @@ export class CurrentWindow extends PopupWindow {
     const opener = this.view.opener as WindowProxy | null
     return usable(opener) ? opener : null
   }
+}
+
+/**
+ * Adopts the current popup document; creates nothing. `fragment` is the
+ * document's URL fragment as the host captured it, for a bootstrap that
+ * clears the URL before importing the package; it defaults to the current
+ * `location.hash`. The package treats it as opaque and keeps a snapshot
+ * only while an isolation fallback may still need it.
+ * `scope` pins continuity to one registration, which need not exist yet.
+ */
+export function currentWindow(fragment?: string, options: CurrentOptions = {}): PopupWindow {
+  if (window.top !== window) throw new TypeError('current requires a top-level popup document')
+  const container = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined
+  const controlling = (url: string): Promise<ServiceWorkerRegistration | undefined> =>
+    container?.getRegistration(url).catch(() => undefined) ?? Promise.resolve(undefined)
+  let registrations: (url?: string) => Promise<readonly ServiceWorkerRegistration[]>
+  if (options.scope === undefined) {
+    registrations = async (url) => {
+      if (url === undefined) return container?.getRegistrations().catch(() => []) ?? []
+      const found = await controlling(url)
+      return found ? [found] : []
+    }
+  } else {
+    const scope = new URL(options.scope, window.location.href)
+    if (scope.origin !== window.location.origin) {
+      throw new TypeError('worker scope must be same-origin')
+    }
+    // getRegistration answers with the registration controlling the scope
+    // URL; a shorter scope that merely contains it does not count.
+    registrations = async () => {
+      const found = await controlling(scope.href)
+      return found?.scope === scope.href ? [found] : []
+    }
+  }
+  return new CurrentWindow(window, registrations, fragment ?? window.location.hash)
+}
+
+/**
+ * Closes a popup document's window once everything the document sent has left its process. An
+ * isolated popup's process ends with its window, and WebKit on Linux then drops whatever its
+ * Network Process had not yet read, a port's last messages included. That process also answers a
+ * worker lookup, only after reading everything sent earlier, so the answer shows it arrived. The
+ * application cannot answer instead: a phone may freeze its tab until this window closes.
+ */
+export async function closeWindow(view: Pick<Window, 'close'> = window): Promise<void> {
+  try {
+    await Promise.race([
+      navigator.serviceWorker?.getRegistration(),
+      new Promise((resolve) => setTimeout(resolve, KEEPER_REPLY_TIMEOUT_MS)),
+    ])
+  } catch {
+    // No answer to wait for; the window closes all the same.
+  }
+  view.close()
 }

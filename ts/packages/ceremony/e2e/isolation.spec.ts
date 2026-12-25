@@ -47,6 +47,8 @@ test('Prover rejects a changed Application origin in the same opener window [TES
   ccdp,
   page,
   context,
+  request,
+  assetControl,
   googleProvider,
   launch,
 }) => {
@@ -66,14 +68,17 @@ test('Prover rejects a changed Application origin in the same opener window [TES
     </script>`,
     }),
   )
-  await context.route(`${ccdp}/ccdp/v1/prover`, async (route) => {
-    // Callback already authenticated and constructed the private fragment.
-    await page.goto(`${ccdp}/changed-application`)
-    await route.continue()
-  })
+  // The Worker serves the Prover document itself, so hold the code it preloads instead.
+  const prover = await (await request.get(`${ccdp}/ccdp/v1/prover`)).text()
+  const control = assetControl(/<link rel="modulepreload" href="([^"]+)">/.exec(prover)![1])
+  await request.get(`${control}&hold=1`)
   const popup = await launch()
+  await popup.waitForURL(`${ccdp}/ccdp/v1/prover**`, { waitUntil: 'commit' })
+  // Callback already authenticated and constructed the private fragment.
+  await page.goto(`${ccdp}/changed-application`)
+  await request.get(`${control}&release=1`)
   await expect(popup.locator('body')).toContainText('connection failed authentication')
-  expect(await popup.evaluate(() => window.closeCalls)).toBe(1)
+  await expect.poll(() => popup.evaluate(() => window.closeCalls)).toBe(1)
   expect(await popup.evaluate(() => location.hash)).toBe('')
   expect(new URL(page.url()).origin).toBe(ccdp)
 })

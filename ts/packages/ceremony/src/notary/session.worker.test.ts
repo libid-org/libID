@@ -22,6 +22,8 @@ class Socket extends EventTarget {
 }
 
 afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
   vi.resetModules()
 })
@@ -57,7 +59,7 @@ async function loadWorker(sdk: string, socket: new (url: string) => Socket = Soc
   const moduleUrl = `data:text/javascript,${encodeURIComponent(sdk)}`
   return {
     scope,
-    prepare: (port: Port, url = target) =>
+    prepare: (port: Port, url = target, connectNext = false) =>
       scope.deliver({
         type: 'prepare',
         port,
@@ -65,6 +67,7 @@ async function loadWorker(sdk: string, socket: new (url: string) => Socket = Soc
         moduleUrl,
         wasmUrl: 'unused',
         notaryAddress: 'https://notary.test',
+        connectNext,
       }),
   }
 }
@@ -235,9 +238,19 @@ async function recording(url = target, finish = () => {}) {
   )
   const port = replyPort()
   prepare(port, url)
-  await expect.poll(() => port.replied('prepared')).toBe(true)
+  await expect.poll(() => port.replied('prepared') || port.replied('error')).toBe(true)
   return { hooks, port, sockets }
 }
+
+it('reports a target it cannot parse and closes without a socket', async () => {
+  const { port, sockets } = await recording('not a url')
+  await expect.poll(() => port.close.mock.calls.length).toBe(1)
+  expect(port.postMessage).toHaveBeenCalledExactlyOnceWith({
+    type: 'error',
+    message: expect.stringContaining('URL'),
+  })
+  expect(sockets).toEqual([])
+})
 
 it.each([
   [
@@ -582,3 +595,250 @@ it.each(['closed', 'send throws'])(
     expect(caught).toEqual(expected)
   },
 )
+
+/**
+ * Sessions as X runs them, on one worker: `b` is prepared once `a` is set up. Each setup writes
+ * one frame and waits for the notary's answer; `send` stands in for the SDK's request. Every
+ * socket starts out connecting and records what it is sent, and the readyState of each socket
+ * made before it.
+ */
+async function serial() {
+  const made: (Socket & { sent: unknown[]; before: number[] })[] = []
+  const setup = vi.fn(async (io: Io) => {
+    await io.write(muxFrame(DATA, 1))
+    if ((await io.read()) === null) throw new Error('unexpected end of file')
+  })
+  const send = vi.fn(async (_io: Io) => {})
+  vi.stubGlobal('tlsnSerialTest', { setup, send })
+  const { prepare } = await loadWorker(
+    `export default async()=>{};export async function initialize(){};export class Prover {async setup(io){this.io=io;await globalThis.tlsnSerialTest.setup(io)}async send_request(){await globalThis.tlsnSerialTest.send(this.io)}transcript(){return{sent:[],recv:[]}}}`,
+    class extends Socket {
+      sent: unknown[] = []
+      before = made.map((socket) => socket.readyState)
+      constructor() {
+        super()
+        this.readyState = Socket.CONNECTING
+        made.push(this)
+      }
+      override send(data?: unknown) {
+        this.sent.push(data)
+      }
+    },
+  )
+  // The worker's clock, frozen so connect-ms reads exactly.
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(1_000)
+  const a = replyPort()
+  const b = replyPort()
+  return {
+    made,
+    setup,
+    send,
+    clock,
+    a,
+    b,
+    prepare,
+    open(socket: Socket) {
+      socket.readyState = Socket.OPEN
+      socket.dispatchEvent(new Event('open'))
+    },
+    answer(socket: Socket) {
+      socket.dispatchEvent(new MessageEvent('message', { data: new ArrayBuffer(1) }))
+    },
+    close(socket: Socket, code: number, reason = '') {
+      socket.readyState = 3
+      socket.dispatchEvent(
+        Object.assign(new Event('close'), { code, reason, wasClean: code !== 1006 }),
+      )
+    },
+    /** Prepare `a`, open its socket after `connectMs` and wait until its setup has written. */
+    async setUpA(connectNext: boolean, connectMs = 0) {
+      prepare(a, target, connectNext)
+      await expect.poll(() => made.length).toBe(1)
+      expect(made[0].before).toEqual([])
+      clock.mockReturnValue(1_000 + connectMs)
+      this.open(made[0])
+      await expect.poll(() => setup.mock.calls.length).toBe(1)
+    },
+  }
+}
+
+it.each([true, false])(
+  "with connectNext %s, opens the next session's socket early only if set, once its own is open, and sends it nothing before that session sets up on it [LIBID-PROVER-018]",
+  async (connectNext) => {
+    const w = await serial()
+    await w.setUpA(connectNext)
+    expect(w.made).toHaveLength(connectNext ? 2 : 1)
+    if (connectNext) w.open(w.made[1])
+    w.answer(w.made[0])
+    await expect.poll(() => w.a.replied('prepared')).toBe(true)
+    // Setup traffic went only to the session's own socket.
+    expect(w.made.map(({ sent }) => sent.length)).toEqual(connectNext ? [1, 0] : [1])
+    w.prepare(w.b)
+    if (!connectNext) {
+      await expect.poll(() => w.made.length).toBe(2)
+      w.clock.mockReturnValue(1_250)
+      w.open(w.made[1])
+    }
+    await expect.poll(() => w.setup.mock.calls.length).toBe(2)
+    expect(w.made).toHaveLength(2)
+    expect(w.made[1].sent).toHaveLength(1)
+    w.answer(w.made[1])
+    await expect.poll(() => w.b.replied('prepared')).toBe(true)
+    expect(w.b.postMessage).toHaveBeenLastCalledWith({
+      type: 'prepared',
+      attributes: { 'connect-ms': connectNext ? 0 : 250 },
+    })
+  },
+)
+
+it.each([
+  ['made 10 s ago', (w: Awaited<ReturnType<typeof serial>>) => w.clock.mockReturnValue(11_000)],
+  [
+    'closed by the notary',
+    (w: Awaited<ReturnType<typeof serial>>) =>
+      w.close(w.made[1], 1008, 'no session data within the setup deadline'),
+  ],
+  [
+    'that failed to open',
+    (w: Awaited<ReturnType<typeof serial>>) => {
+      w.made[1].dispatchEvent(new Event('error'))
+      w.close(w.made[1], 1006)
+    },
+  ],
+])(
+  "replaces an early socket %s, and names only the replacement's close [LIBID-PROVER-018]",
+  async (name, drop) => {
+    const w = await serial()
+    await w.setUpA(true)
+    if (name !== 'that failed to open') w.open(w.made[1])
+    w.answer(w.made[0])
+    await expect.poll(() => w.a.replied('prepared')).toBe(true)
+    drop(w)
+    w.prepare(w.b)
+    await expect.poll(() => w.made.length).toBe(3)
+    // Closed only once its replacement was made, so Firefox does not hold the replacement back.
+    expect(w.made[2].before).toEqual([1, name === 'made 10 s ago' ? 1 : 3])
+    expect(w.made[1].readyState).toBe(3)
+    w.open(w.made[2])
+    await expect.poll(() => w.setup.mock.calls.length).toBe(2)
+    expect(w.made.map(({ sent }) => sent.length)).toEqual([1, 0, 1])
+    w.close(w.made[2], 1006)
+    await expect.poll(() => w.b.replied('error')).toBe(true)
+    expect(w.b.postMessage).toHaveBeenLastCalledWith({
+      type: 'error',
+      message: 'unexpected end of file (notary connection closed: 1006)',
+    })
+  },
+)
+
+it('takes an early socket still connecting and waits for its open [LIBID-PROVER-018]', async () => {
+  const w = await serial()
+  await w.setUpA(true)
+  w.answer(w.made[0])
+  await expect.poll(() => w.a.replied('prepared')).toBe(true)
+  w.clock.mockReturnValue(2_000)
+  w.prepare(w.b)
+  await expect.poll(() => w.b.replied('initialized')).toBe(true)
+  expect(w.made).toHaveLength(2)
+  expect(w.setup).toHaveBeenCalledOnce()
+  w.clock.mockReturnValue(2_400)
+  w.open(w.made[1])
+  await expect.poll(() => w.setup.mock.calls.length).toBe(2)
+  w.answer(w.made[1])
+  await expect.poll(() => w.b.replied('prepared')).toBe(true)
+  expect(w.made).toHaveLength(2)
+  expect(w.b.postMessage).toHaveBeenLastCalledWith({
+    type: 'prepared',
+    attributes: { 'connect-ms': 400 },
+  })
+})
+
+/** A Data frame opening a TLS record of `type`, as the mux writes one: header, then payload. */
+function tlsRecord(type: number) {
+  const frame = muxFrame(DATA, 6).fill(type, 14, 15)
+  return [frame.subarray(0, 14), frame.subarray(14)]
+}
+
+/** Lets every pending continuation run; the worker's timeouts are fake from `upload` on. */
+const settle = () => new Promise((resolve) => setImmediate(resolve))
+
+/**
+ * Set `b` up on the early socket after `a` took `connectMs` to connect, and `b` waited `waitedMs`
+ * for it to open: a first turn of 45 bytes, then, once the notary answers, an upload whose header
+ * and payload are written apart.
+ */
+async function upload(connectMs: number, waitedMs = 0) {
+  const w = await serial()
+  await w.setUpA(true, connectMs)
+  if (!waitedMs) w.open(w.made[1])
+  w.answer(w.made[0])
+  await expect.poll(() => w.a.replied('prepared')).toBe(true)
+  const first = muxFrame(DATA, 45)
+  const bulk = muxFrame(DATA, 4108)
+  let written = false
+  w.setup.mockImplementationOnce(async (io: Io) => {
+    await io.write(first)
+    await io.read()
+    await io.write(bulk.subarray(0, 14))
+    await io.write(bulk.subarray(14))
+    written = true
+    await io.read()
+  })
+  w.prepare(w.b)
+  if (waitedMs) {
+    await expect.poll(() => w.b.replied('initialized')).toBe(true)
+    w.clock.mockReturnValue(1_000 + connectMs + waitedMs)
+    w.open(w.made[1])
+  }
+  await expect.poll(() => w.made[1].sent).toEqual([first])
+  vi.useFakeTimers({ toFake: ['setTimeout'] })
+  w.answer(w.made[1])
+  await settle()
+  expect(written).toBe(true)
+  return { ...w, uploaded: [first, bulk.subarray(0, 14), bulk.subarray(14)] }
+}
+
+it("holds the next session's upload until the first session has written its request [LIBID-PROVER-018]", async () => {
+  const w = await upload(600)
+  // A TLS 1.2 request: ClientHello, then the key exchange, each answered, then the request.
+  w.send.mockImplementationOnce(async (io: Io) => {
+    for (const type of [22, 22]) {
+      for (const part of tlsRecord(type)) await io.write(part)
+      await io.read()
+    }
+    for (const part of tlsRecord(23)) await io.write(part)
+  })
+  w.a.send({ type: 'send', request })
+  for (const handshake of [3, 5]) {
+    await settle()
+    expect(w.made[0].sent).toHaveLength(handshake)
+    expect(w.made[1].sent).toHaveLength(1)
+    w.answer(w.made[0])
+  }
+  await settle()
+  expect(w.made[0].sent).toHaveLength(7)
+  expect(w.made[1].sent).toEqual(w.uploaded)
+})
+
+it("holds the next session's upload at most as long as the first session's connect [LIBID-PROVER-018]", async () => {
+  const w = await upload(600)
+  expect(w.made[1].sent).toHaveLength(1)
+  vi.advanceTimersByTime(599)
+  expect(w.made[1].sent).toHaveLength(1)
+  vi.advanceTimersByTime(1)
+  expect(w.made[1].sent).toEqual(w.uploaded)
+})
+
+it("holds the next session's upload no longer than the part of the connect it skipped [LIBID-PROVER-018]", async () => {
+  const w = await upload(600, 400)
+  expect(w.made[1].sent).toHaveLength(1)
+  vi.advanceTimersByTime(199)
+  expect(w.made[1].sent).toHaveLength(1)
+  vi.advanceTimersByTime(1)
+  expect(w.made[1].sent).toEqual(w.uploaded)
+})
+
+it("does not hold the next session's upload when it waited a whole connect for its socket [LIBID-PROVER-018]", async () => {
+  const w = await upload(600, 600)
+  expect(w.made[1].sent).toEqual(w.uploaded)
+})

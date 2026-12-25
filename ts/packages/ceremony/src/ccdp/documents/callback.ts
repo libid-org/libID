@@ -1,4 +1,4 @@
-import { type Message, PopupConnection, PopupError, PopupWindow } from '@libid/popup'
+import { accept, currentWindow, type Message, type PopupConnection, PopupError } from '@libid/popup'
 import { type OpenerCause, openerCausePath, route } from '../../assets/keys.js'
 import { isOrigin } from '../../primitives.js'
 import { ccdpError, endError, reportFailure } from '../failure.js'
@@ -72,7 +72,7 @@ class CallbackDocument {
   #connected = false
   /** The connection asked an opener that never answered; failing unconnected without it, there was none. */
   #openerTimedOut = false
-  readonly #shell = adoptShell(messages.proofPreparation)
+  readonly #shell = adoptShell()
   private readonly connection: PopupConnection<Message>
 
   constructor(
@@ -84,7 +84,7 @@ class CallbackDocument {
     this.#oauthReturn = oauthReturn
     // Popup owns validation and matching of the Bridge's admission patterns. Callback always arrives
     // from a cross-origin OAuth provider, so no worker on the Bridge origin can hold a kept port.
-    this.connection = PopupConnection.accept(PopupWindow.current(), {
+    this.connection = accept(currentWindow(), {
       connectionId: id,
       allowedApplicationOrigins,
       claim: false,
@@ -95,8 +95,6 @@ class CallbackDocument {
   }
 
   async start(): Promise<void> {
-    // The label the Prover continues with: this hop takes milliseconds, too fast for its own.
-    this.#shell.message(messages.proofPreparation)
     // Its own navigation ends the connection; only a failure ends it early then.
     void this.connection.closed.then((end) => {
       if (!(this.#oauthReturn === null && end.outcome !== 'failed'))

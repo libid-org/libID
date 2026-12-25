@@ -23,7 +23,7 @@ with `pnpm exec vitest run src/testing/traceability.test.ts -u`.
 | CSP-015 | [build/profiles.test.ts](../build/profiles.test.ts) |
 | CSP-016 | [src/barretenberg/engine.worker.test.ts](../src/barretenberg/engine.worker.test.ts), [src/ccdp/documents/prover.test.ts](../src/ccdp/documents/prover.test.ts) |
 | CSP-017 | [src/assets/rootWorker.test.ts](../src/assets/rootWorker.test.ts) |
-| CSP-018 | [build/distribution.test.ts](../build/distribution.test.ts) |
+| CSP-018 | [build/distribution.test.ts](../build/distribution.test.ts), [e2e/assets.spec.ts](../e2e/assets.spec.ts), [src/assets/rootWorker.test.ts](../src/assets/rootWorker.test.ts) |
 | CSP-019 | [src/assets/cache.test.ts](../src/assets/cache.test.ts) |
 | CSP-020 | [e2e/platforms.spec.ts](../e2e/platforms.spec.ts) |
 | KIT-001A | [build/distribution.test.ts](../build/distribution.test.ts), [build/sws.test.ts](../build/sws.test.ts) |
@@ -49,15 +49,15 @@ with `pnpm exec vitest run src/testing/traceability.test.ts -u`.
 | LIBID-ASSET-011 | [build/distribution.test.ts](../build/distribution.test.ts), [build/loaders.test.ts](../build/loaders.test.ts) |
 | LIBID-ASSET-012 | [build/distribution.test.ts](../build/distribution.test.ts), [e2e/assets.spec.ts](../e2e/assets.spec.ts) |
 | LIBID-ASSET-013 | [build/circuits.test.ts](../build/circuits.test.ts) |
-| LIBID-ASSET-014 | [build/distribution.test.ts](../build/distribution.test.ts), [e2e/assets.spec.ts](../e2e/assets.spec.ts), [src/assets/registration.test.ts](../src/assets/registration.test.ts) |
+| LIBID-ASSET-014 | [build/assets.test.ts](../build/assets.test.ts), [build/distribution.test.ts](../build/distribution.test.ts), [e2e/assets.spec.ts](../e2e/assets.spec.ts), [src/assets/registration.test.ts](../src/assets/registration.test.ts) |
 | LIBID-ASSET-015 | [src/ccdp/documents/callback.test.ts](../src/ccdp/documents/callback.test.ts), [src/ccdp/navigation.test.ts](../src/ccdp/navigation.test.ts) |
 | LIBID-ASSET-016 | [build/distribution.test.ts](../build/distribution.test.ts) |
 | LIBID-ASSET-017 | [e2e/assets.spec.ts](../e2e/assets.spec.ts) |
 | LIBID-ASSET-018 | [build/loaders.test.ts](../build/loaders.test.ts) |
 | LIBID-ASSET-019 | [src/assets/cache.test.ts](../src/assets/cache.test.ts) |
 | LIBID-ASSET-020 | [e2e/assets.spec.ts](../e2e/assets.spec.ts), [src/assets/registration.test.ts](../src/assets/registration.test.ts) |
-| LIBID-ASSET-021 | [build/distribution.test.ts](../build/distribution.test.ts), [e2e/assets.spec.ts](../e2e/assets.spec.ts), [src/assets/cache.test.ts](../src/assets/cache.test.ts) |
-| LIBID-ASSET-022 | [build/assetPlugin.test.ts](../build/assetPlugin.test.ts), [build/assets.test.ts](../build/assets.test.ts) |
+| LIBID-ASSET-021 | [build/distribution.test.ts](../build/distribution.test.ts), [e2e/assets.spec.ts](../e2e/assets.spec.ts), [src/assets/cache.test.ts](../src/assets/cache.test.ts), [src/assets/rootWorker.test.ts](../src/assets/rootWorker.test.ts) |
+| LIBID-ASSET-022 | [build/assetPlugin.test.ts](../build/assetPlugin.test.ts), [build/assets.test.ts](../build/assets.test.ts), [build/distribution.test.ts](../build/distribution.test.ts), [e2e/runtime.spec.ts](../e2e/runtime.spec.ts), [src/barretenberg/engine.worker.test.ts](../src/barretenberg/engine.worker.test.ts) |
 | LIBID-ASSET-023 | [build/distribution.test.ts](../build/distribution.test.ts) |
 | LIBID-ASSET-024 | [build/archive.test.ts](../build/archive.test.ts), [build/assets.test.ts](../build/assets.test.ts), [build/sws.test.ts](../build/sws.test.ts) |
 | LIBID-ASSET-025 | [build/archive.test.ts](../build/archive.test.ts), [src/assets/index.test.ts](../src/assets/index.test.ts) |
@@ -86,7 +86,7 @@ with `pnpm exec vitest run src/testing/traceability.test.ts -u`.
 | LIBID-BROWSER-030 | [apps/dev/src/app.spec.ts](../../../apps/dev/src/app.spec.ts), [src/ccdp/client/ceremony.test.ts](../src/ccdp/client/ceremony.test.ts), [src/ccdp/documents/prover.test.ts](../src/ccdp/documents/prover.test.ts) |
 | LIBID-BROWSER-031 | [src/ccdp/client/ceremony.test.ts](../src/ccdp/client/ceremony.test.ts) |
 | LIBID-BROWSER-032 | [e2e/platforms.spec.ts](../e2e/platforms.spec.ts), [src/ccdp/client/ceremony.test.ts](../src/ccdp/client/ceremony.test.ts), [src/ccdp/documents/prover.test.ts](../src/ccdp/documents/prover.test.ts) |
-| LIBID-BROWSER-033 | [e2e/isolation.spec.ts](../e2e/isolation.spec.ts), [src/ccdp/documents/ui.test.ts](../src/ccdp/documents/ui.test.ts) |
+| LIBID-BROWSER-033 | [e2e/isolation.spec.ts](../e2e/isolation.spec.ts), [e2e/popup.spec.ts](../e2e/popup.spec.ts), [src/ccdp/documents/prover.test.ts](../src/ccdp/documents/prover.test.ts), [src/ccdp/documents/ui.test.ts](../src/ccdp/documents/ui.test.ts) |
 | LIBID-BROWSER-034 | [build/distribution.test.ts](../build/distribution.test.ts), [build/profiles.test.ts](../build/profiles.test.ts), [build/sws.test.ts](../build/sws.test.ts), [e2e/isolation.spec.ts](../e2e/isolation.spec.ts), [src/ccdp/documents/callback.test.ts](../src/ccdp/documents/callback.test.ts), [src/ccdp/documents/openerCause.test.ts](../src/ccdp/documents/openerCause.test.ts) |
 | LIBID-MOD-002 | [e2e/assets.spec.ts](../e2e/assets.spec.ts) |
 | LIBID-MOD-003 | [build/distribution.test.ts](../build/distribution.test.ts) |
@@ -146,7 +146,7 @@ with `pnpm exec vitest run src/testing/traceability.test.ts -u`.
 | LIBID-PROVER-015 | [e2e/runtime.spec.ts](../e2e/runtime.spec.ts), [src/barretenberg/engine.worker.test.ts](../src/barretenberg/engine.worker.test.ts) |
 | LIBID-PROVER-016 | [e2e/assets.spec.ts](../e2e/assets.spec.ts), [src/assets/cache.test.ts](../src/assets/cache.test.ts) |
 | LIBID-PROVER-017 | [src/notary/session.test.ts](../src/notary/session.test.ts) |
-| LIBID-PROVER-018 | [src/notary/session.test.ts](../src/notary/session.test.ts), [src/notary/session.worker.test.ts](../src/notary/session.worker.test.ts) |
+| LIBID-PROVER-018 | [e2e/runtime.spec.ts](../e2e/runtime.spec.ts), [src/notary/session.test.ts](../src/notary/session.test.ts), [src/notary/session.worker.test.ts](../src/notary/session.worker.test.ts), [src/notary/turns.test.ts](../src/notary/turns.test.ts) |
 | LIBID-PROVER-019 | [e2e/runtime.spec.ts](../e2e/runtime.spec.ts) |
 | LIBID-PROVER-021 | [src/ccdp/client/ceremony.test.ts](../src/ccdp/client/ceremony.test.ts), [src/notary/decode.test.ts](../src/notary/decode.test.ts), [src/platforms/conformance/stages.ts](../src/platforms/conformance/stages.ts) |
 | REQ-COMMON-39B | [src/platforms/conformance/notarized.test.ts](../src/platforms/conformance/notarized.test.ts) |
@@ -171,7 +171,7 @@ with `pnpm exec vitest run src/testing/traceability.test.ts -u`.
 | TEST-CCDP-06 | [src/ccdp/client/ceremony.test.ts](../src/ccdp/client/ceremony.test.ts), [src/ccdp/index.test.ts](../src/ccdp/index.test.ts), [src/events.test.ts](../src/events.test.ts) |
 | TEST-CCDP-07 | [e2e/platforms.spec.ts](../e2e/platforms.spec.ts), [src/ccdp/client/ceremony.test.ts](../src/ccdp/client/ceremony.test.ts) |
 | TEST-CCDP-08 | [e2e/isolation.spec.ts](../e2e/isolation.spec.ts), [e2e/popup.spec.ts](../e2e/popup.spec.ts), [src/ccdp/client/ceremony.test.ts](../src/ccdp/client/ceremony.test.ts), [src/ccdp/documents/callback.test.ts](../src/ccdp/documents/callback.test.ts), [src/ccdp/documents/prover.test.ts](../src/ccdp/documents/prover.test.ts), [src/errors.test.ts](../src/errors.test.ts) |
-| TEST-CCDP-08A | [e2e/isolation.spec.ts](../e2e/isolation.spec.ts), [src/ccdp/documents/callback.test.ts](../src/ccdp/documents/callback.test.ts), [src/ccdp/documents/ui.test.ts](../src/ccdp/documents/ui.test.ts) |
+| TEST-CCDP-08A | [e2e/isolation.spec.ts](../e2e/isolation.spec.ts), [src/ccdp/documents/callback.test.ts](../src/ccdp/documents/callback.test.ts), [src/ccdp/documents/prover.test.ts](../src/ccdp/documents/prover.test.ts), [src/ccdp/documents/ui.test.ts](../src/ccdp/documents/ui.test.ts) |
 | TEST-CCDP-08B | [e2e/platforms.spec.ts](../e2e/platforms.spec.ts), [src/ccdp/documents/prover.test.ts](../src/ccdp/documents/prover.test.ts) |
 | TEST-COMMON-01 | [src/platforms/authorization.test.ts](../src/platforms/authorization.test.ts) |
 | TEST-COMMON-02B | [src/platforms/authorization.test.ts](../src/platforms/authorization.test.ts) |

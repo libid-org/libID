@@ -8,10 +8,10 @@ import { packageDir } from '../build/sources.ts'
 import { documentFontBytes, documentFontPath, documentStyles } from '../build/styles.ts'
 import { isolated } from '../src/assets/headers.ts'
 import { CALLBACK_PATH } from '../src/assets/keys.ts'
+import { guardAztec } from './aztec.mjs'
 import { prepareCallback } from './callback.ts'
-import { crsHosts, serveCrs } from './crs.mjs'
 import { browserPlatforms } from './platforms.ts'
-import { artifactDir, crsProxy, origins, sws as swsPort } from './topology.ts'
+import { artifactDir, origins, proxy, sws as swsPort } from './topology.ts'
 
 const sws = `http://127.0.0.1:${swsPort}`
 
@@ -25,6 +25,12 @@ const failures = new Set()
 const fixtures = new Map()
 
 const metadata = JSON.parse(readFileSync(join(artifact, 'distribution-graph.json')))
+
+// The shell the built documents carry, for the UI page to adopt.
+const [shell] = readFileSync(
+  join(artifact, 'public', metadata.files['/ccdp/v1/prover']),
+  'utf8',
+).match(/<main .*?<\/main>/)
 
 // Every platform in the e2e table, with the registration its fixtures expect.
 const registrations = Object.fromEntries(
@@ -45,9 +51,8 @@ const staticModule = (send, path, headers = {}) =>
     ...headers,
   })
 
-// One certificate for the harness origins and the locally served CRS hosts.
-const certificate = makeCertificate(['localhost', ...crsHosts()])
-const crs = serveCrs(crsProxy, certificate)
+const certificate = makeCertificate(['localhost'])
+const aztec = guardAztec(proxy)
 
 // Chromium's HTTP cache needs a clean certificate result, not just an ignored TLS error.
 writeFileSync(
@@ -79,7 +84,7 @@ for (const secure of [true, false]) {
     if (path === '/ui')
       return send(
         html(
-          `<style>${documentStyles}</style><main id="libid-root"></main><script type="module">import {eventView} from "/ui.js";import {EventFeed} from "/events.js";import {progressWeights} from "/google-events.js";window.testFeed=new EventFeed();window.testView=eventView(window.testFeed);window.testView.trackProof(progressWeights);window.testFeed.emit({event:"prover",phase:"started",timestamp:performance.timeOrigin+performance.now(),status:"active"})</script>`,
+          `<style>${documentStyles}</style>${shell}<script type="module">import {eventView} from "/ui.js";import {EventFeed} from "/events.js";import {progressWeights} from "/google-events.js";window.testFeed=new EventFeed();window.testView=eventView(window.testFeed);window.testView.trackProof(progressWeights);window.testFeed.emit({event:"prover",phase:"started",timestamp:performance.timeOrigin+performance.now(),status:"active"})</script>`,
         ),
       )
     if (path === '/')
@@ -160,7 +165,7 @@ for (const secure of [true, false]) {
   }
   const ccdpRoute = async (path, send, req, res) => {
     if (path === '/qualification-control') return qualificationControl(req, send)
-    if (path === '/qualification-crs') return send(JSON.stringify(crs.served()))
+    if (path === '/qualification-aztec') return send(JSON.stringify(aztec.refused()))
     if (path === '/ccdp/v1/seed') return send(html('<title>Worker seed</title>'))
     // An earlier release's Worker; it answers nothing.
     if (path === `/ccdp/worker.${'0'.repeat(64)}.js`)
@@ -178,9 +183,8 @@ for (const secure of [true, false]) {
     if (Object.hasOwn(metadata.headers, path)) {
       counts.set(path, (counts.get(path) ?? 0) + 1)
       lastRange.set(path, req.headers.range ?? null)
-      // Stall near the end of the real Brotli stream. A range request passes through
-      // to the native server, which negotiates the encoding and serves the suffix.
-      if (partial.has(path) && !req.headers.range) {
+      // Stall near the end of the real Brotli stream, the retry's too, until released.
+      if (partial.has(path)) {
         const file = readFileSync(join(artifact, 'public', `${path}.br`))
         res.writeHead(200, {
           ...metadata.headers[path],

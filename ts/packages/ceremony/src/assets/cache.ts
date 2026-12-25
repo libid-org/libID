@@ -1,4 +1,4 @@
-import type { CrsObservation, CrsReport } from './crs.js'
+import { type CrsObservation, type CrsReport, isG1 } from './crs.js'
 import { Download, Stalled } from './download.js'
 import type { AssetRequest } from './index.js'
 import { requestKey } from './keys.js'
@@ -11,20 +11,21 @@ export const PAUSE_WORTH_MS = 1000
 export type AssetSource = 'cache' | 'network'
 
 type Outcome = 'received' | 'failed' | 'stalled'
-type Recovery = Promise<{ outcome: Outcome; resumed: boolean }>
-export type StallObserver = (spec: AssetRequest, error: Stalled, retry?: Recovery) => Promise<void>
+export type StallObserver = (
+  spec: AssetRequest,
+  error: Stalled,
+  retry?: Promise<Outcome>,
+) => Promise<void>
 
 interface PendingLoad {
   crs?: CrsObservation
   dispatched: Promise<AssetSource>
   received: Promise<Outcome>
-  retry?: Recovery
+  retry?: Promise<Outcome>
   read: () => Promise<Response>
   complete: Promise<void>
   /** A cache lookup, a network retrieval, then a settled response while persistence finishes. */
   stage: () => 'lookup' | 'retrieving' | 'settled'
-  /** Start a fetch still waiting for `after`. */
-  release?: () => void
   download: Download
 }
 
@@ -98,7 +99,7 @@ export class AssetCache {
       else if (load.stage() === 'retrieving') retrieving.push(load)
       else if (load.stage() === 'lookup') lookups.push(load)
     }
-    const [missing, sources] = await Promise.all([
+    const [unstored, sources] = await Promise.all([
       this.storage.unstored(idle),
       Promise.all(lookups.map((load) => load.dispatched)),
     ])
@@ -109,8 +110,13 @@ export class AssetCache {
     if (outcomes.includes('stalled')) await Promise.all(retrieving.map((load) => load.retry))
     return {
       pending: retrieving.length,
-      missing: missing + outcomes.filter((outcome) => outcome !== 'received').length,
+      missing: unstored.length + outcomes.filter((outcome) => outcome !== 'received').length,
     }
+  }
+
+  /** The `specs` without a stored copy, told without opening any. */
+  unstored(specs: AssetRequest[]): Promise<AssetRequest[]> {
+    return this.storage.unstored(specs)
   }
 
   /**
@@ -118,16 +124,17 @@ export class AssetCache {
    * Joins any running flight for the same URL/range; a miss starts the same single-flight fetch
    * that `load` can join.
    */
-  prefetch(spec: AssetRequest, after?: Promise<unknown>) {
-    const load = this.flight(spec, after)
-    // An unordered prefetch, such as another profile's, needs the asset now.
-    if (!after) this.startNow(spec, load)
+  prefetch(spec: AssetRequest, later = false) {
+    // A prefetch of anything but a later request, such as another profile's, needs the asset now.
+    if (!later) this.resume([spec])
+    const load = this.flight(spec)
     const { download } = load
-    if (spec.mirror && spec.bytes && spec.url.endsWith('/g1_compressed.dat')) load.crs ??= {}
+    if (isG1(spec)) load.crs ??= {}
     return {
       crs: load.crs,
       dispatched: source(load),
       received: load.received,
+      retry: () => load.retry,
       watch: () => download.watch(),
       progress: () => download.read,
       complete: load.complete,
@@ -143,21 +150,13 @@ export class AssetCache {
    * entry alive through best-effort cache persistence, without delaying delivery.
    */
   load(spec: AssetRequest) {
-    // A paused flight stays paused until release, expiry or another client's demand.
+    // A paused flight stays paused until release, expiry or another profile's prefetch.
     const load = this.flight(spec)
     return {
       dispatched: source(load),
       response: load.read(),
       complete: load.complete,
-      startNow: () => this.startNow(spec, load),
     }
-  }
-
-  /** A late client lookup can only release the flight that client actually joined. */
-  private startNow(spec: AssetRequest, load: PendingLoad) {
-    if (load.stage() === 'settled') return
-    load.release?.()
-    this.resume([spec])
   }
 
   /**
@@ -196,18 +195,16 @@ export class AssetCache {
 
   /**
    * Return the existing flight for `spec` or start one backed by Cache Storage then `fetch`. A
-   * miss waits for `after`, or a prefetch without one, before fetching, already dispatched and
-   * retrieving.
+   * miss held by a pause is already dispatched and retrieving.
    */
-  private flight(spec: AssetRequest, after?: Promise<unknown>, retry?: Download): PendingLoad {
+  private flight(spec: AssetRequest, retry = false): PendingLoad {
     const key = requestKey(spec)
     const existing = this.pending.get(key)
     if (existing) return existing
     const dispatched = Promise.withResolvers<AssetSource>()
     let stage: ReturnType<PendingLoad['stage']> = 'lookup'
-    const download = retry ?? new Download()
+    const download = new Download()
     if (this.holding.has(key)) download.pause()
-    const held = after && Promise.withResolvers<void>()
     let writing: Promise<void> | undefined
     let source: CrsReport['crs-source'] = 'full'
     const response = (async () => {
@@ -230,7 +227,6 @@ export class AssetCache {
       } else {
         stage = 'retrieving'
         dispatched.resolve('network')
-        if (held) await Promise.race([after, held.promise])
         const { bytes, headers } = await download.run(spec, this.origin, prefix ?? undefined)
         if (prefix !== undefined) source = download.reused ? 'suffix' : 'fallback'
         this.fetched.set(key, { started: download.started!, settled: performance.now() })
@@ -253,20 +249,15 @@ export class AssetCache {
       dispatched.resolve('network')
       if (!writing) remove()
       if (stall) {
-        // Share one bounded recovery, including during consent if a prefix is worth keeping.
-        const prefix = download.takePrefix()
-        if (!retry && (readers || prefix)) {
-          const recovery = this.flight(spec, undefined, new Download(prefix))
-          replacement = recovery
-          recovery.download.watch()
-          load.retry = recovery.received.then((outcome) => ({
-            outcome,
-            resumed: recovery.download.resumed,
-          }))
+        // Retry once, also during consent; waiting and later readers share the retry.
+        if (!retry) {
+          replacement = this.flight(spec, true)
+          replacement.download.watch()
+          load.retry = replacement.received
         }
         reported = this.onStall?.(spec, stall, load.retry).catch(() => {})
       }
-      if (load.crs && spec.bytes && spec.mirror) {
+      if (load.crs && spec.bytes) {
         const { attempts, fetched, reused, started } = download
         load.crs.report = {
           'crs-source': outcome === 'received' ? source : 'failed',
@@ -278,7 +269,7 @@ export class AssetCache {
         }
         if (started !== undefined)
           load.crs.timing = {
-            url: new URL(spec.mirror, this.origin).href,
+            url: new URL(spec.url, this.origin).href,
             start: started,
             end: performance.now(),
           }
@@ -311,7 +302,6 @@ export class AssetCache {
         )
       },
       stage: () => stage,
-      release: held?.resolve,
       download,
     }
     this.pending.set(key, load)

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PopupConnection } from './connection.js'
 import type { PopupDiagnostic } from './diagnostics.js'
 import { PopupError } from './diagnostics.js'
+import { KEEPER_REPLY_TIMEOUT_MS } from './keeper.js'
 import {
   type Carrier,
   type CarrierConstructor,
@@ -9,6 +10,7 @@ import {
   DEPARTED,
   type Message,
 } from './message.js'
+import * as popupExports from './index.js'
 import { PortCarrier } from './port.js'
 import {
   APP_ORIGIN,
@@ -24,7 +26,7 @@ import {
   registrationWith,
   tick,
 } from './testing/fakes.js'
-import { CurrentWindow, OpenedWindow, PopupWindow, RENAVIGATE_MS } from './window.js'
+import { CurrentWindow, closeWindow, OpenedWindow, PopupWindow, RENAVIGATE_MS } from './window.js'
 
 class Ready implements Message {
   static readonly type = 'ready'
@@ -142,6 +144,13 @@ describe('validation [POPUP-CONNECTION-007]', () => {
       PopupConnection.accept(current, { connectionId: ID, allowedApplicationOrigins: [] }),
     ).toThrow(TypeError)
     expect(pair.popupView.listeners.size).toBe(0)
+  })
+
+  it('names the popup side as the same functions, whose window is no PopupWindow instance', () => {
+    expect(popupExports.accept).toBe(PopupConnection.accept)
+    expect(popupExports.currentWindow).toBe(PopupWindow.current)
+    const current = new CurrentWindow(fakePair().popupWindow, noRegistration)
+    expect(current).not.toBeInstanceOf(PopupWindow)
   })
 
   it('requires the matching PopupWindow kind and one connect per object', () => {
@@ -326,7 +335,7 @@ describe('browsers whose new windows fail [POPUP-WINDOW-006]', () => {
         code: 'popup-unsupported',
       })
       // Nothing is kept: the next creation tries a window again.
-      expect(PopupWindow.supported).toBe(true)
+      expect(PopupWindow.embedded).toBe(false)
       acceptPopup(pair)
       await tick()
       expect(codes(events)).toEqual(['window-blocked', 'popup-unsupported', 'connection-failed'])
@@ -1485,12 +1494,13 @@ describe('cross-origin replacement [POPUP-CONNECTION-008/009]', () => {
   const OTHER_POPUP = 'https://popup-b.example'
 
   /** An application admitting two popup origins over a pair on the given one. */
-  function connectMulti(pair: FakePair) {
+  function connectMulti(pair: FakePair, fallback?: CarrierConstructor) {
     const events: PopupDiagnostic[] = []
     const popup = new OpenedWindow(pair.popupProxy as unknown as WindowProxy, pair.appView)
     const connection = PopupConnection.connect<Messages>(popup, {
       connectionId: ID,
       allowedPopupOrigins: [POPUP_ORIGIN, OTHER_POPUP],
+      ...(fallback && { fallback }),
       onDiagnostic: (e) => void events.push(e),
     })
     return { connection, popup, events }
@@ -1524,6 +1534,68 @@ describe('cross-origin replacement [POPUP-CONNECTION-008/009]', () => {
     nextConnection.send(new Ready(5))
     await tick()
     expect(readies).toEqual([5])
+  })
+
+  /** The popup has left POPUP_ORIGIN for the other one, which has not loaded yet. */
+  async function departed() {
+    const pair = fakePair()
+    const app = connectMulti(pair)
+    const popup = await acceptPopup(pair).connection
+    await tick()
+    await popup.navigate(`${OTHER_POPUP}/p`)
+    return { pair, ...app }
+  }
+
+  it('notices a window closed before the announced document connects [POPUP-CONNECTION-006]', async () => {
+    const { pair, connection } = await departed()
+    connection.expectDocument!()
+    expect(connection.peerOrigin).toBeNull()
+    pair.popupProxy.closed = true
+    expect(await connection.closed).toEqual({ outcome: 'failed', code: 'popup-unavailable' })
+  })
+
+  it('connects the announced document', async () => {
+    const { pair, connection } = await departed()
+    connection.expectDocument!()
+    pair.relocate(OTHER_POPUP)
+    await acceptPopup(pair).connection
+    await tick()
+    expect(connection.peerOrigin).toBe(OTHER_POPUP)
+  })
+
+  it('notices a window that closed before its departure was announced [POPUP-CONNECTION-006]', async () => {
+    const { pair, connection } = await departed()
+    pair.popupProxy.closed = true
+    connection.expectDocument!()
+    expect(await connection.closed).toEqual({ outcome: 'failed', code: 'popup-unavailable' })
+  })
+
+  it('waits on a pending fallback carrier for the announced document of a lost window [POPUP-CONNECTION-006]', async () => {
+    // Before connecting, so that the window poll runs on them.
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] })
+    try {
+      const pair = fakePair()
+      let lose!: (error: Error) => void
+      const fallback = new Promise<Carrier>((_, reject) => {
+        lose = reject
+      })
+      const { connection } = connectMulti(pair, () => fallback)
+      const popup = await acceptPopup(pair).connection
+      await tick()
+      await popup.navigate(`${OTHER_POPUP}/p`)
+      pair.popupProxy.closed = true
+      connection.expectDocument!()
+      const ended = vi.fn()
+      void connection.closed.then(ended)
+      await vi.advanceTimersByTimeAsync(60_000)
+      await tick()
+      expect(ended).not.toHaveBeenCalled()
+      // Once that carrier is lost too, the same poll gives up.
+      lose(new Error('signaling failed'))
+      expect(await connection.closed).toEqual({ outcome: 'failed', code: 'popup-unavailable' })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('ignores a handshake from an origin outside the set and stays live', async () => {
@@ -2119,6 +2191,27 @@ describe('isolation fallback over a non-transferable carrier [POPUP-CONNECTION-0
     return { endpoint, events }
   }
 
+  it('keeps the carrier an announced hop prepares its replacement over, its handle open', async () => {
+    const hub = fakeSignaling()
+    const { pair, app } = severedPair(hub)
+    const first = acceptWith(pair, hub)
+    await first.endpoint.ready
+    await app.ready
+    const leaving = first.endpoint.navigate(`${PROVER}/prover`, new URLSearchParams('c=1'))
+    app.expectDocument!()
+    await leaving
+    expect(pair.popupProxy.replaced).toEqual([`${PROVER}/prover#c=1`])
+    pair.relocate(PROVER, '/prover', '#c=1')
+    const second = acceptWith(pair, hub)
+    const starts = vi.fn()
+    second.endpoint.on(Start, starts)
+    await second.endpoint.ready
+    await tick()
+    app.send(new Start())
+    await tick()
+    expect(starts).toHaveBeenCalledOnce()
+  })
+
   it.each([POPUP_ORIGIN, PROVER])(
     'hops to %s before establishing a replacement, losing gap sends',
     async (targetOrigin) => {
@@ -2638,6 +2731,67 @@ describe('reported document departure [POPUP-CONNECTION-006]', () => {
     await tick()
     expect(pair.popupProxy.closed).toBe(true)
     await expect(app.connection.closed).resolves.toEqual({ outcome: 'closed' })
+  })
+
+  // WebKit on Linux drops what a process sent just before it ended with its window.
+  it.each(['answered', 'silent', 'failed'])(
+    'closes the window only once a worker lookup shows its messages left: %s',
+    async (lookup) => {
+      let resolve!: (registration: undefined) => void
+      let reject!: (error: Error) => void
+      const answer = new Promise<undefined>((...settle) => {
+        ;[resolve, reject] = settle
+      })
+      const post = vi.spyOn(MessagePort.prototype, 'postMessage')
+      let lastSent: unknown
+      const getRegistration = () => {
+        lastSent = post.mock.lastCall?.[0]
+        return answer
+      }
+      vi.stubGlobal('navigator', { serviceWorker: { getRegistration } })
+      try {
+        const pair = fakePair()
+        const app = connectApp(pair)
+        const readies = vi.fn()
+        app.connection.on(Ready, readies)
+        const popup = await acceptPopup(pair).connection
+        await app.connection.ready
+        vi.useFakeTimers()
+        popup.send(new Ready(1))
+        await popup.close()
+        await expect(popup.closed).resolves.toEqual({ outcome: 'closed' })
+        // Only a lookup sent after the last message can vouch for it.
+        expect(lastSent).toEqual(DEPARTED)
+        await vi.advanceTimersByTimeAsync(KEEPER_REPLY_TIMEOUT_MS - 1)
+        expect(pair.popupProxy.closed).toBe(false)
+        if (lookup === 'answered') resolve(undefined)
+        else if (lookup === 'failed') reject(new Error('lookup failed'))
+        await vi.advanceTimersByTimeAsync(lookup === 'silent' ? 1 : 0)
+        expect(pair.popupProxy.closed).toBe(true)
+        vi.useRealTimers()
+        await expect(app.connection.closed).resolves.toEqual({ outcome: 'closed' })
+        expect(readies).toHaveBeenCalledOnce()
+      } finally {
+        post.mockRestore()
+        vi.useRealTimers()
+        vi.unstubAllGlobals()
+      }
+    },
+  )
+
+  it('closes the window where the browser refuses the lookup itself', async () => {
+    vi.stubGlobal('navigator', {
+      get serviceWorker() {
+        throw new DOMException('refused', 'SecurityError')
+      },
+    })
+    const close = vi.fn()
+    try {
+      await closeWindow({ close })
+    } finally {
+      vi.unstubAllGlobals()
+    }
+    expect(close).toHaveBeenCalledOnce()
   })
 
   it('does not report expected navigation, or departure over a retired carrier', async () => {

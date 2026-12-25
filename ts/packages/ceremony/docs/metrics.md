@@ -52,20 +52,22 @@ exposes the document's navigation timing, five offsets in `instrumentation.attri
 - `connection-ms`: entry execution through authenticated popup readiness.
 - `worker-ready-ms`: readiness until the pinned Worker can accept dispatch, including its
   registration, which starts at readiness.
-- `dispatch-ms`: request to Worker dispatch acknowledgement, including cache lookups
-  and cached metadata validation without reading cached bodies.
+- `dispatch-ms`: request to Worker dispatch acknowledgement, including one listing of
+  the stored assets' keys and the cache lookups of those it lacks.
 - `first-wave-ms` measures the wait from dispatch acknowledgement until Prefetch
   can move on. It is near zero for a cached or absent wave. After 10 seconds
   without progress, OAuth can start with the download still running.
 - `downlink-mbps` and `rtt-ms`: Chromium's estimate of the link (`navigator.connection`),
   rounded, with the downlink capped at 10 Mbit/s. Absent in other browsers.
+- `cpu-cores`: the browser's `navigator.hardwareConcurrency`, which it may cap or round. A
+  notary runtime uses at most four threads, and so does the proof backend, whatever the count.
 - `assets-cached` and `assets-fetched`: the profile's requests served from Cache Storage,
   and those fetched or joined to a running fetch. Any fetched request marks a cold or
   partly cold start. A fetch can still be answered by the HTTP cache, so this is not a
   download count.
 - `navigation-worker-ms`, `navigation-fetch-ms`, `navigation-response-ms`,
   `navigation-response-end-ms` and `navigation-dom-interactive-ms`: the Prefetch
-  navigation's `workerStart` (0 when no Service Worker took part), `fetchStart`,
+  navigation's `workerStart` (0 when no Service Worker took part, and always 0 in Firefox), `fetchStart`,
   `responseStart`, `responseEnd` and `domInteractive`, on the same clock as
   `document-startup-ms`. They separate pre-request, server TTFB, response transfer,
   HTML parse, and module evaluation waits.
@@ -76,6 +78,16 @@ completion, beyond the first wave, or proving initialization. The dev app displa
 Prefetch operation's collapsed details. The durations identify the wait's location
 without claiming whether it came from disk, worker startup or network activity; the
 counts say only which requests Cache Storage served.
+
+### Prover load
+
+`prover.started` carries `connection-ms`, `document-startup-ms` and the
+`navigation-*` offsets above, measured the same way in the document that emits it:
+the replacement where one was needed. The first document of such a run reports no
+timing of its own; `authorization.finished` through `prover-fallback` spans it.
+In Chromium, `navigation-worker-ms` above 0 marks a Prover the root Worker answered; its
+response offsets then time the Worker, not the server. Firefox and WebKit can't tell the two
+apart this way.
 
 ### Root Worker journal
 
@@ -88,20 +100,18 @@ memory, so the next Prefetch reports what the Worker did meanwhile:
 - `root-worker-start`: the browser evaluated the Worker script, once per start.
 - `root-worker-install` and `root-worker-activate`, `started` and `finished`, paired by
   `operationId`. A start without a finish never settled.
-- `root-worker-navigation`: a page load reached the fetch handler, which declines it;
-  absent where static routing sends page loads to the network.
+- `root-worker-navigation`: a page load reached the fetch handler, which declines it
+  unless it serves a Prover document; static routing sends only Prover loads there.
 - `asset-download-stall` records each first-wave attempt abandoned after 30
   seconds without bytes, including a retry that also stalls. It has no phase.
   Its timestamp and optional browser estimates `downlink-mbps` and `rtt-ms`
-  are captured at abandonment. The Worker records the event once the shared
-  retry settles, or immediately when there is no retry.
+  are captured at abandonment. The Worker records the event once its one retry
+  settles; the retry's own stall is recorded at once.
 
 For each stall, `file` is the asset filename alone, `bytes-held` counts decoded
 bytes already in memory and `silent-ms` measures the final quiet interval.
-`retry` is `succeeded`, `failed`, `stalled` or `none`. A successful retry sets
-`resumed` to true only if it used a verified suffix. A later independent read
-does not change `none`. If the Worker stops before it records a result, that
-observation can be lost.
+`retry` is `succeeded`, `failed`, `stalled` or, for the retry's own stall, `none`.
+If the Worker stops before it records a result, that observation can be lost.
 
 Timestamps are the Worker's, in epoch milliseconds. Marks carry no URL, client or
 ceremony; they are matched to a stalled run by time. Forwarding is bounded to one
@@ -135,6 +145,14 @@ The failure text also keeps what the other platform answers say: an authorizatio
 return's `error` and `error_description`, the HTTP status of a public fetch (Google's
 signing keys, the Bridge's configuration), and which Google ID token check failed,
 its audience or its expiry.
+
+### Proof backend memory
+
+`proof-backend-initialization.finished` carries `error` when bb's first creation
+fell short of memory and its one retry, at the 1 GiB maximum bb.js gives iOS,
+succeeded: `RangeError` where the browser refused the reservation (WebKit),
+`RuntimeError` where it reserved less and bb's first allocation trapped (Chrome
+on Android). A retry that fails too ends the operation with its own error.
 
 ## Resource accounting
 

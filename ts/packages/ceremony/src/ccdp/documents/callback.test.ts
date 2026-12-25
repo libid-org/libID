@@ -9,8 +9,8 @@ const { accept, current } = vi.hoisted(() => ({ accept: vi.fn(), current: vi.fn(
 
 vi.mock('@libid/popup', async (original) => ({
   ...(await original<typeof import('@libid/popup')>()),
-  PopupConnection: { accept },
-  PopupWindow: { current },
+  accept,
+  currentWindow: current,
 }))
 
 vi.mock('./ui.js', async () => (await import('../../testing/index.js')).documentUi(() => ui))

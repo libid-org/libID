@@ -73,7 +73,7 @@ Object.assign(window, {
       engine.destroy()
     }
   },
-  async notarizeRequests(count: number, platform: NotaryPlatform = 'x') {
+  async notarizeRequests(count: number, platform: NotaryPlatform = 'x', serial = false) {
     const abort = new AbortController()
     const started = performance.now()
     const pending = Array.from({ length: count }, () => 'prepare')
@@ -88,10 +88,18 @@ Object.assign(window, {
     )
     try {
       const notarization = new NotaryRuntime(`http://localhost:${notary}`, abort.signal)
+      // Serial, as for a short-lived code: later sessions set up once the first is, on a socket
+      // it opened meanwhile.
+      let first: Promise<unknown> | undefined
       return await Promise.all(
         Array.from({ length: count }, async (_, index) => {
           const request = notaryRequests[platform](index)
-          const session = await notarization.prepare(request.url)
+          if (serial && index > 0) await first
+          const prepared = notarization.prepare(request.url, undefined, {
+            connectNext: serial && index === 0,
+          })
+          first ??= prepared
+          const session = await prepared
           pending[index] = 'send'
           const transcript = await session.send(request)
           pending[index] = 'reveal'

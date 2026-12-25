@@ -8,7 +8,7 @@ import type { ProverContext } from '../../context.js'
 import { proveOidc } from '../../oidc.js'
 import { prepareTelegramInputs } from './inputs.js'
 import { swapCode } from './swap.js'
-import { acceptTelegramIdToken, fetchSigningKey } from './token.js'
+import { acceptTelegramIdToken, fetchKeySet } from './token.js'
 import { isTelegramPublicInputs } from './validation.js'
 
 export async function prove(context: ProverContext<'telegram'>) {
@@ -30,7 +30,7 @@ export async function prove(context: ProverContext<'telegram'>) {
         ),
         request.clientId,
       ),
-    fetchSigningKey: (kid, keySignal) => fetchSigningKey(redirectUri, kid, keySignal),
+    fetchKeySet: (keySignal) => fetchKeySet(redirectUri, keySignal),
     prepare: prepareTelegramInputs,
     isPublicInputs: isTelegramPublicInputs,
   })

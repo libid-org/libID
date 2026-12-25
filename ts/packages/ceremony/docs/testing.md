@@ -152,11 +152,9 @@ desktop, HTTP and emulated project runs once in its engine's job. Popup tests al
 use two parallel workers; ceremony's shared asset controls and heavy runtimes stay
 serial within each job. No OAuth credentials are required. Release downloads and
 real unauthenticated requests to X/GitHub need network access; unavailable services
-fail rather than silently skip. The CRS is the exception: the build step caches each
-declared request once, pinned in [crs.pins.json](../e2e/crs.pins.json), and every
-project reaches Aztec's CDN hosts through a harness proxy that serves that cache
-with the CDN's status and headers ([crs.mjs](../e2e/crs.mjs)); live CDN availability
-stays a [qualification gate](qualification.md#remaining-qualification). The
+fail rather than silently skip. Every project reaches other hosts through a harness
+proxy that refuses Aztec's CRS hosts, and a test fails when any browser request
+named one ([aztec.mjs](../e2e/aztec.mjs)). The
 real-notary session tests, tagged `@live`, and the reveal stall test's setup sends
 reach the X and GitHub APIs and retry once inside the test, unless a deadline was
 missed; no Playwright test retries.
@@ -173,7 +171,7 @@ development app uses loopback HTTP without certificate setup.
 | [platforms.spec.ts](../e2e/platforms.spec.ts) | Per catalog platform: bound denial, and fixture ceremonies with accepted and corrupted evidence, including released-key verification of delivered proofs. |
 | [popup.spec.ts](../e2e/popup.spec.ts) | Actual popup and Callback flows: private handoff, isolation, denial, application continuation, local Callback failures and the Prover progress UI. |
 | [isolation.spec.ts](../e2e/isolation.spec.ts) | Independent concurrent connections, a changed Application origin in the same opener window and provider isolation. |
-| [assets.spec.ts](../e2e/assets.spec.ts) | Emitted CCDP route policies, Service Worker migration and pending Prefetch joins, Cache Storage/HTTP-cache reuse, Service Worker CRS loading, Worker failure before OAuth and mounted TLSN initialization. |
+| [assets.spec.ts](../e2e/assets.spec.ts) | Emitted CCDP route policies, Service Worker migration and pending Prefetch joins, Worker-served Prover documents, Cache Storage/HTTP-cache reuse, Service Worker CRS loading, Worker failure before OAuth and mounted TLSN initialization. |
 | [runtime.spec.ts](../e2e/runtime.spec.ts) | The table's real-notary cases: one/two real X sessions and both GitHub endpoints through the matched notary; the GitHub pair runs alongside a separately verified bearer-link fixture proof. Notary send and reveal timeouts close the real sockets and workers. |
 | [fixtures.ts](../e2e/fixtures.ts) | Harness origins, popup launch, provider answers checked against the platform table, CCDP asset controls and fetch counts, and shared popup assertions. |
 | [verify.ts](../e2e/verify.ts) | Released-key verification of generated proofs and rejection of altered public inputs. |

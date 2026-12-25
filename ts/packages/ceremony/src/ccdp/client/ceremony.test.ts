@@ -1004,6 +1004,24 @@ it.each([
   await expect(result).rejects.toMatchObject({ status: 'closed', event: blamed })
 })
 
+it.each([
+  ['another origin', wireConfig.ccdpOrigin, 1],
+  ['its own origin, whose worker keeps the port', BRIDGE, 0],
+])('expects a new document once Callback leaves for %s', async (_name, ccdpOrigin, times) => {
+  const { ceremony, connection } = await setup({
+    client: await ccdpClient({ ...wireConfig, ccdpOrigin }),
+  })
+  const expectDocument = vi.fn()
+  connection.expectDocument = expectDocument
+  void ceremony.proveUserIdentity().catch(() => {})
+  connection.peerOrigin = ccdpOrigin
+  prefetched(connection)
+  expect(expectDocument).not.toHaveBeenCalled()
+  connection.peerOrigin = BRIDGE
+  connection.receive(event('authorization', 'finished', 2))
+  expect(expectDocument).toHaveBeenCalledTimes(times)
+})
+
 it('draws a fresh authorization nonce for every ceremony [LIBID-OAUTH-016] [TEST-COMMON-07]', async () => {
   // Identical inputs: only the nonce can make the requested digests differ.
   const nonces: (string | null)[] = []

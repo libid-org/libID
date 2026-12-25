@@ -35,7 +35,7 @@ const GZIP_LEVEL = 6
 function skipCompression(path: string): boolean {
   return (
     extname(path) === '.woff2' ||
-    /^\/ccdp\/assets\/mirror\/[a-f0-9]{64}\/(g1_compressed|g2)\.dat$/.test(path)
+    /^\/ccdp\/assets\/crs\/[a-f0-9]{64}\/(g1_compressed|g2)\.dat$/.test(path)
   )
 }
 

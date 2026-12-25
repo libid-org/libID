@@ -10,16 +10,8 @@ import {
   matchAttestedData,
   planNotarization,
 } from './notarize.js'
-import type {
-  CommitmentOpening,
-  ExactHttpRequest,
-  FromWorker,
-  Prepare,
-  Reveals,
-  ToWorker,
-  Transcript,
-} from './protocol.js'
-import type { Io, TlsnModule, TlsnOpening, TlsnProver } from './tlsn.js'
+import type { CommitmentOpening, FromWorker, Prepare, ToWorker } from './protocol.js'
+import type { Io, TlsnModule, TlsnOpening } from './tlsn.js'
 import {
   decodeAttestationFrame,
   deriveNotaryWebSocketUrl,
@@ -28,7 +20,7 @@ import {
   socketIo,
   waitForOpen,
 } from './transport.js'
-import { SetupTurns } from './turns.js'
+import { DATA, FrameReader, SetupTurns, SMALL_TURN_BYTES } from './turns.js'
 
 const copy = (openings: readonly TlsnOpening[]): HashOpening[] =>
   openings.map((o) => ({ hash: Uint8Array.from(o.hash), blinder: Uint8Array.from(o.blinder) }))
@@ -71,6 +63,101 @@ function initialize(data: Prepare): Promise<TlsnModule> {
   return runtime
 }
 
+/**
+ * The notary closes a socket that carries no session data 15 s after its upgrade (its default
+ * setup deadline, deployed unchanged); the upgrade comes after the socket is made, at least two
+ * round trips later. A socket made ahead of its session is used only while younger than this,
+ * leaving seconds for setup's first frame; an older one is closed and replaced. Token setups
+ * this slow happen on uplinks where X's code is at risk; they keep today's timing.
+ */
+const EARLY_SOCKET_MS = 10_000
+
+/** A notary socket as the SDK's Io, its setup turns, and its open, awaited as it is made. */
+function connect(notaryAddress: string) {
+  const made = performance.now()
+  const ws = new WebSocket(deriveNotaryWebSocketUrl(notaryAddress))
+  const turns = new SetupTurns()
+  // Listening before the open is awaited lets a failure name the close.
+  const io = socketIo(ws, turns)
+  const opened = waitForOpen(ws)
+  // An early socket may never be awaited.
+  void opened.catch(() => {})
+  return { ws, turns, io, opened, made }
+}
+
+/** The session that opened an early socket: its request once written, and its own connect. */
+interface Ahead {
+  request: Promise<void>
+  connectMs: number
+}
+
+/** Made by a session prepared with `connectNext`, for the session prepared after it. */
+let early: (ReturnType<typeof connect> & { ahead: Ahead }) | undefined
+
+/**
+ * The early socket while it can still carry a session, else a new one. One that cannot is closed
+ * once its replacement is made: the notary drops an idle socket the browser closes without
+ * answering the close, and Firefox then delays the next connection to it by 200-400 ms. One still
+ * connecting is waited for: behind a token upload that queued the uplink it may be a round trip
+ * from open, where a replacement needs every round trip and, as a browser holds a second handshake
+ * to one host until the first ends, its close first. One stalled by loss is waited for too.
+ */
+function socketFor(notaryAddress: string): ReturnType<typeof connect> & { ahead?: Ahead } {
+  const spare = early
+  early = undefined
+  const state = spare?.ws.readyState
+  if (
+    spare &&
+    (state === WebSocket.CONNECTING || state === WebSocket.OPEN) &&
+    performance.now() - spare.made < EARLY_SOCKET_MS
+  )
+    return spare
+  const socket = connect(notaryAddress)
+  void spare?.io.close()
+  return socket
+}
+
+/**
+ * `io` for a session on the socket opened while `ahead` set up. Its first turns, about 150 bytes
+ * up and 4 KB down, go at once; from its first Data frame of 1 KiB or more, its upload waits until `ahead`
+ * has written its request, which would otherwise queue behind the upload on the uplink. It waits
+ * at most the part of a connect this session skipped: no later than on a socket of its own.
+ */
+function behind(io: SocketIo, ahead: Ahead, waitedMs: number): Io {
+  const maxMs = ahead.connectMs - waitedMs
+  if (maxMs <= 0) return io
+  const frames = new FrameReader()
+  // Undefined until the upload starts, then its writes; null once they may go.
+  let held: Uint8Array[] | null | undefined
+  const release = () => {
+    const chunks = held ?? []
+    held = null
+    try {
+      for (const chunk of chunks) void io.write(chunk)
+    } catch {
+      // A closed socket ends the session through its reads, which name the close.
+    }
+  }
+  void ahead.request.then(release)
+  return {
+    read: () => io.read(),
+    close: () => io.close(),
+    unread: (data) => io.unread(data),
+    write(data) {
+      if (
+        held === undefined &&
+        frames.frames(data).some(({ tag, length }) => tag === DATA && length >= SMALL_TURN_BYTES)
+      ) {
+        held = []
+        setTimeout(release, maxMs)
+      }
+      if (!held) return io.write(data)
+      held.push(data.slice())
+      return Promise.resolve()
+    },
+  }
+}
+
 /** Diagnostic counts only; transcript contents never leave through attributes. */
 function attestationAttributes(
   decoded: DecodedAttestedData,
@@ -88,88 +175,43 @@ function attestationAttributes(
   }
 }
 
-interface Prepared {
-  phase: 'prepared'
-  url: URL
-  io: Io
-  prover: TlsnProver
-}
-
-interface Sent extends Omit<Prepared, 'phase'> {
-  phase: 'sent'
-  transcript: Transcript
-}
-
-/** Each phase holds exactly what its next message needs; `busy` rejects overlapping messages. */
-type State = { phase: 'new' | 'busy' | 'ended' } | Prepared | Sent
-
 /** One notarization session over its own channel, from `prepare` through the final attestation. */
-class WorkerSession {
-  #state: State = { phase: 'new' }
-  /** Set once the socket exists, so any later failure closes it. */
-  #io?: SocketIo
-
-  constructor(
-    private readonly port: MessagePort,
-    private readonly target: string,
-  ) {}
-
-  start(prepare: Prepare): void {
-    this.port.onmessage = (event: MessageEvent<ToWorker>) => this.#dispatch(event.data)
-    this.#dispatch(prepare)
-  }
-
-  #reply(value: FromWorker): void {
-    this.port.postMessage(value)
-  }
-
-  #dispatch(data: Prepare | ToWorker): void {
-    void this.#work(data).catch((error) => {
-      // TLSN reads a lost connection as an early end ("bytes remaining on stream"): name the close.
-      const closed = this.#io?.closed
-      const message = errorMessage(error)
-      this.#end({
-        type: 'error',
-        message: closed ? `${message} (notary connection closed: ${closed})` : message,
-      })
-    })
-  }
-
-  async #work(data: Prepare | ToWorker): Promise<void> {
-    const current = this.#state
-    this.#state = { phase: 'busy' }
-    switch (data.type) {
-      case 'prepare': {
-        if (current.phase !== 'new') break
-        const { attributes, ...prepared } = await this.#prepare(data)
-        this.#state = prepared
-        return this.#reply({ type: 'prepared', attributes })
+async function notarize(prepare: Prepare): Promise<void> {
+  const { port } = prepare
+  const reply = (value: FromWorker) => port.postMessage(value)
+  // A message the session is not waiting for ends it.
+  const { promise: unexpected, reject } = Promise.withResolvers<never>()
+  void unexpected.catch(() => {})
+  const refuse = () => reject(new Error('Invalid notarization sequence'))
+  port.onmessage = refuse
+  const next = <T extends ToWorker['type']>(type: T) =>
+    new Promise<Extract<ToWorker, { type: T }>>((resolve) => {
+      port.onmessage = ({ data }: MessageEvent<ToWorker>) => {
+        port.onmessage = refuse
+        if (data.type === type) resolve(data as Extract<ToWorker, { type: T }>)
+        else refuse()
       }
-      case 'send':
-        if (current.phase !== 'prepared') break
-        this.#state = await this.#send(current, data.request)
-        return this.#reply({ type: 'sent', transcript: this.#state.transcript })
-      case 'reveal':
-        if (current.phase !== 'sent') break
-        return this.#reveal(current, data.reveals)
-    }
-    throw new Error('Invalid notarization sequence')
-  }
+    })
+  /** Set once the socket exists, so any later failure closes it. */
+  let io: SocketIo | undefined
 
-  async #prepare(data: Prepare): Promise<Prepared & { attributes: Record<string, number> }> {
-    const url = new URL(data.url)
+  async function run(): Promise<FromWorker> {
+    const url = new URL(prepare.url)
     // The notary limits idle sockets; finish cold WASM startup before connecting.
-    const tlsn = await initialize(data)
-    this.#reply({ type: 'initialized' })
+    const tlsn = await initialize(prepare)
+    reply({ type: 'initialized' })
     const connecting = performance.now()
-    const ws = new WebSocket(deriveNotaryWebSocketUrl(data.notaryAddress))
-    const turns = new SetupTurns()
-    const io = socketIo(ws, turns)
-    this.#io = io
-    await waitForOpen(ws)
+    const socket = socketFor(prepare.notaryAddress)
+    const { ws, turns, opened } = socket
+    io = socket.io
+    await opened
     // The peer may close between the open event and this continuation.
     if (ws.readyState !== WebSocket.OPEN) throw new Error('Notary WebSocket closed')
     const connectMs = performance.now() - connecting
+    // Only now: a browser may hold a second handshake to one host until the first completes.
+    if (prepare.connectNext)
+      early = { ...connect(prepare.notaryAddress), ahead: { request: turns.request, connectMs } }
+    const channel = socket.ahead ? behind(socket.io, socket.ahead, connectMs) : socket.io
     const prover = new tlsn.Prover({
       server_name: url.hostname,
       mode: 'Proxy',
@@ -177,14 +219,12 @@ class WorkerSession {
       max_recv_data: MAX_RECV_BYTES,
       network: 'Bandwidth',
     })
-    await withHeartbeat(() => prover.setup(io))
-    const attributes = { 'connect-ms': connectMs, ...turns.attributes() }
-    return { phase: 'prepared', url, io, prover, attributes }
-  }
+    await withHeartbeat(() => prover.setup(channel))
+    const sending = next('send')
+    reply({ type: 'prepared', attributes: { 'connect-ms': connectMs, ...turns.attributes() } })
 
-  async #send(prepared: Prepared, request: ExactHttpRequest): Promise<Sent> {
-    if (request.url !== this.target) throw new Error('Request target changed')
-    const { url, prover } = prepared
+    const { request } = await sending
+    if (request.url !== prepare.url) throw new Error('Request target changed')
     await withHeartbeat(() =>
       prover.send_request(null, {
         uri: url.pathname + url.search,
@@ -203,11 +243,10 @@ class WorkerSession {
     if (raw.sent.length > MAX_SENT_BYTES || raw.recv.length > MAX_RECV_BYTES)
       throw new Error('Transcript acceptance limit exceeded')
     const transcript = { sent: Uint8Array.from(raw.sent), received: Uint8Array.from(raw.recv) }
-    return { ...prepared, phase: 'sent', transcript }
-  }
+    const revealing = next('reveal')
+    reply({ type: 'sent', transcript })
 
-  async #reveal({ url, io, prover, transcript }: Sent, reveals: Reveals): Promise<void> {
-    const plan = planNotarization(transcript, reveals)
+    const plan = planNotarization(transcript, (await revealing).reveals)
     const result = await withHeartbeat(() =>
       prover.reveal(
         // The SDK requires this flag; the signed authority binds the prepared host.
@@ -222,33 +261,40 @@ class WorkerSession {
     const openings: CommitmentOpening[] = (['sent', 'received'] as const).flatMap((direction) =>
       correlated[direction].map((commitment) => ({ direction, ...commitment })),
     )
-    this.#reply({ type: 'revealed', openings })
+    reply({ type: 'revealed', openings })
     await withHeartbeat(() => prover.finish())
-    const wire = decodeAttestationFrame(await readFinalFrame(io))
-    const decoded = matchAttestedData(url.hostname, transcript, plan, correlated, wire.attestedData)
-    await this.#end(
-      {
-        type: 'attestation',
-        attestation: wire,
-        attributes: attestationAttributes(decoded, transcript.received),
-      },
-      prover,
+    const attestation = decodeAttestationFrame(await readFinalFrame(channel))
+    const decoded = matchAttestedData(
+      url.hostname,
+      transcript,
+      plan,
+      correlated,
+      attestation.attestedData,
     )
+    await channel.close()
+    prover.free()
+    return {
+      type: 'attestation',
+      attestation,
+      attributes: attestationAttributes(decoded, transcript.received),
+    }
   }
 
-  /**
-   * The last step on either path: close the socket, free a prover that finished, then send the
-   * final reply and close the channel. A failed session's worker is terminated by its parent.
-   */
-  async #end(final: FromWorker, prover?: TlsnProver): Promise<void> {
-    this.#state = { phase: 'ended' }
-    await this.#io?.close()
-    prover?.free()
-    this.#reply(final)
-    this.port.close()
-  }
+  const final = await Promise.race([run(), unexpected]).catch(
+    async (error): Promise<FromWorker> => {
+      // TLSN reads a lost connection as an early end ("bytes remaining on stream"): name the close.
+      const closed = io?.closed
+      const message = errorMessage(error)
+      // A failed session's worker is terminated by its parent.
+      await io?.close()
+      return {
+        type: 'error',
+        message: closed ? `${message} (notary connection closed: ${closed})` : message,
+      }
+    },
+  )
+  reply(final)
+  port.close()
 }
 
-self.addEventListener('message', (event: MessageEvent<Prepare>) => {
-  new WorkerSession(event.data.port, event.data.url).start(event.data)
-})
+self.addEventListener('message', (event: MessageEvent<Prepare>) => void notarize(event.data))

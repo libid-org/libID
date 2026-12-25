@@ -1,6 +1,7 @@
+import { isG1 } from './crs.js'
 import { matchesPin, type PartialBody, validateResponse } from './download.js'
 import type { AssetRequest } from './index.js'
-import { ASSETS_PREFIX, requestKey } from './keys.js'
+import { requestKey } from './keys.js'
 
 const CACHE = 'libid-ceremony-assets-v1'
 const PREFIX = '/__libid_ceremony_cache__/'
@@ -43,17 +44,6 @@ async function cachedResponse(
   }
 }
 
-/** Only declared prefixes of a pinned same-origin mirror can seed another request. */
-type PrefixRequest = AssetRequest & { bytes: number }
-
-function mirroredPrefix(spec: AssetRequest): spec is PrefixRequest {
-  return (
-    !!spec.bytes &&
-    spec.range === `bytes=0-${spec.bytes - 1}` &&
-    !!spec.mirror?.startsWith(`${ASSETS_PREFIX}mirror/`)
-  )
-}
-
 /** Stop reading the larger cached G1 as soon as the shorter circuit's points are in hand. */
 async function readPrefix(response: Response, size: number, length: number) {
   const reader = response.body?.getReader()
@@ -77,13 +67,14 @@ async function readPrefix(response: Response, size: number, length: number) {
 /** Cache Storage is optional. A miss can write back through the same handle used for lookup. */
 export class AssetStorage {
   private opening?: Promise<Cache>
-  private readonly prefixes: PrefixRequest[]
+  /** Only a declared G1 file can seed another. */
+  private readonly prefixes: (AssetRequest & { bytes: number })[]
 
   constructor(
     private readonly origin: string,
     allowed: readonly AssetRequest[],
   ) {
-    this.prefixes = allowed.filter(mirroredPrefix)
+    this.prefixes = allowed.filter(isG1)
   }
 
   /** Coalesce concurrent `caches.open` calls without retaining a handle across cache deletion. */
@@ -115,26 +106,29 @@ export class AssetStorage {
     }
   }
 
-  /** How many `specs` Cache Storage lacks; inaccessible storage lacks all of them. */
-  async unstored(specs: AssetRequest[]): Promise<number> {
-    if (!specs.length) return 0
+  /**
+   * The `specs` Cache Storage lacks; inaccessible storage lacks all of them. One listing answers
+   * for every copy, where WebKit's `match` would load each whole body.
+   */
+  async unstored(specs: AssetRequest[]): Promise<AssetRequest[]> {
+    if (!specs.length) return specs
     try {
       const cache = await this.openCache()
       const stored = new Set((await cache.keys()).map((key) => key.url))
-      return specs.filter((spec) => !stored.has(this.storageKey(spec))).length
+      return specs.filter((spec) => !stored.has(this.storageKey(spec)))
     } catch {
-      return specs.length
+      return specs
     }
   }
 
   private async cachedPrefix(cache: Cache, spec: AssetRequest) {
-    if (!mirroredPrefix(spec)) return
-    const other = this.prefixes.find((r) => r.url === spec.url && r.bytes !== spec.bytes)
+    if (!isG1(spec)) return
+    const other = this.prefixes.find((r) => r.bytes !== spec.bytes)
     if (!other) return
     const copy = await cachedResponse(cache, this.storageKey(other), other)
     if (!copy) return
     const prefix = await readPrefix(copy, spec.bytes, Math.min(spec.bytes, other.bytes))
-    // A shorter seed is checked once the mirror supplies the rest.
+    // A shorter seed is checked once the network supplies the rest.
     if (prefix && (prefix.from < spec.bytes || (await matchesPin(spec, prefix.bytes))))
       return prefix
     return null // A stored candidate was rejected before dispatch.

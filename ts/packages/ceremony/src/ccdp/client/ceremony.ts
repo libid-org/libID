@@ -135,6 +135,7 @@ export class ClientCeremony<P extends PlatformId> implements Ceremony<P> {
   private readonly authorizationDigest: Uint8Array
   private readonly request: ProveIdentity
   private authorizationUrl: string
+  private readonly ccdpOrigin: string
   private readonly prefetchUrl: string
   private readonly fragment: URLSearchParams
   private result: PromiseWithResolvers<IdentityResult<P>> | undefined
@@ -189,7 +190,8 @@ export class ClientCeremony<P extends PlatformId> implements Ceremony<P> {
         ? {}
         : { clientCredential: platformConfig.clientCredential }),
     }
-    this.prefetchUrl = config.ccdpOrigin + route('prefetch')
+    this.ccdpOrigin = config.ccdpOrigin
+    this.prefetchUrl = this.ccdpOrigin + route('prefetch')
     this.fragment = prefetchFragment(id, this.platform, this.version)
     this.launchUrl = `${this.prefetchUrl}#${this.fragment}`
     Object.defineProperty(this, 'launchUrl', { writable: false })
@@ -226,6 +228,9 @@ export class ClientCeremony<P extends PlatformId> implements Ceremony<P> {
       this.authorize(event)
       return
     }
+    // Callback leaves for the Prover now. Its port ends with it, unless both share an origin.
+    if (event.event === 'authorization' && this.connection.peerOrigin !== this.ccdpOrigin)
+      this.connection.expectDocument?.()
     // Only CCDP-origin Prover readiness releases the verifier, before notifying observers.
     if (action === 'prove') this.connection.send({ ...this.request })
     this.emit(event)

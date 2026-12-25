@@ -8,7 +8,7 @@ import { writeDistribution } from '../build/sws.ts'
 
 const data = await resolveAssets()
 
-const emitted = await bundle('e2e/runtime.ts', data, { groupModules: false })
+const emitted = await bundle('e2e/runtime.ts', data)
 
 const records = new Map(data.local)
 
@@ -36,4 +36,4 @@ records.set('/index.html', {
 // Like the artifact, the runtime page starts fresh instead of serving earlier builds' files.
 const runtimeDir = join(packageDir, '.cache/runtime')
 rmSync(runtimeDir, { recursive: true, force: true })
-writeDistribution(runtimeDir, records)
+await writeDistribution(runtimeDir, records)
