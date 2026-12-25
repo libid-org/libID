@@ -180,9 +180,11 @@ Build recipes with pinned base image digests and exact prover version equality a
 - [`proverif.Containerfile`](./containers/proverif.Containerfile) pins `docker.io/ocaml/opam` (`alpine-ocaml-4.14`, `@sha256:9954ad01...`), installs exact `opam` package `proverif.2.05`, and asserts exact `proverif -help` banner version `= "2.05"`.
 
 ```bash
-podman build -t localhost/tamarin:1.12.0 -f formal/containers/tamarin.Containerfile formal/containers
-podman build -t localhost/proverif:2.05 -f formal/containers/proverif.Containerfile formal/containers
+docker build -t libid-tamarin:1.12.0 -f formal/containers/tamarin.Containerfile formal/containers
+docker build -t libid-proverif:2.05 -f formal/containers/proverif.Containerfile formal/containers
 ```
+
+*(Podman users can substitute `podman` for `docker` and append `,Z` to the `:ro` volume mounts on SELinux hosts.)*
 
 ### ProVerif 2.05
 
@@ -198,7 +200,7 @@ for f in \
   ceremony_length_leak_negative.pv \
   ceremony_weaksecret.pv; do
   echo "=== $f ==="
-  podman run --rm -v "$PWD/formal/proverif:/work:ro,Z" localhost/proverif:2.05 "/work/$f" | grep -E "^RESULT|^Observational|A trace has been found"
+  docker run --rm -v "$PWD/formal/proverif:/work:ro" libid-proverif:2.05 "/work/$f" | grep -E "^RESULT|^Observational|A trace has been found"
 done
 ```
 
@@ -231,8 +233,8 @@ Run with explicit CPU/RAM caps and zero swap (`--memory-swap` equal to `--memory
 
 ```bash
 # 1B: Browser Popup Transport + CCDP (zero wellformedness warnings, 17/17 lemmas)
-podman run --rm --stop-signal=SIGKILL --cpus=2 --memory=2g --memory-swap=2g -e MAUDE_LIB=/usr/share/maude -v "$PWD/formal/tamarin:/work:ro,Z" localhost/tamarin:1.12.0 +RTS -N2 -M1800m -RTS --quiet --quit-on-warning --prove -s=0 -d=20 /work/popup_ccdp.spthy
+docker run --rm --stop-signal=SIGKILL --cpus=2 --memory=2g --memory-swap=2g -e MAUDE_LIB=/usr/share/maude -v "$PWD/formal/tamarin:/work:ro" libid-tamarin:1.12.0 +RTS -N2 -M1800m -RTS --quiet --quit-on-warning --prove -s=0 -d=20 /work/popup_ccdp.spthy
 
 # 1A: End-to-End Identity Ceremony (zero wellformedness warnings, 34/34 lemmas)
-podman run --rm --stop-signal=SIGKILL --cpus=4 --memory=8g --memory-swap=8g -e MAUDE_LIB=/usr/share/maude -v "$PWD/formal/tamarin:/work:ro,Z" localhost/tamarin:1.12.0 +RTS -N4 -M7000m -RTS --quiet --quit-on-warning --prove -s=0 -d=60 /work/ceremony.spthy
+docker run --rm --stop-signal=SIGKILL --cpus=4 --memory=8g --memory-swap=8g -e MAUDE_LIB=/usr/share/maude -v "$PWD/formal/tamarin:/work:ro" libid-tamarin:1.12.0 +RTS -N4 -M7000m -RTS --quiet --quit-on-warning --prove -s=0 -d=60 /work/ceremony.spthy
 ```
