@@ -48,10 +48,12 @@ import {
   MoreSignersNeeded,
   OnboardingUnsponsored,
   type QuoteBounds,
+  type Replacement,
   RegistryWithoutFactory,
   RelayerError,
   relayerConfig,
   relaySession,
+  replacementWallet,
   swapAbi,
   waitFor,
   walletsOf,
@@ -977,9 +979,12 @@ describe('connectTransactionData', () => {
     expect(connectTransactionData(p)).toBe(encodeOperationList(entries))
   })
 
-  test('names a wallet in both entries when one is given', () => {
-    const entries = [login(WALLET), bindOperation(WALLET)]
-    expect(connectTransactionData({ ...p, wallet: WALLET })).toBe(encodeOperationList(entries))
+  test("names a lost wallet's replacement, and takes the handle along only from the lost one", () => {
+    const next = { salt: 1n, wallet: WALLET }
+    const data = (moves: boolean) =>
+      connectTransactionData({ ...p, replacement: { ...next, moves } })
+    expect(data(true)).toBe(encodeOperationList([login(WALLET), bindOperation(WALLET)]))
+    expect(data(false)).toBe(encodeOperationList([login(WALLET), bindWalletOperation(REGISTRY)]))
   })
 
   test('refuses a policy that is not admin, before anyone logs in for it', () => {
@@ -1141,31 +1146,66 @@ describe("connect, the handle's link", () => {
 })
 
 describe('connect to the next salt, leaving a lost wallet', () => {
-  const [LOST, NEXT] = [a(15), WALLET]
-  const lost = {
+  const [LOST, NEXT, OTHER] = [a(15), WALLET, a(13)]
+  const lost = (idHolder: Address) => ({
     walletFor: LOST,
     walletAddress: (_: Hex, __: Hex, salt: bigint) => (salt === 1n ? NEXT : LOST),
-    // The named entry needs no upgrade.
-    walletRegistry: () => failedRead(REVERTS),
-  }
-  const moved = async (idHolder: Address) => {
+    idBinding: [idHolder, 1n],
+  })
+  const chosen = (idHolder: Address) =>
+    replacementWallet({
+      client: reading(ethOnly, lost(idHolder)).client,
+      registry: REGISTRY,
+      factory: FACTORY,
+      identityRegistry: a(5),
+      platformId: zeroHash,
+      idNode: ID,
+      salt: 1n,
+    })
+  /// A connect of `replacement`, by the time of which the identity is linked to `idHolder`.
+  const moved = async (replacement: Replacement, idHolder: Address, reads = {}) => {
     const sent = relayer({ '/v1/quote': [[200, quote(1)]], '/v1/relay': [[202, { id: '0xab' }]] })
-    const o = reading({ ...ethOnly, salt: 1n }, { ...lost, idBinding: [idHolder, 1n] })
+    const o = reading({ ...ethOnly, replacement }, { ...lost(idHolder), ...reads })
     const rich = { ...o.client, getBalance: async () => ETHER } as unknown as PublicClient
-    return { done: await connect({ ...o, client: rich }), relay: sent['/v1/relay'][0] }
+    const done = await connect({ ...o, client: rich })
+    const relay = sent['/v1/relay'][0]
+    const targets = decoded(relay.data as Hex).executions.map((e) => e.target)
+    return { done, relay, targets }
   }
+  const next = { salt: 1n, wallet: NEXT }
 
-  test('creates it, and takes the handle from the lost wallet', async () => {
-    const { done, relay } = await moved(LOST)
+  test('moves the handle only from the wallet the registry names', async () => {
+    expect(await chosen(LOST)).toEqual({ ...next, moves: true })
+    expect(await chosen(OTHER)).toEqual({ ...next, moves: false })
+    expect(await chosen(zeroAddress)).toEqual({ ...next, moves: false })
+  })
+
+  test('creates it, and takes the handle from the lost wallet on any network', async () => {
+    const reads = { walletRegistry: () => failedRead(REVERTS) }
+    const { done, relay, targets } = await moved(await chosen(LOST), LOST, reads)
     expect(done).toMatchObject({ wallet: NEXT, created: true, handle: 'linked' })
     expect(relay.create).toEqual({ platformId: zeroHash, idNode: ID, salt: '1' })
-    const targets = decoded(relay.data as Hex).executions.map((e) => e.target)
     expect(targets).toEqual([NEXT, a(5), a(6), RELAYER])
   })
 
-  test('leaves a handle linked to neither wallet', async () => {
-    const { done } = await moved(a(13))
+  test('leaves a handle linked to another address, and says so', async () => {
+    const { done, targets } = await moved(await chosen(OTHER), OTHER)
     expect(done).toMatchObject({ wallet: NEXT, handle: 'elsewhere', tokens: [] })
+    expect(targets).toEqual([NEXT, RELAYER])
+  })
+
+  test('links an unlinked handle as any connect does', async () => {
+    const free = await chosen(zeroAddress)
+    expect((await moved(free, zeroAddress)).done.handle).toBe('linked')
+    const before = { walletRegistry: () => failedRead(REVERTS) }
+    expect((await moved(free, zeroAddress, before)).done.handle).toBe('unlinked')
+  })
+
+  test('follows a link that changed since the login, but never moves it', async () => {
+    // The login may move it from the lost wallet, and it has gone elsewhere.
+    expect((await moved({ ...next, moves: true }, OTHER)).done.handle).toBe('elsewhere')
+    // The login may move none, and it has come to the lost wallet.
+    expect((await moved({ ...next, moves: false }, LOST)).done.handle).toBe('elsewhere')
   })
 })
 

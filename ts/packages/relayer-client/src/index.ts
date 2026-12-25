@@ -209,23 +209,23 @@ export type Signer = { key: Hex; sign(digest: Hex): Promise<Hex> }
 /// What the login commits under `OPERATIONS_DOMAIN`: a session of `key` under
 /// `policy`, and the handle's link. Neither names a wallet: both go to the one
 /// `registry`, `RelayerConfig.registry`, gives the identity that logs in.
-/// With `wallet` both name it: a lost wallet's successor, see `Connect.salt`.
+/// A `replacement` is named by the session, and by the link when it moves one.
 /// The policy must be admin: the key signs the wallet's batch alone.
 export function connectTransactionData(p: {
   chainId: number | bigint
   registry: Address
   key: Hex
   policy: SessionPolicy
-  wallet?: Address
+  replacement?: Replacement
 }): Hex {
   if (!p.policy.admin) throw new Error('a connect takes an admin policy')
-  const wallet = p.wallet ?? zeroAddress
+  const wallet = p.replacement?.wallet ?? zeroAddress
   return encodeOperationList([
     {
       domain: ADD_SESSION_DOMAIN,
       data: walletTransactionData(p.chainId, wallet, wallet, p.key, p.policy),
     },
-    p.wallet ? bindOperation(p.wallet) : bindWalletOperation(p.registry),
+    p.replacement?.moves ? bindOperation(wallet) : bindWalletOperation(p.registry),
   ])
 }
 
@@ -291,6 +291,35 @@ export async function walletsOf(
   return (await Promise.all(found)).flat()
 }
 
+/// A new wallet at `salt` for a user who lost theirs. `moves`: its login takes
+/// the handle's link along.
+export type Replacement = { salt: bigint; wallet: Address; moves: boolean }
+
+/// The `replacement` of a login for the wallet at `salt`. It moves the handle's
+/// link only from the wallet the registry gives the identity, the lost one: a
+/// link to any other address stays.
+export async function replacementWallet(o: {
+  client: PublicClient
+  registry: Address
+  factory: Address
+  identityRegistry: Address
+  platformId: Hex
+  idNode: Hex
+  salt: bigint
+}): Promise<Replacement> {
+  const [entry, wallet, [holder]] = await Promise.all([
+    walletFor(o.client, o.registry, o.platformId, o.idNode),
+    walletAddress(o.client, o.factory, o.platformId, o.idNode, o.salt),
+    o.client.readContract({
+      address: o.identityRegistry,
+      abi: identityRegistryAbi,
+      functionName: 'idBinding',
+      args: [o.idNode],
+    }),
+  ])
+  return { salt: o.salt, wallet, moves: isAddressEqual(holder, entry) }
+}
+
 export type Connect = {
   relayerUrl: string
   client: PublicClient
@@ -298,9 +327,8 @@ export type Connect = {
   /// The ceremony result's `identity.idNode` and `identity.handleNode`.
   idNode: Hex
   handleNode: Hex
-  /// The salt of the wallet the login names, to leave a lost one. Unset, the
-  /// login names none.
-  salt?: bigint
+  /// The one the login names.
+  replacement?: Replacement
   signer: Signer
   policy: SessionPolicy
   identityRegistry: Address
@@ -414,7 +442,7 @@ export async function connect(o: Connect): Promise<Connected> {
   const http = relayerHttp(o.relayerUrl)
   const { config, chainId } = await sameChain(o)
   const { platformId, verifierVersion, payload } = o.proof
-  const salt = o.salt ?? 0n
+  const salt = o.replacement?.salt ?? 0n
   const [entry, own, fee, coin] = await Promise.all([
     walletFor(o.client, config.registry, platformId, o.idNode),
     walletAddress(o.client, config.factory, platformId, o.idNode, salt),
@@ -426,7 +454,7 @@ export async function connect(o: Connect): Promise<Connected> {
     }),
     o.client.readContract({ address: o.escrow, abi: handleEscrowAbi, functionName: 'NATIVE' }),
   ])
-  const wallet = o.salt === undefined ? entry : own
+  const wallet = o.replacement ? own : entry
   if (!isAddressEqual(wallet, own) && !(await isFactoryWallet(o.client, config.factory, wallet))) {
     throw new IdentityElsewhere(wallet)
   }
@@ -556,7 +584,7 @@ async function signsAlone(client: PublicClient, wallet: Address) {
 
 /// Where the identity's handle goes, and whether the batch links it to `wallet`.
 /// An identity linked to another address stays there, unless that is `entry`,
-/// the lost wallet that `wallet` replaces.
+/// the lost wallet, and the login moves the link to its replacement.
 async function handleLink(
   o: Connect,
   registry: Address,
@@ -564,18 +592,17 @@ async function handleLink(
   entry: Address,
 ): Promise<{ handle: HandleLink; bind: boolean }> {
   const read = { address: o.identityRegistry, abi: identityRegistryAbi } as const
+  const moves = o.replacement?.moves ?? false
   const [[idHolder], [handleHolder], linksFor] = await Promise.all([
     o.client.readContract({ ...read, functionName: 'idBinding', args: [o.idNode] }),
     o.client.readContract({ ...read, functionName: 'handleBinding', args: [o.handleNode] }),
-    // A login that names its wallet carries the entry every IdentityRegistry takes.
-    o.salt === undefined
-      ? answered(o.client.readContract({ ...read, functionName: 'walletRegistry' }))
-      : registry,
+    // The entry that moves a link names its wallet: every IdentityRegistry takes it.
+    moves ? registry : answered(o.client.readContract({ ...read, functionName: 'walletRegistry' })),
   ])
   if ([idHolder, handleHolder].every((h) => isAddressEqual(h, wallet))) {
     return { handle: 'linked', bind: false }
   }
-  if (![zeroAddress, wallet, entry].some((h) => isAddressEqual(h, idHolder))) {
+  if (![zeroAddress, wallet, moves ? entry : wallet].some((h) => isAddressEqual(h, idHolder))) {
     return { handle: 'elsewhere', bind: false }
   }
   const bind = linksFor !== undefined && isAddressEqual(linksFor, registry)

@@ -107,12 +107,21 @@ too.
 
 ### Leaving a lost wallet
 
-`salt` picks the identity's wallet at another salt, for a wallet lost to
-someone else: the login then names that wallet, so pass its address
-(`walletAddress(client, factory, platformId, idNode, salt)`) to
-`connectTransactionData` as `wallet`. This is the one `connect` that moves a
-handle's link: from the wallet the registry gave the identity until then, and
-from no other address.
+A user whose wallet is in someone else's hands starts a new one, at the next
+salt. The login names it, so the page knows the identity beforehand:
+
+```ts
+const { chainId, registry, factory } = await relayerConfig(relayerUrl)
+const replacement = await replacementWallet({
+  client, registry, factory, identityRegistry, platformId, idNode, salt: 1n,
+})
+// Both take it: `connectTransactionData({ ..., replacement })`, `connect({ ..., replacement })`.
+```
+
+`replacement.moves` says whether the login takes the handle's link along: only
+from the lost wallet, the one the registry gives the identity until then. A
+link to any other address stays, and `handle` is `elsewhere`. No other
+`connect` moves a link.
 
 ### What `connect` does
 
