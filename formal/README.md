@@ -7,6 +7,29 @@ This directory contains machine-checked formal models covering the two highest-r
 
 ---
 
+## Policy: When to Use (and Not Use) Formal Verification
+
+These models are **not run in CI** (provers do not read `specs/*.md`, so re-running them on spec edits without model updates gives false green confidence, and full Tamarin 1A runs take ~16 min). Keep formal coverage disciplined and focused on high-leverage protocol invariants:
+
+### When to add or update formal models
+Update the relevant model(s) and re-run the affected prover locally (commands below) when a change modifies:
+- **Core security properties or trust boundaries (`SP-*`, `ASM-*`):** changes to OAuth/PKCE flows, Bridge relay, Notary pinning, JWKS trust, nullifier/replay domains, digest or Operation-List bindings, `MessagePort` handshakes, `PortKeeper` continuity, or CCDP origin/phase gates.
+- **New protocol surfaces:** adding a new identity platform profile or a new transport carrier (for example, the WebRTC fallback carrier) that introduces new cross-origin states or authentication assumptions.
+- **Cross-component security bugs:** reproducing a protocol-level bug as an attack witness or proving that a protocol-level mitigation closes it.
+
+### When NOT to add formal models
+Do **not** expand external shadow models (`formal/`) for:
+- **Implementation details that preserve the modeled spec contract:** caching, retries, download scheduling, warm-page preloading, telemetry, UI copy/layout, or packaging changes.
+- **Low-level parsing, framing, and arithmetic:** byte-offset checks, UTF-8/ASCII charset validation, case-folding, HTTP header framing, or fixed-width arithmetic bounds. Cover these with unit/property/E2E tests—or, for Noir circuits and Solidity/Rust components, with proof-carrying tools that verify directly against compiled artifacts (e.g., Lean 4, Verus) rather than external shadow models.
+- **Monolithic whole-system composition in one model checker:** external symbolic/state-space provers scale poorly when unrelated primitives are merged into one global state space. Keep each layer scoped to its core protocol invariants with explicit assume/guarantee boundaries (see `Explicitly Out of Scope` below).
+
+### Choosing the right prover
+- **Tamarin Prover:** unbounded multi-session authentication, injectivity, single-use redemption, nullifier/replay uniqueness, mix-up resistance, and trust blast radius.
+- **ProVerif:** cryptographic observational equivalence (unlinkability, commitment/bearer hiding) and `weaksecret` offline dictionary confirmation boundaries.
+- **Quint:** asynchronous browser / Service Worker interleavings, FIFO ordering across handoffs, endpoint retirement lifecycles, and fast scripted trace regressions.
+
+---
+
 ## Hybrid Prover Architecture
 
 No single prover is optimal across stateful trace authentication, cryptographic observational equivalence, and asynchronous browser/Service-Worker state machines. This suite combines three specialized provers:
