@@ -152,7 +152,7 @@ export async function notarizeOAuth(options: {
       if (lost instanceof CeremonyError && NOTARY_FETCHES.has(lost.event))
         throw new CeremonyError(
           lost.event,
-          `The connection closed while you were away. Please start again. ${lost.message}`,
+          `The connection closed before you confirmed. Please start again. ${lost.message}`,
           { cause: lost },
         )
       throw error

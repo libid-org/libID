@@ -59,7 +59,7 @@ const stateOf = (index: number) =>
   new URL(windows[index].location.href).searchParams.get('state') ?? ''
 
 /** What the renewal page of window `index` hears after it offers a return of `ageMs`. */
-function returnTo(index: number, { query = '?code=b', ageMs = 1_000 } = {}) {
+function returnTo(index: number, { query = '?code=b', ageMs = 1_000, waitedMs = 0 } = {}) {
   const page = new FakeBroadcastChannel(`libid-renewal-${stateOf(index).slice('v1.renew.'.length)}`)
   const heard: unknown[] = []
   page.onmessage = ({ data }) => heard.push(data)
@@ -67,6 +67,7 @@ function returnTo(index: number, { query = '?code=b', ageMs = 1_000 } = {}) {
     type: 'renewed-return',
     oauthReturn: { query, fragment: '' },
     returnedAt: Date.now() - ageMs,
+    waitedMs,
   })
   page.close()
   return heard
@@ -102,15 +103,27 @@ it('takes the return of the window a press opened, which has no opener', async (
   expect(ui.renewal!.shown).toBe('ended')
 })
 
-it('counts only the latest window', async () => {
+it('takes a code from an earlier window too', async () => {
   const { accept, outcome } = renewal()
   await vi.advanceTimersByTimeAsync(0)
   ui.renewal!.press()
   ui.renewal!.press()
   expect(stateOf(0)).not.toBe(stateOf(1))
-  expect(returnTo(0, { query: '?code=old' })).toEqual(['superseded'])
-  expect(accept).not.toHaveBeenCalled()
-  expect(returnTo(1)).toEqual(['taken'])
+  expect(returnTo(0)).toEqual(['taken'])
+  await expect(outcome).resolves.toBe('code of ?code=b')
+  expect(accept).toHaveBeenCalledExactlyOnceWith({ query: '?code=b', fragment: '' }, stateOf(0))
+})
+
+it('goes on past a denial or a broken return in an earlier window', async () => {
+  const { accept, outcome } = renewal()
+  await vi.advanceTimersByTimeAsync(0)
+  for (let i = 0; i < 3; i++) ui.renewal!.press()
+  expect(returnTo(0, { query: '?denied' })).toEqual(['refused'])
+  accept.mockImplementationOnce(() => {
+    throw new Error('Invalid OAuth return')
+  })
+  expect(returnTo(1)).toEqual(['refused'])
+  expect(returnTo(2)).toEqual(['taken'])
   await expect(outcome).resolves.toBe('code of ?code=b')
 })
 
@@ -119,7 +132,7 @@ it('takes one return alone', async () => {
   await vi.advanceTimersByTimeAsync(0)
   ui.renewal!.press()
   returnTo(0)
-  expect(returnTo(0, { query: '?code=second' })).toEqual(['superseded'])
+  expect(returnTo(0, { query: '?code=second' })).toEqual([])
   expect(accept).toHaveBeenCalledOnce()
   await outcome
 })
@@ -133,6 +146,17 @@ it('refuses a new code that is itself too old, and the button stays', async () =
   ui.renewal!.press()
   expect(returnTo(1)).toEqual(['taken'])
   await expect(outcome).resolves.toBe('code of ?code=b')
+})
+
+it('counts the age of a new code past a clock that was set back', async () => {
+  const { accept, controller, settled } = renewal()
+  await vi.advanceTimersByTimeAsync(0)
+  ui.renewal!.press()
+  expect(returnTo(0, { ageMs: -5_000, waitedMs: 22_000 })).toEqual(['stale'])
+  expect(accept).not.toHaveBeenCalled()
+  controller.abort(new Error('ended'))
+  await vi.advanceTimersByTimeAsync(0)
+  expect(settled).toHaveBeenCalledOnce()
 })
 
 it('says so when the browser blocks the window, and a later press opens it', async () => {
@@ -152,7 +176,7 @@ it('reports a denial as null and passes on the refusal of any other return', asy
   const denied = renewal()
   await vi.advanceTimersByTimeAsync(0)
   ui.renewal!.press()
-  returnTo(0, { query: '?denied' })
+  expect(returnTo(0, { query: '?denied' })).toEqual(['refused'])
   await expect(denied.outcome).resolves.toBeNull()
 
   const refused = renewal()
@@ -161,7 +185,7 @@ it('reports a denial as null and passes on the refusal of any other return', asy
   })
   await vi.advanceTimersByTimeAsync(0)
   ui.renewal!.press()
-  returnTo(1)
+  expect(returnTo(1)).toEqual(['refused'])
   await expect(refused.outcome).rejects.toThrow('Invalid OAuth return')
 })
 
@@ -184,6 +208,28 @@ it('lets an open window return until 240 s, and offers no other one after 200 s'
   await vi.advanceTimersByTimeAsync(39_999)
   expect(settled).not.toHaveBeenCalled()
   await vi.advanceTimersByTimeAsync(1)
+  expect(settled).toHaveBeenCalledWith(new Error('X did not confirm in time. Please start again.'))
+})
+
+it('waits on for the newer window when an earlier one returns too late', async () => {
+  const { outcome } = renewal()
+  await vi.advanceTimersByTimeAsync(0)
+  ui.renewal!.press()
+  ui.renewal!.press()
+  await vi.advanceTimersByTimeAsync(170_000)
+  expect(returnTo(0, { ageMs: 22_000 })).toEqual(['stale'])
+  expect(returnTo(1)).toEqual(['taken'])
+  await expect(outcome).resolves.toBe('code of ?code=b')
+})
+
+it('answers a return that comes as the wait ends', async () => {
+  const { accept, settled } = renewal()
+  await vi.advanceTimersByTimeAsync(0)
+  ui.renewal!.press()
+  vi.advanceTimersByTime(200_000)
+  expect(returnTo(0)).toEqual(['stale'])
+  await vi.advanceTimersByTimeAsync(0)
+  expect(accept).not.toHaveBeenCalled()
   expect(settled).toHaveBeenCalledWith(new Error('X did not confirm in time. Please start again.'))
 })
 

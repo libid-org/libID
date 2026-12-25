@@ -142,6 +142,7 @@ export function eventView(feed: EventFeed) {
         /** No new window from here on; one already open may still return. */
         close() {
           button.remove()
+          label.textContent = messages.renewalClosed(platform)
         },
         /** Back to the progress, unless the run ended and its outcome stands here. */
         end() {

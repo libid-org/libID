@@ -1,11 +1,11 @@
 import { readRenewal, readRenewalState } from '../navigation.js'
 import { messages } from '../uiMessages.js'
 import {
+  ageOf,
   isRenewalAnswer,
   openRenewalChannel,
   RENEWED_RETURN_MS,
   type RenewalAnswer,
-  type RenewedReturn,
 } from './renewalChannel.js'
 import { adoptShell, failView } from './ui.js'
 
@@ -16,7 +16,7 @@ const QUIET_OFFERS = 2
 
 const answers: Record<RenewalAnswer, string> = {
   taken: messages.renewalTaken,
-  superseded: messages.renewalSuperseded,
+  refused: messages.renewalRefused,
   stale: messages.renewalStale,
 }
 
@@ -29,19 +29,20 @@ export function startRenewal(fragment: string): void {
     if (!value) throw new TypeError(messages.invalidOAuthState)
     const shell = adoptShell()
     const channel = openRenewalChannel(value)
-    let offer: RenewedReturn | null = { type: 'renewed-return', ...input }
+    let ended = false
     let offers = 0
     const end = (answer: RenewalAnswer) => {
       clearInterval(timer)
-      offer = null
+      ended = true
       channel.close()
       shell.fail(answers[answer])
-      if (answer === 'taken') window.close()
+      if (answer !== 'stale') window.close()
     }
     const send = () => {
-      if (!offer) return
-      if (Date.now() - offer.returnedAt >= RENEWED_RETURN_MS) return end('stale')
-      channel.postMessage(offer)
+      if (ended) return
+      const waitedMs = performance.now()
+      if (ageOf({ ...input, waitedMs }) >= RENEWED_RETURN_MS) return end('stale')
+      channel.postMessage({ type: 'renewed-return', ...input, waitedMs })
       if (++offers > QUIET_OFFERS) shell.label.textContent = messages.renewalUnanswered
     }
     channel.onmessage = ({ data }) => {
