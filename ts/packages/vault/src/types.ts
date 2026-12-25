@@ -1,33 +1,35 @@
 import type { Bytes } from './bytes.js'
 import type { FORMAT_VERSION } from './db.js'
-import type { UnlockProtection } from './protection.js'
 import type { Fields } from './readers.js'
-import type {
-  SealBatchContext,
-  UnsealBatchContext,
-  WrappingPrivateKeyLease,
-  WrappingPublicKey,
-} from './seal.js'
+import type { Open, Seal, WrappingPublicKey } from './seal.js'
 
-/** Unprotected header payload: both private halves protected by non-extractable browser CryptoKeys. */
-export interface UnprotectedHeaderProtection {
+/** Header of an unprotected vault: one non-extractable browser key seals every key record. */
+export interface UnprotectedHeader {
+  readonly v: typeof FORMAT_VERSION
   readonly kind: 'none'
-  /** Non-extractable WebCrypto ECDH P-256 private key (`usages: ['deriveKey']`). */
-  readonly p256PrivateKey: CryptoKey
-  /** Non-extractable WebCrypto AES-256-GCM key (`usages: ['encrypt', 'decrypt']`). */
-  readonly mlKemWrapKey: CryptoKey
-  /** Fresh 96-bit AES-GCM IV for `wrappedMlKemSeed`. */
+  /** Random id telling two unprotected headers apart, since `CryptoKey`s cannot be compared. */
+  readonly id: Bytes
+  /** Non-extractable WebCrypto AES-256-GCM key. */
+  readonly key: CryptoKey
+}
+
+/** Header of a protected vault: both hybrid private halves wrapped under PRF-derived AES-256-GCM keys. */
+export interface ProtectedHeader {
+  readonly v: typeof FORMAT_VERSION
+  readonly kind: 'passkey'
+  readonly wrappingPublicKey: WrappingPublicKey
+  readonly credentialId: Bytes
+  readonly salt: Bytes
+  readonly p256Iv: Bytes
+  /** PKCS#8 P-256 private key wrapped with AES-256-GCM under KEK_p256. */
+  readonly wrappedP256PrivateKey: Bytes
   readonly mlKemIv: Bytes
-  /** 64-byte FIPS 203 ML-KEM-768 seed encrypted under `mlKemWrapKey`. */
+  /** 64-byte ML-KEM-768 seed encrypted with AES-256-GCM under KEK_mlkem. */
   readonly wrappedMlKemSeed: Bytes
 }
 
-/** The single `meta/header` record: the per-vault hybrid wrapping key pair and its protection. */
-export interface HeaderRecord {
-  readonly v: typeof FORMAT_VERSION
-  readonly wrappingPublicKey: WrappingPublicKey
-  readonly protection: UnprotectedHeaderProtection | UnlockProtection
-}
+/** The single `meta/header` record. */
+export type HeaderRecord = UnprotectedHeader | ProtectedHeader
 
 /** Common fields present on every key record regardless of key type. */
 export interface KeyFields<T extends string = string> {
@@ -49,6 +51,8 @@ export type KeyRecord<T extends string = string> = KeyFields<T> & Readonly<Field
 export interface NewKeyRequest {
   readonly scope: string
   readonly label?: string
+  /** Aborted by `Vault.close()`; cancels an open prompt. */
+  readonly signal: AbortSignal
 }
 
 /** Freshly generated key material ready to be serialized into its stored record part. */
@@ -56,8 +60,8 @@ export interface NewKey<Part extends object = object> {
   readonly publicKey: Bytes
   /** Canonical identity bytes hashed with `(scope, type)` to derive the deterministic key id. */
   readonly identity: Bytes
-  /** Produces the key type's own stored fields for `fields` under `header`. */
-  part(fields: KeyFields, header: HeaderRecord): Promise<Part>
+  /** Produces the key type's own stored fields for `fields`, sealing private material with `seal`. */
+  part(fields: KeyFields, seal: Seal): Promise<Part>
   /** Best-effort zeroing of secret buffers held by this key once stored or abandoned. */
   erase(): void
 }
@@ -66,23 +70,16 @@ export interface NewKey<Part extends object = object> {
 export interface PresentedKey<Part extends object = object> {
   readonly identity: Bytes
   /** Verifies that an already-stored record matches the presented credential (e.g. its live assertion). */
-  verifyStored?(record: KeyFields & Part): boolean
+  verifyStored(record: KeyFields & Part): boolean
   /** Completes public-key recovery when the scope does not already store this key. */
-  complete(isClosed?: () => boolean): Promise<NewKey<Part>>
+  complete(): Promise<NewKey<Part>>
 }
 
-/** Stored key record paired with the header read in the same transaction and an accessor for unsealing. */
+/** Stored key record paired with the way to open what is sealed inside it. */
 export interface StoredKey<Part extends object = object> {
   readonly record: KeyFields & Part
-  readonly header: HeaderRecord
-  /** Acquires a short-lived lease over the wrapping private material. Caller must call `release()`. */
-  wrappingPrivateKey(): Promise<WrappingPrivateKeyLease>
-}
-
-/** Pre-expanded sealing/unsealing state shared across all records during `protect()`. */
-export interface ResealBatch {
-  readonly unseal: UnsealBatchContext
-  readonly seal: SealBatchContext
+  /** Derives the cipher opening the record; throws `locked` while the vault is locked. */
+  readonly open: Open
 }
 
 /**
@@ -100,7 +97,7 @@ export type KeyType<
     | {
         readonly canAdd: true
         /** Starts a prompt before any await to discover an existing external key in `scope`. */
-        add(scope: string): Promise<PresentedKey<Part>>
+        add(scope: string, signal: AbortSignal): Promise<PresentedKey<Part>>
       }
   )
 
@@ -126,21 +123,17 @@ export interface KeyTypeBase<
   /** Projects public metadata beyond common fields onto `KeyInfo`. */
   info(part: Part): Info
   /** Validates key-type-specific sign options synchronously before storage I/O or prompts. */
-  parseSignOptions?(options: unknown, data: Bytes): SignOpts
+  parseSignOptions(options: unknown, data: Bytes): SignOpts
   /** Generates a fresh key (not yet stored). */
   generate(request: NewKeyRequest): Promise<NewKey<Part>>
   /** Signs `data` and verifies the signature under the stored public key before returning. */
   sign(
-    key: Fields,
     data: Bytes,
     load: () => Promise<StoredKey<Part>>,
     options: SignOpts,
-    identity?: Bytes,
+    signal: AbortSignal,
+    identity: Bytes | undefined,
   ): Promise<Sig>
-  /** Re-seals the key record to a new `wrappingPublicKey` during `protect()`; returns `undefined` if unsealed. */
-  reseal(
-    stored: StoredKey<Part>,
-    wrappingPublicKey: WrappingPublicKey,
-    batch: ResealBatch,
-  ): Promise<Part | undefined>
+  /** Re-seals the stored key during `protect()`; returns `undefined` when nothing in it is sealed. */
+  reseal(stored: StoredKey<Part>, seal: Seal): Promise<Part | undefined>
 }

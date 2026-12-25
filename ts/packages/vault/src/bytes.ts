@@ -28,9 +28,13 @@ export function isUint8Array(value: unknown): value is Uint8Array {
   )
 }
 
-/** Strict check for a byte array read from IndexedDB (must be backed by a plain ArrayBuffer). */
+/** Strict check for a byte array read from IndexedDB: on a plain ArrayBuffer, and not a resizable one, which WebCrypto refuses. */
 export function isBytes(value: unknown): value is Bytes {
-  return value instanceof Uint8Array && value.buffer instanceof ArrayBuffer
+  return (
+    value instanceof Uint8Array &&
+    value.buffer instanceof ArrayBuffer &&
+    !(value.buffer as { resizable?: boolean }).resizable
+  )
 }
 
 export function isUint(value: unknown): value is number {
@@ -120,14 +124,6 @@ export function fromHex(hex: string): Bytes {
   const out = new Uint8Array(new ArrayBuffer(hex.length / 2))
   for (let i = 0; i < out.byteLength; i++) {
     out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16)
-  }
-  return out
-}
-
-export function toHex(bytes: Uint8Array): string {
-  let out = ''
-  for (const byte of bytes) {
-    out += byte.toString(16).padStart(2, '0')
   }
   return out
 }

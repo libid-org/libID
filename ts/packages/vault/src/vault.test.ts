@@ -5,13 +5,10 @@ import { ed25519 } from '@noble/curves/ed25519.js'
 import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { keccak_256 } from '@noble/hashes/sha3.js'
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js'
-import { beforeEach, describe, expect, it } from 'vitest'
-import { copyBytes, toHex } from './bytes.js'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { VaultError } from './errors.js'
 import { type KeyInfo, type KeyTypeName, type Signature, Vault } from './index.js'
 import { keyTypes } from './key-types.js'
-import { generateWrappingKeyPair } from './seal.js'
-import { KEYS_STORE } from './storage.js'
 import {
   FakeWebAuthn,
   installFakeIndexedDb,
@@ -19,8 +16,8 @@ import {
   putRawKey,
   readRawHeader,
   readRawKey,
+  toHex,
   uniqueDbName,
-  withRawStore,
 } from './test-helpers.js'
 
 describe('Vault core API and key types', () => {
@@ -34,7 +31,7 @@ describe('Vault core API and key types', () => {
     expect(await vault.state()).toBe('empty')
     const scope = vault.scope('https://app.example')
     expect(scope.name).toBe('https://app.example')
-    expect(await scope.list()).toEqual([])
+    expect((await scope.list()).keys).toEqual([])
     expect(await vault.state()).toBe('empty')
 
     const key = await scope.generate('ed25519', { label: 'Primary' })
@@ -45,7 +42,7 @@ describe('Vault core API and key types', () => {
     expect(key.publicKey).toHaveLength(32)
     expect(key.createdAt).toBeInstanceOf(Date)
 
-    const listed = await scope.list()
+    const listed = (await scope.list()).keys
     expect(listed).toHaveLength(1)
     expect(listed[0]?.id).toBe(key.id)
     expect(listed[0]?.label).toBe('Primary')
@@ -176,8 +173,8 @@ describe('Vault core API and key types', () => {
     const keyA = await scopeA.generate('ed25519')
     const keyB = await scopeB.generate('secp256k1')
 
-    expect((await scopeA.list()).map((k) => k.id)).toEqual([keyA.id])
-    expect((await scopeB.list()).map((k) => k.id)).toEqual([keyB.id])
+    expect((await scopeA.list()).keys.map((k) => k.id)).toEqual([keyA.id])
+    expect((await scopeB.list()).keys.map((k) => k.id)).toEqual([keyB.id])
 
     // Cross-scope sign/delete rejected with TypeError
     await expect(scopeB.sign(keyA, new Uint8Array([1]))).rejects.toThrow(TypeError)
@@ -193,7 +190,7 @@ describe('Vault core API and key types', () => {
     // Delete single key and verify idempotent delete + not-found on sign
     await scopeA.delete(keyA)
     await scopeA.delete(keyA)
-    expect(await scopeA.list()).toEqual([])
+    expect((await scopeA.list()).keys).toEqual([])
     await expect(scopeA.sign(keyA, new Uint8Array([1]))).rejects.toMatchObject({
       name: 'VaultError',
       code: 'not-found',
@@ -203,7 +200,7 @@ describe('Vault core API and key types', () => {
     // Wipe removes all scopes and header
     await vault.wipe()
     expect(await vault.state()).toBe('empty')
-    expect(await scopeB.list()).toEqual([])
+    expect((await scopeB.list()).keys).toEqual([])
 
     // Invalid scope names, labels, data, and types throw TypeError
     expect(() => vault.scope('')).toThrow(TypeError)
@@ -262,9 +259,9 @@ describe('Vault core API and key types', () => {
     })
 
     expect(await vault.state()).toBe('empty')
-    expect(await scope.list()).toEqual([])
+    expect((await scope.list()).keys).toEqual([])
     const fresh = await scope.generate('ml-dsa-65')
-    expect((await scope.list()).map((k) => k.id)).toEqual([fresh.id])
+    expect((await scope.list()).keys.map((k) => k.id)).toEqual([fresh.id])
     vault.close()
   })
 
@@ -278,9 +275,54 @@ describe('Vault core API and key types', () => {
       'unsupported',
       'locked',
       'protected',
+      'unprotected',
+      'replaced',
     ] as const) {
       expect(new VaultError(code, 'x').retryable).toBe(false)
     }
+  })
+
+  it('rejects sign options where there are none, before any prompt', async () => {
+    const webauthn = new FakeWebAuthn()
+    webauthn.install()
+    try {
+      const vault = await Vault.open({ name: uniqueDbName('no-options') })
+      const scope = vault.scope('app')
+      const options = [{ prehashed: true }] as unknown as []
+      for (const key of [await scope.generate('ed25519'), await scope.generate('passkey')]) {
+        await expect(scope.sign(key, new Uint8Array(1), ...options)).rejects.toThrow(TypeError)
+      }
+      expect(webauthn.getCalls).toBe(0)
+      vault.close()
+    } finally {
+      webauthn.uninstall()
+    }
+  })
+
+  it('opens only where WebCrypto is available', async () => {
+    vi.stubGlobal('crypto', { getRandomValues: () => {} })
+    try {
+      await expect(Vault.open()).rejects.toMatchObject({ code: 'unsupported', retryable: false })
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('does not open when its first header read fails', async () => {
+    const name = uniqueDbName('open-hiccup')
+    ;(await Vault.open({ name })).close()
+    const { transaction } = IDBDatabase.prototype
+    const spy = vi.spyOn(IDBDatabase.prototype, 'transaction').mockImplementation(function (
+      this: IDBDatabase,
+      ...args
+    ) {
+      // The first one, while opening the database, checks its schema
+      if (spy.mock.calls.length > 1) throw new DOMException('Transient IDB hiccup', 'UnknownError')
+      return transaction.apply(this, args)
+    })
+    await expect(Vault.open({ name })).rejects.toMatchObject({ code: 'unavailable' })
+    expect(spy).toHaveBeenCalledTimes(2)
+    spy.mockRestore()
   })
 
   it('rejects unknown OpenOptions, null key refs, and closed-vault passkey ops before prompting', async () => {
@@ -351,7 +393,7 @@ describe('Vault core API and key types', () => {
       genericEdSig.bytes = new Uint8Array(64)
     }
 
-    const keys: KeyInfo[] = await scope.list()
+    const keys: KeyInfo[] = (await scope.list()).keys
     for (const k of keys) {
       await scope.sign(k, snapshot)
       if (false as boolean) {
@@ -364,48 +406,21 @@ describe('Vault core API and key types', () => {
     vault.close()
   })
 
-  it('fails closed before committing in delete() on corrupted/tampered/incompatible records and emits zero onChange for missing keys', async () => {
+  it('deletes readable and unreadable records, but nothing under a header other than the pinned one, and emits zero onChange for missing keys', async () => {
     const name = uniqueDbName('delete-guards')
     const vault = await Vault.open({ name })
     const scope = vault.scope('app')
     const key = await scope.generate('ed25519')
     const other = await scope.generate('ed25519')
 
-    // Invalid key.type -> TypeError
-    await expect(scope.delete({ ...key, type: 'bogus' as 'ed25519' })).rejects.toThrow(TypeError)
-
-    // Corrupted record shape at target slot -> corrupted AND record survives untouched
+    // Malformed, tampered (id mismatch), and future records are all deleted without being parsed
     const raw = (await readRawKey(name, 'app', key.id)) as Record<string, unknown>
-    await putRawKey(name, { ...raw, extraField: true })
-    await expect(scope.delete(key)).rejects.toMatchObject({ code: 'corrupted' })
-    expect(await readRawKey(name, 'app', key.id)).toBeDefined()
-
-    // Valid-looking publicKey swapped from another key (mismatched deterministic id) -> corrupted AND survives
-    await putRawKey(name, { ...raw, publicKey: other.publicKey })
-    await expect(scope.delete(key)).rejects.toMatchObject({ code: 'corrupted' })
-    expect(await readRawKey(name, 'app', key.id)).toBeDefined()
+    for (const bad of [{ extraField: true }, { publicKey: other.publicKey }, { type: 'future' }]) {
+      await putRawKey(name, { ...raw, ...bad })
+      await scope.delete(key)
+      expect(await readRawKey(name, 'app', key.id)).toBeUndefined()
+    }
     await putRawKey(name, raw)
-
-    // Future unknown key type at target slot -> incompatible AND survives
-    await withRawStore(name, KEYS_STORE, 'readwrite', (store) => {
-      store.put({
-        v: 1,
-        scope: 'app',
-        id: 'future-id',
-        type: 'future-pq-sig',
-        publicKey: new Uint8Array(32),
-        createdAt: Date.now(),
-      })
-      return undefined
-    })
-    await expect(scope.delete({ ...key, id: 'future-id' })).rejects.toMatchObject({
-      code: 'incompatible',
-    })
-    expect(await readRawKey(name, 'app', 'future-id')).toBeDefined()
-    await withRawStore(name, KEYS_STORE, 'readwrite', (store) => {
-      store.delete(['app', 'future-id'])
-      return undefined
-    })
 
     // Missing key delete emits zero onChange events (local notifications are synchronous)
     let changes = 0
@@ -418,30 +433,17 @@ describe('Vault core API and key types', () => {
     await scope.delete(other)
     expect(changes).toBe(1)
 
-    // Swapped protected header.wrappingPublicKey aborts delete() BEFORE removing the key!
+    // A header other than the pinned one aborts delete() BEFORE removing the key!
     const webauthn = new FakeWebAuthn()
     webauthn.install()
     try {
       await vault.protect()
-      const protHeader = (await readRawHeader(name)) as {
-        v: number
-        wrappingPublicKey: { p256: Uint8Array; mlKem768: Uint8Array }
-        protection: Record<string, unknown>
-      }
-      const attacker = await generateWrappingKeyPair(false)
-      try {
-        await putRawHeader(name, {
-          ...protHeader,
-          wrappingPublicKey: {
-            p256: copyBytes(attacker.publicKey.p256),
-            mlKem768: copyBytes(attacker.publicKey.mlKem768),
-          },
-        })
-      } finally {
-        attacker.erase()
-      }
+      await putRawHeader(name, {
+        ...((await readRawHeader(name)) as object),
+        salt: new Uint8Array(32),
+      })
       const changesBefore = changes
-      await expect(scope.delete(key)).rejects.toMatchObject({ code: 'corrupted' })
+      await expect(scope.delete(key)).rejects.toMatchObject({ code: 'replaced' })
       expect(await readRawKey(name, 'app', key.id)).toBeDefined()
       expect(changes).toBe(changesBefore)
     } finally {

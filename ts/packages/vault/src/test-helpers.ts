@@ -137,6 +137,8 @@ export interface FakeAuthenticatorConfig {
   rpIdOverride?: string | undefined
   /** Override `origin` written into `clientDataJSON`. */
   origin: string
+  /** Overrides fields of the `clientDataJSON` that `get()` signs. */
+  clientData?: { origin?: string; type?: string; challenge?: string } | undefined
   /** Hook invoked synchronously when `credentials.create` is called. */
   onCreate?: (() => void) | undefined
   /** Hook invoked synchronously when `credentials.get` is called. */
@@ -214,6 +216,7 @@ class FakePublicKeyCredential {
   }
 
   static getClientCapabilities: (() => Promise<Record<string, boolean | undefined>>) | undefined
+  static signalUnknownCredential: ((o: { credentialId: string }) => Promise<void>) | undefined
 }
 
 export class FakeWebAuthn {
@@ -225,6 +228,8 @@ export class FakeWebAuthn {
     clientCapabilityPrf: true,
     origin: 'https://vault.example',
   }
+  /** Base64url ids reported through `PublicKeyCredential.signalUnknownCredential()`. */
+  readonly forgotten: string[] = []
   createCalls = 0
   getCalls = 0
 
@@ -245,6 +250,10 @@ export class FakeWebAuthn {
     FakePublicKeyCredential.getClientCapabilities = async () => ({
       'extension:prf': this.config.clientCapabilityPrf,
     })
+
+    FakePublicKeyCredential.signalUnknownCredential = async ({ credentialId }) => {
+      this.forgotten.push(credentialId)
+    }
 
     Object.defineProperty(globalThis, 'PublicKeyCredential', {
       value: FakePublicKeyCredential,
@@ -272,8 +281,8 @@ export class FakeWebAuthn {
     Object.defineProperty(globalThis, 'navigator', {
       value: {
         credentials: {
-          create: (opts: CredentialCreationOptions) => this.#create(opts),
-          get: (opts: CredentialRequestOptions) => this.#get(opts),
+          create: (opts: CredentialCreationOptions) => abortable(this.#create(opts), opts.signal),
+          get: (opts: CredentialRequestOptions) => abortable(this.#get(opts), opts.signal),
         },
         storage: {
           persist: () => {
@@ -414,6 +423,7 @@ export class FakeWebAuthn {
         type: 'webauthn.get',
         challenge: toBase64Url(challenge),
         origin: this.config.origin,
+        ...this.config.clientData,
       }),
     )
     const rpId = this.config.rpIdOverride ?? new URL(this.config.origin).hostname
@@ -459,6 +469,16 @@ export class FakeWebAuthn {
   }
 }
 
+function abortable<T>(prompt: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) throw new Error('Vault must pass a signal to every prompt')
+  return Promise.race([
+    prompt,
+    new Promise<never>((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason))
+    }),
+  ])
+}
+
 function toBytes(source: BufferSource): Bytes {
   if (ArrayBuffer.isView(source)) {
     return copyBytes(new Uint8Array(source.buffer, source.byteOffset, source.byteLength))
@@ -470,4 +490,12 @@ function extractPrfInput(extensions: unknown): Bytes | undefined {
   const first = (extensions as { prf?: { eval?: { first?: BufferSource } } } | undefined)?.prf?.eval
     ?.first
   return first ? toBytes(first) : undefined
+}
+
+export function toHex(bytes: Uint8Array): string {
+  let out = ''
+  for (const byte of bytes) {
+    out += byte.toString(16).padStart(2, '0')
+  }
+  return out
 }

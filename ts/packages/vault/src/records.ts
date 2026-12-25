@@ -1,16 +1,16 @@
 import { sha256 } from '@noble/hashes/sha2.js'
-import { type Bytes, encode, isString, toBase64Url } from './bytes.js'
+import { type Bytes, encode, equalBytes, isString, toBase64Url } from './bytes.js'
 import { FORMAT_VERSION } from './db.js'
-import { VaultError } from './errors.js'
+import { VaultError, webCryptoError } from './errors.js'
 import { isKeyTypeName, isWellFormedKeyTypeName, type KeyTypeName, keyType } from './key-types.js'
-import { isP256Spki, P256_ECDH } from './p256-spki.js'
-import { parseUnlockProtection, UNLOCK_KIND } from './protection.js'
+import { isP256Spki } from './p256-spki.js'
+import { SALT_LENGTH, UNLOCK_KIND } from './protection.js'
 import {
   assertOnlyFields,
   corrupted,
-  type ExpectedCryptoKey,
+  type Fields,
   readBytes,
-  readCryptoKey,
+  readMinBytes,
   readObject,
   readString,
   readUint,
@@ -22,9 +22,12 @@ import {
   isMlKemPublicKey,
   ML_KEM_PUBLIC_KEY_LENGTH,
   ML_KEM_SEED_LENGTH,
+  randomBytes,
+  SEAL_KEY_USAGES,
   type WrappingPublicKey,
 } from './seal.js'
-import type { HeaderRecord, KeyRecord, UnprotectedHeaderProtection } from './types.js'
+import type { HeaderRecord, KeyRecord, ProtectedHeader, UnprotectedHeader } from './types.js'
+import { MAX_CREDENTIAL_ID_LENGTH } from './webauthn.js'
 
 // Storage format v1 key-id domain separator and metadata bounds.
 const DOMAIN_KEY_ID = 'vault/v1/key-id'
@@ -37,19 +40,15 @@ const MAX_TIMESTAMP_MS = 8_640_000_000_000_000
 
 const KEY_FIELDS = ['v', 'scope', 'id', 'type', 'publicKey', 'createdAt', 'label'] as const
 
-const EXPECTED_P256_PRIVATE_KEY: ExpectedCryptoKey = {
-  type: 'private',
-  extractable: false,
-  algorithm: { name: P256_ECDH.name, namedCurve: P256_ECDH.namedCurve },
-  usages: ['deriveKey'],
-}
-
-const EXPECTED_MLKEM_WRAP_KEY: ExpectedCryptoKey = {
-  type: 'secret',
-  extractable: false,
-  algorithm: { name: AES_GCM_256.name, length: AES_GCM_256.length },
-  usages: ['encrypt', 'decrypt'],
-}
+const PROTECTED_BYTES = [
+  'credentialId',
+  'salt',
+  'p256Iv',
+  'wrappedP256PrivateKey',
+  'mlKemIv',
+  'wrappedMlKemSeed',
+] as const satisfies readonly (keyof ProtectedHeader)[]
+const UNPROTECTED_ID_LENGTH = 16
 
 /** Well-formed UTF-16 string of 1..MAX_SCOPE_NAME_LENGTH code units (compared literally, no normalization). */
 export function isScopeName(value: unknown): value is string {
@@ -135,45 +134,80 @@ function parseWrappingPublicKey(value: unknown): WrappingPublicKey {
 export function parseHeader(value: unknown): HeaderRecord {
   const header = readObject(value, 'header')
   const v = readVersion(header.v, 'header.v')
-  assertOnlyFields(header, 'header', ['v', 'wrappingPublicKey', 'protection'])
+  if (header.kind === UNLOCK_KIND) return parseProtectedHeader(header, v)
+  if (header.kind !== 'none') throw corrupted('header.kind')
+  assertOnlyFields(header, 'header', ['v', 'kind', 'id', 'key'])
   return {
     v,
-    wrappingPublicKey: parseWrappingPublicKey(header.wrappingPublicKey),
-    protection: parseProtection(header.protection),
+    kind: 'none',
+    id: readBytes(header.id, 'header.id', UNPROTECTED_ID_LENGTH),
+    key: readHeaderKey(header.key),
   }
 }
 
-function parseProtection(value: unknown): HeaderRecord['protection'] {
-  const protection = readObject(value, 'header.protection')
-  if (protection.kind === UNLOCK_KIND) return parseUnlockProtection(protection)
-  if (protection.kind !== 'none') throw corrupted('header.protection.kind')
-  assertOnlyFields(protection, 'header.protection', [
-    'kind',
-    'p256PrivateKey',
-    'mlKemWrapKey',
-    'mlKemIv',
-    'wrappedMlKemSeed',
-  ])
-  const unprotected: UnprotectedHeaderProtection = {
-    kind: 'none',
-    p256PrivateKey: readCryptoKey(
-      protection.p256PrivateKey,
-      'header.protection.p256PrivateKey',
-      EXPECTED_P256_PRIVATE_KEY,
+/** The key of an unprotected header: AES-256-GCM, never extractable, and with no other use. */
+function readHeaderKey(value: unknown): CryptoKey {
+  if (typeof CryptoKey === 'undefined' || !(value instanceof CryptoKey)) {
+    throw corrupted('header.key')
+  }
+  const { name, length } = value.algorithm as AesKeyAlgorithm
+  if (
+    value.extractable ||
+    name !== AES_GCM_256.name ||
+    length !== AES_GCM_256.length ||
+    !SEAL_KEY_USAGES.every((usage) => value.usages.includes(usage))
+  ) {
+    throw corrupted('header.key')
+  }
+  return value
+}
+
+function parseProtectedHeader(header: Fields, v: typeof FORMAT_VERSION): ProtectedHeader {
+  assertOnlyFields(header, 'header', ['v', 'kind', 'wrappingPublicKey', ...PROTECTED_BYTES])
+  const credentialId = readMinBytes(header.credentialId, 'header.credentialId', 1)
+  if (credentialId.byteLength > MAX_CREDENTIAL_ID_LENGTH) throw corrupted('header.credentialId')
+  return {
+    v,
+    kind: UNLOCK_KIND,
+    wrappingPublicKey: parseWrappingPublicKey(header.wrappingPublicKey),
+    credentialId,
+    salt: readBytes(header.salt, 'header.salt', SALT_LENGTH),
+    p256Iv: readBytes(header.p256Iv, 'header.p256Iv', IV_LENGTH),
+    wrappedP256PrivateKey: readMinBytes(
+      header.wrappedP256PrivateKey,
+      'header.wrappedP256PrivateKey',
+      AES_GCM_TAG_LENGTH + 1,
     ),
-    mlKemWrapKey: readCryptoKey(
-      protection.mlKemWrapKey,
-      'header.protection.mlKemWrapKey',
-      EXPECTED_MLKEM_WRAP_KEY,
-    ),
-    mlKemIv: readBytes(protection.mlKemIv, 'header.protection.mlKemIv', IV_LENGTH),
+    mlKemIv: readBytes(header.mlKemIv, 'header.mlKemIv', IV_LENGTH),
     wrappedMlKemSeed: readBytes(
-      protection.wrappedMlKemSeed,
-      'header.protection.wrappedMlKemSeed',
+      header.wrappedMlKemSeed,
+      'header.wrappedMlKemSeed',
       ML_KEM_SEED_LENGTH + AES_GCM_TAG_LENGTH,
     ),
   }
-  return unprotected
+}
+
+/** Creates the header of a new unprotected vault. */
+export async function createUnprotectedHeader(): Promise<UnprotectedHeader> {
+  try {
+    const key = await crypto.subtle.generateKey(AES_GCM_256, false, SEAL_KEY_USAGES)
+    return { v: FORMAT_VERSION, kind: 'none', id: randomBytes(UNPROTECTED_ID_LENGTH), key }
+  } catch (cause) {
+    throw webCryptoError('WebCrypto failed to initialize the vault key', cause)
+  }
+}
+
+/** Whether two headers are the same vault, byte for byte in a protected one. */
+export function sameHeader(a: HeaderRecord | undefined, b: HeaderRecord | undefined): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  if (a.kind === 'none') return b.kind === 'none' && equalBytes(a.id, b.id)
+  return (
+    b.kind !== 'none' &&
+    equalBytes(a.wrappingPublicKey.p256, b.wrappingPublicKey.p256) &&
+    equalBytes(a.wrappingPublicKey.mlKem768, b.wrappingPublicKey.mlKem768) &&
+    PROTECTED_BYTES.every((field) => equalBytes(a[field], b[field]))
+  )
 }
 
 /**

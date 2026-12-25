@@ -102,7 +102,7 @@ test.describe('ACID crash & tab-close atomicity (Chromium)', () => {
       const v = await Vault.open({ name })
       const state = await v.state()
       const scope = v.scope('crash-scope')
-      const keys = await scope.list()
+      const keys = (await scope.list()).keys
       if (state === 'locked') {
         await v.unlock()
       }

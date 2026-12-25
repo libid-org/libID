@@ -1,4 +1,3 @@
-import { toHex } from './bytes.js'
 import { request, type Store } from './db.js'
 import { corrupted } from './readers.js'
 import { parseHeader } from './records.js'
@@ -12,21 +11,12 @@ export const HEADER_KEY = 'header'
 
 /**
  * Reads and validates `meta/header`, or returns `undefined` for an empty vault.
- * Fails closed (`corrupted`) if any foreign record exists in `meta`, or if key records
- * exist without a header (a deleted header must never downgrade a vault to empty/unprotected).
+ * Fails closed (`corrupted`) if key records exist without a header, since a deleted header must
+ * never make a vault look empty.
  */
 export async function readHeader(tx: IDBTransaction): Promise<HeaderRecord | undefined> {
-  const meta = tx.objectStore(META_STORE)
-  const [present, value, keys] = await Promise.all([
-    request(meta.count(HEADER_KEY)),
-    request(meta.get(HEADER_KEY)),
-    request(meta.getAllKeys(null, 2)),
-  ])
-  const foreign = keys.find((key) => key !== HEADER_KEY)
-  if (foreign !== undefined) {
-    throw corrupted(`meta: unexpected record ${formatIdbKey(foreign)}`)
-  }
-  if (present) return parseHeader(value)
+  const value = await request<unknown>(tx.objectStore(META_STORE).get(HEADER_KEY))
+  if (value !== undefined) return parseHeader(value)
   if (await request(tx.objectStore(KEYS_STORE).count())) {
     throw corrupted('key records exist without a vault header')
   }
@@ -37,20 +27,24 @@ export function getKeyRecord(tx: IDBTransaction, scope: string, id: string): Pro
   return request(tx.objectStore(KEYS_STORE).get([scope, id]))
 }
 
-export function listKeyRecords(tx: IDBTransaction, scope: string): Promise<unknown[]> {
-  return request(tx.objectStore(KEYS_STORE).getAll(scopeRange(scope)))
+export interface StoredRecords {
+  readonly keys: IDBValidKey[]
+  readonly values: unknown[]
 }
 
-export async function listAllKeyRecords(
-  tx: IDBTransaction,
-): Promise<{ keys: IDBValidKey[]; values: unknown[] }> {
+/** Reads the raw records of `scope`, or of every scope, with their primary keys. */
+export async function listKeyRecords(tx: IDBTransaction, scope?: string): Promise<StoredRecords> {
   const store = tx.objectStore(KEYS_STORE)
-  const [keys, values] = await Promise.all([request(store.getAllKeys()), request(store.getAll())])
+  const range = scope === undefined ? undefined : scopeRange(scope)
+  const [keys, values] = await Promise.all([
+    request(store.getAllKeys(range)),
+    request<unknown[]>(store.getAll(range)),
+  ])
   return { keys, values }
 }
 
-export function addHeader(tx: IDBTransaction, header: HeaderRecord): void {
-  tx.objectStore(META_STORE).add(header, HEADER_KEY)
+export function listRecordKeys(tx: IDBTransaction): Promise<IDBValidKey[]> {
+  return request(tx.objectStore(KEYS_STORE).getAllKeys())
 }
 
 export function putHeader(tx: IDBTransaction, header: HeaderRecord): void {
@@ -65,24 +59,17 @@ export function putKeyRecord(tx: IDBTransaction, record: KeyRecord): void {
   tx.objectStore(KEYS_STORE).put(record)
 }
 
-export function deleteKeyRecord(tx: IDBTransaction, scope: string, id: string): void {
-  tx.objectStore(KEYS_STORE).delete([scope, id])
+/** Deletes `record`, and returns whether there was one. */
+export async function deleteKeyRecord(tx: IDBTransaction, record: IDBKeyRange): Promise<boolean> {
+  const store = tx.objectStore(KEYS_STORE)
+  if (!(await request(store.count(record)))) return false
+  store.delete(record)
+  return true
 }
 
 export function clearAll(tx: IDBTransaction): void {
   tx.objectStore(META_STORE).clear()
   tx.objectStore(KEYS_STORE).clear()
-}
-
-function formatIdbKey(key: IDBValidKey): string {
-  if (typeof key === 'string') return JSON.stringify(key)
-  if (typeof key === 'number') return String(key)
-  if (key instanceof Date) return `Date ${key.toISOString()}`
-  if (Array.isArray(key)) return `[${key.map(formatIdbKey).join(', ')}]`
-  const bytes = ArrayBuffer.isView(key)
-    ? new Uint8Array(key.buffer, key.byteOffset, key.byteLength)
-    : new Uint8Array(key)
-  return `bytes ${toHex(bytes)}`
 }
 
 // `scope + '\0'` is the smallest UTF-16 string strictly greater than `scope`, so the half-open

@@ -1,6 +1,5 @@
 import { sha256 } from '@noble/hashes/sha2.js'
-import { type Bytes, equalBytes } from './bytes.js'
-import { closedError } from './connection.js'
+import { type Bytes, equalBytes, toBase64Url, wipeBytes } from './bytes.js'
 import { VaultError } from './errors.js'
 
 export const ES256_ALG = -7
@@ -17,8 +16,8 @@ const FLAG_UP_AND_UV = 0x05
 const FOCUS_WAIT_MS = 2000
 const utf8 = new TextEncoder()
 
-/** Starts a WebAuthn ceremony prompt. */
-export type StartPrompt = () => Promise<Credential | null>
+/** Starts a WebAuthn ceremony prompt, which must be given `signal` so aborting it closes the prompt. */
+export type StartPrompt = (signal: AbortSignal) => Promise<Credential | null>
 
 /** Narrow internal shape for WebAuthn PRF extension outputs (compatible with TS 5 & TS 7 DOM libs). */
 export interface PrfExtensionResult {
@@ -48,14 +47,8 @@ export function creationOptions(
   name: string,
   extensions?: PrfExtensionInput,
 ): PublicKeyCredentialCreationOptions {
-  const hostname =
-    typeof globalThis.location === 'object' &&
-    globalThis.location !== null &&
-    typeof globalThis.location.hostname === 'string'
-      ? globalThis.location.hostname
-      : ''
   return {
-    rp: { ...(hostname !== '' && { id: hostname }), name: RP_NAME },
+    rp: { name: RP_NAME },
     user: { id: userId, name, displayName: name },
     challenge: crypto.getRandomValues(new Uint8Array(new ArrayBuffer(CREATE_CHALLENGE_LENGTH))),
     pubKeyCredParams: [{ type: 'public-key', alg: ES256_ALG }],
@@ -71,14 +64,35 @@ export function creationOptions(
   }
 }
 
+/** Zeroes a PRF output that will not be used. */
+export function wipePrfResult(result: unknown): void {
+  if (ArrayBuffer.isView(result)) {
+    wipeBytes(new Uint8Array(result.buffer, result.byteOffset, result.byteLength))
+  } else if (result instanceof ArrayBuffer) {
+    wipeBytes(new Uint8Array(result))
+  }
+}
+
+export function hasWebAuthn(): boolean {
+  return (
+    typeof PublicKeyCredential === 'function' && globalThis.navigator?.credentials !== undefined
+  )
+}
+
 /**
  * Starts a WebAuthn ceremony synchronously before its first await (preserving user gesture
  * activation) and classifies both synchronous and asynchronous browser DOMExceptions into VaultError.
+ * Once `signal` aborts, rejects with its reason and drops any credential the prompt still returned.
  */
-export async function prompt(start: StartPrompt): Promise<Credential | null> {
+export async function prompt(start: StartPrompt, signal: AbortSignal): Promise<Credential | null> {
+  if (!hasWebAuthn()) {
+    throw new VaultError('unsupported', 'WebAuthn is not available in this environment')
+  }
+  let credential: Credential | null
   try {
-    return await start()
+    credential = await start(signal)
   } catch (cause) {
+    signal.throwIfAborted()
     if (cause instanceof VaultError || cause instanceof TypeError) throw cause
     const name = cause instanceof DOMException ? cause.name : undefined
     if (name === 'NotAllowedError') {
@@ -89,29 +103,54 @@ export async function prompt(start: StartPrompt): Promise<Credential | null> {
     }
     throw new VaultError('unavailable', 'The passkey prompt failed', { cause })
   }
+  if (signal.aborted && credential instanceof PublicKeyCredential) {
+    wipePrfResult(readPrfExtension(credential)?.results?.first)
+  }
+  signal.throwIfAborted()
+  return credential
+}
+
+/**
+ * Best-effort: tells the passkey provider that `credentialId` is of no use anymore, so it can
+ * stop offering it. Browsers without the WebAuthn Signal API keep the passkey.
+ */
+export function forgetCredential(credentialId: Bytes): void {
+  try {
+    const api = PublicKeyCredential as unknown as {
+      signalUnknownCredential?: (options: { rpId: string; credentialId: string }) => Promise<void>
+    }
+    api
+      .signalUnknownCredential?.({
+        rpId: globalThis.location.hostname,
+        credentialId: toBase64Url(credentialId),
+      })
+      .catch(() => {})
+  } catch {
+    // Never fail the operation this cleans up after.
+  }
 }
 
 /**
  * Starts a chained second passkey prompt (`add`, two-step `protect`).
  * Waits briefly for page focus on engines like Safari that reclaim focus asynchronously after a prompt.
- * Checks `isClosed` before and after the focus wait so a closed vault never starts a second prompt.
+ * Checks `signal` before and after the focus wait so a closed vault never starts a second prompt.
  */
 export async function secondPrompt(
   start: StartPrompt,
-  isClosed?: () => boolean,
+  signal: AbortSignal,
 ): Promise<Credential | null> {
-  if (isClosed?.()) throw closedError()
+  signal.throwIfAborted()
   const hasDocument =
     typeof globalThis.document === 'object' &&
     globalThis.document !== null &&
     typeof globalThis.document.hasFocus === 'function'
   if (hasDocument && !globalThis.document.hasFocus()) {
-    const focused = await focusWithin(FOCUS_WAIT_MS)
-    if (isClosed?.()) throw closedError()
+    const focused = await focusWithin(FOCUS_WAIT_MS, signal)
+    signal.throwIfAborted()
     if (!focused) throw noFocus()
   }
   try {
-    return await prompt(start)
+    return await prompt(start, signal)
   } catch (error) {
     if (
       error instanceof VaultError &&
@@ -133,19 +172,20 @@ function noFocus(cause?: unknown): VaultError {
   )
 }
 
-function focusWithin(ms: number): Promise<boolean> {
-  if (typeof globalThis.window !== 'object' || globalThis.window === null) {
-    return Promise.resolve(false)
-  }
+/** Resolves to whether the page got focus, at once when `signal` aborts. */
+function focusWithin(ms: number, signal: AbortSignal): Promise<boolean> {
   return new Promise((resolve) => {
     const settle = (focused: boolean) => {
       clearTimeout(timer)
       globalThis.window.removeEventListener('focus', onFocus)
+      signal.removeEventListener('abort', onAbort)
       resolve(focused)
     }
     const onFocus = () => settle(true)
+    const onAbort = () => settle(false)
     const timer = setTimeout(() => settle(false), ms)
     globalThis.window.addEventListener('focus', onFocus)
+    signal.addEventListener('abort', onAbort)
   })
 }
 
@@ -157,8 +197,6 @@ export function extractCreatedCredential(
   response: AuthenticatorAttestationResponse
 } {
   if (
-    typeof PublicKeyCredential === 'undefined' ||
-    typeof AuthenticatorAttestationResponse === 'undefined' ||
     !(credential instanceof PublicKeyCredential) ||
     !(credential.response instanceof AuthenticatorAttestationResponse)
   ) {
@@ -196,7 +234,6 @@ export function isUserVerified(authenticatorData: Uint8Array): boolean {
 
 /** Verifies WebAuthn §7.1 / §7.2 `rpIdHash === SHA-256(rpId)` against the current document hostname. */
 export function matchesRpIdHash(authenticatorData: Uint8Array): boolean {
-  if (authenticatorData.byteLength < MIN_AUTHENTICATOR_DATA_LENGTH) return false
   const hostname =
     typeof globalThis.location === 'object' &&
     globalThis.location !== null &&

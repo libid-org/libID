@@ -103,17 +103,8 @@ export const secp256k1 = sealedKeyType<Secp256k1Signature, Secp256k1SignOptions 
   },
 
   async verify(publicKey, signature, data, options) {
-    const prehash = options?.prehashed !== true
-    if (
-      !curve.verify(signature.bytes, data, publicKey, {
-        prehash,
-        lowS: true,
-        format: 'compact',
-      })
-    ) {
-      return false
-    }
-    const digest = prehash ? sha256(data) : data
+    // Q = r^-1(sR - zG): recovering the stored key is ECDSA verification plus a recovery-bit check.
+    const digest = options?.prehashed === true ? data : sha256(data)
     try {
       const recovered = curve.Signature.fromBytes(signature.bytes, 'compact')
         .addRecoveryBit(signature.recovery)

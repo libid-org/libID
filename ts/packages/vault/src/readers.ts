@@ -6,17 +6,6 @@ import { VaultError } from './errors.js'
 
 export type Fields = Record<string, unknown>
 
-export interface ExpectedCryptoKey {
-  readonly type: KeyType
-  readonly extractable: boolean
-  readonly algorithm: {
-    readonly name: string
-    readonly namedCurve?: string
-    readonly length?: number
-  }
-  readonly usages: readonly KeyUsage[]
-}
-
 export function readObject(value: unknown, name: string): Fields {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw corrupted(name)
@@ -42,37 +31,6 @@ export function readMinBytes(value: unknown, name: string, minLength: number): B
 
 export function readUint(value: unknown, name: string): number {
   if (!isUint(value)) throw corrupted(name)
-  return value
-}
-
-export function readCryptoKey(
-  value: unknown,
-  name: string,
-  expected: ExpectedCryptoKey,
-): CryptoKey {
-  if (typeof CryptoKey === 'undefined' || !(value instanceof CryptoKey)) {
-    throw corrupted(name)
-  }
-  if (value.type !== expected.type || value.extractable !== expected.extractable) {
-    throw corrupted(name)
-  }
-  const alg = value.algorithm as { name?: unknown; namedCurve?: unknown; length?: unknown }
-  if (alg.name !== expected.algorithm.name) throw corrupted(name)
-  if (
-    expected.algorithm.namedCurve !== undefined &&
-    alg.namedCurve !== expected.algorithm.namedCurve
-  ) {
-    throw corrupted(name)
-  }
-  if (expected.algorithm.length !== undefined && alg.length !== expected.algorithm.length) {
-    throw corrupted(name)
-  }
-  if (
-    value.usages.length !== expected.usages.length ||
-    !expected.usages.every((usage) => value.usages.includes(usage))
-  ) {
-    throw corrupted(name)
-  }
   return value
 }
 

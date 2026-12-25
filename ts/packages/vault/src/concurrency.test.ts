@@ -32,7 +32,7 @@ describe('Concurrency, multi-context convergence, notifications, and database li
       v3.scope('app').generate('ml-dsa-65', { label: 'K3' }),
     ])
 
-    const listed = await v1.scope('app').list()
+    const listed = (await v1.scope('app').list()).keys
     expect(listed.map((k) => k.id).sort()).toEqual([k1.id, k2.id, k3.id].sort())
 
     // Every concurrently created key opens and signs cleanly under the converged header
@@ -63,7 +63,7 @@ describe('Concurrency, multi-context convergence, notifications, and database li
     expect(await v1.state()).toBe('unlocked')
     expect(await v2.state()).toBe('locked')
 
-    const listed = await s1.list()
+    const listed = (await s1.list()).keys
     expect(listed.map((k) => k.id).sort()).toEqual([initial.id, concurrent.id].sort())
 
     // Both keys open under the protected wrapping key
@@ -128,8 +128,12 @@ describe('Concurrency, multi-context convergence, notifications, and database li
     await third
     expect(count2).toBe(3)
 
-    v1.close()
+    // None once closed
     v2.close()
+    await v1.scope('app').generate('ed25519')
+    await new Promise((r) => setTimeout(r, 20))
+    expect(count2).toBe(3)
+    v1.close()
   })
 
   it('coalesces concurrent forced-close reconnects onto one replacement handle without leaking connections', async () => {
@@ -154,7 +158,7 @@ describe('Concurrency, multi-context convergence, notifications, and database li
     // Force-close the underlying handle without firing onclose, then run 3 concurrent reads
     opened[0]!.close()
     const results = await Promise.all([scope.list(), scope.list(), vault.state()])
-    expect((results[0] as { id: string }[]).map((k) => k.id)).toEqual([key.id])
+    expect(results[0].keys.map((k) => k.id)).toEqual([key.id])
     expect(results[2]).toBe('unprotected')
     // All 3 concurrent callers must share ONE replacement connection (total 2 opened, not 4)
     expect(opened).toHaveLength(2)
@@ -321,7 +325,7 @@ describe('Concurrency, multi-context convergence, notifications, and database li
           const k = await scope.generate('passkey')
           known.set(k.id, k)
         },
-        async () => verifySorted(await scope.list()),
+        async () => verifySorted((await scope.list()).keys),
         async () => {
           const pool = candidates()
           if (pool.length === 0) return
@@ -370,14 +374,26 @@ describe('Concurrency, multi-context convergence, notifications, and database li
           ),
         )
 
+        // A tab whose protected vault the other one wiped must be reopened, and says so
+        for (const [i, tab] of tabs.entries()) {
+          try {
+            await tab.state()
+          } catch (error) {
+            expect(error).toMatchObject({ code: 'replaced' })
+            tab.close()
+            tabs[i] = await Vault.open({ name })
+          }
+        }
+
         // Post-wave global consistency invariants across both tabs
         const [s0, s1] = await Promise.all([tabs[0]!.state(), tabs[1]!.state()])
         const norm = (s: string) => (s === 'unlocked' ? 'locked' : s)
         expect(norm(s0)).toBe(norm(s1))
 
         for (const sc of ['a', 'b'] as const) {
-          const l0 = await tabs[0]!.scope(sc).list()
-          const l1 = await tabs[1]!.scope(sc).list()
+          const { keys: l0, unreadable } = await tabs[0]!.scope(sc).list()
+          const l1 = (await tabs[1]!.scope(sc).list()).keys
+          expect(unreadable).toEqual([])
           expect(l0.map((k) => k.id)).toEqual(l1.map((k) => k.id))
           if (s0 === 'empty') expect(l0).toHaveLength(0)
           if (s0 === 'unprotected' || s0 === 'unlocked') {

@@ -34,9 +34,9 @@ export function openDatabase(
       reject(unavailable(cause))
       return
     }
-    let settled = false
+    let blocked = false
     request.onupgradeneeded = () => {
-      if (settled || isClosed()) {
+      if (blocked || isClosed()) {
         try {
           request.transaction?.abort()
         } catch {
@@ -54,12 +54,11 @@ export function openDatabase(
     }
     request.onsuccess = () => {
       const db = request.result
-      if (settled || isClosed()) {
+      if (blocked || isClosed()) {
         // Close any late or post-close connection so it cannot leak or block future upgrades.
         db.close()
         return
       }
-      settled = true
       try {
         validateDatabaseSchema(db)
       } catch (error) {
@@ -75,8 +74,6 @@ export function openDatabase(
       resolve(db)
     }
     request.onerror = () => {
-      if (settled) return
-      settled = true
       const { error } = request
       reject(
         error?.name === 'VersionError'
@@ -87,8 +84,7 @@ export function openDatabase(
       )
     }
     request.onblocked = () => {
-      if (settled) return
-      settled = true
+      blocked = true
       reject(new VaultError('unavailable', 'IndexedDB open was blocked by another connection'))
     }
   })

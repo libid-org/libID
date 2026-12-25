@@ -41,7 +41,7 @@ function describeError(error: unknown): string {
 }
 
 const vault = await Vault.open({ name: 'libid-vault-demo' })
-elSupport.textContent = await Vault.protectionSupport()
+elSupport.textContent = (await Vault.canProtect()) ? 'supported' : 'unsupported'
 
 function currentScope() {
   return vault.scope(elScope.value.trim() || 'https://app.example')
@@ -53,14 +53,20 @@ async function refresh(): Promise<void> {
   const token = ++refreshToken
   try {
     const scope = currentScope()
-    const [state, keys] = await Promise.all([vault.state(), scope.list()])
+    const [state, { keys, unreadable }] = await Promise.all([vault.state(), scope.list()])
     if (token !== refreshToken) return
     elState.textContent = state
     renderKeys(keys)
+    for (const { id, error } of unreadable) log(`Unreadable key ${id}: ${describeError(error)}`)
   } catch (error) {
     if (token !== refreshToken) return
-    elState.textContent = 'error'
-    renderErrorState('Unable to load keys for this scope.')
+    const replaced = error instanceof VaultError && error.code === 'replaced'
+    elState.textContent = replaced ? 'replaced' : 'error'
+    renderErrorState(
+      replaced
+        ? 'The protected vault this page opened is gone. Reload the page to open what is stored now.'
+        : 'Unable to load keys for this scope.',
+    )
     log(describeError(error))
   }
 }
