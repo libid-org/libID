@@ -1,5 +1,5 @@
 import { isG1 } from './crs.js'
-import { matchesPin, type PartialBody, validateResponse } from './download.js'
+import { matchesPin, type PartialBody, sha256Hex, validateResponse } from './download.js'
 import type { AssetRequest } from './index.js'
 import { requestKey } from './keys.js'
 
@@ -19,8 +19,6 @@ async function cachedResponse(
 ): Promise<Response | undefined> {
   const hit = await cache.match(key)
   if (!hit) return
-  // Complete bodies were checked and length-tagged before cache.put; both ordinary and ranged
-  // hits stream directly without rereading or copying the body.
   try {
     if (
       hit.redirected ||
@@ -31,6 +29,12 @@ async function cachedResponse(
       (spec.bytes !== undefined && hit.headers.get('content-length') !== String(spec.bytes))
     )
       throw new Error('Invalid cached asset')
+    // The stored response itself answers: a browser can keep compiled code with it.
+    if (
+      spec.sha256 !== undefined &&
+      (await sha256Hex(new Uint8Array(await hit.clone().arrayBuffer()))) !== spec.sha256
+    )
+      throw new Error('Cached asset does not match its pin')
     const response = forRequest(hit, spec)
     validateResponse(response, spec)
     return response

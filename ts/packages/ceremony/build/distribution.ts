@@ -97,7 +97,12 @@ async function assetManifest(
   const local = (url: string): AssetRequest => {
     const record = records.get(url)
     if (!record) throw new Error(`Unindexed dependency: ${url}`)
-    return { url, bytes: record.bytes.length, mime: record.headers['content-type'].split(';')[0] }
+    return {
+      url,
+      bytes: record.bytes.length,
+      mime: record.headers['content-type'].split(';')[0],
+      sha256: hash(record.bytes),
+    }
   }
   const requestsByProfile: Record<string, AssetRequest[]> = {}
   for (const [profile, assets] of Object.entries(data.profiles)) {

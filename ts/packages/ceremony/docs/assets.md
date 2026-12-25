@@ -104,8 +104,9 @@ each reader gets a clone so later requests can still join. A failed Cache
 Storage write cannot delay or invalidate a valid response.
 
 Bodies are validated and length-tagged (with `Content-Encoding` stripped) before
-insertion, so cache hits validate stored metadata and stream directly without
-rereading or copying the body; invalid cached metadata is evicted and refetched.
+insertion. The Worker's list carries the SHA-256 of every file it serves, and each read
+of a stored copy compares the body with it and the metadata with the request. A copy that
+does not match is evicted and refetched.
 Byte-count checks prevent another G1 size from masquerading as the requested file.
 
 On an exact miss, the Worker can reuse another profile's stored G1 file. X and

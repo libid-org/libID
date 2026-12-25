@@ -858,6 +858,33 @@ function slowClock() {
   return (at: number) => now.mockReturnValue(at)
 }
 
+/** Breaks: hand out a stored copy without comparing it; or keep one that does not match. */
+it('checks a stored file against its pin on each read, drops one that differs and loads it anew [LIBID-ASSET-019]', async () => {
+  const stored = memoryCaches()
+  const fetching = streaming({ chunks: [[1, 2, 3, 4]] }, { chunks: [[1, 2, 3, 4]] })
+  const code = {
+    url: '/code.wasm',
+    bytes: 4,
+    sha256: '9f64a747e1b97f131fabb6b447296c9b6f0201e79fb3c5356e6c77e89b6a806a',
+  }
+  const cache = new AssetCache('https://ccdp.example')
+  const read = async () => {
+    const load = cache.load(code)
+    const bytes = [...(await (await load.response).bytes())]
+    await load.complete
+    return bytes
+  }
+  expect(await read()).toEqual([1, 2, 3, 4])
+  expect(await read()).toEqual([1, 2, 3, 4])
+  expect(fetching).toHaveBeenCalledTimes(1)
+  const [key] = stored.keys()
+  stored.set(key, body(4, { headers: { 'Content-Length': '4' } }))
+  expect(await read()).toEqual([1, 2, 3, 4])
+  expect(fetching).toHaveBeenCalledTimes(2)
+  expect(await read()).toEqual([1, 2, 3, 4])
+  expect(fetching).toHaveBeenCalledTimes(2)
+})
+
 /** The init of `fetching`'s nth call. */
 const initOf = (fetching: ReturnType<typeof streaming>, n: number) =>
   fetching.mock.calls[n][1] as RequestInit
