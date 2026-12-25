@@ -168,10 +168,20 @@ export class Download {
   private lastProgress = 0
   private readonly expired = Promise.withResolvers<never>()
 
-  constructor(private readonly link: Link) {}
+  /** `silent` is the download this one retries: it goes on from its bytes and its counts. */
+  constructor(
+    private readonly link: Link,
+    silent?: Download,
+  ) {
+    if (!silent) return
+    this.prefix = silent.held
+    this.reused = silent.reused
+    this.fetched = silent.fetched
+    this.attempts = silent.attempts
+  }
 
   /** The bytes held so far, where a new request can ask for the rest. */
-  get held(): PartialBody | undefined {
+  private get held(): PartialBody | undefined {
     return this.prefix && this.read ? { ...this.prefix, from: this.read } : undefined
   }
 
@@ -213,9 +223,12 @@ export class Download {
   }
 
   run(spec: AssetRequest, origin: string, cached?: PartialBody) {
-    this.prefix = cached
+    // Bytes that a silent download fetched come first, and are no reuse.
+    if (!this.prefix) {
+      this.prefix = cached
+      this.reused = cached?.cached ? cached.from : 0
+    }
     this.read = this.prefix?.from ?? 0
-    if (this.prefix?.cached) this.reused = this.read
     // Retire the flight even if the browser delivers the abort to the body reader late.
     return Promise.race([this.retrieve(spec, origin), this.expired.promise])
   }

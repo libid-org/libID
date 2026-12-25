@@ -204,8 +204,7 @@ export class AssetCache {
     if (existing) return existing
     const dispatched = Promise.withResolvers<AssetSource>()
     let stage: ReturnType<PendingLoad['stage']> = 'lookup'
-    const download = new Download(this.link)
-    const held = stalled?.held
+    const download = new Download(this.link, stalled)
     if (this.holding.has(key)) download.pause()
     let writing: Promise<void> | undefined
     let source: CrsReport['crs-source'] = 'full'
@@ -229,11 +228,7 @@ export class AssetCache {
       } else {
         stage = 'retrieving'
         dispatched.resolve('network')
-        const { bytes, headers } = await download.run(
-          spec,
-          this.origin,
-          held ?? prefix ?? undefined,
-        )
+        const { bytes, headers } = await download.run(spec, this.origin, prefix ?? undefined)
         if (prefix !== undefined) source = download.reused ? 'suffix' : 'fallback'
         this.fetched.set(key, { started: download.started!, settled: performance.now() })
         stored = new Response(bytes, { headers })
@@ -258,11 +253,13 @@ export class AssetCache {
         // Retry once, also during consent; waiting and later readers share the retry.
         if (!stalled) {
           replacement = this.flight(spec, download)
+          // One report tells of both, once the retry settles.
+          replacement.crs = load.crs
           load.retry = replacement.received
         }
         reported = this.onStall?.(spec, stall, load.retry).catch(() => {})
       }
-      if (load.crs && spec.bytes) {
+      if (load.crs && spec.bytes && !replacement) {
         const { attempts, fetched, reused, started } = download
         load.crs.report = {
           'crs-source': outcome === 'received' ? source : 'failed',

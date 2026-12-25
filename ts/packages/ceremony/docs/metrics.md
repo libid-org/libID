@@ -217,7 +217,8 @@ independent Prover requests.
   accepted result supplied by Cache Storage. Only `prefix` and `suffix`
   represent cross-size reuse.
 - `crs-attempts` counts fetch calls. `crs-fetch-bytes` sums decoded body bytes
-  read across attempts, including discarded data. HTTP cache hits can supply
+  read across attempts, including discarded data. A download that fell silent and
+  its retry are one retrieval, with the retry's outcome. HTTP cache hits can supply
   these bytes too.
 - `crs-transfer-bytes` sums browser Resource Timing transfer sizes, including
   the browser's overhead allowance. Cache Storage alone transfers zero. With

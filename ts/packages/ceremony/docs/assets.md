@@ -56,7 +56,8 @@ the first wave. The Prover also uses `tokenFirst` to pause competing downloads
 and stagger [session setup](provers.md#x-and-github). GitHub's 10-minute code
 allows all downloads to start together. The Worker tracks each Prover's pause
 by browser client ID. The last owner releases the profile. Each pause expires
-after one minute if its release never arrives. The first wave holds later
+after one minute if its release never arrives. The profile's next Prefetch
+drops the pauses of closed windows at once. The first wave holds later
 requests with the same pause. Another profile's prefetch lifts it for an asset
 that profile needs now.
 
@@ -71,6 +72,7 @@ missing, even when a new flight has already started at the same URL.
 
 Two independent clocks handle silence. Prefetch moves on to OAuth after
 **10 seconds** without progress, leaving downloads and their ordering intact.
+A download that begins anew counts as progress, though its byte count drops.
 The Worker gives each network attempt **30 seconds** without new
 bytes, including the wait for headers. A chunk of any download resets that clock,
 since a server can hold one file back until others are sent. A download

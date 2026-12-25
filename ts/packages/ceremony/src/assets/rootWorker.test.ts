@@ -937,10 +937,26 @@ it.each(['failed', 'stalled'])(
   },
 )
 
+it('continues later downloads once the rest arrive when the pausing window is closed, not while it is open [LIBID-BROWSER-029]', async () => {
+  gatedPrefetch(Promise.resolve())
+  pause.mockReturnValue(true)
+  const open = new Set(['first', 'second'])
+  const get = async (id: string) => (open.has(id) ? { id } : undefined)
+  const dispatch = start({ clients: { get } })
+  message(dispatch, 'ceremony-pause', 'x/2', 'first')
+  message(dispatch, 'ceremony-pause', 'x/2', 'second')
+  open.delete('first')
+  await message(dispatch, 'ceremony-prefetch', 'x/2', 'next').waits[0]
+  expect(resume).not.toHaveBeenCalled()
+  open.delete('second')
+  await message(dispatch, 'ceremony-prefetch', 'x/2', 'next').waits[0]
+  expect(resume).toHaveBeenCalledExactlyOnceWith([proof])
+})
+
 it('keeps overlapping Provers paused independently and expires a lost release [LIBID-BROWSER-029]', async () => {
   vi.useFakeTimers()
   try {
-    const dispatch = start()
+    const dispatch = start({ clients: { get: async (id: string) => ({ id }) } })
     pause.mockReturnValue(true)
     message(dispatch, 'ceremony-pause', 'x/2', 'first')
     message(dispatch, 'ceremony-pause', 'x/2', 'second')
