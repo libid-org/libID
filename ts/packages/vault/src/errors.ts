@@ -3,7 +3,10 @@ export type VaultErrorCode =
   | 'unavailable'
   /** Stored data is malformed, tampered with, or fails decryption/verification. Vault fails closed and never repairs. */
   | 'corrupted'
-  /** Storage was written by a newer format version or uses an unknown well-formed key type. */
+  /**
+   * Something in storage was written by a newer Vault, such as another tab that has been updated, or
+   * the app before a rollback. Nothing is damaged: have the user reload or update, never wipe.
+   */
   | 'incompatible'
   /** No such key in this scope, no such unlock method, or the passkey presented is another one. */
   | 'not-found'

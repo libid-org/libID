@@ -3,8 +3,11 @@ import { corrupted } from './readers.js'
 
 export type Store = 'meta' | 'keys'
 
-/** Storage format version and IndexedDB schema version; a format bump raises both. */
-export const FORMAT_VERSION = 1
+/**
+ * Version of the object stores, not of what is in them (`records.ts`). Raise it only to change the
+ * stores: an older build, such as another tab, can then no longer open the database at all.
+ */
+const DATABASE_VERSION = 1
 
 /**
  * Opens the vault database, creating its object stores on first use.
@@ -29,7 +32,7 @@ export function openDatabase(
   return new Promise((resolve, reject) => {
     let request: IDBOpenDBRequest
     try {
-      request = idb.open(name, FORMAT_VERSION)
+      request = idb.open(name, DATABASE_VERSION)
     } catch (cause) {
       reject(unavailable(cause))
       return

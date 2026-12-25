@@ -1,5 +1,4 @@
-import { wipeBytes } from './bytes.js'
-import { FORMAT_VERSION } from './db.js'
+import { type Bytes, wipeBytes } from './bytes.js'
 import { VaultError, webCryptoError } from './errors.js'
 import { type KeyTypeName, keyType } from './key-types.js'
 import { createProtectedHeader, PROTECTED_KIND, type UnlockSecret } from './protection.js'
@@ -26,15 +25,17 @@ import type { Unlock } from './unlock.js'
 /**
  * Atomically protects an empty or unprotected vault with its first unlock method: re-seals
  * every key to a fresh hybrid key pair outside any transaction, then commits the header and all keys
- * in one. Commits `key` with them, if the method comes with one, and returns it as stored.
+ * in one. The new vault gets the id `id`. Commits `key` with them, if the method comes with one, and
+ * returns it as stored.
  */
 export async function protectVault(
   unlock: Unlock,
+  id: Bytes,
   secret: UnlockSecret,
   session: AbortSignal,
   key?: KeyRecord<KeyTypeName>,
 ): Promise<KeyRecord<KeyTypeName> | undefined> {
-  const done = await untilUnchanged(MAX_ATTEMPTS, () => tryProtect(unlock, secret, key))
+  const done = await untilUnchanged(MAX_ATTEMPTS, () => tryProtect(unlock, id, secret, key))
   if (!done) {
     throw new VaultError('unavailable', 'The vault kept changing while enabling protection')
   }
@@ -50,6 +51,7 @@ interface Protected {
 
 async function tryProtect(
   unlock: Unlock,
+  id: Bytes,
   secret: UnlockSecret,
   key: KeyRecord<KeyTypeName> | undefined,
 ): Promise<Protected | undefined> {
@@ -65,7 +67,7 @@ async function tryProtect(
     resealed = before.header
       ? await resealAll(before, unlock.openUnprotected(before.header), pair)
       : []
-    created = await createProtectedHeader(secret, FORMAT_VERSION, pair)
+    created = await createProtectedHeader(secret, id, pair)
   } finally {
     wipeBytes(pair.mlKemSeed)
   }

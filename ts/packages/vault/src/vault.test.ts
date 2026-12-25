@@ -404,7 +404,7 @@ describe('Vault core API and key types', () => {
 
   it('deletes readable and unreadable records, but nothing under a header other than the pinned one, and emits zero onChange for missing keys', async () => {
     const name = uniqueDbName('delete-guards')
-    const vault = await Vault.open({ name })
+    const vault = await Vault.open({ name, rpId: 'vault.example' })
     const scope = vault.scope('app')
     const key = await scope.generate('ed25519')
     const other = await scope.generate('ed25519')
@@ -434,12 +434,13 @@ describe('Vault core API and key types', () => {
     webauthn.install()
     try {
       await vault.protect()
-      await putRawHeader(name, {
-        ...((await readRawHeader(name)) as object),
-        wrappingPublicKey: (await protectedHeader()).wrappingPublicKey,
-      })
+      const header = (await readRawHeader(name)) as object
+      const { id, wrappingPublicKey } = await protectedHeader()
       const changesBefore = changes
-      await expect(scope.delete(key)).rejects.toMatchObject({ code: 'replaced' })
+      for (const another of [{ id }, { wrappingPublicKey }]) {
+        await putRawHeader(name, { ...header, ...another })
+        await expect(scope.delete(key)).rejects.toMatchObject({ code: 'replaced' })
+      }
       expect(await readRawKey(name, 'app', key.id)).toBeDefined()
       expect(changes).toBe(changesBefore)
     } finally {

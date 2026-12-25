@@ -371,7 +371,8 @@ rule Storage_Reseal_Key:
 /* Phase 3 of `vault.protect()`: atomic commit of the protected header, closing migration and
  * activating `'prot'` and its first `!UnlockMethod`. `~prf_secret` stands for the 32 secret bytes of
  * any unlock method, a passkey's PRF output or what a password is stretched to (`password.spthy`),
- * and `~cred_id` for what else its AAD names: the credential id or the Argon2id parameters.
+ * and `~cred_id` for what else its AAD names: the credential id or the Argon2id parameters. It is
+ * fresh even for a passkey that other vaults use, as its input has the vault's random id.
  */
 rule Commit_Protect_Vault:
   let

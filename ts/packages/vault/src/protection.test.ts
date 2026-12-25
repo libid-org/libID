@@ -726,7 +726,7 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
   })
 
   it('erases an evicted or unreadable vault, and goes on with a new one', async () => {
-    for (const header of [undefined, { v: 1, kind: 'garbage' }]) {
+    for (const header of [undefined, { v: 1, kind: '?' }]) {
       const name = uniqueDbName('wipe-lost-vault')
       const vault = await Vault.open({ name })
       await vault.protect()
@@ -788,7 +788,7 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     const vault = await Vault.open({ name })
     await vault.protect()
     const header = await readRawHeader(name)
-    await putRawHeader(name, { v: 1, kind: 'garbage' })
+    await putRawHeader(name, { v: 1, kind: '?' })
     failNextClear()
     await expect(vault.wipe()).rejects.toMatchObject({ code: 'unavailable' })
     await putRawHeader(name, header)

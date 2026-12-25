@@ -62,7 +62,12 @@ describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
     expect(key).toMatchObject({ type: 'passkey', scope: SCOPE, label: '@alice', appData: ACCOUNT })
     expect((await vault.scope(SCOPE).list()).keys).toEqual([key])
     expect(await vault.unlockMethods()).toEqual([
-      { id: expect.any(String), type: 'passkey', credentialId: key.credentialId },
+      {
+        id: expect.any(String),
+        type: 'passkey',
+        credentialId: key.credentialId,
+        rpId: key.rpId,
+      },
     ])
 
     vault.lock()
@@ -157,6 +162,38 @@ describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
     await vault.addUnlockMethod(HORSE, { type: 'password', password: 'next' })
     expect((await vault.unlockMethods()).map(({ type }) => type)).toEqual(['passkey', 'password'])
     vault.close()
+  })
+
+  it('asks the same passkey for another secret in every vault', async () => {
+    type Extensions = { prf?: { eval?: { first: Uint8Array } } } | undefined
+    const create = vi.spyOn(navigator.credentials, 'create')
+    const get = vi.spyOn(navigator.credentials, 'get')
+    const vault = await Vault.open({ name: uniqueDbName('secrets') })
+    const other = await Vault.open({ name: uniqueDbName('secrets-other') })
+    const inputs: string[] = []
+    // The first makes the passkey; the last is what `wipe()` and starting over gives
+    for (const [opened, method] of [
+      [vault, asKey()],
+      [other, EXISTING],
+      [vault, EXISTING],
+    ] as const) {
+      await opened.wipe()
+      create.mockClear()
+      get.mockClear()
+      await opened.protect(method)
+      opened.lock()
+      await opened.unlock()
+      const asked = [...create.mock.calls, ...get.mock.calls].flatMap(([options]) => {
+        const { prf } = (options?.publicKey?.extensions as Extensions) ?? {}
+        return prf?.eval ? [toBase64Url(prf.eval.first)] : []
+      })
+      expect(asked).toHaveLength(2)
+      expect(asked[1]).toBe(asked[0])
+      inputs.push(asked[0]!)
+    }
+    expect(new Set(inputs).size).toBe(3)
+    vault.close()
+    other.close()
   })
 
   it('commits neither the key nor the method if a different key is stored in its place', async () => {
@@ -276,18 +313,54 @@ describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
     vault.lock()
     await vault.unlock()
     expect(await signs(vault, key)).toBe(true)
-    const adopting = await Vault.open({ name: uniqueDbName('rp-add'), rpId })
+    const fresh = uniqueDbName('rp-add')
+    const adopting = await Vault.open({ name: fresh, rpId })
     expect((await adopting.scope(SCOPE).add('passkey')).id).toBe(key.id)
-    adopting.close()
 
-    // The page's own domain sees none of them
-    const page = await Vault.open({ name })
-    await expect(page.unlock()).rejects.toMatchObject({ code: 'cancelled' })
-    await expect(page.scope(SCOPE).add('passkey')).rejects.toMatchObject({ code: 'cancelled' })
-    page.close()
+    // One stored next to the passkey that is not its own is noticed
+    const record = (await readRawKey(fresh, SCOPE, key.id)) as object
+    await putRawKey(fresh, { ...record, rpId: 'vault.example' })
+    await expect(signs(adopting, key)).rejects.toMatchObject({ code: 'corrupted' })
+    await expect(adopting.scope(SCOPE).add('passkey')).rejects.toMatchObject({ code: 'corrupted' })
+    await adopting.wipe()
+
+    // The browser is asked to forget a passkey where it belongs
+    await adopting.protect()
+    adopting.close()
+    const elsewhere = await Vault.open({ name: fresh })
+    await elsewhere.unlock()
+    await elsewhere.wipe()
+    expect(webauthn.forgotten.splice(0)).toEqual([toBase64Url(last().id)])
+    elsewhere.close()
+    webauthn.credentials.pop()
+
+    // An app that moves to another one keeps the passkeys it has, and adds new ones there
+    const moved = await Vault.open({ name })
+    await moved.unlock()
+    expect(await signs(moved, key)).toBe(true)
+    await expect(moved.scope(SCOPE).add('passkey')).rejects.toMatchObject({ code: 'cancelled' })
+    await moved.addUnlockMethod({ type: 'passkey' }, { type: 'passkey' })
+    const [before, after] = await moved.unlockMethods()
+    expect([before, after]).toMatchObject([{ rpId }, { rpId: 'vault.example' }])
+    const get = vi.spyOn(navigator.credentials, 'get')
+    for (const [opened, asked] of [
+      [moved, last()],
+      [vault, webauthn.credentials[0]!],
+    ] as const) {
+      opened.lock()
+      await opened.unlock()
+      const { publicKey } = get.mock.lastCall![0]!
+      expect(publicKey!.rpId).toBe(asked.rpId)
+      expect(publicKey!.allowCredentials!.map(({ id }) => id)).toEqual([asked.id])
+    }
+    await moved.removeUnlockMethod(after!.id)
+    expect(webauthn.forgotten).toEqual([toBase64Url(last().id)])
+    webauthn.forgotten.length = 0
+    moved.close()
 
     webauthn.config.rpIdOverride = 'vault.example'
     await expect(signs(vault, key)).rejects.toMatchObject({ code: 'corrupted' })
+    await expect(signs(vault, { ...key, rpId: '' })).rejects.toThrow(TypeError)
     await expect(vault.scope(SCOPE).generate('passkey')).rejects.toMatchObject({
       code: 'unavailable',
     })
@@ -297,7 +370,7 @@ describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
     await vault.removeUnlockMethod(unlockOnly!.id)
     expect(webauthn.forgotten).toEqual([toBase64Url(last().id)])
     vault.close()
-    for (const bad of ['', 1, null]) {
+    for (const bad of ['', 1, null, 'ex ample', 'bücher.example', 'a'.repeat(254)]) {
       await expect(Vault.open({ name, rpId: bad as string })).rejects.toThrow(TypeError)
     }
   })

@@ -16,6 +16,7 @@ import { randomBytes } from '../seal.js'
 import type { KeyType, NewKey, PresentedKey, PromptContext } from '../types.js'
 import {
   creationOptions,
+  isRpId,
   isUserVerified,
   MAX_CREDENTIAL_ID_LENGTH,
   MIN_AUTHENTICATOR_DATA_LENGTH,
@@ -45,6 +46,8 @@ const VERIFY_OPTIONS = { prehash: true, lowS: false, format: 'der' } as const
 
 export interface PasskeyPart {
   readonly credentialId: Uint8Array<ArrayBuffer>
+  /** Relying party ID it was created with. */
+  readonly rpId: string
   /** What the app stored in the passkey when it was created. */
   readonly appData?: Uint8Array<ArrayBuffer>
 }
@@ -85,20 +88,26 @@ type PasskeyKeyType = KeyType<
 export const passkey: PasskeyKeyType = {
   canAdd: true,
   takesAppData: true,
-  fields: ['credentialId', 'appData'],
+  fields: ['credentialId', 'rpId', 'appData'],
   parse: (record) => {
     const credentialId = readMinBytes(record.credentialId, 'key.credentialId', 1)
     if (credentialId.byteLength > MAX_CREDENTIAL_ID_LENGTH) {
       throw corrupted('key.credentialId')
     }
-    if (!Object.hasOwn(record, 'appData')) return { credentialId }
+    const { rpId } = record
+    if (!isRpId(rpId)) throw corrupted('key.rpId')
+    if (!Object.hasOwn(record, 'appData')) return { credentialId, rpId }
     const appData = readMinBytes(record.appData, 'key.appData', 1)
     if (appData.byteLength > MAX_APP_DATA_LENGTH) throw corrupted('key.appData')
-    return { credentialId, appData }
+    return { credentialId, rpId, appData }
   },
   isPublicKey: isP256Spki,
   identity: (record) => record.credentialId,
-  identityFromRef: (fields) => readCredentialIdArgument(fields.credentialId),
+  readRef({ credentialId, rpId }) {
+    if (!isUint8Array(credentialId)) throw new TypeError('key.credentialId must be a Uint8Array')
+    if (!isRpId(rpId)) throw new TypeError('key.rpId must be a domain name')
+    return { identity: copyBytes(credentialId), rpId }
+  },
   info: passkeyPart,
   parseSignOptions: (options, data) => parsePrehashed('passkey', options, data),
 
@@ -113,12 +122,13 @@ export const passkey: PasskeyKeyType = {
       rpId,
       'The new passkey',
     )
-    return newPasskeyKey(created.publicKey(), { credentialId: created.credentialId, appData })
+    const { credentialId } = created
+    return newPasskeyKey(created.publicKey(), { credentialId, rpId, appData })
   },
 
-  async sign(data, load, options, { rpId, signal: closing }, identity) {
-    // Always there, from `identityFromRef()`.
-    const credentialId = identity!
+  async sign(data, load, options, { signal: closing }, ref) {
+    // Always there, from `readRef()`.
+    const { identity: credentialId, rpId } = ref!
     const challenge = options?.prehashed === true ? data : sha256(data)
     const assertion = readAssertion(
       await prompt(
@@ -140,7 +150,7 @@ export const passkey: PasskeyKeyType = {
       assertion,
       record.credentialId,
       challenge,
-      rpId,
+      record.rpId,
       `Key ${record.id}`,
     )
     if (fault !== undefined) throw corrupted(`key ${record.id}: ${fault}`)
@@ -210,7 +220,9 @@ export async function presentPasskey(
     identity: credentialId,
     // Authenticate an already-stored record against the live assertion we just received.
     verifyStored: (record) =>
-      verifyAssertion(first, record.publicKey) && carries(userHandle, record.appData),
+      verifyAssertion(first, record.publicKey) &&
+      record.rpId === rpId &&
+      carries(userHandle, record.appData),
     async complete() {
       const secondChallenge = randomChallenge()
       const allowCredentials = [{ type: 'public-key' as const, id: credentialId }]
@@ -237,7 +249,7 @@ export async function presentPasskey(
       ) {
         throw addFailed('its two assertions share no unique public key')
       }
-      return newPasskeyKey(publicKey, { credentialId, appData })
+      return newPasskeyKey(publicKey, { credentialId, rpId, appData })
     },
   }
 }
@@ -245,7 +257,7 @@ export async function presentPasskey(
 /** A passkey as a key to store. Nothing in it is secret. */
 export function newPasskeyKey(
   publicKey: Bytes,
-  passkey: { readonly credentialId: Bytes; readonly appData?: Bytes | undefined },
+  passkey: Omit<PasskeyPart, 'appData'> & { readonly appData?: Bytes | undefined },
 ): NewKey<PasskeyPart> {
   return {
     publicKey,
@@ -257,12 +269,10 @@ export function newPasskeyKey(
 
 function passkeyPart({
   credentialId,
+  rpId,
   appData,
-}: {
-  readonly credentialId: Bytes
-  readonly appData?: Bytes | undefined
-}): PasskeyPart {
-  return { credentialId, ...(appData && { appData }) }
+}: Omit<PasskeyPart, 'appData'> & { readonly appData?: Bytes | undefined }): PasskeyPart {
+  return { credentialId, rpId, ...(appData && { appData }) }
 }
 
 function failAdd(fault: string | undefined): void {
@@ -427,9 +437,4 @@ export function sharedPublicKey(
     secondCandidates.some((other) => equalBytes(candidate, other)),
   )
   return shared.length === 1 ? shared[0] : undefined
-}
-
-function readCredentialIdArgument(value: unknown): Bytes {
-  if (!isUint8Array(value)) throw new TypeError('key.credentialId must be a Uint8Array')
-  return copyBytes(value)
 }

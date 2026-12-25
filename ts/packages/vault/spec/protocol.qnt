@@ -17,13 +17,13 @@ module protocol {
     * proved in `crypto.spthy`. */
   type Method = { opens: int, slot: int }
 
-  /** A protected header: its wrapping public key, which identifies the vault, and its unlock methods. */
+  /** A protected header: its id and wrapping public key as one, and its unlock methods. */
   type Prot = { wp: int, methods: Set[Method] }
 
   type Header =
     | HEmpty
     | HMalformed
-    /** The database itself does not open, so not even `wipe()` can write to it. */
+    /** What a newer build wrote, or a database that does not open: not even `wipe()` writes to it. */
     | HUnopenable
     | HUnprot(int)
     | HProt(Prot)

@@ -284,6 +284,14 @@ export function isUserVerified(authenticatorData: Uint8Array): boolean {
   return flags !== undefined && (flags & FLAG_UP_AND_UV) === FLAG_UP_AND_UV
 }
 
+/**
+ * Whether `value` can be a relying party ID: a domain name as `location.hostname` spells it, so in
+ * ASCII. The browser checks the rest.
+ */
+export function isRpId(value: unknown): value is string {
+  return typeof value === 'string' && /^[!-~]{1,253}$/.test(value)
+}
+
 /** Verifies WebAuthn §7.1 / §7.2 `rpIdHash === SHA-256(rpId)`. */
 export function matchesRpIdHash(authenticatorData: Uint8Array, rpId: string): boolean {
   const expected = sha256(utf8.encode(rpId))

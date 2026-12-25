@@ -232,12 +232,9 @@ export class Scope {
     const message: Bytes = copyBytes(data)
     const kind = keyType(type)
     const parsedOptions = kind.parseSignOptions(args[0], message)
-    let refIdentity: Bytes | undefined
-    if (kind.identityFromRef) {
-      refIdentity = kind.identityFromRef(fields)
-      if (keyId(this.#name, type, refIdentity) !== id) {
-        throw new TypeError(`Key ${id} does not match the supplied key reference`)
-      }
+    const ref = kind.readRef?.(fields)
+    if (ref && keyId(this.#name, type, ref.identity) !== id) {
+      throw new TypeError(`Key ${id} does not match the supplied key reference`)
     }
     const { signal } = this.#connection
     signal.throwIfAborted()
@@ -250,7 +247,7 @@ export class Scope {
       return stored
     }
     const context = { rpId: this.#unlock.rpId, signal }
-    const signature = await kind.sign(message, load, parsedOptions, context, refIdentity)
+    const signature = await kind.sign(message, load, parsedOptions, context, ref)
     signal.throwIfAborted()
     return { ...signature, type } as Signature<K['type']>
   }

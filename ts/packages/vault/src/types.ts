@@ -1,11 +1,11 @@
 import type { Bytes } from './bytes.js'
-import type { FORMAT_VERSION } from './db.js'
 import type { Fields } from './readers.js'
 import type { Open, Seal, WrappingPublicKey } from './seal.js'
+import type { HEADER_VERSION, KEY_VERSION, UNLOCK_METHOD_VERSION } from './versions.js'
 
 /** Header of an unprotected vault: one non-extractable browser key seals every key record. */
 export interface UnprotectedHeader {
-  readonly v: typeof FORMAT_VERSION
+  readonly v: typeof HEADER_VERSION
   readonly kind: 'none'
   /** Random id telling two unprotected headers apart, since `CryptoKey`s cannot be compared. */
   readonly id: Bytes
@@ -25,14 +25,18 @@ export interface WrappedPrivateKey {
 
 /** What identifies an unlock passkey, and what its PRF output is stretched with. */
 export interface PasskeyIdentity {
+  readonly v: typeof UNLOCK_METHOD_VERSION
   readonly type: 'passkey'
   /** Random, so it also tells the methods of a vault apart. */
   readonly salt: Bytes
   readonly credentialId: Bytes
+  /** Relying party ID the passkey belongs to. */
+  readonly rpId: string
 }
 
 /** How an unlock password is turned into a secret. */
 export interface PasswordIdentity {
+  readonly v: typeof UNLOCK_METHOD_VERSION
   readonly type: 'password'
   readonly salt: Bytes
   /** Argon2id memory in KiB. */
@@ -53,8 +57,13 @@ export type StoredUnlockMethod = UnlockIdentity & WrappedPrivateKey
 
 /** Header of a protected vault: one hybrid key pair, whose private half every unlock method opens. */
 export interface ProtectedHeader {
-  readonly v: typeof FORMAT_VERSION
+  readonly v: typeof HEADER_VERSION
   readonly kind: 'protected'
+  /**
+   * Random. Passkeys derive their secret for this vault from it, so that one passkey opens each vault
+   * with another secret.
+   */
+  readonly id: Bytes
   readonly wrappingPublicKey: WrappingPublicKey
   readonly methods: readonly StoredUnlockMethod[]
 }
@@ -64,7 +73,7 @@ export type HeaderRecord = UnprotectedHeader | ProtectedHeader
 
 /** Common fields present on every key record regardless of key type. */
 export interface KeyFields<T extends string = string> {
-  readonly v: typeof FORMAT_VERSION
+  readonly v: typeof KEY_VERSION
   readonly scope: string
   readonly id: string
   readonly type: T
@@ -80,7 +89,7 @@ export type KeyRecord<T extends string = string> = KeyFields<T> & Readonly<Field
 
 /** What a key type needs to prompt the user. */
 export interface PromptContext {
-  /** Relying party ID of the passkeys. */
+  /** Relying party ID for passkeys that are created or picked. */
   readonly rpId: string
   /** Aborted by `Vault.close()`; cancels an open prompt. */
   readonly signal: AbortSignal
@@ -103,6 +112,12 @@ export interface NewKey<Part extends object = object> {
   part(fields: KeyFields, seal: Seal): Promise<Part>
   /** Best-effort zeroing of secret buffers held by this key once stored or abandoned. */
   erase(): void
+}
+
+/** What a caller's `KeyInfo` says about an external key, before it is compared with the stored one. */
+export interface KeyRef {
+  readonly identity: Bytes
+  readonly rpId: string
 }
 
 /** Existing external key presented by the user during `Scope.add`. */
@@ -157,10 +172,10 @@ export interface KeyTypeBase<
   /** Extracts the canonical identity bytes used to verify the stored key's deterministic `id`. */
   identity(record: KeyFields & Part): Bytes
   /**
-   * Optional synchronous extraction of identity bytes from a caller's `KeyInfo` reference
-   * before `sign()` starts any WebAuthn prompt, rejecting mismatched references upfront.
+   * For a key type that prompts: reads what `sign()` needs for that from the caller's `KeyInfo`, as
+   * reading storage first would lose the user gesture.
    */
-  identityFromRef?(fields: Fields): Bytes
+  readRef?(fields: Fields): KeyRef
   /** Projects public metadata beyond common fields onto `KeyInfo`. */
   info(part: Part): Info
   /** Validates key-type-specific sign options synchronously before storage I/O or prompts. */
@@ -173,7 +188,7 @@ export interface KeyTypeBase<
     load: () => Promise<StoredKey<Part>>,
     options: SignOpts,
     context: PromptContext,
-    identity: Bytes | undefined,
+    ref: KeyRef | undefined,
   ): Promise<Sig>
   /** Re-seals the stored key during `protect()`; returns `undefined` when nothing in it is sealed. */
   reseal(stored: StoredKey<Part>, seal: Seal): Promise<Part | undefined>

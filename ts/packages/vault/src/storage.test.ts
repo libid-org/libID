@@ -222,7 +222,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
 
   it('fails closed on deleted header, extra fields, bad CryptoKey attributes, and bad public keys', async () => {
     const name = uniqueDbName('corrupt-shapes')
-    const vault = await Vault.open({ name })
+    const vault = await Vault.open({ name, rpId: 'vault.example' })
     const scope = vault.scope('app')
     const key = await scope.generate('ed25519')
     const validHeader = (await readRawHeader(name)) as Record<string, unknown>
@@ -239,11 +239,11 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     await putRawHeader(name, { ...validHeader, sneaky: 1 })
     await expect(vault.state()).rejects.toMatchObject({ code: 'corrupted' })
 
-    // 4. Coerced version '1' or wrong version 2 inside v1 DB -> corrupted
-    await putRawHeader(name, { ...validHeader, v: '1' })
-    await expect(vault.state()).rejects.toMatchObject({ code: 'corrupted' })
-    await putRawHeader(name, { ...validHeader, v: 2 })
-    await expect(vault.state()).rejects.toMatchObject({ code: 'corrupted' })
+    // 4. No version there can ever be -> corrupted
+    for (const v of ['1', 0, -1, 1.5, undefined]) {
+      await putRawHeader(name, { ...validHeader, v })
+      await expect(vault.state()).rejects.toMatchObject({ code: 'corrupted' })
+    }
 
     // 5. Unprotected header with an EXTRACTABLE CryptoKey, wrong length or usages, or a bad id -> corrupted!
     const aes = (length: number, extractable: boolean, usages: readonly KeyUsage[], name = 'GCM') =>
@@ -255,7 +255,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       { key: await aes(256, false, SEAL_KEY_USAGES, 'CBC') },
       { key: new Uint8Array(32) },
       { id: new Uint8Array(15) },
-      { kind: 'future' },
+      { kind: 'No name' },
     ]) {
       await putRawHeader(name, { ...validHeader, ...bad })
       await expect(vault.state()).rejects.toMatchObject({ code: 'corrupted' })
@@ -268,7 +268,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     const { wrappingPublicKey } = protectedHeader
     const passkey = passkeyOf(protectedHeader)
     const { salt: _salt, ...withoutSalt } = passkey
-    const { credentialId: _id, type: _type, ...wrapped } = passkey
+    const { credentialId: _id, rpId: _rpId, type: _type, ...wrapped } = passkey
     const hmac = (extractable: boolean, usages: KeyUsage[], length = 256) =>
       crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256', length }, extractable, usages)
     const password = {
@@ -288,7 +288,9 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       { 0: passkey, length: 1 },
       [undefined],
       [withoutSalt],
-      [{ ...passkey, type: 'future' }],
+      [{ ...passkey, type: 'No name' }],
+      [{ ...passkey, v: 0 }],
+      [{ ...passkey, rpId: '' }],
       [{ ...passkey, extra: 1 }],
       [{ ...passkey, credentialId: new Uint8Array(1024) }],
       [{ ...passkey, wrappedMlKemSeed: new Uint8Array(16) }],
@@ -420,7 +422,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     expect(await unreadable(arrayScope)).toEqual(['corrupted'])
 
     // 11. Wipe always recovers even from corrupted/incompatible storage, also after a reload
-    for (const header of [undefined, { ...validHeader, kind: 'sneaky' }]) {
+    for (const header of [undefined, { ...validHeader, sneaky: 1 }]) {
       await putRawKey(name, validKey)
       if (header) await putRawHeader(name, header)
       else await deleteRawHeader(name)
@@ -552,7 +554,11 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     }
     const ecdh = { name: 'ECDH', namedCurve: 'P-256' }
 
-    const prf = hmac(sha256, webauthn.credentials.at(-1)!.prfKey, encode('vault/v1/unlock'))
+    const prf = hmac(
+      sha256,
+      webauthn.credentials.at(-1)!.prfKey,
+      encode('vault/v1/unlock', header.id),
+    )
     const passkey = passkeyOf(header)
     const kek = (info: string) => hkdf(sha256, prf, passkey.salt, encode(info), 32)
     const aad = methodAad(header, passkey)
@@ -600,6 +606,39 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     vault.close()
   })
 
+  it('reports what a newer build wrote as incompatible, and does not wipe it', async () => {
+    const name = uniqueDbName('newer')
+    const vault = await openProtected(name)
+    const key = await vault.scope('app').generate('ed25519')
+    const header = (await readRawHeader(name)) as ProtectedHeader
+    const passkey = passkeyOf(header)
+    for (const newer of [
+      { ...header, v: 2 },
+      { ...header, v: 2, unheardOf: 1 },
+      { v: 1, kind: 'future' },
+      { ...header, methods: [{ ...passkey, v: 2, unheardOf: 1 }] },
+      { ...header, methods: [passkey, { v: 1, type: 'future' }] },
+    ]) {
+      await putRawHeader(name, newer)
+      await expect(vault.state()).rejects.toMatchObject({ code: 'incompatible' })
+      await expect(vault.wipe()).rejects.toMatchObject({ code: 'incompatible' })
+      await expect(Vault.open({ name })).rejects.toMatchObject({ code: 'incompatible' })
+      expect(await readRawHeader(name)).toEqual(newer)
+    }
+    await putRawHeader(name, header)
+
+    // One newer key does not get in the way of the others
+    const record = (await readRawKey(name, 'app', key.id)) as KeyFields
+    const other = await vault.scope('app').generate('ed25519')
+    await putRawKey(name, { ...record, v: 2, unheardOf: 1 })
+    expect(await unreadable(vault.scope('app'))).toEqual(['incompatible'])
+    await expect(vault.scope('app').sign(key, new Uint8Array(1))).rejects.toMatchObject({
+      code: 'incompatible',
+    })
+    expect((await vault.scope('app').list()).keys).toEqual([other])
+    vault.close()
+  })
+
   it('pins v1 canonical framing, keyId, keyAad, and methodAad encodings against unintended format drift', async () => {
     // 123 (integer) and '123' (string) never collide
     expect(toHex(encode(123))).not.toBe(toHex(encode('123')))
@@ -634,7 +673,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     expect(toHex(aadWithLabel)).toBe(`${expectedNoLabel}01000000056c6162656c01000000014c`)
 
     const header = {
-      v: 1,
+      id: copyBytes(new Uint8Array([9])),
       wrappingPublicKey: {
         p256: copyBytes(new Uint8Array([1, 2])),
         mlKem768: copyBytes(new Uint8Array([3, 4])),
@@ -642,14 +681,19 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     } as const
     const salt = copyBytes(new Uint8Array([7, 8]))
     const headerPart =
-      '010000000f7661756c742f76312f68656164657203000000080000000000000001020000000201020200000002030401000000'
+      '010000000f7661756c742f76312f68656164657203000000080000000000000001020000000109020000000201020200000002030401000000'
     const passkey = methodAad(header, {
+      v: 1,
       type: 'passkey',
       salt,
       credentialId: copyBytes(new Uint8Array([5, 6])),
+      rpId: 'a.b',
     })
-    expect(toHex(passkey)).toBe(`${headerPart}07706173736b65790200000002070802000000020506`)
+    expect(toHex(passkey)).toBe(
+      `${headerPart}07706173736b657902000000020708020000000205060100000003612e62`,
+    )
     const password = methodAad(header, {
+      v: 1,
       type: 'password',
       salt,
       memory: 65536,

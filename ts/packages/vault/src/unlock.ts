@@ -52,7 +52,7 @@ interface Presented {
  * key belongs to the pinned vault and lives only in memory.
  */
 export class Unlock {
-  /** Relying party ID of the passkeys. */
+  /** Relying party ID for passkeys that are created or picked. The others name their own. */
   readonly rpId: string
   readonly #connection: Connection
   readonly #requireProtection: boolean
@@ -109,13 +109,14 @@ export class Unlock {
 
   /**
    * Erases everything, whatever state it is in, but throws `replaced` for a valid vault other than
-   * the pinned one. Returns the erased header if it was unlocked.
+   * the pinned one, and `incompatible` for one that only a newer build can read. Returns the erased
+   * header if it was unlocked.
    */
   async wipe(): Promise<ProtectedHeader | undefined> {
     let erased = this.#privateKey && this.#pinned
     const check = async (tx: IDBTransaction) => {
       const header = await readHeader(tx).catch((error: unknown) => {
-        if (error instanceof VaultError && !error.retryable) return undefined
+        if (error instanceof VaultError && error.code === 'corrupted') return undefined
         throw error
       })
       if (header) {
@@ -297,11 +298,16 @@ export class Unlock {
   }
 
   async #presentPasskey(pinned: ProtectedHeader, signal: AbortSignal): Promise<Presented> {
-    const ids = passkeyIds(pinned.methods)
-    if (ids.length === 0) throw noSuchMethod('passkey')
+    const passkeys = pinned.methods.filter((method) => method.type === 'passkey')
+    // One prompt asks for passkeys of one relying party.
+    const { rpId } = passkeys.find((method) => method.rpId === this.rpId) ?? passkeys[0] ?? {}
+    if (rpId === undefined) throw noSuchMethod('passkey')
+    const ids = passkeyIds(passkeys.filter((method) => method.rpId === rpId))
     try {
-      const context = { rpId: this.rpId, signal }
-      const { credentialId, unlockOnly, secret } = await presentUnlockPasskey(ids, context)
+      const { credentialId, unlockOnly, secret } = await presentUnlockPasskey(ids, pinned.id, {
+        rpId,
+        signal,
+      })
       return {
         is: (method) => method.type === 'passkey' && equalBytes(method.credentialId, credentialId),
         unlockOnly,

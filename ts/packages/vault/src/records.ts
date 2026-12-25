@@ -1,10 +1,9 @@
 import { sha256 } from '@noble/hashes/sha2.js'
-import { type Bytes, encode, equalBytes, isString, toBase64Url } from './bytes.js'
-import { FORMAT_VERSION } from './db.js'
+import { type Bytes, encode, equalBytes, isString, isUint, toBase64Url } from './bytes.js'
 import { VaultError, webCryptoError } from './errors.js'
 import { isKeyTypeName, isWellFormedKeyTypeName, type KeyTypeName, keyType } from './key-types.js'
 import { isP256Spki } from './p256-spki.js'
-import { HMAC_SHA256, PROTECTED_KIND, SALT_LENGTH } from './protection.js'
+import { HMAC_SHA256, PROTECTED_KIND, SALT_LENGTH, VAULT_ID_LENGTH } from './protection.js'
 import {
   assertOnlyFields,
   corrupted,
@@ -38,9 +37,10 @@ import type {
   UnprotectedHeader,
   WrappedPrivateKey,
 } from './types.js'
-import { MAX_CREDENTIAL_ID_LENGTH } from './webauthn.js'
+import { HEADER_VERSION, KEY_VERSION, UNLOCK_METHOD_VERSION } from './versions.js'
+import { isRpId, MAX_CREDENTIAL_ID_LENGTH } from './webauthn.js'
 
-// Storage format v1 key-id domain separator and metadata bounds.
+// The `v1` in domain separators is a part of their name, not a version of `versions.ts`.
 const DOMAIN_KEY_ID = 'vault/v1/key-id'
 /** Long enough for any origin so cross-origin host wrappers can name scopes by origin. */
 export const MAX_SCOPE_NAME_LENGTH = 1024
@@ -61,7 +61,6 @@ const WRAPPED_FIELDS = [
 // the page.
 const ARGON2_MEMORY_RANGE = [8, 1024 * 1024] as const
 const ARGON2_PASSES_RANGE = [1, 64] as const
-const UNPROTECTED_ID_LENGTH = 16
 
 /** Well-formed UTF-16 string of 1..MAX_SCOPE_NAME_LENGTH code units (compared literally, no normalization). */
 export function isScopeName(value: unknown): value is string {
@@ -94,9 +93,18 @@ function isWellFormedUtf16(value: string): boolean {
   return true
 }
 
-function readVersion(value: unknown, name: string): typeof FORMAT_VERSION {
-  if (value !== FORMAT_VERSION) throw corrupted(name)
-  return FORMAT_VERSION
+function readVersion<V extends number>(value: unknown, name: string, known: V): V {
+  if (value === known) return known
+  throw isUint(value) && value > known ? newer(name, value) : corrupted(name)
+}
+
+/** The error for a kind of thing this build does not know: a newer build does, if it is a name. */
+function unknownName(value: unknown, name: string): VaultError {
+  return isWellFormedKeyTypeName(value) ? newer(name, value) : corrupted(name)
+}
+
+function newer(name: string, value: string | number): VaultError {
+  return new VaultError('incompatible', `Written by a newer Vault: ${name} is ${value}`)
 }
 
 function readScopeName(value: unknown, name: string): string {
@@ -117,10 +125,7 @@ function readTimestamp(value: unknown, name: string): number {
 
 function readKeyType(value: unknown, name: string): KeyTypeName {
   if (isKeyTypeName(value)) return value
-  if (isWellFormedKeyTypeName(value)) {
-    throw new VaultError('incompatible', `Unknown key type: ${name} is ${value}`)
-  }
-  throw corrupted(name)
+  throw unknownName(value, name)
 }
 
 function readPublicKey(value: unknown, name: string, type: KeyTypeName): Bytes {
@@ -146,14 +151,14 @@ function parseWrappingPublicKey(value: unknown): WrappingPublicKey {
 /** Parses and strictly validates the untrusted `meta/header` record into a fresh object. */
 export function parseHeader(value: unknown): HeaderRecord {
   const header = readObject(value, 'header')
-  const v = readVersion(header.v, 'header.v')
+  const v = readVersion(header.v, 'header.v', HEADER_VERSION)
   if (header.kind === PROTECTED_KIND) return parseProtectedHeader(header, v)
-  if (header.kind !== 'none') throw corrupted('header.kind')
+  if (header.kind !== 'none') throw unknownName(header.kind, 'header.kind')
   assertOnlyFields(header, 'header', ['v', 'kind', 'id', 'key'])
   return {
     v,
     kind: 'none',
-    id: readBytes(header.id, 'header.id', UNPROTECTED_ID_LENGTH),
+    id: readBytes(header.id, 'header.id', VAULT_ID_LENGTH),
     key: readCryptoKey(header.key, 'header.key', AES_GCM_256, SEAL_KEY_USAGES),
   }
 }
@@ -178,8 +183,8 @@ function readCryptoKey(
   return value
 }
 
-function parseProtectedHeader(header: Fields, v: typeof FORMAT_VERSION): ProtectedHeader {
-  assertOnlyFields(header, 'header', ['v', 'kind', 'wrappingPublicKey', 'methods'])
+function parseProtectedHeader(header: Fields, v: typeof HEADER_VERSION): ProtectedHeader {
+  assertOnlyFields(header, 'header', ['v', 'kind', 'id', 'wrappingPublicKey', 'methods'])
   const { methods } = header
   if (!Array.isArray(methods) || methods.length === 0) throw corrupted('header.methods')
   const parsed = Array.from(methods, parseUnlockMethod)
@@ -193,6 +198,7 @@ function parseProtectedHeader(header: Fields, v: typeof FORMAT_VERSION): Protect
   return {
     v,
     kind: PROTECTED_KIND,
+    id: readBytes(header.id, 'header.id', VAULT_ID_LENGTH),
     wrappingPublicKey: parseWrappingPublicKey(header.wrappingPublicKey),
     methods: parsed,
   }
@@ -223,16 +229,34 @@ function parseUnlockMethod(value: unknown, index: number): StoredUnlockMethod {
 }
 
 function parseUnlockIdentity(method: Fields, name: string): UnlockIdentity {
+  const v = readVersion(method.v, `${name}.v`, UNLOCK_METHOD_VERSION)
   const { type } = method
   if (type === 'passkey') {
-    assertOnlyFields(method, name, ['type', 'salt', 'credentialId', ...WRAPPED_FIELDS])
+    assertOnlyFields(method, name, ['v', 'type', 'salt', 'credentialId', 'rpId', ...WRAPPED_FIELDS])
     const credentialId = readMinBytes(method.credentialId, `${name}.credentialId`, 1)
     if (credentialId.byteLength > MAX_CREDENTIAL_ID_LENGTH) throw corrupted(`${name}.credentialId`)
-    return { type, salt: readBytes(method.salt, `${name}.salt`, SALT_LENGTH), credentialId }
+    const { rpId } = method
+    if (!isRpId(rpId)) throw corrupted(`${name}.rpId`)
+    return {
+      v,
+      type,
+      salt: readBytes(method.salt, `${name}.salt`, SALT_LENGTH),
+      credentialId,
+      rpId,
+    }
   }
-  if (type !== 'password') throw corrupted(`${name}.type`)
-  assertOnlyFields(method, name, ['type', 'salt', 'memory', 'passes', 'key', ...WRAPPED_FIELDS])
+  if (type !== 'password') throw unknownName(type, `${name}.type`)
+  assertOnlyFields(method, name, [
+    'v',
+    'type',
+    'salt',
+    'memory',
+    'passes',
+    'key',
+    ...WRAPPED_FIELDS,
+  ])
   return {
+    v,
     type,
     salt: readBytes(method.salt, `${name}.salt`, SALT_LENGTH),
     memory: readUintWithin(method.memory, `${name}.memory`, ARGON2_MEMORY_RANGE),
@@ -255,7 +279,7 @@ function readUintWithin(
 export async function createUnprotectedHeader(): Promise<UnprotectedHeader> {
   try {
     const key = await crypto.subtle.generateKey(AES_GCM_256, false, SEAL_KEY_USAGES)
-    return { v: FORMAT_VERSION, kind: 'none', id: randomBytes(UNPROTECTED_ID_LENGTH), key }
+    return { v: HEADER_VERSION, kind: 'none', id: randomBytes(VAULT_ID_LENGTH), key }
   } catch (cause) {
     throw webCryptoError('WebCrypto failed to initialize the vault key', cause)
   }
@@ -267,8 +291,8 @@ export async function createUnprotectedHeader(): Promise<UnprotectedHeader> {
  */
 export function sameVault(a: HeaderRecord | undefined, b: HeaderRecord | undefined): boolean {
   if (a === b) return true
-  if (!a || !b) return false
-  if (a.kind === 'none') return b.kind === 'none' && equalBytes(a.id, b.id)
+  if (!a || !b || !equalBytes(a.id, b.id)) return false
+  if (a.kind === 'none') return b.kind === 'none'
   return (
     b.kind !== 'none' &&
     equalBytes(a.wrappingPublicKey.p256, b.wrappingPublicKey.p256) &&
@@ -282,7 +306,7 @@ export function sameVault(a: HeaderRecord | undefined, b: HeaderRecord | undefin
  */
 export function parseKeyRecord(value: unknown): KeyRecord<KeyTypeName> {
   const key = readObject(value, 'key')
-  const v = readVersion(key.v, 'key.v')
+  const v = readVersion(key.v, 'key.v', KEY_VERSION)
   // Check type before checking remaining fields so a newer key type surfaces as `incompatible`.
   const type = readKeyType(key.type, 'key.type')
   const kind = keyType(type)
@@ -311,7 +335,7 @@ export async function createKeyRecord(
   seal: Seal,
 ): Promise<KeyRecord<KeyTypeName>> {
   const fields: KeyFields<KeyTypeName> = {
-    v: FORMAT_VERSION,
+    v: KEY_VERSION,
     scope,
     id: keyId(scope, type, key.identity),
     type,

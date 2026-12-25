@@ -5,7 +5,7 @@ Browser-native private-key vault over IndexedDB with passkey or password protect
 - **No plaintext keys at rest:** private keys (`ed25519`, `secp256k1`, `ml-dsa-65`) are encrypted under a non-extractable browser key, or, once protected, sealed to a hybrid **ECDH P-256 + FIPS 203 ML-KEM-768 → HKDF-SHA-256 → AES-256-GCM** key pair only the user's passkey or password opens.
 - **No signature without protection:** keys can be generated silently right away, but a stored key signs only once `vault.protect()` has sealed all of them to a passkey (WebAuthn PRF) or a password (Argon2id). It commits the new header and every key in one `durability: 'strict'` transaction. `Vault.open({ requireProtection: true })` stores no key before that either.
 - **Several ways to unlock:** add and remove passkeys, on this device or on a phone or security key, and one password, without touching the keys.
-- **Bound to the vault it opened:** once a `Vault` object has seen a protected vault, any other in storage (tampered with, evicted, or set up again) makes every call that reaches storage throw `replaced`, or `corrupted` or `incompatible` if it cannot be read, and nothing is written. Only `wipe()` still works, if the header is missing or unreadable but the database opens.
+- **Bound to the vault it opened:** once a `Vault` object has seen a protected vault, any other in storage (tampered with, evicted, or set up again) makes every call that reaches storage throw `replaced`, or `corrupted` or `incompatible` if it cannot be read, and nothing is written. Only `wipe()` still works, if the header is missing or damaged, but not if a newer version wrote it.
 - **One passkey for both:** a passkey can be a signing key and unlock the vault, from one prompt when it is created. On a new device, the one the user already has protects the empty vault there.
 - **Cheap to add, gated to use:** generating sealed keys never prompts or unlocks, even while a protected vault is locked.
 - **Pluggable key types:** `ed25519` (RFC 8032), `secp256k1` (SHA-256 or prehashed 32-byte digest with `recovery` for EVM `ecrecover`), `ml-dsa-65` (FIPS 204 post-quantum), and `passkey` (WebAuthn ES256 over a message or, for on-chain verifiers, a prehashed 32-byte digest, with UV verification and fresh-device 2-assertion recovery).
@@ -71,13 +71,15 @@ const existing = { scope: 'https://app.example', existing: true }
 onNewDeviceClick(() => vault.protect({ type: 'passkey', key: existing }))
 ```
 
-Passkeys belong to the host name of the page. To use them on several subdomains, open each vault with their common domain, `Vault.open({ rpId: 'wallet.example' })`: every origin under it can then ask for them, so host nothing untrusted there. It cannot be changed for passkeys that exist.
+Passkeys belong to the host name of the page. To use them on several subdomains, open each vault with their common domain, `Vault.open({ rpId: 'wallet.example' })`: every origin under it can then ask for them, so host nothing untrusted there. It cannot be changed for passkeys that exist: a vault remembers it with each, so they go on working if you change it, as long as the page may use both. Scope names are for good too, as passkeys carry a mark of theirs.
 
 A key generated before `protect()` was readable to whoever copied the browser profile until then. Use it for what must not wait for a prompt, and replace it with one generated afterwards.
 
 Vault takes any password that is not empty: how strong it has to be is up to the app, and matters, as whoever copies the browser profile can try passwords offline.
 
-When a call throws a `VaultError` with `code === 'replaced'`, another tab wiped the vault or something tampered with it. Close it, tell the user, and call `Vault.open()` again. In a newly opened protected vault, unlock before generating keys that matter: only `unlock()` proves it is the user's own.
+When a call throws a `VaultError` with `code === 'incompatible'`, a newer version of Vault wrote what is stored, for example in a tab opened after an update. Nothing is lost: have the user reload.
+
+When `code === 'replaced'`, another tab wiped the vault or something tampered with it. Close it, tell the user, and call `Vault.open()` again. In a newly opened protected vault, unlock before generating keys that matter: only `unlock()` proves it is the user's own.
 
 ## Requirements & Develop
 

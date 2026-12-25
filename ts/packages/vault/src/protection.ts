@@ -23,6 +23,7 @@ import type {
   UnlockIdentity,
 } from './types.js'
 import type { UnlockRequest } from './unlock-method.js'
+import { HEADER_VERSION, UNLOCK_METHOD_VERSION } from './versions.js'
 import {
   creationOptions,
   forgetCredential,
@@ -40,12 +41,14 @@ import {
 
 // Storage format v1 protection constants.
 const DOMAIN_UNLOCK = 'vault/v1/unlock'
+const DOMAIN_UNLOCK_MARK = 'vault/v1/passkey-unlock'
 const DOMAIN_KEK_P256 = 'vault/v1/unlock/p256'
 const DOMAIN_KEK_MLKEM = 'vault/v1/unlock/mlkem'
 const DOMAIN_HEADER_AAD = 'vault/v1/header'
 
 export const PROTECTED_KIND = 'protected' satisfies ProtectedHeader['kind']
 export const SALT_LENGTH = 32
+export const VAULT_ID_LENGTH = 16
 const PRF_OUTPUT_LENGTH = 32
 const USER_MARK_LENGTH = 16
 const USER_ID_RANDOM_LENGTH = 16
@@ -58,12 +61,15 @@ const ARGON2_MEMORY_KIB = 64 * 1024
 const ARGON2_PASSES = 3
 export const HMAC_SHA256: HmacKeyGenParams = { name: 'HMAC', hash: 'SHA-256', length: 256 }
 
-const PRF_INPUT = encode(DOMAIN_UNLOCK)
-export const PRF_EXTENSION: PrfExtensionInput = { prf: { eval: { first: PRF_INPUT } } }
 /** Starts the user handle of a passkey that only unlocks. Others start with the mark of a scope. */
-const UNLOCK_MARK = sha256(PRF_INPUT).subarray(0, USER_MARK_LENGTH)
+const UNLOCK_MARK = sha256(encode(DOMAIN_UNLOCK_MARK)).subarray(0, USER_MARK_LENGTH)
 const KEK_P256_INFO = encode(DOMAIN_KEK_P256)
 const KEK_MLKEM_INFO = encode(DOMAIN_KEK_MLKEM)
+
+/** Has a passkey return its secret for the vault `vaultId`. */
+export function prfExtension(vaultId: Bytes): PrfExtensionInput {
+  return { prf: { eval: { first: encode(DOMAIN_UNLOCK, vaultId) } } }
+}
 
 /** An unlock method with its secret, imported as a non-extractable HKDF key. */
 export interface UnlockSecret<Identity extends UnlockIdentity = UnlockIdentity> {
@@ -114,9 +120,10 @@ export async function hasDevicePasskey(): Promise<boolean> {
  */
 export async function presentUnlockPasskey(
   credentialIds: readonly Bytes[],
+  vaultId: Bytes,
   context: PromptContext,
 ): Promise<PresentedUnlock> {
-  const { credentialId, userHandle, result } = await assertUnlock(credentialIds, context)
+  const { credentialId, userHandle, result } = await assertUnlock(credentialIds, vaultId, context)
   const secret = result === undefined ? undefined : await importPrfSecret(result)
   const unlockOnly = equalBytes(userHandle.subarray(0, USER_MARK_LENGTH), UNLOCK_MARK)
   return { credentialId, unlockOnly, secret }
@@ -125,17 +132,20 @@ export async function presentUnlockPasskey(
 /** Has a passkey with PRF output `result` unlock, and wipes that. */
 export async function passkeySecret(
   credentialId: Bytes,
+  rpId: string,
   result: unknown,
 ): Promise<UnlockSecret<PasskeyIdentity>> {
   if (result === undefined) {
     throw new VaultError('unsupported', 'The authenticator returned no PRF result')
   }
   return {
-    // Copied, as the app gets these bytes too if the passkey is a key.
     identity: {
+      v: UNLOCK_METHOD_VERSION,
       type: 'passkey',
       salt: randomBytes(SALT_LENGTH),
+      // Copied, as the app gets these bytes too if the passkey is a key.
       credentialId: copyBytes(credentialId),
+      rpId,
     },
     secret: await importPrfSecret(result),
   }
@@ -151,6 +161,7 @@ export async function passkeySecret(
  */
 export async function createUnlockPasskey(
   { external, key }: UnlockRequest & { type: 'passkey' },
+  vaultId: Bytes,
   context: PromptContext,
   ask: typeof prompt = prompt,
 ): Promise<NewUnlockMethod> {
@@ -163,7 +174,7 @@ export async function createUnlockPasskey(
     name: key
       ? (key.label ?? DEFAULT_PASSKEY_NAME)
       : `Vault unlock (${new Date().toISOString().slice(0, 10)})`,
-    extensions: PRF_EXTENSION,
+    extensions: prfExtension(vaultId),
     authenticatorAttachment: external ? 'cross-platform' : 'platform',
   })
   const credential = await ask(
@@ -181,15 +192,15 @@ export async function createUnlockPasskey(
       rpId,
       'The unlock passkey',
     )
-    const newKey = key && newPasskeyKey(publicKey(), { credentialId, appData: key.appData })
+    const newKey = key && newPasskeyKey(publicKey(), { credentialId, rpId, appData: key.appData })
     if (result === undefined && prf?.enabled === true) {
-      const second = await assertUnlock([credentialId], context, secondPrompt)
+      const second = await assertUnlock([credentialId], vaultId, context, secondPrompt)
       result = second.result
       if (!equalBytes(second.credentialId, credentialId)) {
         throw new VaultError('unavailable', 'The second prompt was answered by another passkey')
       }
     }
-    return { ...(await passkeySecret(credentialId, result)), ...(newKey && { key: newKey }) }
+    return { ...(await passkeySecret(credentialId, rpId, result)), ...(newKey && { key: newKey }) }
   } catch (error) {
     wipePrfResult(result)
     if (created) forgetCredential(rpId, created)
@@ -208,6 +219,7 @@ export async function createUnlockPassword(
     throw webCryptoError('WebCrypto failed to generate the key next to a password', cause)
   }
   const identity: PasswordIdentity = {
+    v: UNLOCK_METHOD_VERSION,
     type: 'password',
     salt: randomBytes(SALT_LENGTH),
     memory: ARGON2_MEMORY_KIB,
@@ -238,6 +250,7 @@ export async function stretchPassword(
 
 async function assertUnlock(
   credentialIds: readonly Bytes[],
+  vaultId: Bytes,
   { rpId, signal }: PromptContext,
   ask: typeof prompt = prompt,
 ): Promise<{ credentialId: Bytes; userHandle: Bytes; result: unknown }> {
@@ -246,7 +259,7 @@ async function assertUnlock(
     challenge: randomBytes(UNLOCK_CHALLENGE_LENGTH),
     allowCredentials: credentialIds.map((id) => ({ type: 'public-key', id })),
     userVerification: 'required',
-    extensions: PRF_EXTENSION as unknown as AuthenticationExtensionsClientInputs,
+    extensions: prfExtension(vaultId) as unknown as AuthenticationExtensionsClientInputs,
   }
   const credential = await ask((signal) => navigator.credentials.get({ publicKey, signal }), signal)
   if (
@@ -276,13 +289,13 @@ async function assertUnlock(
  */
 export async function createProtectedHeader(
   unlock: UnlockSecret,
-  v: ProtectedHeader['v'],
+  id: Bytes,
   { publicKey, p256PrivateKey, mlKemSeed }: GeneratedWrappingKeyPair,
 ): Promise<{ header: ProtectedHeader; privateKey: WrappingPrivateKey }> {
-  const vault = { v, wrappingPublicKey: publicKey }
+  const vault = { id, wrappingPublicKey: publicKey }
   const method = await wrapPrivateKey(vault, unlock, { p256PrivateKey, mlKemSeed })
   return {
-    header: { ...vault, kind: PROTECTED_KIND, methods: [method] },
+    header: { v: HEADER_VERSION, kind: PROTECTED_KIND, ...vault, methods: [method] },
     // Unwrapped again, so that the unlocked context never holds an extractable CryptoKey.
     privateKey: await unwrapWrappingKey(unlock.secret, vault, method),
   }
@@ -313,7 +326,7 @@ export async function rewrapPrivateKey(
   }
 }
 
-type VaultIdentity = Pick<ProtectedHeader, 'v' | 'wrappingPublicKey'>
+type VaultIdentity = Pick<ProtectedHeader, 'id' | 'wrappingPublicKey'>
 type PrivateHalves = Pick<GeneratedWrappingKeyPair, 'p256PrivateKey' | 'mlKemSeed'>
 
 async function wrapPrivateKey(
@@ -401,17 +414,20 @@ async function openPrivateKey(
 
 /** AAD binding an unlock method to the vault it opens and to every field that is not ciphertext. */
 export function methodAad(
-  { v, wrappingPublicKey }: VaultIdentity,
+  { id, wrappingPublicKey }: VaultIdentity,
   identity: UnlockIdentity,
 ): Bytes {
   return encode(
     DOMAIN_HEADER_AAD,
-    v,
+    identity.v,
+    id,
     wrappingPublicKey.p256,
     wrappingPublicKey.mlKem768,
     identity.type,
     identity.salt,
-    ...(identity.type === 'passkey' ? [identity.credentialId] : [identity.memory, identity.passes]),
+    ...(identity.type === 'passkey'
+      ? [identity.credentialId, identity.rpId]
+      : [identity.memory, identity.passes]),
   )
 }
 

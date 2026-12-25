@@ -101,15 +101,15 @@ export function putRawKey(dbName: string, value: unknown): Promise<void> {
 
 /** Opens a vault and protects it with a throwaway fake authenticator. */
 export async function openProtected(name: string): Promise<Vault> {
-  const vault = await Vault.open({ name })
   const webauthn = new FakeWebAuthn()
   webauthn.install()
   try {
+    const vault = await Vault.open({ name })
     await vault.protect()
+    return vault
   } finally {
     webauthn.uninstall()
   }
-  return vault
 }
 
 /** Header of a vault created for this call. */
