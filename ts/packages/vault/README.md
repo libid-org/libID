@@ -6,6 +6,7 @@ Browser-native private-key vault over IndexedDB with passkey or password protect
 - **No signature without protection:** keys can be generated silently right away, but a stored key signs only once `vault.protect()` has sealed all of them to a passkey (WebAuthn PRF) or a password (Argon2id). It commits the new header and every key in one `durability: 'strict'` transaction. `Vault.open({ requireProtection: true })` stores no key before that either.
 - **Several ways to unlock:** add and remove passkeys, on this device or on a phone or security key, and one password, without touching the keys.
 - **Bound to the vault it opened:** once a `Vault` object has seen a protected vault, any other in storage (tampered with, evicted, or set up again) makes every call that reaches storage throw `replaced`, or `corrupted` or `incompatible` if it cannot be read, and nothing is written. Only `wipe()` still works, if the header is missing or unreadable but the database opens.
+- **One passkey for both:** a passkey can be a signing key and unlock the vault, from one prompt when it is created. On a new device, the one the user already has protects the empty vault there.
 - **Cheap to add, gated to use:** generating sealed keys never prompts or unlocks, even while a protected vault is locked.
 - **Pluggable key types:** `ed25519` (RFC 8032), `secp256k1` (SHA-256 or prehashed 32-byte digest with `recovery` for EVM `ecrecover`), `ml-dsa-65` (FIPS 204 post-quantum), and `passkey` (WebAuthn ES256 over a message or, for on-chain verifiers, a prehashed 32-byte digest, with UV verification and fresh-device 2-assertion recovery).
 - **Fail-closed & multi-tab safe:** strict record validation, single-transaction ACID mutations, optimistic retry convergence, and `BroadcastChannel` change notifications.
@@ -60,7 +61,17 @@ onRemoveClick((method) => vault.removeUnlockMethod(method.id))
 onCreatePasskeyClick(() => scope.generate('passkey', { label: 'Laptop' }))
 onSignPasskeyClick((passkey) => scope.sign(passkey, msg))
 onRecoverPasskeyClick(() => scope.add('passkey')) // fresh device recovery
+
+// Or one passkey that also unlocks. It carries up to 40 bytes of yours, such as an account address.
+// `protect()` and `addUnlockMethod()` return its `KeyInfo`.
+const key = { scope: 'https://app.example', label: '@alice', appData: address }
+onProtectClick(() => vault.protect({ type: 'passkey', key }))
+// On a new device, with the one the user has: 2 prompts, and `appData` comes back from the passkey
+const existing = { scope: 'https://app.example', existing: true }
+onNewDeviceClick(() => vault.protect({ type: 'passkey', key: existing }))
 ```
+
+Passkeys belong to the host name of the page. To use them on several subdomains, open each vault with their common domain, `Vault.open({ rpId: 'wallet.example' })`: every origin under it can then ask for them, so host nothing untrusted there. It cannot be changed for passkeys that exist.
 
 A key generated before `protect()` was readable to whoever copied the browser profile until then. Use it for what must not wait for a prompt, and replace it with one generated afterwards.
 

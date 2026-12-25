@@ -1,8 +1,9 @@
 import { sha256 } from '@noble/hashes/sha2.js'
-import { type Bytes, equalBytes, toBase64Url, wipeBytes } from './bytes.js'
+import { type Bytes, concatBytes, equalBytes, fromHex, toBase64Url, wipeBytes } from './bytes.js'
 import { VaultError } from './errors.js'
+import { isP256Spki, p256PointToSpki } from './p256-spki.js'
 
-export const ES256_ALG = -7
+const ES256_ALG = -7
 /** Maximum WebAuthn credential ID length in bytes (WebAuthn §5.8.3 / Credential ID). */
 export const MAX_CREDENTIAL_ID_LENGTH = 1023
 const CREATE_CHALLENGE_LENGTH = 32
@@ -12,6 +13,12 @@ export const MIN_AUTHENTICATOR_DATA_LENGTH = 37
 const RP_ID_HASH_LENGTH = 32
 const FLAGS_OFFSET = 32
 const FLAG_UP_AND_UV = 0x05
+const FLAG_AT = 0x40
+const AAGUID_LENGTH = 16
+const P256_COORDINATE_LENGTH = 32
+// The CTAP2 canonical CBOR of an ES256 COSE_Key: { 1: 2, 3: -7, -1: 1, -2: x, -3: y }.
+const COSE_ES256_TO_X = fromHex('a5010203262001215820')
+const COSE_ES256_TO_Y = fromHex('225820')
 // Safari 27.2 returns focus to the page ~575ms after a security-key prompt before allowing a chained prompt.
 const FOCUS_WAIT_MS = 2000
 const utf8 = new TextEncoder()
@@ -29,7 +36,7 @@ export interface PrfExtensionResult {
 
 export interface PrfExtensionInput {
   readonly prf: {
-    readonly eval: {
+    readonly eval?: {
       readonly first: Bytes
     }
   }
@@ -41,15 +48,26 @@ export function readPrfExtension(credential: PublicKeyCredential): PrfExtensionR
   return results.prf
 }
 
-/** Standard discoverable ES256 credential creation options requiring user verification. */
-export function creationOptions(
-  userId: Bytes,
-  name: string,
-  extensions?: PrfExtensionInput,
-  authenticatorAttachment?: AuthenticatorAttachment,
-): PublicKeyCredentialCreationOptions {
+/**
+ * Discoverable ES256 credential creation options requiring user verification. Always asks for PRF,
+ * because some authenticators only enable it when a passkey is created: without `eval`, a passkey
+ * can still become an unlock method later.
+ */
+export function creationOptions({
+  rpId,
+  userId,
+  name,
+  extensions = { prf: {} },
+  authenticatorAttachment,
+}: {
+  readonly rpId: string
+  readonly userId: Bytes
+  readonly name: string
+  readonly extensions?: PrfExtensionInput
+  readonly authenticatorAttachment?: AuthenticatorAttachment
+}): PublicKeyCredentialCreationOptions {
   return {
-    rp: { name: RP_NAME },
+    rp: { id: rpId, name: RP_NAME },
     user: { id: userId, name, displayName: name },
     challenge: crypto.getRandomValues(new Uint8Array(new ArrayBuffer(CREATE_CHALLENGE_LENGTH))),
     pubKeyCredParams: [{ type: 'public-key', alg: ES256_ALG }],
@@ -60,9 +78,7 @@ export function creationOptions(
       ...(authenticatorAttachment !== undefined && { authenticatorAttachment }),
     },
     attestation: 'none',
-    ...(extensions !== undefined && {
-      extensions: extensions as unknown as AuthenticationExtensionsClientInputs,
-    }),
+    extensions: extensions as unknown as AuthenticationExtensionsClientInputs,
   }
 }
 
@@ -116,14 +132,14 @@ export async function prompt(start: StartPrompt, signal: AbortSignal): Promise<C
  * Best-effort: tells the passkey provider that `credentialId` is of no use anymore, so it can
  * stop offering it. Browsers without the WebAuthn Signal API keep the passkey.
  */
-export function forgetCredential(credentialId: Bytes): void {
+export function forgetCredential(rpId: string, credentialId: Bytes): void {
   try {
     const api = PublicKeyCredential as unknown as {
       signalUnknownCredential?: (options: { rpId: string; credentialId: string }) => Promise<void>
     }
     api
       .signalUnknownCredential?.({
-        rpId: globalThis.location.hostname,
+        rpId,
         credentialId: toBase64Url(credentialId),
       })
       .catch(() => {})
@@ -191,12 +207,15 @@ function focusWithin(ms: number, signal: AbortSignal): Promise<boolean> {
   })
 }
 
-export function extractCreatedCredential(
+/** Checks what `credentials.create()` returned. One that only unlocks needs no `publicKey()`. */
+export function readCreatedCredential(
   credential: Credential | null,
+  rpId: string,
   subject: string,
 ): {
   credentialId: Bytes
-  response: AuthenticatorAttestationResponse
+  /** Reads the P-256 SPKI. */
+  publicKey: () => Bytes
 } {
   if (
     !(credential instanceof PublicKeyCredential) ||
@@ -219,13 +238,44 @@ export function extractCreatedCredential(
   if (!isUserVerified(authData)) {
     throw noUserVerification(subject)
   }
-  if (!matchesRpIdHash(authData)) {
+  if (!matchesRpIdHash(authData, rpId)) {
     throw new VaultError(
       'unavailable',
-      `${subject}: authenticator data RP ID hash does not match this origin`,
+      `${subject}: authenticator data RP ID hash does not match ${rpId}`,
     )
   }
-  return { credentialId, response }
+  const publicKey = () => {
+    const key = readAttestedKey(authData, credentialId)
+    if (key) return key
+    throw new VaultError('unavailable', `${subject} did not return a valid ES256 public key`)
+  }
+  return { credentialId, publicKey }
+}
+
+/**
+ * Reads the public key of `credentialId` from the attested credential data (WebAuthn §6.5.1), as
+ * Safari 27.2 may omit `getPublicKey()` with extensions. No CBOR parser is needed: CTAP2 allows
+ * exactly one encoding of an ES256 key.
+ */
+function readAttestedKey(authData: Bytes, credentialId: Bytes): Bytes | undefined {
+  if ((authData[FLAGS_OFFSET]! & FLAG_AT) === 0) return undefined
+  const idStart = MIN_AUTHENTICATOR_DATA_LENGTH + AAGUID_LENGTH + 2
+  const keyStart = idStart + credentialId.byteLength
+  const idLength = (authData[idStart - 2]! << 8) | authData[idStart - 1]!
+  const id = authData.subarray(idStart, keyStart)
+  if (idLength !== credentialId.byteLength || !equalBytes(id, credentialId)) return undefined
+  const xStart = keyStart + COSE_ES256_TO_X.byteLength
+  const xEnd = xStart + P256_COORDINATE_LENGTH
+  const yStart = xEnd + COSE_ES256_TO_Y.byteLength
+  if (
+    !equalBytes(authData.subarray(keyStart, xStart), COSE_ES256_TO_X) ||
+    !equalBytes(authData.subarray(xEnd, yStart), COSE_ES256_TO_Y)
+  ) {
+    return undefined
+  }
+  const y = authData.subarray(yStart, yStart + P256_COORDINATE_LENGTH)
+  const spki = p256PointToSpki(concatBytes(Uint8Array.of(4), authData.subarray(xStart, xEnd), y))
+  return isP256Spki(spki) ? spki : undefined
 }
 
 export function isUserVerified(authenticatorData: Uint8Array): boolean {
@@ -234,16 +284,9 @@ export function isUserVerified(authenticatorData: Uint8Array): boolean {
   return flags !== undefined && (flags & FLAG_UP_AND_UV) === FLAG_UP_AND_UV
 }
 
-/** Verifies WebAuthn §7.1 / §7.2 `rpIdHash === SHA-256(rpId)` against the current document hostname. */
-export function matchesRpIdHash(authenticatorData: Uint8Array): boolean {
-  const hostname =
-    typeof globalThis.location === 'object' &&
-    globalThis.location !== null &&
-    typeof globalThis.location.hostname === 'string'
-      ? globalThis.location.hostname
-      : ''
-  if (hostname === '') return true
-  const expected = sha256(utf8.encode(hostname))
+/** Verifies WebAuthn §7.1 / §7.2 `rpIdHash === SHA-256(rpId)`. */
+export function matchesRpIdHash(authenticatorData: Uint8Array, rpId: string): boolean {
+  const expected = sha256(utf8.encode(rpId))
   return equalBytes(authenticatorData.subarray(0, RP_ID_HASH_LENGTH), expected)
 }
 

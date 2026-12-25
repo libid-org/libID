@@ -1,36 +1,52 @@
 import { p256 } from '@noble/curves/nist.js'
 import { sha256 } from '@noble/hashes/sha2.js'
-import { type Bytes, copyBytes, encode, equalBytes, isUint8Array, toBase64Url } from '../bytes.js'
+import {
+  type Bytes,
+  concatBytes,
+  copyBytes,
+  encode,
+  equalBytes,
+  isUint8Array,
+  toBase64Url,
+} from '../bytes.js'
 import { VaultError } from '../errors.js'
 import { isP256Spki, P256_SPKI_PREFIX, p256PointToSpki } from '../p256-spki.js'
 import { corrupted, readMinBytes } from '../readers.js'
 import { randomBytes } from '../seal.js'
-import type { KeyType, NewKeyRequest } from '../types.js'
+import type { KeyType, NewKey, PresentedKey, PromptContext } from '../types.js'
 import {
   creationOptions,
-  ES256_ALG,
-  extractCreatedCredential,
   isUserVerified,
   MAX_CREDENTIAL_ID_LENGTH,
   MIN_AUTHENTICATOR_DATA_LENGTH,
   matchesRpIdHash,
   noUserVerification,
+  type PrfExtensionInput,
   prompt,
+  readCreatedCredential,
+  readPrfExtension,
   secondPrompt,
+  wipePrfResult,
 } from '../webauthn.js'
 import { parsePrehashed } from './prehashed.js'
 
 // Storage format v1 passkey key constants.
 const DOMAIN_SCOPE_MARK = 'vault/v1/passkey-scope'
 const SCOPE_MARK_LENGTH = 16
-const USER_ID_RANDOM_LENGTH = 16
+/** Keeps two passkeys of a scope from replacing each other at the authenticator. */
+const USER_ID_RANDOM_LENGTH = 8
 const ADD_CHALLENGE_LENGTH = 32
-const DEFAULT_USER_NAME = 'Vault key'
+/** What a passkey is called at its provider unless the app labels it. */
+export const DEFAULT_PASSKEY_NAME = 'Vault key'
+/** What is left of the 64 bytes that WebAuthn §5.4.3 allows a user handle. */
+export const MAX_APP_DATA_LENGTH = 64 - SCOPE_MARK_LENGTH - USER_ID_RANDOM_LENGTH
 // Authenticators may emit high-S ECDSA signatures; ES256 hashes the signed bytes with SHA-256.
 const VERIFY_OPTIONS = { prehash: true, lowS: false, format: 'der' } as const
 
 export interface PasskeyPart {
   readonly credentialId: Uint8Array<ArrayBuffer>
+  /** What the app stored in the passkey when it was created. */
+  readonly appData?: Uint8Array<ArrayBuffer>
 }
 
 /** Signing options for `passkey` keys. */
@@ -57,6 +73,7 @@ type PasskeyKeyType = KeyType<
   PasskeySignOptions | undefined
 > & {
   readonly canAdd: true
+  readonly takesAppData: true
 }
 
 /**
@@ -67,37 +84,39 @@ type PasskeyKeyType = KeyType<
  */
 export const passkey: PasskeyKeyType = {
   canAdd: true,
-  fields: ['credentialId'],
+  takesAppData: true,
+  fields: ['credentialId', 'appData'],
   parse: (record) => {
     const credentialId = readMinBytes(record.credentialId, 'key.credentialId', 1)
     if (credentialId.byteLength > MAX_CREDENTIAL_ID_LENGTH) {
       throw corrupted('key.credentialId')
     }
-    return { credentialId }
+    if (!Object.hasOwn(record, 'appData')) return { credentialId }
+    const appData = readMinBytes(record.appData, 'key.appData', 1)
+    if (appData.byteLength > MAX_APP_DATA_LENGTH) throw corrupted('key.appData')
+    return { credentialId, appData }
   },
   isPublicKey: isP256Spki,
   identity: (record) => record.credentialId,
   identityFromRef: (fields) => readCredentialIdArgument(fields.credentialId),
-  info: ({ credentialId }) => ({ credentialId }),
+  info: passkeyPart,
   parseSignOptions: (options, data) => parsePrehashed('passkey', options, data),
 
-  async generate(request) {
-    const publicKeyOptions = keyCreationOptions(request)
-    const { credentialId, publicKey } = readCreatedPasskey(
-      await prompt(
-        (signal) => navigator.credentials.create({ publicKey: publicKeyOptions, signal }),
-        request.signal,
-      ),
+  async generate({ scope, label = DEFAULT_PASSKEY_NAME, appData, rpId, signal }) {
+    const publicKey = creationOptions({
+      rpId,
+      userId: passkeyUserId(scope, appData),
+      name: label,
+    })
+    const created = readCreatedCredential(
+      await prompt((signal) => navigator.credentials.create({ publicKey, signal }), signal),
+      rpId,
+      'The new passkey',
     )
-    return {
-      publicKey,
-      identity: credentialId,
-      part: async () => ({ credentialId }),
-      erase: () => {},
-    }
+    return newPasskeyKey(created.publicKey(), { credentialId: created.credentialId, appData })
   },
 
-  async sign(data, load, options, closing, identity) {
+  async sign(data, load, options, { rpId, signal: closing }, identity) {
     // Always there, from `identityFromRef()`.
     const credentialId = identity!
     const challenge = options?.prehashed === true ? data : sha256(data)
@@ -106,6 +125,7 @@ export const passkey: PasskeyKeyType = {
         (signal) =>
           navigator.credentials.get({
             publicKey: {
+              rpId,
               challenge,
               allowCredentials: [{ type: 'public-key', id: credentialId }],
               userVerification: 'required',
@@ -116,75 +136,133 @@ export const passkey: PasskeyKeyType = {
       ),
     )
     const { record } = await load()
-    const fault = checkAssertion(assertion, record.credentialId, challenge, `Key ${record.id}`)
+    const fault = checkAssertion(
+      assertion,
+      record.credentialId,
+      challenge,
+      rpId,
+      `Key ${record.id}`,
+    )
     if (fault !== undefined) throw corrupted(`key ${record.id}: ${fault}`)
     if (!verifyAssertion(assertion, record.publicKey)) {
       throw corrupted(`key ${record.id} does not match its public key`)
     }
-    const { authenticatorData, clientDataJSON, signature } = assertion
+    const { authenticatorData, clientDataJSON, signature, userHandle } = assertion
+    // An authenticator that was given the credential id may leave the user handle out.
+    if (userHandle?.byteLength && !carries(userHandle, record.appData)) {
+      throw corrupted(`key ${record.id} does not match the app data in its passkey`)
+    }
     return { authenticatorData, clientDataJSON, signature }
   },
 
   reseal: async () => undefined,
 
-  async add(scope, closing) {
-    const challenge = randomChallenge()
-    const first = readAssertion(
-      await prompt(
+  add: (scope, context) => presentPasskey(scope, context),
+}
+
+/**
+ * Has the user pick a passkey of `scope`, which `credentials.get()` finds without knowing its id.
+ * `prf` is the PRF output if `extensions` ask for it, for the caller to wipe. `ask` is
+ * `secondPrompt` when another passkey prompt came right before.
+ */
+export async function presentPasskey(
+  scope: string,
+  { rpId, signal: closing }: PromptContext,
+  extensions?: PrfExtensionInput,
+  ask: typeof prompt = prompt,
+): Promise<PresentedKey<PasskeyPart> & { readonly prf: unknown }> {
+  const challenge = randomChallenge()
+  const answer = await ask(
+    (signal) =>
+      navigator.credentials.get({
+        publicKey: {
+          rpId,
+          challenge,
+          userVerification: 'required',
+          ...(extensions && {
+            extensions: extensions as unknown as AuthenticationExtensionsClientInputs,
+          }),
+        },
+        signal,
+      }),
+    closing,
+  )
+  const prf: unknown =
+    answer instanceof PublicKeyCredential ? readPrfExtension(answer)?.results?.first : undefined
+  let first: Assertion
+  let userHandle: Bytes
+  try {
+    first = readAssertion(answer)
+    userHandle = first.userHandle ?? new Uint8Array()
+    if (!equalBytes(userHandle.subarray(0, SCOPE_MARK_LENGTH), scopeMark(scope))) {
+      throw new VaultError('not-found', 'The presented passkey does not belong to this scope')
+    }
+    failAdd(checkAssertion(first, first.credentialId, challenge, rpId, 'The presented passkey'))
+  } catch (error) {
+    wipePrfResult(prf)
+    throw error
+  }
+  const { credentialId } = first
+  const carried = readAppData(userHandle)
+  const appData = carried.byteLength > 0 ? carried : undefined
+  return {
+    prf,
+    identity: credentialId,
+    // Authenticate an already-stored record against the live assertion we just received.
+    verifyStored: (record) =>
+      verifyAssertion(first, record.publicKey) && carries(userHandle, record.appData),
+    async complete() {
+      const secondChallenge = randomChallenge()
+      const allowCredentials = [{ type: 'public-key' as const, id: credentialId }]
+      const answered = await secondPrompt(
         (signal) =>
           navigator.credentials.get({
-            publicKey: { challenge, userVerification: 'required' },
+            publicKey: {
+              rpId,
+              challenge: secondChallenge,
+              allowCredentials,
+              userVerification: 'required',
+            },
             signal,
           }),
         closing,
-      ),
-    )
-    if (
-      first.userHandle === undefined ||
-      !equalBytes(first.userHandle.subarray(0, SCOPE_MARK_LENGTH), scopeMark(scope))
-    ) {
-      throw new VaultError('not-found', 'The presented passkey does not belong to this scope')
-    }
-    failAdd(checkAssertion(first, first.credentialId, challenge, 'The presented passkey'))
-    const { credentialId } = first
-    return {
-      identity: credentialId,
-      // Authenticate an already-stored record's publicKey against the live assertion we just received.
-      verifyStored: (record) => verifyAssertion(first, record.publicKey),
-      async complete() {
-        const secondChallenge = randomChallenge()
-        const allowCredentials = [{ type: 'public-key' as const, id: credentialId }]
-        const answered = await secondPrompt(
-          (signal) =>
-            navigator.credentials.get({
-              publicKey: {
-                challenge: secondChallenge,
-                allowCredentials,
-                userVerification: 'required',
-              },
-              signal,
-            }),
-          closing,
-        )
-        const second = readAssertion(answered)
-        failAdd(checkAssertion(second, credentialId, secondChallenge, 'The presented passkey'))
-        const publicKey = sharedPublicKey(signedBytes(first), signedBytes(second))
-        if (
-          publicKey === undefined ||
-          !verifyAssertion(first, publicKey) ||
-          !verifyAssertion(second, publicKey)
-        ) {
-          throw addFailed('its two assertions share no unique public key')
-        }
-        return {
-          publicKey,
-          identity: credentialId,
-          part: async () => ({ credentialId }),
-          erase: () => {},
-        }
-      },
-    }
-  },
+      )
+      const second = readAssertion(answered)
+      failAdd(checkAssertion(second, credentialId, secondChallenge, rpId, 'The presented passkey'))
+      const publicKey = sharedPublicKey(signedBytes(first), signedBytes(second))
+      if (
+        publicKey === undefined ||
+        !verifyAssertion(first, publicKey) ||
+        !verifyAssertion(second, publicKey)
+      ) {
+        throw addFailed('its two assertions share no unique public key')
+      }
+      return newPasskeyKey(publicKey, { credentialId, appData })
+    },
+  }
+}
+
+/** A passkey as a key to store. Nothing in it is secret. */
+export function newPasskeyKey(
+  publicKey: Bytes,
+  passkey: { readonly credentialId: Bytes; readonly appData?: Bytes | undefined },
+): NewKey<PasskeyPart> {
+  return {
+    publicKey,
+    identity: passkey.credentialId,
+    part: async () => passkeyPart(passkey),
+    erase: () => {},
+  }
+}
+
+function passkeyPart({
+  credentialId,
+  appData,
+}: {
+  readonly credentialId: Bytes
+  readonly appData?: Bytes | undefined
+}): PasskeyPart {
+  return { credentialId, ...(appData && { appData }) }
 }
 
 function failAdd(fault: string | undefined): void {
@@ -199,36 +277,21 @@ function randomChallenge(): Bytes {
   return randomBytes(ADD_CHALLENGE_LENGTH)
 }
 
-function keyCreationOptions({ scope, label }: NewKeyRequest): PublicKeyCredentialCreationOptions {
-  return creationOptions(passkeyUserId(scope), label ?? DEFAULT_USER_NAME)
+/** User handle of a passkey of `scope`. It never changes, so the passkey stays in that scope. */
+export function passkeyUserId(scope: string, appData: Bytes = new Uint8Array()): Bytes {
+  return concatBytes(scopeMark(scope), randomBytes(USER_ID_RANDOM_LENGTH), appData)
 }
 
-function passkeyUserId(scope: string): Bytes {
-  const id = new Uint8Array(new ArrayBuffer(SCOPE_MARK_LENGTH + USER_ID_RANDOM_LENGTH))
-  id.set(scopeMark(scope))
-  id.set(randomBytes(USER_ID_RANDOM_LENGTH), SCOPE_MARK_LENGTH)
-  return id
+function readAppData(userHandle: Bytes): Bytes {
+  return copyBytes(userHandle.subarray(SCOPE_MARK_LENGTH + USER_ID_RANDOM_LENGTH))
+}
+
+function carries(userHandle: Bytes, appData: Bytes = new Uint8Array()): boolean {
+  return equalBytes(readAppData(userHandle), appData)
 }
 
 function scopeMark(scope: string): Uint8Array {
   return sha256(encode(DOMAIN_SCOPE_MARK, scope)).subarray(0, SCOPE_MARK_LENGTH)
-}
-
-function readCreatedPasskey(credential: Credential | null): {
-  credentialId: Bytes
-  publicKey: Bytes
-} {
-  const { credentialId, response } = extractCreatedCredential(credential, 'The new passkey')
-  const spki = response.getPublicKey()
-  const publicKey = spki === null ? undefined : new Uint8Array(spki)
-  if (
-    response.getPublicKeyAlgorithm() !== ES256_ALG ||
-    publicKey === undefined ||
-    !isP256Spki(publicKey)
-  ) {
-    throw new VaultError('unavailable', 'The new passkey did not return a valid ES256 public key')
-  }
-  return { credentialId, publicKey }
 }
 
 interface Assertion extends PasskeySignature {
@@ -261,6 +324,7 @@ function checkAssertion(
   assertion: Assertion,
   credentialId: Bytes,
   challenge: Bytes,
+  rpId: string,
   subject: string,
 ): string | undefined {
   if (!equalBytes(assertion.credentialId, credentialId)) {
@@ -272,8 +336,8 @@ function checkAssertion(
   if (!isUserVerified(assertion.authenticatorData)) {
     throw noUserVerification(subject)
   }
-  if (!matchesRpIdHash(assertion.authenticatorData)) {
-    return 'the assertion RP ID hash does not match this origin'
+  if (!matchesRpIdHash(assertion.authenticatorData, rpId)) {
+    return `the assertion RP ID hash does not match ${rpId}`
   }
   const clientData = parseClientData(assertion.clientDataJSON)
   if (clientData?.type !== 'webauthn.get' || clientData.challenge !== toBase64Url(challenge)) {

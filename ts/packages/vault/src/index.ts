@@ -7,6 +7,7 @@ export type { SealedSignature } from './key-types/sealed.js'
 export type { Secp256k1Signature, Secp256k1SignOptions } from './key-types/secp256k1.js'
 export type { AddableKeyTypeName, KeyTypeName } from './key-types.js'
 export type {
+  AddOptions,
   GenerateOptions,
   KeyInfo,
   KeyList,
@@ -15,5 +16,5 @@ export type {
   SignOptions,
   UnreadableKey,
 } from './scope.js'
-export type { UnlockMethod } from './unlock-method.js'
+export type { UnlockMethod, UnlockPasskeyKey } from './unlock-method.js'
 export { type OpenOptions, type UnlockMethodInfo, Vault, type VaultState } from './vault.js'

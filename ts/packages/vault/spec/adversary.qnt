@@ -88,10 +88,12 @@ module storage_writer {
     mayProtect(tab),
     transaction(only(protectRead(tab, db, live), db)),
   }
-  action doProtectCommit(header: int): bool = all {
+  action doProtectCommit(header: int): bool = doProtectCommitWith(header, 0)
+  // `passkey` is the key that the unlock method is too, or 0.
+  action doProtectCommitWith(header: int, passkey: int): bool = all {
     match tab.write { | WProtect(_) => true | _ => false },
     freshHeader(header),
-    commit(protectCommit(tab, db, header)),
+    commit(protectCommit(tab, db, header, passkey)),
   }
   action doAdopt: bool = all {
     match tab.write { | WProtected(_) => true | _ => false },
@@ -110,10 +112,11 @@ module storage_writer {
     mayAdd(tab),
     transaction(only(addRead(tab, db, method), db)),
   }
-  action doAddCommit(slot: int, replaced: Method): bool = all {
+  action doAddCommit(slot: int, replaced: Method): bool = doAddCommitWith(slot, replaced, 0)
+  action doAddCommitWith(slot: int, replaced: Method, passkey: int): bool = all {
     tab.adding != 0,
     not({ opens: tab.adding, slot: slot }.in(methodsOf(db.header))),
-    commit(addCommit(tab, db, slot, replaced)),
+    commit(addCommit(tab, db, slot, replaced, passkey)),
   }
   action doRemoveMethod(method: Method): bool = transaction(removeMethod(tab, db, method))
   action doDelete(id: int): bool = transaction(delete(tab, db, id))
@@ -163,14 +166,23 @@ module storage_writer {
     { nondet id = KEY_IDS.oneOf() nondet header = sealHeaderIds.oneOf() doSeal(id, header) },
     doCommitKey,
     { nondet live = Set(true, false).oneOf() doProtectRead(live) },
-    { nondet header = HEADER_IDS.oneOf() doProtectCommit(header) },
+    {
+      nondet header = HEADER_IDS.oneOf()
+      nondet passkey = KEY_IDS.union(Set(0)).oneOf()
+      doProtectCommitWith(header, passkey)
+    },
     doAdopt,
     doUnlockStart,
     { nondet method = METHODS.oneOf() doUnlockRead(method) },
     doUnlockHold,
     // Without room for another method, adding one would only leave the tab waiting.
     { nondet method = METHODS.oneOf() all { SLOTS.size() > 1, doAddRead(method) } },
-    { nondet slot = SLOTS.oneOf() nondet replaced = METHODS.oneOf() doAddCommit(slot, replaced) },
+    {
+      nondet slot = SLOTS.oneOf()
+      nondet replaced = METHODS.oneOf()
+      nondet passkey = KEY_IDS.union(Set(0)).oneOf()
+      doAddCommitWith(slot, replaced, passkey)
+    },
     { nondet method = METHODS.oneOf() doRemoveMethod(method) },
     { nondet id = KEY_IDS.oneOf() doDelete(id) },
     doWipe,
@@ -322,6 +334,16 @@ module adversary {
       .then(doAddCommit(2, JUNK))
       .expect(db.header == PLANTED and tab.adding == 0 and tab.held == 0)
 
+  // A passkey that is a key too is not stored next to a planted vault, nor over another record.
+  run passkeyIsStoredOnlyWithItsUnlockMethodTest =
+    protectedWithKey
+      .then(doAddRead(first(1))).then(writeHeader(PLANTED))
+      .then(doAddCommitWith(2, JUNK, 2)).expect(db.keys.keys() == Set(1))
+      .then(writeHeader(vault(1))).then(doAddRead(first(1)))
+      .then(doAddCommitWith(2, JUNK, 1)).expect(db.header == vault(1))
+      .then(doAddRead(first(1))).then(doAddCommitWith(2, JUNK, 2))
+      .expect(methodsOf(db.header).size() == 2 and db.keys.get(2) == { kind: Passkey, to: 0 })
+
   // Being unlocked is no proof of knowing an unlock method.
   run addUnlockMethodNeedsOneOfTheVaultTest =
     protectedWithKey
@@ -352,6 +374,13 @@ module adversary {
 // Exhaustively checked: `quint verify --backend=tlc --main=adversary_methods spec/adversary.qnt`.
 module adversary_methods {
   import storage_writer(HEADER_IDS = Set(1, 2), KEY_IDS = Set(), SLOTS = Set(1, 2)).*
+}
+
+// A passkey added as a key and an unlock method at once, whatever the writer does meanwhile. One
+// header id keeps this small.
+// Exhaustively checked: `quint verify --backend=tlc --main=adversary_passkey_method spec/adversary.qnt`.
+module adversary_passkey_method {
+  import storage_writer(HEADER_IDS = Set(1), KEY_IDS = Set(1), SLOTS = Set(1, 2)).*
 }
 
 // Larger bounds for random simulation: `quint run --main=adversary_sim spec/adversary.qnt`.

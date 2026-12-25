@@ -24,11 +24,14 @@ import {
   ML_KEM_SEED_LENGTH,
   randomBytes,
   SEAL_KEY_USAGES,
+  type Seal,
   type WrappingPublicKey,
 } from './seal.js'
 import type {
   HeaderRecord,
+  KeyFields,
   KeyRecord,
+  NewKey,
   ProtectedHeader,
   StoredUnlockMethod,
   UnlockIdentity,
@@ -297,6 +300,26 @@ export function parseKeyRecord(value: unknown): KeyRecord<KeyTypeName> {
   const expected = keyId(record.scope, record.type, kind.identity(record))
   if (record.id !== expected) throw corrupted('key.id does not match its identity')
   return record
+}
+
+/** Builds the record of a new key, sealing what is secret in it with `seal`. */
+export async function createKeyRecord(
+  type: KeyTypeName,
+  scope: string,
+  label: string | undefined,
+  key: NewKey,
+  seal: Seal,
+): Promise<KeyRecord<KeyTypeName>> {
+  const fields: KeyFields<KeyTypeName> = {
+    v: FORMAT_VERSION,
+    scope,
+    id: keyId(scope, type, key.identity),
+    type,
+    publicKey: key.publicKey,
+    createdAt: Date.now(),
+    ...(label !== undefined && { label }),
+  }
+  return { ...fields, ...(await key.part(fields, seal)) }
 }
 
 /** Deterministic key identifier: base64url(SHA-256(encode(DOMAIN_KEY_ID, scope, type, identity))). */

@@ -338,7 +338,9 @@ describe('Concurrency, multi-context convergence, notifications, and database li
           const pool = candidates()
           if (pool.length > 0) await scope.delete(pick(pool))
         },
-        () => tab.protect(),
+        async () => {
+          await tab.protect()
+        },
         () => tab.unlock(),
         async () => tab.lock(),
         () => tab.wipe(),

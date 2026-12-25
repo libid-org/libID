@@ -163,9 +163,8 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     otherTab.close()
   })
 
-  it('supports two-step PRF (hmac-secret security keys) and Safari 27.2 omitted getPublicKey()', async () => {
+  it('supports two-step PRF (hmac-secret security keys)', async () => {
     webauthn.config.prfMode = 'two-step'
-    webauthn.config.omitPublicKeyOnCreateWithExtensions = true
 
     const name = uniqueDbName('two-step-prf')
     const vault = await Vault.open({ name })
@@ -1005,7 +1004,7 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
       webauthn.config.onCreate = undefined
       winning = other.protect()
     }
-    let winning: Promise<void> | undefined
+    let winning: Promise<unknown> | undefined
     const outcomes = await Promise.allSettled([vault.protect(), winning])
     expect(outcomes.map((outcome) => outcome.status).sort()).toEqual(['fulfilled', 'rejected'])
     const stored = toBase64Url(passkeyOf(await readRawHeader(name)).credentialId)

@@ -184,6 +184,12 @@ module protocol {
     }
   }
 
+  /** Whether `keepOrAddKeyRecord` refuses to store passkey `id`, which 0 stands for none of. */
+  pure def conflicts(db: Db, id: int): bool = id.in(db.keys.keys()) and db.keys.get(id).kind != Passkey
+  /** `stored` with passkey `id`, if there is one, which unlocks the vault that is committed with it. */
+  pure def withPasskey(stored: int -> KeyRec, id: int): int -> KeyRec =
+    if (id == 0) stored else stored.put(id, { kind: Passkey, to: 0 })
+
   // ---- `Vault.protect()`: snapshot and re-seal, commit, `Unlock.adopt()` ----
   pure def mayProtect(t: Tab): bool = match t.write { | WIdle => true | WRetry(_) => true | _ => false }
 
@@ -200,7 +206,8 @@ module protocol {
     else { ...t1, write: WProtect({ hdr: db.header, keys: db.keys, live: session }) }
   }
 
-  pure def protectCommit(t: Tab, db: Db, fresh: int): Step = {
+  // `passkey` is the key that the unlock method is too, or 0.
+  pure def protectCommit(t: Tab, db: Db, fresh: int, passkey: int): Step = {
     val unchanged = only({ ...read(t, db), write: WIdle }, db)
     match t.write {
       | WProtect(w) =>
@@ -208,13 +215,15 @@ module protocol {
         else if (not(accepts(t, db)) or isProt(db.header)) unchanged
         else if (db.header != w.hdr or db.keys.keys() != w.keys.keys())
           only({ ...read(t, db), write: WRetry({ live: w.live }) }, db)
+        else if (conflicts(db, passkey)) unchanged
         else {
           tab: { ...t, write: WProtected({ wp: fresh, live: w.live }) },
           db: {
             header: HProt({ wp: fresh, methods: Set({ opens: fresh, slot: 1 }) }),
             // `put()` of every key it re-sealed
             keys: w.keys.keys().filter(id => w.keys.get(id).kind == Sealed)
-              .fold(db.keys, (stored, id) => stored.put(id, { kind: Sealed, to: fresh })),
+              .fold(db.keys, (stored, id) => stored.put(id, { kind: Sealed, to: fresh }))
+              .withPasskey(passkey),
           },
           ok: true,
         }
@@ -279,15 +288,17 @@ module protocol {
     { ...t1, adding: if (opens) t1.pinned else 0 }
   }
 
-  // `replaced` is the password there was if the new method is one, or a method that is not there.
-  pure def addCommit(t: Tab, db: Db, slot: int, replaced: Method): Step =
+  // `replaced` is the password there was if the new method is one, the same passkey if it unlocked
+  // already, or a method that is not there. `passkey` is the key that the new one is too, or 0.
+  pure def addCommit(t: Tab, db: Db, slot: int, replaced: Method, passkey: int): Step =
     if (t.closed) only({ ...t, adding: 0 }, db)
     else {
       val t1 = { ...read(t, db), adding: 0 }
-      if (not(accepts(t, db)) or not(holds(db, t.adding))) only(t1, db)
+      if (not(accepts(t, db)) or not(holds(db, t.adding)) or conflicts(db, passkey)) only(t1, db)
       else {
         val methods = methodsOf(db.header).exclude(Set(replaced)).union(Set({ opens: t.adding, slot: slot }))
-        { tab: t1, db: { ...db, header: HProt({ wp: t.adding, methods: methods }) }, ok: true }
+        val header = HProt({ wp: t.adding, methods: methods })
+        { tab: t1, db: { header: header, keys: db.keys.withPasskey(passkey) }, ok: true }
       }
     }
 

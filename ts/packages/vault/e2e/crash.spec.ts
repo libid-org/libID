@@ -83,7 +83,7 @@ test.describe('ACID crash & tab-close atomicity (Chromium)', () => {
         return req
       }
       ;(window as unknown as { __victim: typeof v }).__victim = v
-      ;(window as unknown as { __gestureAction: () => Promise<void> }).__gestureAction = () =>
+      ;(window as unknown as { __gestureAction: () => Promise<unknown> }).__gestureAction = () =>
         v.protect()
     }, dbName)
 

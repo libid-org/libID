@@ -20,6 +20,11 @@ export type AddableKeyTypeName = {
   [T in KeyTypeName]: (typeof keyTypes)[T]['canAdd'] extends true ? T : never
 }[KeyTypeName]
 
+/** Key types that can carry a few bytes of the app's own. */
+export type AppDataKeyTypeName = {
+  [T in KeyTypeName]: (typeof keyTypes)[T]['takesAppData'] extends true ? T : never
+}[KeyTypeName]
+
 /** Key-type-specific signature fields (excluding the `type` discriminant). */
 export type SignatureOf<T extends KeyTypeName> = Awaited<ReturnType<(typeof keyTypes)[T]['sign']>>
 

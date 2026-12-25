@@ -1,7 +1,8 @@
 import { argon2idAsync } from '@noble/hashes/argon2.js'
 import { sha256 } from '@noble/hashes/sha2.js'
-import { type Bytes, copyBytes, encode, equalBytes, wipeBytes } from './bytes.js'
+import { type Bytes, concatBytes, copyBytes, encode, equalBytes, wipeBytes } from './bytes.js'
 import { VaultError, webCryptoError } from './errors.js'
+import { DEFAULT_PASSKEY_NAME, newPasskeyKey, passkeyUserId } from './key-types/passkey.js'
 import { P256_ECDH } from './p256-spki.js'
 import {
   AES_GCM_256,
@@ -13,23 +14,26 @@ import {
   type WrappingPrivateKey,
 } from './seal.js'
 import type {
+  NewKey,
   PasskeyIdentity,
   PasswordIdentity,
+  PromptContext,
   ProtectedHeader,
   StoredUnlockMethod,
   UnlockIdentity,
 } from './types.js'
+import type { UnlockRequest } from './unlock-method.js'
 import {
   creationOptions,
-  extractCreatedCredential,
   forgetCredential,
   hasWebAuthn,
   isUserVerified,
   matchesRpIdHash,
   noUserVerification,
+  type PrfExtensionInput,
   prompt,
+  readCreatedCredential,
   readPrfExtension,
-  type StartPrompt,
   secondPrompt,
   wipePrfResult,
 } from './webauthn.js'
@@ -55,6 +59,9 @@ const ARGON2_PASSES = 3
 export const HMAC_SHA256: HmacKeyGenParams = { name: 'HMAC', hash: 'SHA-256', length: 256 }
 
 const PRF_INPUT = encode(DOMAIN_UNLOCK)
+export const PRF_EXTENSION: PrfExtensionInput = { prf: { eval: { first: PRF_INPUT } } }
+/** Starts the user handle of a passkey that only unlocks. Others start with the mark of a scope. */
+const UNLOCK_MARK = sha256(PRF_INPUT).subarray(0, USER_MARK_LENGTH)
 const KEK_P256_INFO = encode(DOMAIN_KEK_P256)
 const KEK_MLKEM_INFO = encode(DOMAIN_KEK_MLKEM)
 
@@ -64,9 +71,16 @@ export interface UnlockSecret<Identity extends UnlockIdentity = UnlockIdentity> 
   readonly secret: CryptoKey
 }
 
+/** A new unlock method, and the key to store with it if its passkey is one too. */
+export interface NewUnlockMethod extends UnlockSecret {
+  readonly key?: NewKey
+}
+
 /** Result of an unlock passkey assertion prompt. */
 export interface PresentedUnlock {
   readonly credentialId: Bytes
+  /** The passkey says about itself that it is no key, so it is of no use without the vault. */
+  readonly unlockOnly: boolean
   readonly secret: CryptoKey | undefined
 }
 
@@ -100,33 +114,58 @@ export async function hasDevicePasskey(): Promise<boolean> {
  */
 export async function presentUnlockPasskey(
   credentialIds: readonly Bytes[],
-  signal: AbortSignal,
+  context: PromptContext,
 ): Promise<PresentedUnlock> {
-  const { credentialId, result } = await assertUnlock(credentialIds, signal)
+  const { credentialId, userHandle, result } = await assertUnlock(credentialIds, context)
   const secret = result === undefined ? undefined : await importPrfSecret(result)
-  return { credentialId, secret }
+  const unlockOnly = equalBytes(userHandle.subarray(0, USER_MARK_LENGTH), UNLOCK_MARK)
+  return { credentialId, unlockOnly, secret }
+}
+
+/** Has a passkey with PRF output `result` unlock, and wipes that. */
+export async function passkeySecret(
+  credentialId: Bytes,
+  result: unknown,
+): Promise<UnlockSecret<PasskeyIdentity>> {
+  if (result === undefined) {
+    throw new VaultError('unsupported', 'The authenticator returned no PRF result')
+  }
+  return {
+    // Copied, as the app gets these bytes too if the passkey is a key.
+    identity: {
+      type: 'passkey',
+      salt: randomBytes(SALT_LENGTH),
+      credentialId: copyBytes(credentialId),
+    },
+    secret: await importPrfSecret(result),
+  }
 }
 
 /**
  * Creates a new discoverable unlock passkey with PRF enabled, on this device or, with `external`,
- * on a phone or a security key.
+ * on a phone or a security key. With `key` it is a signing key of that scope too.
  * Starts `credentials.create()` before its first await; verifies UV in attestation data;
  * runs a follow-up assertion if the authenticator reports `prf.enabled === true` without an inline result.
  * A passkey that turns out unusable is reported to its provider as unknown. `ask` is
  * `secondPrompt` when another passkey prompt came right before.
  */
 export async function createUnlockPasskey(
-  external: boolean,
-  signal: AbortSignal,
+  { external, key }: UnlockRequest & { type: 'passkey' },
+  context: PromptContext,
   ask: typeof prompt = prompt,
-): Promise<UnlockSecret<PasskeyIdentity>> {
-  const label = `Vault unlock (${new Date().toISOString().slice(0, 10)})`
-  const publicKey = creationOptions(
-    unlockUserId(),
-    label,
-    { prf: { eval: { first: PRF_INPUT } } },
-    external ? 'cross-platform' : 'platform',
-  )
+): Promise<NewUnlockMethod> {
+  const { rpId, signal } = context
+  const publicKey = creationOptions({
+    rpId,
+    userId: key
+      ? passkeyUserId(key.scope, key.appData)
+      : concatBytes(UNLOCK_MARK, randomBytes(USER_ID_RANDOM_LENGTH)),
+    name: key
+      ? (key.label ?? DEFAULT_PASSKEY_NAME)
+      : `Vault unlock (${new Date().toISOString().slice(0, 10)})`,
+    extensions: PRF_EXTENSION,
+    authenticatorAttachment: external ? 'cross-platform' : 'platform',
+  })
   const credential = await ask(
     (signal) => navigator.credentials.create({ publicKey, signal }),
     signal,
@@ -137,26 +176,23 @@ export async function createUnlockPasskey(
   const created =
     credential instanceof PublicKeyCredential ? new Uint8Array(credential.rawId) : undefined
   try {
-    // Only the credential id, UV flag, and rpIdHash are needed; Safari 27.2 may omit getPublicKey() with extensions.
-    const { credentialId } = extractCreatedCredential(credential, 'The unlock passkey')
+    const { credentialId, publicKey } = readCreatedCredential(
+      credential,
+      rpId,
+      'The unlock passkey',
+    )
+    const newKey = key && newPasskeyKey(publicKey(), { credentialId, appData: key.appData })
     if (result === undefined && prf?.enabled === true) {
-      const second = await assertUnlock([credentialId], signal, secondPrompt)
+      const second = await assertUnlock([credentialId], context, secondPrompt)
       result = second.result
       if (!equalBytes(second.credentialId, credentialId)) {
         throw new VaultError('unavailable', 'The second prompt was answered by another passkey')
       }
     }
-    if (result === undefined) {
-      throw new VaultError('unsupported', 'The authenticator returned no PRF result')
-    }
-    const salt = randomBytes(SALT_LENGTH)
-    return {
-      identity: { type: 'passkey', salt, credentialId },
-      secret: await importPrfSecret(result),
-    }
+    return { ...(await passkeySecret(credentialId, result)), ...(newKey && { key: newKey }) }
   } catch (error) {
     wipePrfResult(result)
-    if (created) forgetCredential(created)
+    if (created) forgetCredential(rpId, created)
     throw error
   }
 }
@@ -202,16 +238,15 @@ export async function stretchPassword(
 
 async function assertUnlock(
   credentialIds: readonly Bytes[],
-  signal: AbortSignal,
-  ask: (start: StartPrompt, signal: AbortSignal) => Promise<Credential | null> = prompt,
-): Promise<{ credentialId: Bytes; result: unknown }> {
+  { rpId, signal }: PromptContext,
+  ask: typeof prompt = prompt,
+): Promise<{ credentialId: Bytes; userHandle: Bytes; result: unknown }> {
   const publicKey: PublicKeyCredentialRequestOptions = {
+    rpId,
     challenge: randomBytes(UNLOCK_CHALLENGE_LENGTH),
     allowCredentials: credentialIds.map((id) => ({ type: 'public-key', id })),
     userVerification: 'required',
-    extensions: {
-      prf: { eval: { first: PRF_INPUT } },
-    } as unknown as AuthenticationExtensionsClientInputs,
+    extensions: PRF_EXTENSION as unknown as AuthenticationExtensionsClientInputs,
   }
   const credential = await ask((signal) => navigator.credentials.get({ publicKey, signal }), signal)
   if (
@@ -226,11 +261,13 @@ async function assertUnlock(
     wipePrfResult(result)
     throw noUserVerification('The unlock passkey')
   }
-  if (!matchesRpIdHash(authData)) {
+  if (!matchesRpIdHash(authData, rpId)) {
     wipePrfResult(result)
-    throw new VaultError('unavailable', 'The unlock passkey RP ID hash does not match this origin')
+    throw new VaultError('unavailable', `The unlock passkey RP ID hash does not match ${rpId}`)
   }
-  return { credentialId: new Uint8Array(credential.rawId), result }
+  // An authenticator may leave out the user handle of a passkey it was asked for by id.
+  const userHandle = new Uint8Array(credential.response.userHandle ?? new ArrayBuffer(0))
+  return { credentialId: new Uint8Array(credential.rawId), userHandle, result }
 }
 
 /**
@@ -376,13 +413,6 @@ export function methodAad(
     identity.salt,
     ...(identity.type === 'passkey' ? [identity.credentialId] : [identity.memory, identity.passes]),
   )
-}
-
-function unlockUserId(): Bytes {
-  const id = new Uint8Array(new ArrayBuffer(USER_MARK_LENGTH + USER_ID_RANDOM_LENGTH))
-  id.set(sha256(PRF_INPUT).subarray(0, USER_MARK_LENGTH))
-  id.set(randomBytes(USER_ID_RANDOM_LENGTH), USER_MARK_LENGTH)
-  return id
 }
 
 /** Validates that a WebAuthn PRF output is a 32-byte ArrayBuffer/view, imports as HKDF key, and wipes it. */

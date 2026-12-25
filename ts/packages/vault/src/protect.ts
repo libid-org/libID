@@ -1,7 +1,7 @@
 import { wipeBytes } from './bytes.js'
 import { FORMAT_VERSION } from './db.js'
 import { VaultError, webCryptoError } from './errors.js'
-import { keyType } from './key-types.js'
+import { type KeyTypeName, keyType } from './key-types.js'
 import { createProtectedHeader, PROTECTED_KIND, type UnlockSecret } from './protection.js'
 import { parseKeyRecord, sameVault } from './records.js'
 import { MAX_ATTEMPTS, untilUnchanged } from './retry.js'
@@ -13,6 +13,7 @@ import {
   type WrappingPrivateKey,
 } from './seal.js'
 import {
+  keepOrAddKeyRecord,
   listKeyRecords,
   listRecordKeys,
   putHeader,
@@ -25,24 +26,33 @@ import type { Unlock } from './unlock.js'
 /**
  * Atomically protects an empty or unprotected vault with its first unlock method: re-seals
  * every key to a fresh hybrid key pair outside any transaction, then commits the header and all keys
- * in one.
+ * in one. Commits `key` with them, if the method comes with one, and returns it as stored.
  */
 export async function protectVault(
   unlock: Unlock,
   secret: UnlockSecret,
   session: AbortSignal,
-): Promise<void> {
-  const done = await untilUnchanged(MAX_ATTEMPTS, () => tryProtect(unlock, secret))
+  key?: KeyRecord<KeyTypeName>,
+): Promise<KeyRecord<KeyTypeName> | undefined> {
+  const done = await untilUnchanged(MAX_ATTEMPTS, () => tryProtect(unlock, secret, key))
   if (!done) {
     throw new VaultError('unavailable', 'The vault kept changing while enabling protection')
   }
   unlock.adopt(done.header, done.privateKey, session)
+  return done.key
+}
+
+interface Protected {
+  readonly header: ProtectedHeader
+  readonly privateKey: WrappingPrivateKey
+  readonly key: KeyRecord<KeyTypeName> | undefined
 }
 
 async function tryProtect(
   unlock: Unlock,
   secret: UnlockSecret,
-): Promise<{ header: ProtectedHeader; privateKey: WrappingPrivateKey } | undefined> {
+  key: KeyRecord<KeyTypeName> | undefined,
+): Promise<Protected | undefined> {
   const before = await unlock.transact('readonly', async (tx, header) => {
     if (header?.kind === PROTECTED_KIND) throw protectedError()
     return { header, ...(await listKeyRecords(tx)) }
@@ -60,22 +70,22 @@ async function tryProtect(
     wipeBytes(pair.mlKemSeed)
   }
 
-  let committed = false
+  let committed: Protected | undefined
   try {
     committed = await unlock.transact('readwrite', async (tx, header) => {
       if (header?.kind === PROTECTED_KIND) throw protectedError()
       // Vault never changes a record and derives its id from the key, so the same ids are the same
       // keys. What another writer edits meanwhile, it could as well edit right after.
-      if (!sameVault(header, before.header)) return false
-      if (!sameKeys(await listRecordKeys(tx), before.keys)) return false
+      if (!sameVault(header, before.header)) return undefined
+      if (!sameKeys(await listRecordKeys(tx), before.keys)) return undefined
       putHeader(tx, created.header)
       for (const record of resealed) putKeyRecord(tx, record)
-      return true
+      return { ...created, key: key && (await keepOrAddKeyRecord(tx, key)) }
     })
   } finally {
     if (!committed) wipeBytes(created.privateKey.mlKemSecretKey)
   }
-  return committed ? created : undefined
+  return committed
 }
 
 async function resealAll(
