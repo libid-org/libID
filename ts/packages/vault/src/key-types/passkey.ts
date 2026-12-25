@@ -18,6 +18,7 @@ import {
   prompt,
   secondPrompt,
 } from '../webauthn.js'
+import { parsePrehashed } from './prehashed.js'
 
 // Storage format v1 passkey key constants.
 const DOMAIN_SCOPE_MARK = 'vault/v1/passkey-scope'
@@ -32,6 +33,16 @@ export interface PasskeyPart {
   readonly credentialId: Uint8Array<ArrayBuffer>
 }
 
+/** Signing options for `passkey` keys. */
+export interface PasskeySignOptions {
+  /**
+   * When `true`, `data` MUST be a caller-computed 32-byte digest and is the WebAuthn challenge as it
+   * is, as ERC-7913 and other on-chain verifiers of a hash expect. Default `false`: the challenge is
+   * `SHA-256(data)`.
+   */
+  readonly prehashed?: boolean
+}
+
 /** WebAuthn ES256 assertion returned by signing with a passkey key (`signature` is ASN.1 DER). */
 export interface PasskeySignature {
   readonly authenticatorData: Uint8Array<ArrayBuffer>
@@ -39,7 +50,12 @@ export interface PasskeySignature {
   readonly signature: Uint8Array<ArrayBuffer>
 }
 
-type PasskeyKeyType = KeyType<PasskeyPart, PasskeySignature, PasskeyPart, undefined> & {
+type PasskeyKeyType = KeyType<
+  PasskeyPart,
+  PasskeySignature,
+  PasskeyPart,
+  PasskeySignOptions | undefined
+> & {
   readonly canAdd: true
 }
 
@@ -63,12 +79,7 @@ export const passkey: PasskeyKeyType = {
   identity: (record) => record.credentialId,
   identityFromRef: (fields) => readCredentialIdArgument(fields.credentialId),
   info: ({ credentialId }) => ({ credentialId }),
-  parseSignOptions(options) {
-    if (options !== undefined) {
-      throw new TypeError('Passkey keys do not accept sign options')
-    }
-    return undefined
-  },
+  parseSignOptions: (options, data) => parsePrehashed('passkey', options, data),
 
   async generate(request) {
     const publicKeyOptions = keyCreationOptions(request)
@@ -86,10 +97,10 @@ export const passkey: PasskeyKeyType = {
     }
   },
 
-  async sign(data, load, _options, closing, identity) {
+  async sign(data, load, options, closing, identity) {
     // Always there, from `identityFromRef()`.
     const credentialId = identity!
-    const challenge = sha256(data)
+    const challenge = options?.prehashed === true ? data : sha256(data)
     const assertion = readAssertion(
       await prompt(
         (signal) =>

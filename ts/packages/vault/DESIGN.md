@@ -92,6 +92,8 @@ Per-key hybrid sealing (seal.ts):
 
 Passkey keys are discoverable WebAuthn ES256 credentials (`residentKey: 'required'`, `userVerification: 'required'`). User verification is checked in `authenticatorData` on both creation (`getAuthenticatorData()`) and assertions. Each credential uses a 32-byte `user.id` of 16-byte scope mark (`SHA-256(encode('vault/v1/passkey-scope', scope))[0..16]`) plus 16 random bytes so multiple passkeys in one scope never overwrite each other at the authenticator.
 
+`sign()` uses `SHA-256(data)` as the WebAuthn challenge, or `data` itself with `{ prehashed: true }`: verifiers such as ERC-7913 ones get a 32-byte hash and expect it as the challenge. The signature is returned as the authenticator made it, so a verifier that accepts only low-S needs it normalized first.
+
 On a fresh device, `scope.add('passkey')` runs a discoverable `get()`, verifies the scope mark in `userHandle`, and checks if the key is already stored (verifying the stored `publicKey` against the live assertion before returning it with 1 prompt). Otherwise it issues a second `get()` for that `credentialId` (waiting briefly for page focus on Safari) and recovers the unique P-256 SPKI public key shared by both ECDSA assertions, reconstructing the exact `id` and `publicKey` that `generate('passkey')` originally stored.
 
 ### 2.4 Versioning, Migration, Eviction & Dependencies

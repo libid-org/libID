@@ -67,6 +67,33 @@ describe('Passkey keys: multi-passkey, UV verification, and fresh-device recover
     vault.close()
   })
 
+  it('signs a prehashed digest as the challenge itself', async () => {
+    const vault = await Vault.open({ name: uniqueDbName('passkey-prehashed') })
+    const scope = vault.scope('app')
+    const key = await scope.generate('passkey')
+    const digest = sha256(new TextEncoder().encode('user operation'))
+    const challenge = async (options?: { prehashed: boolean }) => {
+      const { clientDataJSON } = await scope.sign(key, digest, options)
+      return JSON.parse(new TextDecoder().decode(clientDataJSON)).challenge
+    }
+    expect(await challenge({ prehashed: true })).toBe(toBase64Url(digest))
+    expect(await challenge({ prehashed: false })).toBe(toBase64Url(sha256(digest)))
+    expect(await challenge()).toBe(toBase64Url(sha256(digest)))
+
+    const gets = webauthn.getCalls
+    for (const [data, options] of [
+      [new Uint8Array(31), { prehashed: true }],
+      [new Uint8Array(33), { prehashed: true }],
+      [digest, { prehashed: 'yes' }],
+      [digest, { prehash: true }],
+      [digest, null],
+    ] as unknown as [Uint8Array, { prehashed: boolean }][]) {
+      await expect(scope.sign(key, data, options)).rejects.toThrow(TypeError)
+    }
+    expect(webauthn.getCalls).toBe(gets)
+    vault.close()
+  })
+
   it('adopts an existing passkey on a fresh device via 2-signature key recovery with identical id and publicKey', async () => {
     const scopeName = 'https://wallet.example'
     const device1 = await Vault.open({ name: uniqueDbName('device-1') })
