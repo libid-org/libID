@@ -67,7 +67,7 @@ exposes the document's navigation timing, five offsets in `instrumentation.attri
   download count.
 - `navigation-worker-ms`, `navigation-fetch-ms`, `navigation-response-ms`,
   `navigation-response-end-ms` and `navigation-dom-interactive-ms`: the Prefetch
-  navigation's `workerStart` (0 when no Service Worker took part), `fetchStart`,
+  navigation's `workerStart` (0 when no Service Worker took part, and always 0 in Firefox), `fetchStart`,
   `responseStart`, `responseEnd` and `domInteractive`, on the same clock as
   `document-startup-ms`. They separate pre-request, server TTFB, response transfer,
   HTML parse, and module evaluation waits.
@@ -85,6 +85,9 @@ counts say only which requests Cache Storage served.
 `navigation-*` offsets above, measured the same way in the document that emits it:
 the replacement where one was needed. The first document of such a run reports no
 timing of its own; `authorization.finished` through `prover-fallback` spans it.
+In Chromium, `navigation-worker-ms` above 0 marks a Prover the root Worker answered; its
+response offsets then time the Worker, not the server. Firefox and WebKit can't tell the two
+apart this way.
 
 ### Root Worker journal
 
@@ -97,8 +100,8 @@ memory, so the next Prefetch reports what the Worker did meanwhile:
 - `root-worker-start`: the browser evaluated the Worker script, once per start.
 - `root-worker-install` and `root-worker-activate`, `started` and `finished`, paired by
   `operationId`. A start without a finish never settled.
-- `root-worker-navigation`: a page load reached the fetch handler, which declines it;
-  absent where static routing sends page loads to the network.
+- `root-worker-navigation`: a page load reached the fetch handler, which declines it
+  unless it serves a Prover document; static routing sends only Prover loads there.
 - `asset-download-stall` records each first-wave attempt abandoned after 30
   seconds without bytes, including a retry that also stalls. It has no phase.
   Its timestamp and optional browser estimates `downlink-mbps` and `rtt-ms`
@@ -142,6 +145,14 @@ The failure text also keeps what the other platform answers say: an authorizatio
 return's `error` and `error_description`, the HTTP status of a public fetch (Google's
 signing keys, the Bridge's configuration), and which Google ID token check failed,
 its audience or its expiry.
+
+### Proof backend memory
+
+`proof-backend-initialization.finished` carries `error` when bb's first creation
+fell short of memory and its one retry, at the 1 GiB maximum bb.js gives iOS,
+succeeded: `RangeError` where the browser refused the reservation (WebKit),
+`RuntimeError` where it reserved less and bb's first allocation trapped (Chrome
+on Android). A retry that fails too ends the operation with its own error.
 
 ## Resource accounting
 

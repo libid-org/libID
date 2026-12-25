@@ -25,7 +25,9 @@ export const json = { 'Content-Type': 'application/json' } as const
 
 export const documentHeaders = {
   'Content-Type': 'text/html; charset=utf-8',
-  'Cache-Control': 'no-cache',
+  // A CDN that rewrites a body drops its ETag, and a browser then keeps a newer build's document
+  // after a rollback: `no-transform` forbids the rewrite.
+  'Cache-Control': 'no-cache, no-transform',
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
   'Cross-Origin-Opener-Policy': 'unsafe-none',

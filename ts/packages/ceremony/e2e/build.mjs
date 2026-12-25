@@ -22,7 +22,6 @@ if (process.env.CEREMONY_E2E_PREBUILT) {
   })
 }
 await import('./buildRuntime.mjs')
-await (await import('./crs.mjs')).cacheCrs()
 
 /** An unminified ES library build into the directory the harness server reads. */
 const buildHarness = (lib, options) =>

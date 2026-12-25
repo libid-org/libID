@@ -2,7 +2,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 import type { Rollup } from 'vite'
-import type { AssetRequest, ExternalAsset } from '../src/assets/index.ts'
+import type { AssetRequest } from '../src/assets/index.ts'
 import {
   assetKey,
   CALLBACK_PATH,
@@ -15,7 +15,7 @@ import {
 import { messages, popupErrorMessages } from '../src/ccdp/uiMessages.ts'
 import type { AssetManifest } from './assetPlugin.ts'
 import type { ResolvedAssets } from './assets.ts'
-import { externalRequest, mediaType, resolveAssets } from './assets.ts'
+import { mediaType, resolveAssets } from './assets.ts'
 import type { BundleNode } from './bundle.ts'
 import { bundle } from './bundle.ts'
 import { captureFragment, importEntry } from './fragment.ts'
@@ -85,7 +85,6 @@ async function assetManifest(
   entries: ReadonlyMap<string, string>,
   documentImports: readonly string[],
   records: Records,
-  external: readonly ExternalAsset[],
 ): Promise<AssetManifest> {
   const closure = (profile: string, file: string, set = new Set<string>()): Set<string> => {
     const pair = proverPair(graph.get(file)?.entry ?? null)
@@ -100,12 +99,6 @@ async function assetManifest(
     if (!record) throw new Error(`Unindexed dependency: ${url}`)
     return { url, bytes: record.bytes.length, mime: record.headers['content-type'].split(';')[0] }
   }
-  // An external request the build copied is fetched from that copy.
-  const remote = (asset: ExternalAsset): AssetRequest => {
-    const request = externalRequest(asset)
-    const mirror = data.mirrors[requestKey(request)]
-    return mirror ? { ...request, mirror } : request
-  }
   const requestsByProfile: Record<string, AssetRequest[]> = {}
   for (const [profile, assets] of Object.entries(data.profiles)) {
     const entry = entries.get(profile)
@@ -113,39 +106,32 @@ async function assetManifest(
     const files = closure(profile, entry)
     // The Prover document inlines its entry, so everything that entry imports loads first.
     for (const file of documentImports) closure(profile, file, files)
-    const declared = assets.map((a) => (a.isExternal ? remote(a) : local(data.urls[assetKey(a)])))
+    const declared = assets.map((a) => local(data.urls[assetKey(a)]))
     // Its other declared assets wait for those marked first; the code is small and goes along.
-    const first = assets.map((a) => !a.isExternal && a.first === true)
+    const first = assets.map((a) => a.first === true)
     const later = new Set(
       declared.filter((_, i) => first.includes(true) && !first[i]).map(requestKey),
     )
     requestsByProfile[profile] = await Promise.all(
       unique([...declared, ...[...files].map((file) => local(`/${file}`))]).map(async (r) => {
         if (!later.has(requestKey(r))) return r
-        const path = r.mirror ?? r.url
-        const record = records.get(path)
-        const wire = record && (await wireBytes(path, record.bytes))
+        const record = records.get(r.url)
+        const wire = record && (await wireBytes(r.url, record.bytes))
         return { ...r, later: true as const, wire }
       }),
     )
   }
-  const allowedRequests = unique([
-    ...Object.values(requestsByProfile)
+  const allowedRequests = unique(
+    Object.values(requestsByProfile)
       .flat()
       .map(({ later: _, wire: __, ...request }) => request),
-    ...external.flatMap((a) => (a.fallback ?? []).map((url) => ({ ...remote(a), url }))),
-  ])
+  )
   return { requestsByProfile, allowedRequests }
 }
 
 /** Every public resource with its policy; a path gets one record, or the same one again. */
 class PublicTree {
   readonly records: Records = new Map()
-  readonly options: { externalOrigins: string[] }
-
-  constructor(externalOrigins: string[]) {
-    this.options = { externalOrigins }
-  }
 
   // Header names are normalized once, to the lowercase `Headers` form, so records compare directly.
   put(
@@ -153,9 +139,7 @@ class PublicTree {
     content: string | Uint8Array,
     policy: ResponseProfile | Record<string, string>,
   ) {
-    const headers = new Headers(
-      typeof policy === 'string' ? responseHeaders(policy, this.options) : policy,
-    )
+    const headers = new Headers(typeof policy === 'string' ? responseHeaders(policy) : policy)
     if (policy === 'asset') headers.set('Content-Type', mediaType(path))
     const record = { bytes: Buffer.from(content), headers: Object.fromEntries(headers) }
     const old = this.records.get(path)
@@ -175,7 +159,7 @@ class PublicTree {
         documentStyles,
         preloads,
       ),
-      responseHeaders(profile, { ...this.options, inline: scripts }),
+      responseHeaders(profile, { inline: scripts }),
     )
   }
 }
@@ -196,15 +180,8 @@ async function buildDistribution({
   keepCircuitDebugSymbols?: boolean
 } = {}) {
   const data = await resolveAssets({ keepCircuitDebugSymbols })
-  const external = Object.values(data.profiles)
-    .flat()
-    .filter((a) => a.isExternal === true)
-  const tree = new PublicTree([
-    ...new Set(
-      external.flatMap((a) => [a.source, ...(a.fallback ?? [])].map((u) => new URL(u).origin)),
-    ),
-  ])
-  const { records, options } = tree
+  const tree = new PublicTree()
+  const { records } = tree
   tree.put(documentFontPath, documentFontBytes, 'asset')
   tree.put(documentFontLicensePath, documentFontLicense, 'asset')
   for (const [path, record] of data.local) tree.put(path, record.bytes, record.headers)
@@ -242,14 +219,7 @@ async function buildDistribution({
   )
   // Its static code is one chunk; the inline entry imports it from the document's own path.
   if (primary?.imports.length !== 1) throw new Error('Missing Prover entry')
-  const manifest = await assetManifest(
-    data,
-    prover.graph,
-    proverEntries,
-    primary.imports,
-    records,
-    external,
-  )
+  const manifest = await assetManifest(data, prover.graph, proverEntries, primary.imports, records)
   // Every published pair has an emitted prover and asset profile.
   const chunk = `/${primary.imports[0]}`
   const entryCode = importEntry(chunk)
@@ -264,7 +234,7 @@ async function buildDistribution({
       `${shell(messages.proofPreparation)}<script id="libid-callback-config" type="application/json">__LIBID_CALLBACK_CONFIG__</script><script type="module">${callbackCode}</script>`,
       callbackStyles,
     ),
-    responseHeaders('callback', { ...options, inline: [callbackCode] }),
+    responseHeaders('callback', { inline: [callbackCode] }),
   )
   // The same failure under each cause's path; its first paint already shows it.
   const openerCauseCode = inlineScript(singleEntry(openerCause.output, 'Opener cause'))
@@ -276,12 +246,19 @@ async function buildDistribution({
         messages.brand,
         `<main id="libid-root">${logo}<p role="status">${failure}</p></main><script type="module">${openerCauseCode}</script>`,
       ),
-      responseHeaders('openerCause', { ...options, inline: [openerCauseCode] }),
+      responseHeaders('openerCause', { inline: [openerCauseCode] }),
     )
+  // The Worker serves its build's Prover documents, so its hash covers them too.
+  const documents = Object.fromEntries(
+    [route('prover'), route('prover/fallback')].map((path) => {
+      const { bytes, headers } = records.get(path)!
+      return [path, { body: bytes.toString(), headers }]
+    }),
+  )
   // Hash the final, self-contained bytes before building the Prefetch that pins them.
   const worker = await bundle('src/assets/worker.entry.ts', data, {
     selfContained: true,
-    manifest,
+    manifest: { ...manifest, documents },
   })
   const code = singleEntry(worker.output, 'The root worker')
   const rootWorkerUrl = `/ccdp/worker.${hash(code)}.js`

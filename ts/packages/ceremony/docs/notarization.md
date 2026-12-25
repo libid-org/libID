@@ -49,9 +49,42 @@ The adapter receives the client's frozen notary origin. HTTPS maps to WSS
 HTTPS. There is no session-creation HTTP request, polling endpoint, alternate
 notary selection or browser notary-key lookup.
 
-[session.worker.ts](../src/notary/session.worker.ts) initializes the shared WASM
-runtime before opening session sockets, so cold loading does not consume the
-notary’s idle-socket deadline. Target-specific TLS setups still run concurrently.
+[session.worker.ts](../src/notary/session.worker.ts) opens the first
+session's socket while the shared WASM runtime loads. One that closed meanwhile, or
+was made 10 s or more before, is closed and replaced, so cold loading does not
+consume the notary’s idle-socket deadline. Target-specific TLS setups still run concurrently.
+When the identity session sets up after the token session, as for X, the token
+session opens the identity session's socket once its own socket is open. Only the
+connection overlaps token setup: the socket carries nothing until identity setup
+starts on it. On that socket, identity setup's first turns (about 150 bytes up, 4 KB down)
+go at once, but its upload, from its first Data frame of 1 KiB or more, waits until the
+token session has written its request, its first TLS application-data record (the
+pinned Proxy client speaks TLS 1.2 only). The request carries X's code, and on a
+slow uplink it would otherwise queue behind the 1.2 MB upload. The wait lasts at
+most as long as the token socket took to connect, less any wait for the identity socket, so the
+upload starts no later than on a socket of its own connecting as long. The upload
+thus starts up to one connect sooner when the token request is written within
+identity setup's first turns, as with X near the notary, and no sooner when the
+request comes a connect or more after them. Identity setup ends sooner by less than
+that when the token session's later uploads share the uplink, and the run ends
+sooner only when identity setup ends after the token send. The socket's own
+handshake shares the uplink with token setup, a few KB, so token setup ends that much
+later, for nothing when the socket is replaced. The notary closes a
+socket that carries no session data 15 s after its upgrade (its default setup
+deadline, deployed unchanged), so one made 10 s or more before identity setup, or
+already closed, is closed and replaced by a fresh connection. A deployed deadline
+under about 11 s could close a socket just as identity setup takes it. A socket
+still connecting is waited for: behind an upload that queued the uplink it may be a
+round trip from open, while a replacement needs every round trip and, as a browser
+holds a second handshake to one host until the first ends, its close first. One
+stalled by loss holds identity setup until its retransmission.
+
+Each socket is one upgrade against the notary's per-client window (its default: 10
+per minute, 60 per 30 minutes, 100 per hour). An X run takes two, as before, unless
+its early socket goes unused: three when token setup runs 10 s or more past its
+connect, two instead of one when the run fails during token setup. An idle socket
+holds no session slot, so a flow still holds at most two sessions at once.
+
 While any SDK call runs, a 10 ms no-op timer keeps the worker's event loop turning:
 WebKit can leave a cross-thread `Atomics.waitAsync` wake undelivered until something
 else wakes the worker ([WebKit bug 325822](https://bugs.webkit.org/show_bug.cgi?id=325822)),
@@ -125,9 +158,17 @@ deadlocks; [runtime browser tests](../e2e/runtime.spec.ts) use real sessions, wh
 `token-setup` and `identity-setup` start once the SDK runtime has loaded and
 finish when the session is prepared: the notary WebSocket is open and TLSNotary
 setup with the notary is done. Their `finished` events carry `connect-ms`, the
-worker-measured time for the WebSocket to open. It opens while the runtime
-loads, so part or all of `connect-ms` can lie before `started`. Setup itself
-needs many round trips to the notary. Setup's turns are timed from
+worker-measured time setup waited for its WebSocket to open; the rest of the
+interval is setup, which needs many round trips to the notary. The first
+session's socket opens while the runtime loads, so its `connect-ms` is what was
+left of the connect when the runtime was ready. For an X identity
+session, `connect-ms` is about 0 on the socket the token session opened for it,
+the rest of that socket's connect when it was still connecting, and a full
+connection when there was none or it was replaced. A replaced socket and one that
+connected that slowly read alike; the token session's own setup tells them apart,
+as its socket is replaced when token setup ran 10 s or more past its `connect-ms`.
+On a socket opened early, identity setup's interval also covers its upload's wait
+for the token request, which no turn includes. Setup's turns are timed from
 the mux frames on the socket: a turn runs from the prover's first Data frame to
 the notary's next Data frame, and WindowUpdate and Ping frames never end one.
 `commit-rtt-ms` is the first turn, the commit request and its acceptance;

@@ -1,4 +1,4 @@
-import type { Asset, LocalAsset } from '../assets/index.js'
+import type { Asset } from '../assets/index.js'
 import { profileKey } from '../assets/keys.js'
 import { proofAssets } from '../barretenberg/barretenberg.assets.js'
 import {
@@ -12,7 +12,7 @@ import { type PlatformCeremony, type PlatformId, platforms } from './index.js'
 import { telegramAssets } from './telegram/1/telegram.assets.js'
 
 /** Only the notary client needs to arrive before a short-lived code is issued. */
-const first = (asset: LocalAsset): LocalAsset => ({ ...asset, first: true })
+const first = (asset: Asset): Asset => ({ ...asset, first: true })
 
 type Version = { [P in PlatformId]: PlatformCeremony<P> }[PlatformId]
 
@@ -40,5 +40,5 @@ export const profiles: Record<string, readonly Asset[]> = Object.fromEntries(
 
 /** Every released circuit (a JSON archive member) the build checks against the shared SRS capacity. */
 export const circuits = [...new Set(Object.values(profiles).flat())].filter(
-  (asset): asset is LocalAsset => !asset.isExternal && !!asset.member?.endsWith('.json'),
+  (asset) => !!asset.member?.endsWith('.json'),
 )

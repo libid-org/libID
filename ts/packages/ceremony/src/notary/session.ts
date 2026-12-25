@@ -53,11 +53,14 @@ export class NotaryRuntime {
   /**
    * Start target-specific setup without a bearer. `events` name the caller's fetch (setup and
    * send) and attestation (reveal) operations, so a failure names the operation it interrupts;
-   * `setup`, when named, times the notary connection and TLS setup on their own.
+   * `setup`, when named, times the notary connection and TLS setup on their own. `connectNext`
+   * says another session is prepared once this one is set up: its socket opens meanwhile, and its
+   * upload waits for this session's request.
    */
   async prepare(
     url: string,
     events?: { setup?: string; fetch: string; attestation: string },
+    { connectNext = false } = {},
   ): Promise<NotarySession> {
     const signal = this.signal
     signal.throwIfAborted()
@@ -77,7 +80,7 @@ export class NotaryRuntime {
       (error) => this.#failure.abort(error),
       events && { ...events, emit: this.emit && safeEmit(this.emit) },
     )
-    await session.prepare(this.#worker, this.notaryAddress)
+    await session.prepare(this.#worker, this.notaryAddress, connectNext)
     return session
   }
 }
@@ -123,7 +126,7 @@ class Session implements NotarySession {
     }
   }
 
-  async prepare(worker: Worker, notaryAddress: string): Promise<void> {
+  async prepare(worker: Worker, notaryAddress: string, connectNext: boolean): Promise<void> {
     const initialized = this.wait('initialized')
     const prepared = this.wait('prepared')
     try {
@@ -134,6 +137,7 @@ class Session implements NotarySession {
           moduleUrl: assetUrl(tlsnModule),
           wasmUrl: assetUrl(tlsnWasm),
           notaryAddress,
+          connectNext,
           port: this.channel.port2,
         } satisfies Prepare,
         [this.channel.port2],

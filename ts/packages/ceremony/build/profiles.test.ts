@@ -23,7 +23,7 @@ test('fixed response policies admit runtime notaries without remote code permiss
 test('an opener-cause page is a document that runs only its pinned code and fetches nothing [LIBID-BROWSER-034]', () => {
   assert.deepEqual(responseHeaders('openerCause', { inline: ['void 0'] }), {
     'Content-Type': 'text/html; charset=utf-8',
-    'Cache-Control': 'no-cache',
+    'Cache-Control': 'no-cache, no-transform',
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
     'Cross-Origin-Opener-Policy': 'unsafe-none',
@@ -53,6 +53,13 @@ test('all asset-fetching contexts explicitly admit their own origin [CSP-003]', 
     assert.ok(!sources.some((source) => source.startsWith('http:')) && !sources.includes('ws:'))
     assert.ok(!headers['Content-Security-Policy'].includes('upgrade-insecure-requests'))
   }
+  // Prefetch, the root Worker and proving fetch nothing but this origin's assets.
+  const connects = (profile: Parameters<typeof responseHeaders>[0]) =>
+    parseCsp(responseHeaders(profile)['Content-Security-Policy']).get('connect-src')
+  for (const profile of ['prefetch', 'worker'] as const)
+    assert.deepEqual(connects(profile), ["'self'"])
+  for (const profile of ['proofWorker', 'leafWorker'] as const)
+    assert.deepEqual(connects(profile), ["'self'", 'blob:'])
 })
 
 test('pins every response profile security policy [CSP-001/002/003/009/015]', () => {
@@ -82,7 +89,7 @@ test('pins every response profile security policy [CSP-001/002/003/009/015]', ()
   // Documents: never framed or referred; the Prover isolates by DIP, its fallback by COOP/COEP.
   for (const profile of ['prover', 'proverFallback', 'prefetch', 'callback'] as const) {
     assert.equal(headers(profile).get('referrer-policy'), 'no-referrer', profile)
-    assert.equal(headers(profile).get('cache-control'), 'no-cache', profile)
+    assert.equal(headers(profile).get('cache-control'), 'no-cache, no-transform', profile)
     // CCDP serves the Libron face from its own origin; Bridges admit no fonts on Callback.
     const fonts = profile === 'callback' ? undefined : ["'self'"]
     assert.deepEqual(csp(profile).get('font-src'), fonts, profile)

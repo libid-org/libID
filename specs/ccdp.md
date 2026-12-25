@@ -152,7 +152,7 @@ Worker. Authorization is an external document, not a CCDP resource.
 | Property | Contract |
 |---|---|
 | Location and context | CCDP origin; one content-addressed module Service Worker per release, shared by all included CCDP versions. Its response sets `Service-Worker-Allowed: /`; every Prefetch registers its build-pinned URL with `scope: '/'`, following [Worker selection](ccdp-distribution.md#worker-selection). |
-| Role | Supports selected-profile fetches and the popup transport's same-origin continuity mechanism. It remains compatible with every included CCDP version, reconciles its asset cache under the [Distribution contract](ccdp-distribution.md#browser-cache-reconciliation), and does not intercept unrelated origin traffic. |
+| Role | Supports selected-profile fetches and the popup transport's same-origin continuity mechanism, and answers page loads of both Prover routes with its own release's documents. It remains compatible with every included CCDP version, reconciles its asset cache under the [Distribution contract](ccdp-distribution.md#browser-cache-reconciliation), and does not intercept unrelated origin traffic. |
 
 ### Version list `GET /ccdp/versions.json`
 
