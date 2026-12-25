@@ -194,10 +194,11 @@ KMS key that only the notary service can use
   and Telegram keys its readings already admitted lapse on their own clock,
   at most 30 days, unless the key list is replaced
   ([Security Considerations](/specs/#security-considerations)).
-- **The notary sees the session.** In the launch Proxy mode, session
-  traffic, the access token included, passes through the notary. The
-  published proof keeps the token, the id and the handle hidden behind
-  commitments
+- **The notary never sees the access token.** In the launch Proxy mode,
+  session traffic passes through the notary encrypted, under keys only the
+  browser holds. The browser reveals to it the token request, after its code
+  is used, and of the token only a commitment. The published proof keeps the
+  token, the id and the handle hidden behind commitments too
   ([Security Considerations](/specs/platform-ceremonies/#9-security-considerations)).
 
 ## Google's and Telegram's signing keys

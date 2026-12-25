@@ -59,8 +59,8 @@ the rule and the contract line behind each check.
 - **The notary, the one libID service whose word the chain accepts.** It
   vouches for X and GitHub sign-ins, which those platforms do not sign,
   and reads Google's and Telegram's signing keys for the chain. Its key is an AWS KMS key that
-  only the notary service can use, and it sees the access token of each X
-  and GitHub sign-in it watches. A false notary record could bind an X or
+  only the notary service can use. It relays each X and GitHub sign-in
+  encrypted and never sees its access token. A false notary record could bind an X or
   GitHub account until its key is removed, and a false copy of Google's or
   Telegram's keys could bind accounts there for up to 30 days. The plan
   spreads that trust: the notary will run inside a TEE (a trusted
