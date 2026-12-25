@@ -24,6 +24,7 @@ interface Held {
   peerOrigin: string
   claimToken: string
   backlog: unknown[] | undefined
+  deadline: number
   release: () => void
 }
 
@@ -140,13 +141,13 @@ export function installPortKeeperOn(scope: ServiceWorkerGlobalScope): void {
       // navigation while it retries), so the destination's deadline starts
       // only once it is gone.
       const keeping = (event.source as Client).id
-      let deadline = Date.now() + CARRIER_CLAIM_TIMEOUT_MS
       let timer: ReturnType<typeof setTimeout>
       const entry: Held = {
         port,
         peerOrigin: request.peerOrigin,
         claimToken,
         backlog: request.backlog,
+        deadline: Date.now() + CARRIER_CLAIM_TIMEOUT_MS,
         release: () => {
           clearTimeout(timer)
           release()
@@ -155,9 +156,9 @@ export function installPortKeeperOn(scope: ServiceWorkerGlobalScope): void {
       const check = async (): Promise<void> => {
         // ponytail: nothing announces a client leaving; poll.
         const present = await scope.clients.get(keeping).catch(() => undefined)
-        if (present) deadline = Date.now() + CARRIER_CLAIM_TIMEOUT_MS
+        if (present) entry.deadline = Date.now() + CARRIER_CLAIM_TIMEOUT_MS
         if (!held.get(connectionId)?.has(entry)) return // claimed or rejected meanwhile
-        if (Date.now() < deadline) {
+        if (Date.now() < entry.deadline) {
           timer = setTimeout(check, PRESENCE_CHECK_MS)
           return
         }
@@ -186,6 +187,12 @@ export function installPortKeeperOn(scope: ServiceWorkerGlobalScope): void {
     }
     deleteHeld(held, connectionId, existing)
     existing.release()
+    if (Date.now() >= existing.deadline) {
+      existing.port.close()
+      reply.postMessage({ port: false })
+      reply.close()
+      return
+    }
     const { peerOrigin, backlog } = existing
     reply.postMessage({ port: true, peerOrigin, ...(backlog && { backlog }) }, [existing.port])
     reply.close()

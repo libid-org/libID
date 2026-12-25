@@ -474,37 +474,44 @@ test('[POPUP-KEEPER-002] a same-origin tab knowing only connectionId cannot hija
   context,
   request,
 }) => {
-  const { id, popup } = await open(page)
+  const id = freshId()
+  // Pin both victim and rogue documents to the root Service Worker (`?scope=/`) so
+  // every KEEP and CLAIM targets the exact same continuity worker instance.
+  const { popup } = await open(page, { id, href: `${POPUP}/p?scope=/#c=${id}` })
   await expectPong(page, 0)
   await workersReady(popup)
-  await nextDocument(popup, () => navigate(page, `${POPUP}/isolated#c=${id}`))
+  await nextDocument(popup, () => navigate(page, `${POPUP}/isolated?scope=/#c=${id}`))
   await expect(popup.locator('#status')).toHaveText('connected')
   const hold = `hijack-${id}`
   // Start a same-origin hop and pause its HTTP response once the port is held in the worker.
-  await navigate(page, `${POPUP}/p?hold=${hold}#c=${id}`)
+  await navigate(page, `${POPUP}/p?scope=/&hold=${hold}#c=${id}`)
   expect((await request.get(`${POPUP}/held?hold=${hold}`)).ok()).toBe(true)
 
   // 1. Rogue same-origin CLAIM attempts (no token and forged 64-hex token)
   // 2. Rogue same-origin KEEP eviction attempt from an attacker app opening a
   //    wildcard-allowlist page (/p-any, like /prefetch) with the victim's public id
-  //    and triggering a same-origin navigate (KEEP under a distinct token).
+  //    and triggering a same-origin navigate (KEEP into the SAME root worker under a distinct token).
   const [rogueNoToken, rogueForgedToken, attackerApp] = await Promise.all([
     context.newPage(),
     context.newPage(),
     context.newPage(),
   ])
   const [, , attackerPopup] = await Promise.all([
-    rogueNoToken.goto(`${POPUP}/p#c=${id}`),
-    rogueForgedToken.goto(`${POPUP}/p#!libid-popup-claim=${'f'.repeat(64)}&c=${id}`),
-    open(attackerApp, { app: APP_B, id, href: `${POPUP}/p-any#c=${id}` }).then((r) => r.popup),
+    rogueNoToken.goto(`${POPUP}/p?scope=/#c=${id}`),
+    rogueForgedToken.goto(`${POPUP}/p?scope=/#!libid-popup-claim=${'f'.repeat(64)}&c=${id}`),
+    open(attackerApp, { app: APP_B, id, href: `${POPUP}/p-any?scope=/#c=${id}` }).then(
+      (r) => r.popup,
+    ),
   ])
   await Promise.all([
     expect(rogueNoToken.locator('#status')).toHaveText('failed: fallback-unavailable'),
     expect(rogueForgedToken.locator('#status')).toHaveText('failed: fallback-unavailable'),
     expect(attackerPopup.locator('#status')).toHaveText('connected'),
   ])
-  // Attacker triggers a real PortKeeper KEEP under the victim's connectionId.
-  await nextDocument(attackerPopup, () => navigate(attackerApp, `${POPUP}/external#c=${id}`))
+  // Attacker triggers a real PortKeeper KEEP into the same root worker under the victim's id.
+  await nextDocument(attackerPopup, () =>
+    navigate(attackerApp, `${POPUP}/external?scope=/#c=${id}`),
+  )
   await expect(attackerPopup.locator('#status')).toHaveText('external')
   expect(await diag(rogueNoToken)).toEqual(['fallback-unavailable', 'connection-failed'])
   expect(await diag(rogueForgedToken)).toEqual([

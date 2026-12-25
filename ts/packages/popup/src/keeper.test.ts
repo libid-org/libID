@@ -15,8 +15,8 @@ import {
   wrapClaimFragment,
 } from './keeper.js'
 import { CONNECTION_VERSION } from './message.js'
-import { APP_ORIGIN, fakeScope, ID, OTHER_ID, tick } from './testing/fakes.js'
-import { PRESENCE_CHECK_MS } from './worker.js'
+import { APP_ORIGIN, fakeScope, ID, OTHER_ID, POPUP_ORIGIN, tick } from './testing/fakes.js'
+import { installPortKeeperOn, PRESENCE_CHECK_MS } from './worker.js'
 
 const OTHER_APP_ORIGIN = 'https://other-app.example'
 const TOKEN = 'a'.repeat(64)
@@ -227,6 +227,52 @@ describe('worker validation [POPUP-KEEPER-002]', () => {
     restored!.port.close()
     for (const channel of [heldChannel, legacyKeepPort, legacyKeepReply, legacyClaimReply])
       channel.port2.close()
+  })
+
+  it('rejects a claim once the claim deadline has elapsed even before the presence poll finishes', async () => {
+    vi.useFakeTimers()
+    try {
+      let listener!: (event: ExtendableMessageEvent) => void
+      let resolveLookup!: (value: undefined) => void
+      const pending: Promise<unknown>[] = []
+      installPortKeeperOn({
+        location: { origin: POPUP_ORIGIN },
+        clients: {
+          get: () =>
+            new Promise<undefined>((resolve) => {
+              resolveLookup = resolve
+            }),
+        },
+        addEventListener: (_type: string, fn: (event: ExtendableMessageEvent) => void) => {
+          listener = fn
+        },
+      } as unknown as ServiceWorkerGlobalScope)
+      const worker = {
+        postMessage(data: unknown, transfer: Transferable[]) {
+          const channel = new MessageChannel()
+          channel.port2.onmessage = (e) => {
+            channel.port2.close()
+            listener({
+              data: e.data,
+              ports: e.ports,
+              source: { url: `${POPUP_ORIGIN}/p`, id: 'c1' },
+              waitUntil: (p: Promise<unknown>) => void pending.push(p),
+            } as unknown as ExtendableMessageEvent)
+          }
+          channel.port1.postMessage(data, transfer)
+        },
+      }
+      const keeper = new PortKeeper(worker)
+      const channel = new MessageChannel()
+      await keeper.keep(ID, channel.port1, APP_ORIGIN, TOKEN)
+      await vi.advanceTimersByTimeAsync(CARRIER_CLAIM_TIMEOUT_MS + 500)
+      expect(await keeper.claim(ID, TOKEN)).toBeNull()
+      resolveLookup(undefined)
+      await expect(pending[0]).resolves.toBeUndefined()
+      channel.port2.close()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('decodes exact requests only', () => {

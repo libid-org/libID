@@ -234,9 +234,10 @@ re-establish.
 The worker itself is host-owned. The host is the deployment serving the popup
 documents. A Service Worker script must be served from that origin, so the host
 registers one for its popup documents and calls `installPortKeeper()` from
-that script. The handler acts only on its own keep and claim records and
-leaves every other message and its ports to the host; installation, update,
-and claiming policy stay the host's. The handler is exported from the `@libid/popup/worker` subpath
+that script. The handler acts only on its own keep and claim records (failing fast on
+pre-token v1 keep/claim records without honoring them during a rolling worker
+update) and leaves every other message and its ports to the host; installation,
+update, and claiming policy stay the host's. The handler is exported from the `@libid/popup/worker` subpath
 only, so worker-global types never enter the main package declaration. The
 package registers nothing. `PopupWindow.current()` resolves registrations
 as described above; control of the document is not required to message the
@@ -286,7 +287,11 @@ implementation details. Connection version, connection ID, transferable
 count, duplicate ownership, and one-use claim are checked before ownership
 changes. A record the worker cannot decode, one with another connection
 version included, is not its own: it and its ports pass untouched, as the
-host's traffic does. A keep or claim with the wrong transferable count, or from
+host's traffic does, except that pre-token v1 keep/claim records (missing
+`claimToken`) fail fast without honoring them (sending `document-departed` and
+`{ ok: false }` on legacy keep, and `{ port: false }` on legacy claim without
+evicting held entries) so a rolling worker update does not hang a departing
+document or leak its port. A keep or claim with the wrong transferable count, or from
 a client on another origin, closes its ports silently. A duplicate keep for the same `(connectionId, claimToken)` rejects both and
 first tells each held port's application that its document departed; a keep
 under a distinct `claimToken` never evicts another hop's entry.

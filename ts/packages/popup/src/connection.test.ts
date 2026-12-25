@@ -2012,25 +2012,30 @@ describe('isolation fallback [POPUP-CONNECTION-011/012]', () => {
     await app.connection.close()
   })
 
-  it('does not navigate when closed synchronously during keep-acknowledged diagnostic', async () => {
-    const pair = fakePair()
-    pair.relocate(POPUP_ORIGIN, '/prover')
-    const app = connectApp(pair)
-    const scope = fakeScope()
-    const endpoint = PopupConnection.accept<Messages>(
-      new CurrentWindow(pair.popupWindow, registrationWith(scope.worker)),
-      {
-        connectionId: ID,
-        allowedApplicationOrigins: [APP_ORIGIN],
-        isolationFallbackUrl: FALLBACK,
-        onDiagnostic: (event) => {
-          if (event.code === 'keep-acknowledged') void endpoint.close()
+  it('does not navigate and still notifies the application when closed during keep-acknowledged', async () => {
+    for (const defer of [false, true]) {
+      const pair = fakePair()
+      pair.relocate(POPUP_ORIGIN, '/prover')
+      const app = connectApp(pair)
+      const scope = fakeScope()
+      const endpoint = PopupConnection.accept<Messages>(
+        new CurrentWindow(pair.popupWindow, registrationWith(scope.worker)),
+        {
+          connectionId: ID,
+          allowedApplicationOrigins: [APP_ORIGIN],
+          isolationFallbackUrl: FALLBACK,
+          onDiagnostic: (event) => {
+            if (event.code !== 'keep-acknowledged') return
+            if (defer) queueMicrotask(() => void endpoint.close())
+            else void endpoint.close()
+          },
         },
-      },
-    )
-    expect(await endpoint.closed).toEqual({ outcome: 'closed' })
-    expect(pair.popupProxy.replaced).toEqual([])
-    await app.connection.close()
+      )
+      expect(await endpoint.closed).toEqual({ outcome: 'closed' })
+      await tick()
+      expect(pair.popupProxy.replaced).toEqual([])
+      expect(await app.connection.closed).toEqual({ outcome: 'closed' })
+    }
   })
 
   it('waits for the pending handshake when COOP precedes acknowledgement delivery [POPUP-CONNECTION-006]', async () => {

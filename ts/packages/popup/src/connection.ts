@@ -806,9 +806,9 @@ class PopupEndpoint<Out extends Message, In extends Message> extends Endpoint<Ou
   }
 
   private async selectFallback(fallback: CarrierConstructor | undefined): Promise<void> {
+    if (this.ended) return
     if (!fallback) return this.fail('fallback-unavailable', true)
     if (this.isolationFallback && !this.popup.isolated) {
-      if (this.ended) return
       // Nothing exists to preserve yet, so the hop precedes the carrier:
       // the destination establishes the only one from the same still-
       // unused round, and no connection is spent on this document.
@@ -964,7 +964,18 @@ class PopupEndpoint<Out extends Message, In extends Message> extends Endpoint<Ou
       const { port, backlog } = carrier.detach()
       this.dropCarrier()
       const claimToken = createClaimToken()
-      await this.keepThrough(port, backlog, peerOrigin, claimToken, url, viaOperation)
+      const worker = await this.keepThrough(
+        port,
+        backlog,
+        peerOrigin,
+        claimToken,
+        url,
+        viaOperation,
+      )
+      if (this.ended) {
+        this.reclaimAndDepart(worker, claimToken)
+        throw new PopupError('connection-closed')
+      }
       this.release() // the port is the worker's now; this endpoint is done
       this.popup.replace(attachClaimToken(url, claimToken))
       return
@@ -987,6 +998,15 @@ class PopupEndpoint<Out extends Message, In extends Message> extends Endpoint<Ou
     this.popup.replace(target)
   }
 
+  private reclaimAndDepart(worker: ServiceWorker, claimToken: string): void {
+    void new PortKeeper(worker)
+      .claim(this.connectionId, claimToken)
+      .then((claimed) => {
+        if (claimed) depart(claimed.port)
+      })
+      .catch(() => {})
+  }
+
   /**
    * Hands one port to the worker for the next same-origin document at `url`.
    * Fails the endpoint and throws when no worker is active, the keep is
@@ -999,7 +1019,7 @@ class PopupEndpoint<Out extends Message, In extends Message> extends Endpoint<Ou
     claimToken: string,
     url: string,
     viaOperation: boolean,
-  ): Promise<void> {
+  ): Promise<ServiceWorker> {
     const failed: (code: PopupErrorCode) => never = (code) => {
       // Before the worker takes the port, end the application's side here; the worker then
       // ends it only on a duplicate keep, and an expired port closes silently.
@@ -1033,12 +1053,22 @@ class PopupEndpoint<Out extends Message, In extends Message> extends Endpoint<Ou
       this.handoff = null
       await kept
     } catch {
-      if (this.ended) throw new PopupError('connection-closed')
+      if (this.ended) {
+        this.reclaimAndDepart(worker, claimToken)
+        throw new PopupError('connection-closed')
+      }
       failed('keep-failed')
     }
-    if (this.ended) throw new PopupError('connection-closed')
+    if (this.ended) {
+      this.reclaimAndDepart(worker, claimToken)
+      throw new PopupError('connection-closed')
+    }
     this.report('keep-acknowledged', performance.now() - startedAt)
-    if (this.ended) throw new PopupError('connection-closed')
+    if (this.ended) {
+      this.reclaimAndDepart(worker, claimToken)
+      throw new PopupError('connection-closed')
+    }
+    return worker
   }
 
   /**
