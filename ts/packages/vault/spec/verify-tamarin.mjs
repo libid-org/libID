@@ -1,0 +1,205 @@
+#!/usr/bin/env node
+/**
+ * Runs Tamarin Prover on `@libid/vault`'s symbolic cryptographic & stateful protocol model
+ * (`spec/crypto.spthy`) and strictly verifies that:
+ *   1. Zero well-formedness, derivation-check, or subterm-convergence warnings occur (`--quit-on-warning`).
+ *   2. Every expected lemma (17 crypto theorems + 8 reachability witnesses + 6 linear lifecycle
+ *      theorems = 31 lemmas) is present, uniquely matched with its expected quantifier kind, and `verified`.
+ *   3. No unexpected, unparsed, falsified, or incomplete lemmas appear.
+ *
+ * Uses local `tamarin-prover` on PATH when installed; otherwise falls back to
+ * `TAMARIN_IMAGE` (default `docker.io/protocolresearch/tamarin:latest`) via `podman` or `docker`.
+ */
+import { spawnSync } from 'node:child_process'
+import { dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const specDir = dirname(fileURLToPath(import.meta.url))
+const DEFAULT_IMAGE = process.env.TAMARIN_IMAGE ?? 'docker.io/protocolresearch/tamarin:latest'
+
+const EXPECTED_LEMMAS = [
+  // Cryptographic security theorems (`all-traces`, ordered for `[reuse]`)
+  { name: 'unprot_and_prot_wrapping_keys_disjoint', kind: 'all-traces' },
+  { name: 'unprot_key_identifies_vault_epoch', kind: 'all-traces' },
+  { name: 'secrecy_prf_secret', kind: 'all-traces' },
+  { name: 'secrecy_unprot_wrap_key', kind: 'all-traces' },
+  { name: 'secrecy_unprot_mlkem_seed', kind: 'all-traces' },
+  { name: 'secrecy_unprot_pq_shared_secret', kind: 'all-traces' },
+  { name: 'secrecy_wrapping_mlkem_seed_under_classical_break', kind: 'all-traces' },
+  { name: 'secrecy_wrapping_p256_sk_under_pq_break', kind: 'all-traces' },
+  { name: 'secrecy_sealed_pq_shared_secret', kind: 'all-traces' },
+  { name: 'secrecy_sealed_ephemeral_dh', kind: 'all-traces' },
+  { name: 'secrecy_sealed_ecdh_shared_secret', kind: 'all-traces' },
+  { name: 'header_aad_authenticity', kind: 'all-traces' },
+  { name: 'secrecy_post_upgrade_key_hybrid', kind: 'all-traces' },
+  { name: 'secrecy_preupgrade_key_scoped', kind: 'all-traces' },
+  { name: 'secrecy_resealed_preupgrade_key_hybrid', kind: 'all-traces' },
+  { name: 'key_substitution_resistance', kind: 'all-traces' },
+  { name: 'key_metadata_aad_integrity', kind: 'all-traces' },
+  // Non-vacuity reachability witnesses (`exists-trace`)
+  { name: 'reach_unlock_header', kind: 'exists-trace' },
+  { name: 'reach_resealed_key_sign_no_label', kind: 'exists-trace' },
+  { name: 'reach_post_upgrade_key_sign_tagged_label', kind: 'exists-trace' },
+  { name: 'reach_classical_compromise', kind: 'exists-trace' },
+  { name: 'reach_pq_compromise', kind: 'exists-trace' },
+  { name: 'reach_both_halves_break_recovers_key', kind: 'exists-trace' },
+  { name: 'reach_prf_leak_recovers_key', kind: 'exists-trace' },
+  { name: 'reach_wipe_unprotected_and_reprotect', kind: 'exists-trace' },
+  // Authoritative linear lifecycle theorems (`all-traces`, zero lifecycle restrictions)
+  { name: 'protected_phase_locked_until_wipe', kind: 'all-traces' },
+  { name: 'rotation_never_reused_after_wipe', kind: 'all-traces' },
+  { name: 'no_downgrade_without_wipe', kind: 'all-traces' },
+  { name: 'no_double_protect_without_wipe', kind: 'all-traces' },
+  { name: 'no_keygen_under_wiped_rotation', kind: 'all-traces' },
+  { name: 'no_reseal_after_protect_commit', kind: 'all-traces' },
+]
+
+// `--quit-on-warning` fails immediately on any well-formedness, derivation, or soundness warning.
+// SEQDFS stops on the first witness for `exists-trace` without spawning parallel branches
+// on impossible adversary encryption paths; for `all-traces`, Tamarin still exhaustively
+// closes every branch before reporting `verified`.
+const TAMARIN_ARGS = [
+  '--quit-on-warning',
+  '--stop-on-trace=SEQDFS',
+  '--derivcheck-timeout=30',
+  '--prove',
+]
+
+function hasCommand(cmd, args = ['--version']) {
+  return spawnSync(cmd, args, { stdio: 'ignore' }).status === 0
+}
+
+function hasContainerImage(runtime, image) {
+  const args = runtime === 'podman' ? ['image', 'exists', image] : ['image', 'inspect', image]
+  return spawnSync(runtime, args, { stdio: 'ignore' }).status === 0
+}
+
+function resolveRunner() {
+  if (hasCommand('tamarin-prover')) {
+    return (file) =>
+      spawnSync('tamarin-prover', [...TAMARIN_ARGS, file], {
+        cwd: specDir,
+        encoding: 'utf8',
+        maxBuffer: 64 * 1024 * 1024,
+      })
+  }
+  for (const runtime of ['podman', 'docker']) {
+    if (hasCommand(runtime) && hasContainerImage(runtime, DEFAULT_IMAGE)) {
+      return (file) => {
+        const containerArgs = ['run', '--rm', '--init', '--memory=2g']
+        if (runtime === 'podman') {
+          containerArgs.push('--timeout=180', '--stop-timeout=1')
+        }
+        containerArgs.push(
+          '--entrypoint',
+          'tamarin-prover',
+          '-v',
+          `${specDir}:/work:ro`,
+          '-w',
+          '/work',
+          DEFAULT_IMAGE,
+          ...TAMARIN_ARGS,
+          file,
+        )
+        return spawnSync(runtime, containerArgs, {
+          encoding: 'utf8',
+          maxBuffer: 64 * 1024 * 1024,
+        })
+      }
+    }
+  }
+  console.error(
+    `[FAIL] No Tamarin Prover runner found. Install 'tamarin-prover' on PATH or pull '${DEFAULT_IMAGE}' (or set TAMARIN_IMAGE).`,
+  )
+  process.exit(1)
+}
+
+const runTamarin = resolveRunner()
+const res = runTamarin('crypto.spthy')
+const stdoutText = res.stdout ?? ''
+const output = `${stdoutText}\n${res.stderr ?? ''}`
+
+if (res.status !== 0) {
+  process.stderr.write(output)
+  console.error(`[FAIL] crypto.spthy exited with status ${res.status ?? 1}`)
+  process.exit(res.status ?? 1)
+}
+
+if (
+  /WARNING:\s+(?:the following wellformedness checks failed|\d+\s+wellformedness check)/i.test(
+    output,
+  )
+) {
+  process.stderr.write(output)
+  console.error('[FAIL] crypto.spthy reported Tamarin well-formedness warnings')
+  process.exit(1)
+}
+
+const summaryParts = stdoutText.split('summary of summaries:')
+if (summaryParts.length !== 2) {
+  process.stderr.write(output)
+  console.error(
+    `[FAIL] crypto.spthy expected exactly one Tamarin summary section (found ${summaryParts.length - 1})`,
+  )
+  process.exit(1)
+}
+
+const summaryTail = summaryParts[1] ?? ''
+const summaryLines = summaryTail.split(/\r?\n/)
+const lemmaRe =
+  /^([A-Za-z0-9_]+)\s+\((all-traces|exists-trace)\):\s+(verified|falsified - (?:found trace|no trace found)|analysis incomplete)\s+\(\d+\s+steps?\)$/
+const seen = new Map()
+for (const rawLine of summaryLines) {
+  const line = rawLine.trim()
+  if (line === '') continue
+  if (/^=+$/.test(line)) break
+  if (line.startsWith('analyzed:') || line.startsWith('processing time:')) continue
+  const match = line.match(lemmaRe)
+  if (!match) {
+    process.stderr.write(output)
+    console.error(`[FAIL] crypto.spthy unparsed summary entry: ${line}`)
+    process.exit(1)
+  }
+  const [, name, kind, status] = match
+  if (seen.has(name)) {
+    console.error(`[FAIL] crypto.spthy reported duplicate lemma '${name}'`)
+    process.exit(1)
+  }
+  seen.set(name, { kind, status })
+}
+
+for (const [name, info] of seen) {
+  if (info.status !== 'verified') {
+    process.stderr.write(output)
+    console.error(`[FAIL] crypto.spthy lemma '${name}' (${info.kind}): ${info.status}`)
+    process.exit(1)
+  }
+}
+
+for (const expected of EXPECTED_LEMMAS) {
+  const actual = seen.get(expected.name)
+  if (!actual) {
+    process.stderr.write(output)
+    console.error(`[FAIL] crypto.spthy missing expected lemma '${expected.name}'`)
+    process.exit(1)
+  }
+  if (actual.kind !== expected.kind) {
+    console.error(
+      `[FAIL] crypto.spthy lemma '${expected.name}' has kind '${actual.kind}', expected '${expected.kind}'`,
+    )
+    process.exit(1)
+  }
+}
+
+if (seen.size !== EXPECTED_LEMMAS.length) {
+  console.error(
+    `[FAIL] crypto.spthy verified ${seen.size} lemmas, expected ${EXPECTED_LEMMAS.length}`,
+  )
+  process.exit(1)
+}
+
+const witnessCount = EXPECTED_LEMMAS.filter((l) => l.kind === 'exists-trace').length
+const theoremCount = EXPECTED_LEMMAS.filter((l) => l.kind === 'all-traces').length
+console.log(
+  `[ok] crypto.spthy: ${seen.size}/${EXPECTED_LEMMAS.length} Tamarin lemmas verified (${witnessCount} reachability witnesses + ${theoremCount} security theorems).`,
+)
