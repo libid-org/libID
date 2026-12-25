@@ -885,6 +885,42 @@ it('checks a stored file against its pin on each read, drops one that differs an
   expect(fetching).toHaveBeenCalledTimes(2)
 })
 
+/** Breaks: sum each stored copy as soon as it is asked for; or let one that cannot be read end the turns. */
+it('holds one stored file at a time to compare it, and goes on after one that cannot be read [LIBID-ASSET-019]', async () => {
+  const stored = memoryCaches()
+  const sha256 = '9f64a747e1b97f131fabb6b447296c9b6f0201e79fb3c5356e6c77e89b6a806a'
+  const files = ['/a.wasm', '/b.wasm', '/c.wasm'].map((url) => ({ url, bytes: 4, sha256 }))
+  const fetching = streaming(...Array(4).fill({ chunks: [[1, 2, 3, 4]] }))
+  const read = async (spec: (typeof files)[number]) => {
+    const load = new AssetCache('https://ccdp.example').load(spec)
+    const bytes = [...(await (await load.response).bytes())]
+    await load.complete
+    return bytes
+  }
+  for (const file of files) await read(file)
+  const [broken] = stored.keys()
+  stored.set(
+    broken,
+    new Response(new ReadableStream({ pull: (c) => c.error(new TypeError('Load failed')) }), {
+      headers: { 'Content-Length': '4' },
+    }),
+  )
+  let held = 0
+  let most = 0
+  const whole = Response.prototype.arrayBuffer
+  vi.spyOn(Response.prototype, 'arrayBuffer').mockImplementation(async function (this: Response) {
+    most = Math.max(most, ++held)
+    try {
+      return await whole.call(this)
+    } finally {
+      held--
+    }
+  })
+  expect(await Promise.all(files.map(read))).toEqual(files.map(() => [1, 2, 3, 4]))
+  expect(most).toBe(1)
+  expect(fetching).toHaveBeenCalledTimes(4)
+})
+
 /** The init of `fetching`'s nth call. */
 const initOf = (fetching: ReturnType<typeof streaming>, n: number) =>
   fetching.mock.calls[n][1] as RequestInit

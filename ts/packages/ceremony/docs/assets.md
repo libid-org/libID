@@ -105,8 +105,8 @@ Storage write cannot delay or invalidate a valid response.
 
 Bodies are validated and length-tagged (with `Content-Encoding` stripped) before
 insertion. The Worker's list carries the SHA-256 of every file it serves, and each read
-of a stored copy compares the body with it and the metadata with the request. A copy that
-does not match is evicted and refetched.
+of a stored copy compares the body with it, one file at a time, and the metadata with the
+request. A copy that does not match is evicted and refetched.
 Byte-count checks prevent another G1 size from masquerading as the requested file.
 
 On an exact miss, the Worker can reuse another profile's stored G1 file. X and
