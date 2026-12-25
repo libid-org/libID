@@ -118,7 +118,7 @@ Worker. Authorization is an external document, not a CCDP resource.
 |---|---|
 | Parameters | <table><tr><th>Name</th><td><code>#ceremonyId</code></td><td><code>#platformId</code></td><td><code>#ceremonyVersion</code></td></tr><tr><th>Values</th><td>lowercase UUIDv4</td><td>exact identifier from the selected platform profile</td><td>unsigned 16-bit platform ceremony version</td></tr></table> |
 | Location and context | CCDP origin; versioned, top-level, and non-isolated ceremony-popup document |
-| Role | Starts the selected profile's fetches before the Application continues through [Prefetch to Authorization](#1-prefetch-to-authorization). It receives no authorization URL, OAuth return, or proof input. |
+| Role | Starts the selected profile's fetches before the Application continues through [Prefetch to Authorization](#1-prefetch-to-authorization). It receives no authorization URL, OAuth return, or proof input. Once connected, it notes the opener's authenticated origin for a Callback that returns without its opener ([REQ-CCDP-03C](#popup-and-fragment-model)). |
 
 ### Authorization `GET platformAuthorizationUrl`
 
@@ -135,7 +135,7 @@ Worker. Authorization is an external document, not a CCDP resource.
 |---|---|
 | Location and context | OAuth Bridge origin at the fixed registered callback path `/auth/callback`; top-level, non-isolated document with complete bundled Callback code and bridge-owned deployment inputs |
 | Role | Authenticates the Application during [Authorization to Callback](#2-authorization-to-callback), then privately carries the captured OAuth return in popup navigation to Prover during [Callback to Prover](#3-callback-to-prover). It installs no Service Worker, retains no state across navigation, and does not classify, prefetch, prove, verify, or persist a checkpoint. It requests popup closure only after drawing its own failure ([REQ-CCDP-08A](#terminal-outcomes)), except where it moves to the opener-cause page, which requests closure instead. |
-| Failure and cleanup | Failure before connection acceptance is displayed locally and cannot release the return; observable failure after acceptance uses `CeremonyFailed`. A Callback that fails before acceptance because it had no opener, or one that never answered, then replaces itself with the Distribution's [opener-cause page](ccdp-distribution.md#protocol-resources) for that cause, after clearing the return ([REQ-CCDP-03A](#popup-and-fragment-model)); the navigation carries no query, fragment or Referer ([REQ-CCDP-03B](#popup-and-fragment-model)). Terminal cleanup clears retained return bytes and releases listeners and references. |
+| Failure and cleanup | Failure before connection acceptance is displayed locally and cannot release the return; observable failure after acceptance uses `CeremonyFailed`. A Callback that fails before acceptance because it had no opener, or one that never answered, then replaces itself with the Distribution's [opener-cause page](ccdp-distribution.md#protocol-resources) for that cause, after clearing the return ([REQ-CCDP-03A](#popup-and-fragment-model)); the navigation carries no query or Referer, and at most the ceremony ID as its fragment ([REQ-CCDP-03B](#popup-and-fragment-model)). Terminal cleanup clears retained return bytes and releases listeners and references. |
 
 ### Prover `GET /prover`
 
@@ -229,7 +229,19 @@ as well.
   the retained return before it replaces itself with the Distribution's
   [opener-cause page](ccdp-distribution.md#protocol-resources) for that cause.
 - REQ-CCDP-03B (upholds SP-CCDP-01): The Callback MUST navigate to the
-  opener-cause page with no query, fragment or Referer.
+  opener-cause page with no query or Referer. Its fragment is the ceremony ID
+  alone when there was no opener, and empty when the opener never answered.
+- REQ-CCDP-03C (upholds SP-CCDP-01): Prefetch MUST take the origin of an opener
+  note only from its authenticated connection. The note is stored at the CCDP
+  origin and holds that origin and the time, under the ceremony ID. A second
+  origin with the same ID MUST NOT replace it. A ceremony continues without a
+  note when storage is unavailable.
+- REQ-CCDP-03D (upholds SP-CCDP-01): The opener-cause page MUST clear its
+  fragment, remove the opener note of that ceremony and request closure of its
+  window, in this order. If the browser refuses the closure and the note is
+  valid and at most 10 minutes old, the page MUST replace itself with
+  `{origin}/#libid-sign-in-interrupted`, where `origin` is the noted origin. It
+  sends no Referer and no ceremony ID there. In every other case it stays.
 
 The **ceremony popup** is a reusable browsing context, not an actor or
 document. It sequentially contains Prefetch → Authorization → Callback →
@@ -923,8 +935,11 @@ late traffic cannot reactivate the ceremony. Application-local event/status APIs
 are outside this protocol.
 
 CCDP initiates no further navigation beyond Callback's move to the
-opener-cause page. Subsequent use of a surviving connection belongs to
-the Application composition and follows the popup transport contract.
+opener-cause page and that page's return to the Application. The fragment
+`#libid-sign-in-interrupted` tells the Application that one of its ceremonies
+lost its opener. Anyone can open that address, so the Application MUST NOT
+start a ceremony because of it alone. Subsequent use of a surviving connection
+belongs to the Application composition and follows the popup transport contract.
 Terminal cleanup follows the [invariants](#invariants).
 
 ### Sequence (informative)
@@ -1017,8 +1032,16 @@ cryptographic properties delegated to the common and platform specifications.
 - TEST-CCDP-03A (exercises REQ-CCDP-03A, REQ-CCDP-03B):
   A Callback with no opener, and one whose opener never answers, replaces
   itself with the opener-cause page for that cause after clearing the return.
-  The request for that page carries no query, fragment or Referer and nothing
-  from the return. Every other Callback failure stays on Callback.
+  The request for that page carries no query or Referer and nothing from the
+  return. The fragment is the ceremony ID with no opener, and empty otherwise.
+  Every other Callback failure stays on Callback.
+- TEST-CCDP-03C (exercises REQ-CCDP-03C, REQ-CCDP-03D):
+  Prefetch notes the authenticated opener after connecting, and completes when
+  storage throws. A second origin with the same ceremony ID leaves the note.
+  When the window closes, the opener-cause page navigates nowhere and the note
+  is gone. When the browser refuses the closure, the page opens the noted
+  origin with the fixed fragment. An unknown ID, the same ID a second time, a
+  malformed note and one older than 10 minutes navigate nowhere.
 - TEST-CCDP-04 (exercises REQ-CCDP-04):
   Application admits the exact Bridge and CCDP origins and uses the ceremony ID
   as Connection ID. A different ID cannot bind that ceremony. When the Bridge

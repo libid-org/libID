@@ -275,7 +275,7 @@ it.each(['ready-first', 'closed-first'])(
 )
 
 it.each(['no-opener', 'opener-timeout'])(
-  'moves a Callback left without its opener to the CCDP page for %s, carrying nothing else [TEST-CCDP-03A] [LIBID-BROWSER-034]',
+  'moves a Callback left without its opener to the CCDP page for %s, naming at most the ceremony [TEST-CCDP-03A] [LIBID-BROWSER-034]',
   async (cause) => {
     const fetch = vi.fn()
     vi.stubGlobal('fetch', fetch)
@@ -288,7 +288,7 @@ it.each(['no-opener', 'opener-timeout'])(
     connection.end({ outcome: 'failed', code: error.code })
     await vi.waitFor(() =>
       expect(locationInput.replace).toHaveBeenCalledExactlyOnceWith(
-        `https://ccdp.test/ccdp/v1/diag/${cause}`,
+        `https://ccdp.test/ccdp/v1/diag/${cause}${cause === 'no-opener' ? `#${id}` : ''}`,
       ),
     )
     // The failure is drawn first, and stays if the move is refused; the cause page closes the window.

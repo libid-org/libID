@@ -182,9 +182,16 @@ it.each([
     })
     expect(close).not.toHaveBeenCalled()
     // A browser that refuses keeps the failure text, and the button tries again.
-    expect(root.children.find((c) => c.attributes.role === 'status')?.textContent).toMatch(/\S/)
+    const status = root.children.find((c) => c.attributes.role === 'status')!
+    const failure = status.textContent
+    expect(failure).toMatch(/\S/)
     buttons[0]!.listeners.click!()
     expect(close).toHaveBeenCalledOnce()
+    // Refused once more, it gives way to words.
+    expect(buttons[0]!.removed).toBe(true)
+    expect(status.textContent).toBe(
+      `${failure} Your browser keeps this tab open. Close it yourself.`,
+    )
   },
 )
 

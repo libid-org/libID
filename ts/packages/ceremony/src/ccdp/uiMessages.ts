@@ -46,6 +46,9 @@ export const messages = {
   returnToApplication: (message: string) => `${message} Return to your application.`,
   /** The failure page's button, for a browser that refused to close it at once. */
   closeTab: 'Close this tab and go back',
+  /** In place of the button, once the browser refused its tap too. */
+  closeByHand: (message: string) =>
+    `${message} Your browser keeps this tab open. Close it yourself.`,
   /** A delivered proof still needs its opener, the previous tab when the popup is a tab. */
   backToPreviousTab: (message: string) => `${message} Go back to the previous tab.`,
   unsupportedVersion:

@@ -180,6 +180,12 @@ Application is required; an undeliverable failure leaves only the sanitized loca
 diagnostic. This identifies a connection/setup failure, not which component
 caused it.
 
+A mobile browser can discard your page while the person is at the provider, and
+later restore the provider's tab. That tab has no opener and may refuse to close.
+Its Callback then opens your origin at `/#libid-sign-in-interrupted`. Offer to
+sign in again there, and start nothing before the person's click: anyone can
+open that address.
+
 [CCDP UI messages](../src/ccdp/uiMessages.ts) groups stage labels, document UI text,
 error-page text, and translations of popup error codes. Popup returns programmatic
 errors; ceremony translates them before display or forwarding. Unexpected

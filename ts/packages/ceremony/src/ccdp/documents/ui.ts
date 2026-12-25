@@ -6,13 +6,18 @@ import { proofProgress } from './progress.js'
 
 const PAINT_FALLBACK_MS = 100
 
-/** The button that closes a failure page's window on a tap. */
-function closeButton(root: HTMLElement): void {
+/** The button that closes a failure page's window on a tap, or gives way to words where it cannot. */
+function closeButton(root: HTMLElement, label: HTMLElement): void {
   const button = document.createElement('button')
   button.setAttribute('type', 'button')
   button.className = 'libid-close'
   button.textContent = messages.closeTab
-  button.addEventListener('click', () => window.close())
+  button.addEventListener('click', () => {
+    window.close()
+    if (window.closed) return
+    button.remove()
+    label.textContent = messages.closeByHand(label.textContent ?? '')
+  })
   root.append(button)
 }
 
@@ -42,7 +47,7 @@ export function adoptShell() {
     fail(text: string) {
       bar?.remove()
       label.textContent = text
-      closeButton(root)
+      closeButton(root, label)
     },
   }
 }
@@ -106,7 +111,7 @@ export function eventView(feed: EventFeed) {
       foot.remove()
       bar.remove()
       // A completed run is no failure: delivery decides what its window shows.
-      if (event.status !== 'completed') closeButton(root)
+      if (event.status !== 'completed') closeButton(root, label)
     }
   })
   return {

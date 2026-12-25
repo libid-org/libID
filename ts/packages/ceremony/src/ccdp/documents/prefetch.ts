@@ -6,6 +6,7 @@ import { dispatchPrefetch, drainJournal, registerRootWorker } from '../../assets
 import { ccdpError, endError, reportFailure } from '../failure.js'
 import type { EventMessage } from '../index.js'
 import { readPrefetch } from '../navigation.js'
+import { noteOpener } from '../openerNote.js'
 import { messages } from '../uiMessages.js'
 import { loadTiming } from './timing.js'
 import { adoptShell } from './ui.js'
@@ -30,6 +31,8 @@ export async function startPrefetch(fragment: string): Promise<void> {
     await connection.ready
     controller.signal.throwIfAborted()
     const connected = performance.now()
+    // The provider's page can come back after the browser discarded the opener.
+    noteOpener(input.ceremonyId, connection.peerOrigin)
     // Registered only now, after the connection's registration lookup: Firefox can build this
     // document's registration from a lookup answered before the new Worker installs, and if
     // that Worker's claim arrives first, the Worker stays redundant here though active.

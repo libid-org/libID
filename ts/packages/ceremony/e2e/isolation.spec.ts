@@ -83,7 +83,8 @@ test('Prover rejects a changed Application origin in the same opener window [TES
   expect(new URL(page.url()).origin).toBe(ccdp)
 })
 
-test('provider isolation ends Application and returning Callback reports its own connection failure [TEST-CCDP-08] [TEST-CCDP-03A] [LIBID-BROWSER-005] [LIBID-OAUTH-020] [LIBID-BROWSER-009] [LIBID-BROWSER-033] [LIBID-BROWSER-034]', async ({
+test('provider isolation ends Application and returning Callback reports its own connection failure [TEST-CCDP-08] [TEST-CCDP-03A] [LIBID-BROWSER-005] [LIBID-OAUTH-020] [LIBID-BROWSER-009] [LIBID-BROWSER-033] [LIBID-BROWSER-034] [TEST-CCDP-03C] [LIBID-BROWSER-035]', async ({
+  app,
   bridge,
   ccdp,
   page,
@@ -91,12 +92,13 @@ test('provider isolation ends Application and returning Callback reports its own
   googleProvider,
   launch,
 }) => {
-  // A browser that refuses the close keeps the failure page.
+  // As a browser does in a tab it restored.
   await refuseClose(context)
   // Serve COOP over HTTP: WebKit does not apply it to the intercepted response.
   await googleProvider((state) => `${bridge}/isolating-provider?state=${encodeURIComponent(state)}`)
   const popup = await launch()
   await expect(popup.locator('#return')).toBeVisible()
+  const ceremonyId = new URL(popup.url()).searchParams.get('state')!.slice('v1.'.length)
   expect(await popup.evaluate(() => window.opener === null)).toBe(true)
   // Background polling may be suspended; observe from the active application.
   await page.bringToFront()
@@ -108,7 +110,17 @@ test('provider isolation ends Application and returning Callback reports its own
     })
   // Consent can continue even though Application has lost the window handle.
   expect(popup.isClosed()).toBe(false)
+  const moved = popup.waitForRequest(`${ccdp}/ccdp/v1/diag/no-opener`)
   await popup.locator('#return').click()
+  // With no opener, Callback moves to the CCDP page that counts this cause, without a Referer.
+  expect(await (await moved).headerValue('referer')).toBeNull()
+  // That page cannot close, so it returns to the application that Prefetch noted.
+  await expect(popup).toHaveURL(`${app}/#libid-sign-in-interrupted`)
+  expect(await popup.evaluate(() => document.referrer)).toBe('')
+  expect(await popup.evaluate(() => window.opener)).toBeNull()
+  expect(await page.evaluate(() => window.completed)).toEqual([])
+  // The note served once: the same ceremony now ends on the failure page.
+  await popup.goto(`${ccdp}/ccdp/v1/diag/no-opener#${ceremonyId}`)
   await expect(popup.locator('[role="status"]')).toContainText(
     'Unable to reconnect to the application',
   )
@@ -116,18 +128,18 @@ test('provider isolation ends Application and returning Callback reports its own
     'The sign-in provider may have isolated this window',
   )
   await expect(popup.locator('progress')).toHaveCount(0)
-  // With no opener, Callback moves to the CCDP page that counts this cause, and the page sends no Referer.
   await expect(popup).toHaveURL(`${ccdp}/ccdp/v1/diag/no-opener`)
-  expect(await popup.evaluate(() => document.referrer)).toBe('')
-  expect(await popup.evaluate(() => window.opener)).toBeNull()
-  expect(await page.evaluate(() => window.completed)).toEqual([])
-  // The cause page tried to close once drawn; the button tries again on a tap.
+  // The page tried to close once drawn; the button tries again on a tap, then gives way to words.
+  const button = popup.getByRole('button', { name: 'Close this tab and go back' })
   expect(await popup.evaluate(() => window.closeCalls)).toBe(1)
-  await popup.getByRole('button', { name: 'Close this tab and go back' }).click()
+  await button.click()
   expect(await popup.evaluate(() => window.closeCalls)).toBe(2)
+  await expect(button).toHaveCount(0)
+  await expect(popup.locator('[role="status"]')).toContainText('Close it yourself.')
 })
 
-test('the returning Callback moves to its cause page, which closes the provider-isolated window with no tap [TEST-CCDP-08A] [LIBID-BROWSER-033] [LIBID-BROWSER-034]', async ({
+test('the returning Callback moves to its cause page, which closes the provider-isolated window with no tap [TEST-CCDP-08A] [LIBID-BROWSER-033] [LIBID-BROWSER-034] [TEST-CCDP-03C] [LIBID-BROWSER-035]', async ({
+  app,
   bridge,
   ccdp,
   page,
@@ -142,7 +154,13 @@ test('the returning Callback moves to its cause page, which closes the provider-
   const moved = popup.waitForRequest(`${ccdp}/ccdp/v1/diag/no-opener`)
   await popup.locator('#return').click()
   await moved
+  const returned: string[] = []
+  popup.on('request', (request) => {
+    if (request.url().startsWith(app)) returned.push(request.url())
+  })
   await expect.poll(() => popup.isClosed()).toBe(true)
+  // The application is behind the window, so none is loaded inside it.
+  expect(returned).toEqual([])
   expect(await page.evaluate(() => window.completed)).toEqual([])
 })
 
