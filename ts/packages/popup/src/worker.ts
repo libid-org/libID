@@ -7,7 +7,14 @@
 // present. A duplicate keep tells both applications their document departed;
 // an expired port closes silently, so a later document can still re-establish.
 
-import { CARRIER_CLAIM_TIMEOUT_MS, decodeKeeperRequest, depart, KEEP } from './keeper.js'
+import {
+  CARRIER_CLAIM_TIMEOUT_MS,
+  constantTimeEqual,
+  decodeKeeperRequest,
+  depart,
+  isLegacyKeeperRequest,
+  KEEP,
+} from './keeper.js'
 
 /** How often the worker checks that the document keeping a port is still present. */
 export const PRESENCE_CHECK_MS = 1_000
@@ -15,7 +22,9 @@ export const PRESENCE_CHECK_MS = 1_000
 interface Held {
   port: MessagePort
   peerOrigin: string
+  claimToken: string
   backlog: unknown[] | undefined
+  deadline: number
   release: () => void
 }
 
@@ -28,13 +37,75 @@ function clientOrigin(source: ExtendableMessageEvent['source']): string | null {
   }
 }
 
+function findHeld(
+  held: Map<string, Set<Held>>,
+  connectionId: string,
+  claimToken: string,
+): Held | undefined {
+  const bucket = held.get(connectionId)
+  if (!bucket) return undefined
+  let matched: Held | undefined
+  for (const entry of bucket) {
+    if (constantTimeEqual(entry.claimToken, claimToken)) matched = entry
+  }
+  return matched
+}
+
+function addHeld(held: Map<string, Set<Held>>, connectionId: string, entry: Held): void {
+  let bucket = held.get(connectionId)
+  if (!bucket) {
+    bucket = new Set()
+    held.set(connectionId, bucket)
+  }
+  bucket.add(entry)
+}
+
+function deleteHeld(held: Map<string, Set<Held>>, connectionId: string, entry: Held): void {
+  const bucket = held.get(connectionId)
+  if (!bucket) return
+  bucket.delete(entry)
+  if (bucket.size === 0) held.delete(connectionId)
+}
+
+function rejectLegacyKeeper(scope: ServiceWorkerGlobalScope, event: ExtendableMessageEvent): void {
+  if (!isLegacyKeeperRequest(event.data)) return // host traffic passes untouched
+  const closeAll = (): void => {
+    for (const port of event.ports) port.close()
+  }
+  if (clientOrigin(event.source) !== scope.location.origin) {
+    closeAll()
+    return
+  }
+  if (event.data.type === KEEP) {
+    if (event.ports.length !== 2) {
+      closeAll()
+      return
+    }
+    const [port, reply] = event.ports
+    depart(port)
+    reply.postMessage({ ok: false })
+    reply.close()
+    return
+  }
+  if (event.ports.length !== 1) {
+    closeAll()
+    return
+  }
+  const [reply] = event.ports
+  reply.postMessage({ port: false })
+  reply.close()
+}
+
 /** @internal Installs the handler on an explicit scope; tests inject a fake. */
 export function installPortKeeperOn(scope: ServiceWorkerGlobalScope): void {
-  const held = new Map<string, Held>()
+  const held = new Map<string, Set<Held>>()
 
   scope.addEventListener('message', (event) => {
     const request = decodeKeeperRequest(event.data)
-    if (!request) return // not ours: the host's own traffic passes untouched
+    if (!request) {
+      rejectLegacyKeeper(scope, event)
+      return
+    }
     const closeAll = (): void => {
       for (const port of event.ports) port.close()
     }
@@ -42,8 +113,8 @@ export function installPortKeeperOn(scope: ServiceWorkerGlobalScope): void {
       closeAll()
       return
     }
-    const { connectionId } = request
-    const existing = held.get(connectionId)
+    const { connectionId, claimToken } = request
+    const existing = findHeld(held, connectionId, claimToken)
 
     if (request.type === KEEP) {
       if (event.ports.length !== 2) {
@@ -52,8 +123,9 @@ export function installPortKeeperOn(scope: ServiceWorkerGlobalScope): void {
       }
       const [port, reply] = event.ports
       if (existing) {
-        // Duplicate ownership rejects both and closes every reachable port.
-        held.delete(connectionId)
+        // Duplicate ownership for the exact (connectionId, claimToken) rejects both
+        // and closes both ports without disturbing entries under other claim tokens.
+        deleteHeld(held, connectionId, existing)
         existing.release()
         depart(existing.port)
         depart(port)
@@ -69,32 +141,34 @@ export function installPortKeeperOn(scope: ServiceWorkerGlobalScope): void {
       // navigation while it retries), so the destination's deadline starts
       // only once it is gone.
       const keeping = (event.source as Client).id
-      let deadline = Date.now() + CARRIER_CLAIM_TIMEOUT_MS
       let timer: ReturnType<typeof setTimeout>
+      const entry: Held = {
+        port,
+        peerOrigin: request.peerOrigin,
+        claimToken,
+        backlog: request.backlog,
+        deadline: Date.now() + CARRIER_CLAIM_TIMEOUT_MS,
+        release: () => {
+          clearTimeout(timer)
+          release()
+        },
+      }
       const check = async (): Promise<void> => {
         // ponytail: nothing announces a client leaving; poll.
         const present = await scope.clients.get(keeping).catch(() => undefined)
-        if (present) deadline = Date.now() + CARRIER_CLAIM_TIMEOUT_MS
-        if (held.get(connectionId)?.port !== port) return // claimed or rejected meanwhile
-        if (Date.now() < deadline) {
+        if (present) entry.deadline = Date.now() + CARRIER_CLAIM_TIMEOUT_MS
+        if (!held.get(connectionId)?.has(entry)) return // claimed or rejected meanwhile
+        if (Date.now() < entry.deadline) {
           timer = setTimeout(check, PRESENCE_CHECK_MS)
           return
         }
-        held.delete(connectionId)
+        deleteHeld(held, connectionId, entry)
         // No departure: the application keeps waiting for a later document.
         port.close()
         release()
       }
       timer = setTimeout(check, PRESENCE_CHECK_MS)
-      held.set(connectionId, {
-        port,
-        peerOrigin: request.peerOrigin,
-        backlog: request.backlog,
-        release: () => {
-          clearTimeout(timer)
-          release()
-        },
-      })
+      addHeld(held, connectionId, entry)
       event.waitUntil(done)
       reply.postMessage({ ok: true })
       reply.close()
@@ -111,8 +185,14 @@ export function installPortKeeperOn(scope: ServiceWorkerGlobalScope): void {
       reply.close()
       return
     }
-    held.delete(connectionId)
+    deleteHeld(held, connectionId, existing)
     existing.release()
+    if (Date.now() >= existing.deadline) {
+      existing.port.close()
+      reply.postMessage({ port: false })
+      reply.close()
+      return
+    }
     const { peerOrigin, backlog } = existing
     reply.postMessage({ port: true, peerOrigin, ...(backlog && { backlog }) }, [existing.port])
     reply.close()

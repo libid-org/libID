@@ -149,8 +149,9 @@ gives up a carrier the application may already hold:
 - a claim a worker answered wrongly, over any port another worker returned;
 - a port it fails to hand to the worker, including closure before the worker takes it.
 
-The keeper sends it on both held ports when a duplicate keep rejects them; an
-expired port closes silently, so a later document can still re-establish. A non-cancelling
+The keeper sends it on both held ports when a duplicate keep for the same
+`(connectionId, claimToken)` rejects them; an expired port closes silently, so a
+later document can still re-establish. A non-cancelling
 `beforeunload` listener keeps WebKit's window-close lifecycle running; it sends
 nothing and never prompts. Both listeners are removed before planned navigation.
 While attached, `beforeunload` may prevent Firefox's back/forward caching; it does

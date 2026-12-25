@@ -225,16 +225,19 @@ selecting a weaker path.
 `PortKeeper` is the carrier's package-private continuity component. It
 encapsulates Service Worker communication, temporary ownership, event lifetime,
 the claim deadline, one-use transfer, and cleanup. It reads neither the port
-nor its backlog. A duplicate keep sends `document-departed` on both ports
-before closing them; an expired port closes silently, so the application keeps
-waiting and a later document can re-establish.
+nor its backlog. A duplicate keep for the exact same `(connectionId, claimToken)`
+sends `document-departed` on both ports before closing them, while distinct
+`claimToken` entries for the same `connectionId` remain isolated; an expired
+port closes silently, so the application keeps waiting and a later document can
+re-establish.
 
 The worker itself is host-owned. The host is the deployment serving the popup
 documents. A Service Worker script must be served from that origin, so the host
 registers one for its popup documents and calls `installPortKeeper()` from
-that script. The handler acts only on its own keep and claim records and
-leaves every other message and its ports to the host; installation, update,
-and claiming policy stay the host's. The handler is exported from the `@libid/popup/worker` subpath
+that script. The handler acts only on its own keep and claim records (failing fast on
+pre-token v1 keep/claim records without honoring them during a rolling worker
+update) and leaves every other message and its ports to the host; installation,
+update, and claiming policy stay the host's. The handler is exported from the `@libid/popup/worker` subpath
 only, so worker-global types never enter the main package declaration. The
 package registers nothing. `PopupWindow.current()` resolves registrations
 as described above; control of the document is not required to message the
@@ -247,22 +250,35 @@ declare function installPortKeeper(): void
 declare class PortKeeper {
   constructor(worker: Pick<ServiceWorker, 'postMessage'>)
 
-  keep(connectionId: string, port: MessagePort, peerOrigin: string, backlog?: unknown[]): Promise<void>
+  keep(
+    connectionId: string,
+    port: MessagePort,
+    peerOrigin: string,
+    claimToken: string,
+    backlog?: unknown[],
+  ): Promise<void>
   claim(
     connectionId: string,
+    claimToken: string,
   ): Promise<{ port: MessagePort; peerOrigin: string; backlog: unknown[] } | null>
 }
 ```
 
 The constructor fixes the active worker for both operations; the connection
-version is the package constant. `keep` resolves only after the worker owns the exact port, after
-which connection may replace the source document. `claim` atomically returns
-and removes the unchanged port with its backlog, or returns `null` when no entry exists. A
-worker that does not answer within the reply deadline is treated as holding
-nothing, so an unrelated worker on the origin never blocks a fresh handshake;
-a malformed answer is a failure. `null`
-authenticates and selects nothing; popup construction continues with its
-available browser resources. A returned port is the selected carrier endpoint.
+version is the package constant. Each `keep` generates a fresh 256-bit
+random `claimToken`, carried to the same-origin replacement in its transient
+URL fragment envelope (`!libid-popup-claim=<64hex>[&<caller>]`) and stripped by
+`PopupWindow.current()` before exposing the caller's fragment. `keep` resolves
+only after the worker owns the exact port, after which connection replaces the
+source document with the wrapped URL. `claim` atomically returns and removes
+the unchanged port with its backlog only when both `connectionId` and
+`claimToken` match (using constant-time comparison), or returns `null` when no
+matching entry exists without disturbing any entry held under another
+`claimToken`. A worker that does not answer within the reply deadline is
+treated as holding nothing, so an unrelated worker on the origin never blocks a
+fresh handshake; a malformed answer is a failure. `null` authenticates and
+selects nothing; popup construction continues with its available browser
+resources. A returned port is the selected carrier endpoint.
 
 The two acknowledged calls are necessary because the worker must own the port
 before the source document destroys itself and the destination document does
@@ -271,14 +287,22 @@ implementation details. Connection version, connection ID, transferable
 count, duplicate ownership, and one-use claim are checked before ownership
 changes. A record the worker cannot decode, one with another connection
 version included, is not its own: it and its ports pass untouched, as the
-host's traffic does. A keep or claim with the wrong transferable count, or from
-a client on another origin, closes its ports silently. A duplicate keep rejects
-both and first tells each held port's application that its document departed.
+host's traffic does, except that pre-token v1 keep/claim records (missing
+`claimToken`) fail fast without honoring them (sending `document-departed` and
+`{ ok: false }` on legacy keep, and `{ port: false }` on legacy claim without
+evicting held entries) so a rolling worker update does not hang a departing
+document or leak its port. A keep or claim with the wrong transferable count, or from
+a client on another origin, closes its ports silently. A duplicate keep for the same `(connectionId, claimToken)` rejects both and
+first tells each held port's application that its document departed; a keep
+under a distinct `claimToken` never evicts another hop's entry.
 Expiry deletes the entry and closes its port; an expired or
 already-claimed entry is absent and yields `null`, the worker keeps no record
 of it. Worker loss or a failed `keep` acknowledgement prevents navigation with
 live state; a port the worker never took carries `document-departed` from the
-page before it closes. No `BroadcastChannel`, cookie, IndexedDB record, request, or URL
+page before it closes. Popup documents and the continuity worker must be
+deployed from matching `@libid/popup` releases (`claimToken` is required on
+both sides while `CONNECTION_VERSION` remains `1` for opener handshake
+compatibility). No `BroadcastChannel`, cookie, IndexedDB record, request, or URL
 carries the port.
 
 A started port cannot be stopped, and an engine may drop values it has already

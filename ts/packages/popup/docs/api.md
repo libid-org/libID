@@ -71,6 +71,7 @@ binding](connection.md#popup-creation-and-native-anchor-binding).
 ```ts
 declare class PopupWindow {
   readonly opened: boolean
+  readonly fragment: string
 
   static fromAnchor(event: MouseEvent, features?: string): PopupWindow
   static open(features?: string, event?: Event): PopupWindow
@@ -356,12 +357,18 @@ fragment.
 
 `PopupWindow.current(fragment?)` takes the fragment as the host captured it,
 so a bootstrap may read `location.hash`, clear the URL, and only then import
-the package; it defaults to the current `location.hash`. The package keeps a
-snapshot, so later clearing or mutation changes nothing, and never puts the
-value in the worker, storage, or a diagnostic. `accept` takes the snapshot from
-the window and keeps it only while a non-isolated document may still leave for
-the isolation fallback, dropping it when that endpoint ends; an isolated
-document, or one accepted without the option, keeps none.
+the package; it defaults to the current `location.hash`. On a same-origin
+continuity hop the package attaches a per-hop continuity capability envelope to
+the replacement URL's fragment and strips it inside `PopupWindow.current()`,
+exposing only the caller's exact opaque fragment on `popupWindow.fragment`
+(without its leading `#`). The package keeps a snapshot, so later clearing or
+mutation changes nothing, and never puts the caller fragment or capability in
+durable storage or a diagnostic (and never puts the caller fragment in the
+worker). `accept` takes both the snapshot and any continuity capability from
+the window (clearing `popupWindow.fragment` synchronously, so callers must read
+`popupWindow.fragment` before calling `accept`) and drops them when that
+endpoint ends; an isolated document, or one accepted without
+`isolationFallbackUrl`, keeps no fragment snapshot.
 
 ```ts
 PopupConnection.accept(popupWindow, {
