@@ -12,19 +12,19 @@
  *     `no_keygen_under_wiped_rotation`, `no_reseal_after_protect_commit`) are proved directly from
  *     the linear multiset state transitions.
  *   - Pre-upgrade sealed key generation with both absent (`no_label`) and tagged (`tagged_label`) AAD labels.
- *   - Atomic `vault.protect()` rotation: unwraps the stored unprotected ML-KEM seed from active
- *     storage (`unprot_aad`), re-seals stored key envelopes read from active storage (`Storage_Reseal_Key`,
- *     authenticating `key_aad` and unsealing under the old hybrid wrapping key before sealing under the
- *     new rotated wrapping key, matching `src/key-types/sealed.ts:reseal()`), and commits the new
+ *   - Unprotected mode sealing every key under one non-extractable AES-256-GCM key held by the browser.
+ *   - Atomic `vault.protect()`: re-seals stored key envelopes read from active storage
+ *     (`Storage_Reseal_Key`, authenticating `key_aad` and opening under the browser-held key before
+ *     sealing to the new hybrid key pair, matching `src/key-types/sealed.ts:reseal()`), and commits the
  *     protected header (`vault/v1/header` AAD + domain-separated `vault/v1/unlock/p256` and
  *     `vault/v1/unlock/mlkem` KEKs).
  *   - Lock-free post-upgrade key generation under the active protected rotation's wrapping public key
- *     (models sealing under an unreplaced/latched header; as documented in `DESIGN.md` §1.2, full
- *     replacement of the entire stored header before a locked context ever opens cannot be detected
- *     without a secret).
+ *     (models sealing under the header a `Vault` object pinned, which `protocol.qnt` shows is the
+ *     only one it ever seals to; which header a new object pins is storage's word until `unlock()`,
+ *     whose answer to that is `header_aad_authenticity` below).
  *   - `wipe()` terminating either an unprotected epoch or a protected rotation and returning to
  *     `'empty'`, enabling both legitimate post-wipe unprotected generation and independent re-protection.
- *   - Active `Unlock_Oracle` (`unwrapWrappingKey()` checking `mlKemSeedMatches(seed, wp_mlkem)`)
+ *   - Active `Unlock_Oracle` (`unwrapWrappingKey()` checking the seed against `wp_mlkem`)
  *   - Active protected-session `Sign_Oracle` (`!UnlockedSession` -> `unseal()` Dual-PRF HKDF combiner
  *     + full key metadata AAD + post-sign verify; unprotected-mode signing shares the same code path
  *     in `src/key-types/sealed.ts`, with wrapping secrets residing in the browser profile per DESIGN.md §1.2)
@@ -42,7 +42,6 @@ builtins: diffie-hellman, hashing, signing, symmetric-encryption
 
 functions:
   /* Domain-separated public encoding constructors (`encode(...)` in `src/bytes.ts`). */
-  unprot_aad/3,
   prot_aad/6,
   key_aad/7,
   seal_tr/4,
@@ -96,8 +95,6 @@ tactic: vault_disjoint
 presort: S
 prio:
   regex "!MigrationCtx\(.*▶₁ #i$"
-  regex "!MigrationCtx\(.*▶₁ #j$"
-  regex "!RotationSecrets\(.*▶₁ #j$"
   regex "!UnprotSecrets\(.*▶₁ #j$"
 prio:
   regex "!UnprotSecrets\(.*▶₁ #vr$"
@@ -119,12 +116,11 @@ prio:
   regex "RevealedPQ\("
 prio:
   regex "!KU\( ~prf_secret"
-  regex "!KU\( ~u_wrap_key"
+  regex "!KU\( ~u_key"
   regex "!KU\( hkdf_kek\("
 prio:
   regex "!KU\( senc\(~prf_secret"
-  regex "!KU\( senc\(~u_wrap_key"
-  regex "!KU\( senc\(~u_mlkem.*key_aad"
+  regex "!KU\( senc\(~u_key"
   regex "!KU\( senc\(~p_mlkem"
   regex "!KU\( senc\(~p_p256"
   regex "!KU\( senc\(~pq_ss"
@@ -137,8 +133,6 @@ prio:
 prio:
   regex "!KU\( ~p_mlkem"
   regex "!KU\( ~p_p256"
-  regex "!KU\( ~u_mlkem"
-  regex "!KU\( ~u_p256"
   regex "!KU\( ~pq_ss"
   regex "!KU\( ~p_pq_ss"
   regex "!KU\( ~eph"
@@ -152,7 +146,6 @@ deprio:
   regex "!RotationSecrets\("
   regex "UnlockedSession\("
   regex "!KU\( senc\(~sk_rec"
-  regex "!KU\( senc\(~u_mlkem.*unprot_aad"
   regex "!KU\( ~mlkem_iv"
   regex "!KU\( ~p256_iv"
   regex "!KU\( ~iv"
@@ -164,7 +157,6 @@ deprio:
   regex "!KU\( aead_k\("
   regex "!KU\( prot_aad\("
   regex "!KU\( key_aad\("
-  regex "!KU\( unprot_aad\("
   regex "splitEqs\("
 
 tactic: vault_header
@@ -177,7 +169,7 @@ prio:
   regex "UnlockPasskey\("
 prio:
   regex "!KU\( ~prf_secret"
-  regex "!KU\( ~u_wrap_key"
+  regex "!KU\( ~u_key"
 prio:
   regex "!KU\( hkdf_kek\("
   regex "!KU\( hkdf_seal\("
@@ -216,7 +208,6 @@ deprio:
   regex "!UnprotSecrets\("
   regex "!MigrationCtx\("
   regex "!RotationSecrets\("
-  regex "!KU\( senc\(.*unprot_aad"
   regex "!KU\( senc\(.*prot_aad"
   regex "!KU\( ~u_iv"
   regex "!KU\( ~iv"
@@ -227,7 +218,6 @@ deprio:
   regex "!KU\( aead_k\("
   regex "!KU\( prot_aad\("
   regex "!KU\( key_aad\("
-  regex "!KU\( unprot_aad\("
   regex "UnlockedSession\("
   regex "splitEqs\("
   regex "!KU\( ~sk_p256"
@@ -256,7 +246,6 @@ deprio:
   regex "!KU\( aead_k\("
   regex "!KU\( prot_aad\("
   regex "!KU\( key_aad\("
-  regex "!KU\( unprot_aad\("
 
 /* ============================================================================
  * 1. Authoritative Linear Vault Lifecycle (Injective State Fact `VaultState`)
@@ -270,28 +259,17 @@ rule Init_Vault:
     ]->
   [ VaultState(~vid, 'empty', 'none', 'none') ]
 
+/* `createUnprotectedHeader()`: the key is a non-extractable WebCrypto handle, never bytes. */
 rule Begin_Unprotected_Vault:
-  let
-    u_wp_p256 = 'g'^~u_p256
-    u_wp_mlkem = kem_pk(~u_mlkem)
-    aad = unprot_aad('v1', u_wp_p256, u_wp_mlkem)
-    ct_u_mlkem = senc(~u_mlkem, aead_k(~u_wrap_key, ~u_iv, aad))
-  in
   [ VaultState(~vid, 'empty', 'none', 'none')
   , Fr(~ue)
-  , Fr(~u_p256)
-  , Fr(~u_mlkem)
-  , Fr(~u_wrap_key)
-  , Fr(~u_iv)
+  , Fr(~u_key)
   ]
-  --[ UnprotectedVaultCreated(~vid, ~ue, u_wp_p256, u_wp_mlkem)
-    , UnprotWrapKeyCreated(~vid, ~ue, ~u_wrap_key)
-    , UnprotMlKemCreated(~vid, ~ue, ~u_mlkem)
+  --[ UnprotKeyCreated(~vid, ~ue, ~u_key)
     , VaultStep(~vid, 'unprot', ~ue)
     ]->
   [ VaultState(~vid, 'unprot', ~ue, 'none')
-  , !UnprotSecrets(~vid, ~ue, ~u_p256, ~u_mlkem, ~u_wrap_key)
-  , Out(u_wp_p256), Out(u_wp_mlkem), Out(~u_iv), Out(ct_u_mlkem)
+  , !UnprotSecrets(~vid, ~ue, ~u_key)
   ]
 
 /* Pre-upgrade sealed key generation (caller chooses `no_label()` or `tagged_label($lbl)`).
@@ -299,35 +277,25 @@ rule Begin_Unprotected_Vault:
  */
 rule Generate_Key_Unprotected:
   let
-    u_wp_p256 = 'g'^~u_p256
-    u_wp_mlkem = kem_pk(~u_mlkem)
     pub = pk(~sk)
     kid = key_id($scope, $ktype, pub)
     aad = key_aad('v1', $scope, kid, $ktype, pub, ~ts, opt_label)
-    eph_pk = 'g'^~eph
-    ecdh_ss = u_wp_p256^~eph
-    kem_c = kem_encap(u_wp_mlkem, ~pq_ss)
-    tr = h(seal_tr(u_wp_p256, eph_pk, u_wp_mlkem, kem_c))
-    aes_key = hkdf_seal(~pq_ss, ecdh_ss, tr)
-    ct_sk = senc(~sk, aead_k(aes_key, ~iv, aad))
+    ct_sk = senc(~sk, aead_k(~u_key, ~iv, aad))
   in
   [ VaultState(~vid, 'unprot', ~ue, 'none')
-  , !UnprotSecrets(~vid, ~ue, ~u_p256, ~u_mlkem, ~u_wrap_key)
+  , !UnprotSecrets(~vid, ~ue, ~u_key)
   , In(opt_label)
   , Fr(~sk)
   , Fr(~ts)
-  , Fr(~eph)
-  , Fr(~pq_ss)
   , Fr(~iv)
   ]
   --[ UnprotectedKeyGenerated(~vid, ~ue, ~sk)
-    , UnprotKeyPq(~vid, ~ue, ~pq_ss)
-    , UnprotKeyOrigin(~vid, ~ue, ~u_p256, ~u_mlkem)
+    , UnprotKeyOrigin(~vid, ~ue, ~u_key)
     , HonestKeyCreated(~vid, ~sk, pub, $scope, kid, $ktype, ~ts, opt_label)
     , VaultStep(~vid, 'unprot', ~ue)
     ]->
   [ VaultState(~vid, 'unprot', ~ue, 'none')
-  , Out(pub), Out(~ts), Out(eph_pk), Out(kem_c), Out(~iv), Out(ct_sk)
+  , Out(pub), Out(~ts), Out(~iv), Out(ct_sk)
   ]
 
 rule Wipe_Unprotected_Vault:
@@ -337,20 +305,12 @@ rule Wipe_Unprotected_Vault:
     ]->
   [ VaultState(~vid, 'empty', 'none', 'none') ]
 
-/* Phase 1 of `vault.protect()`: consumes `'unprot'`, authenticates and decrypts the
- * stored unprotected ML-KEM wrapping seed from active storage (`unprot_aad`), and creates
- * fresh rotated P-256 + ML-KEM-768 wrapping keys + WebAuthn PRF secret for migration.
+/* Phase 1 of `vault.protect()`: consumes `'unprot'` and creates a fresh hybrid wrapping key pair
+ * and WebAuthn PRF secret to migrate to.
  */
 rule Begin_Protect_Vault:
-  let
-    u_wp_p256 = 'g'^~u_p256
-    u_wp_mlkem = kem_pk(~u_mlkem)
-    u_aad = unprot_aad('v1', u_wp_p256, u_wp_mlkem)
-    ct_u_mlkem = senc(~u_mlkem, aead_k(~u_wrap_key, u_iv, u_aad))
-  in
   [ VaultState(~vid, 'unprot', ~ue, 'none')
-  , !UnprotSecrets(~vid, ~ue, ~u_p256, ~u_mlkem, ~u_wrap_key)
-  , In(u_iv), In(ct_u_mlkem)
+  , !UnprotSecrets(~vid, ~ue, ~u_key)
   , Fr(~rot)
   , Fr(~cred_id)
   , Fr(~prf_secret)
@@ -364,26 +324,20 @@ rule Begin_Protect_Vault:
     , VaultStep(~vid, 'migrating', ~rot)
     ]->
   [ VaultState(~vid, 'migrating', ~ue, ~rot)
-  , !MigrationCtx(~vid, ~ue, ~rot, ~u_p256, ~u_mlkem, ~p_p256, ~p_mlkem)
+  , !MigrationCtx(~vid, ~ue, ~rot, ~u_key, ~p_p256, ~p_mlkem)
   , !RotationSecrets(~vid, ~rot, ~cred_id, ~prf_secret, ~p_p256, ~p_mlkem, ~salt)
   ]
 
 /* Phase 2 of `vault.protect()`: reads a stored key record directly from active Dolev-Yao storage,
- * authenticates `key_aad` and unseals `~sk_rec` under the unprotected hybrid wrapping keys, and
- * re-seals `~sk_rec` under the rotated protected wrapping public key with the exact same `key_aad`
+ * authenticates `key_aad` and opens `~sk_rec` under the browser-held key, and
+ * seals `~sk_rec` to the new protected wrapping public key with the exact same `key_aad`
  * (matches `src/key-types/sealed.ts:reseal()`, which does not run post-sign pubkey verification).
  */
 rule Storage_Reseal_Key:
   let
     kid = key_id($scope, $ktype, pub)
     aad = key_aad('v1', $scope, kid, $ktype, pub, ts, opt_label)
-    u_wp_p256 = 'g'^~u_p256
-    u_wp_mlkem = kem_pk(~u_mlkem)
-    u_kem_c = kem_encap(u_wp_mlkem, u_pq_ss)
-    u_ecdh_ss = u_eph_pk^~u_p256
-    u_tr = h(seal_tr(u_wp_p256, u_eph_pk, u_wp_mlkem, u_kem_c))
-    u_aes_key = hkdf_seal(u_pq_ss, u_ecdh_ss, u_tr)
-    u_ct_sk = senc(~sk_rec, aead_k(u_aes_key, u_iv, aad))
+    u_ct_sk = senc(~sk_rec, aead_k(~u_key, u_iv, aad))
     p_wp_p256 = 'g'^~p_p256
     p_wp_mlkem = kem_pk(~p_mlkem)
     p_eph_pk = 'g'^~p_eph
@@ -394,20 +348,19 @@ rule Storage_Reseal_Key:
     p_ct_sk = senc(~sk_rec, aead_k(p_aes_key, ~p_iv, aad))
   in
   [ VaultState(~vid, 'migrating', ~ue, ~rot)
-  , !MigrationCtx(~vid, ~ue, ~rot, ~u_p256, ~u_mlkem, ~p_p256, ~p_mlkem)
+  , !MigrationCtx(~vid, ~ue, ~rot, ~u_key, ~p_p256, ~p_mlkem)
   , In(pub), In(ts), In(opt_label)
-  , In(u_eph_pk), In(u_kem_c), In(u_iv), In(u_ct_sk)
+  , In(u_iv), In(u_ct_sk)
   , Fr(~p_eph)
   , Fr(~p_pq_ss)
   , Fr(~p_iv)
   ]
   --[ PreUpgradeKeyResealed(~vid, ~ue, ~rot, ~sk_rec)
+    , UnprotKeyUsed(~vid, ~ue, ~u_key)
     , KeySealedProtected(~vid, ~rot, ~sk_rec)
     , KeySealedPq(~vid, ~rot, ~p_pq_ss)
     , KeySealedEphemeral(~vid, ~rot, ~p_eph)
     , KeySealedEcdh(~vid, ~rot, p_ecdh_ss)
-    , UnprotWrappingKeyUsed(~vid, ~ue, ~u_p256, ~u_mlkem)
-    , ProtWrappingKeyUsed(~vid, ~rot, ~p_p256, ~p_mlkem)
     , VaultStep(~vid, 'migrating', ~rot)
     ]->
   [ VaultState(~vid, 'migrating', ~ue, ~rot)
@@ -472,7 +425,6 @@ rule Generate_Key_Protected:
     , KeySealedPq(~vid, ~rot, ~pq_ss)
     , KeySealedEphemeral(~vid, ~rot, ~eph)
     , KeySealedEcdh(~vid, ~rot, ecdh_ss)
-    , ProtWrappingKeyUsed(~vid, ~rot, ~p_p256, ~p_mlkem)
     , VaultStep(~vid, 'prot', ~rot)
     ]->
   [ VaultState(~vid, 'prot', 'none', ~rot)
@@ -532,9 +484,9 @@ rule Sign_Oracle:
  * ============================================================================ */
 
 rule Reveal_Unprotected_Keys:
-  [ !UnprotSecrets(~vid, ~ue, ~u_p256, ~u_mlkem, ~u_wrap_key) ]
+  [ !UnprotSecrets(~vid, ~ue, ~u_key) ]
   --[ RevealedUnprotected(~vid, ~ue) ]->
-  [ Out(~u_p256), Out(~u_mlkem), Out(~u_wrap_key) ]
+  [ Out(~u_key) ]
 
 rule Reveal_Classical_P256_Half:
   let
@@ -579,20 +531,12 @@ rule Reveal_Prf_Secret:
  * 4. Formal Cryptographic Security Theorems (`all-traces`, ordered for `[reuse]`)
  * ============================================================================ */
 
-/* S0: Disjoint freshness of unprotected vs protected wrapping key pairs (`Begin_Unprotected_Vault`
- * vs `Begin_Protect_Vault`): prevents spurious self-chaining of `Storage_Reseal_Key`.
+/* S0: A browser-held key belongs to one unprotected epoch of one vault, so what is sealed under it
+ * can only be re-sealed by that vault's own `protect()`.
  */
-lemma unprot_and_prot_wrapping_keys_disjoint [reuse, heuristic={vault_disjoint}]:
-  "All vid1 ue vid2 rot p256 mlkem #i #j.
-    UnprotWrappingKeyUsed(vid1, ue, p256, mlkem) @ #i
-    & ProtWrappingKeyUsed(vid2, rot, p256, mlkem) @ #j
-    ==> F"
-
-/* S0': Unprotected wrapping key pair uniquely identifies its originating `(vid, ue)` epoch. */
 lemma unprot_key_identifies_vault_epoch [reuse, heuristic={vault_disjoint}]:
-  "All vid1 ue1 vid2 ue2 p256 mlkem #i #j.
-    UnprotWrappingKeyUsed(vid1, ue1, p256, mlkem) @ #i
-    & UnprotKeyOrigin(vid2, ue2, p256, mlkem) @ #j
+  "All vid1 ue1 vid2 ue2 uk #i #j.
+    UnprotKeyUsed(vid1, ue1, uk) @ #i & UnprotKeyOrigin(vid2, ue2, uk) @ #j
     ==> vid1 = vid2 & ue1 = ue2"
 
 /* S0a: WebAuthn PRF secret remains confidential unless explicitly leaked for its rotation. */
@@ -601,22 +545,10 @@ lemma secrecy_prf_secret [reuse, use_induction, heuristic={vault_secrecy}]:
     PrfSecretCreated(vid, rot, prf_s) @ #i & KU(prf_s) @ #k
     ==> (Ex #p. RevealedPrf(vid, rot) @ #p)"
 
-/* S0b: Non-extractable unprotected ML-KEM wrapping CryptoKey stays confidential unless epoch leaked. */
-lemma secrecy_unprot_wrap_key [reuse, use_induction, heuristic={vault_secrecy}]:
-  "All vid ue uwk #i #k.
-    UnprotWrapKeyCreated(vid, ue, uwk) @ #i & KU(uwk) @ #k
-    ==> (Ex #u. RevealedUnprotected(vid, ue) @ #u)"
-
-/* S0c: Unprotected ML-KEM wrapping seed stays confidential unless unprotected epoch is leaked. */
-lemma secrecy_unprot_mlkem_seed [reuse, use_induction, heuristic={vault_secrecy}]:
-  "All vid ue u_mlkem #i #k.
-    UnprotMlKemCreated(vid, ue, u_mlkem) @ #i & KU(u_mlkem) @ #k
-    ==> (Ex #u. RevealedUnprotected(vid, ue) @ #u)"
-
-/* S0d: Per-key unprotected ML-KEM shared secret stays confidential unless unprotected epoch is leaked. */
-lemma secrecy_unprot_pq_shared_secret [reuse, use_induction, heuristic={vault_secrecy}]:
-  "All vid ue pq_ss #i #k.
-    UnprotKeyPq(vid, ue, pq_ss) @ #i & KU(pq_ss) @ #k
+/* S0b: The browser-held key of an unprotected vault stays confidential unless its epoch is leaked. */
+lemma secrecy_unprot_key [reuse, use_induction, heuristic={vault_secrecy}]:
+  "All vid ue uk #i #k.
+    UnprotKeyCreated(vid, ue, uk) @ #i & KU(uk) @ #k
     ==> (Ex #u. RevealedUnprotected(vid, ue) @ #u)"
 
 /* S1: Post-quantum secrecy of ML-KEM-768 wrapping seed under classical P-256 + KEK_p256 break */

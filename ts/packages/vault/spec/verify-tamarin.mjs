@@ -3,8 +3,8 @@
  * Runs Tamarin Prover on `@libid/vault`'s symbolic cryptographic & stateful protocol model
  * (`spec/crypto.spthy`) and strictly verifies that:
  *   1. Zero well-formedness, derivation-check, or subterm-convergence warnings occur (`--quit-on-warning`).
- *   2. Every expected lemma (17 crypto theorems + 8 reachability witnesses + 6 linear lifecycle
- *      theorems = 31 lemmas) is present, uniquely matched with its expected quantifier kind, and `verified`.
+ *   2. Every expected lemma (14 crypto theorems + 8 reachability witnesses + 6 linear lifecycle
+ *      theorems = 28 lemmas) is present, uniquely matched with its expected quantifier kind, and `verified`.
  *   3. No unexpected, unparsed, falsified, or incomplete lemmas appear.
  *
  * Uses local `tamarin-prover` on PATH when installed; otherwise falls back to
@@ -19,12 +19,9 @@ const DEFAULT_IMAGE = process.env.TAMARIN_IMAGE ?? 'docker.io/protocolresearch/t
 
 const EXPECTED_LEMMAS = [
   // Cryptographic security theorems (`all-traces`, ordered for `[reuse]`)
-  { name: 'unprot_and_prot_wrapping_keys_disjoint', kind: 'all-traces' },
   { name: 'unprot_key_identifies_vault_epoch', kind: 'all-traces' },
   { name: 'secrecy_prf_secret', kind: 'all-traces' },
-  { name: 'secrecy_unprot_wrap_key', kind: 'all-traces' },
-  { name: 'secrecy_unprot_mlkem_seed', kind: 'all-traces' },
-  { name: 'secrecy_unprot_pq_shared_secret', kind: 'all-traces' },
+  { name: 'secrecy_unprot_key', kind: 'all-traces' },
   { name: 'secrecy_wrapping_mlkem_seed_under_classical_break', kind: 'all-traces' },
   { name: 'secrecy_wrapping_p256_sk_under_pq_break', kind: 'all-traces' },
   { name: 'secrecy_sealed_pq_shared_secret', kind: 'all-traces' },

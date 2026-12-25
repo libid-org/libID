@@ -21,19 +21,24 @@ const SPECS = [
       'obsCoalescedReconnect',
       'obsBlockedThenLateSuccessClosed',
       'obsInFlightTxCommittedAfterClose',
+      'obsTxAbortedAfterClose',
     ],
   },
   {
     file: 'spec/adversary.qnt',
-    observations: ['obsUnlockInvalidatedByHeaderFault'],
+    observations: [
+      'obsUnlockedWithSealedKey',
+      'obsUnlockAskingForReplacedHeader',
+      'obsRequireProtectionSeals',
+      'obsPlantedHeaderPinned',
+    ],
   },
   {
     file: 'spec/vault.qnt',
     observations: [
-      'obsProtectedWithSealedKey',
-      'obsCrossTabUnlock',
-      'obsTwoKeysSealedUnderProtected',
-      'obsPasskeyUnderProtected',
+      'obsBothTabsUnlocked',
+      'obsBothKindsUnderProtection',
+      'obsTabLeftOnReplacedVault',
     ],
   },
 ]

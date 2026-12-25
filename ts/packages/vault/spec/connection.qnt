@@ -11,9 +11,9 @@
 // Invariants verified exhaustively with TLC and via Quint simulation:
 //   - `invNoLeakedOpenHandlesAfterClose`: zero unclosed `IDBDatabase` handles once closed and all opens settle
 //   - `invNoStoresCreatedAfterClose`: late/post-close `onupgradeneeded` aborts without creating stores
-//   - `invCloseWaitersExact`: `#closeWaiters` always matches the exact number of callers awaiting `#acquire()`
+//   - `invClosedMeansNothingWritten`: a caller told the vault is closed has written nothing
 //   - `invNoDeadlockedWaitersAfterClose`: closing immediately unblocks every caller awaiting `#acquire()`
-//   - `invCurrentSlotValid`: `#db` only references an existing open request
+//   - `invCurrentSlotValid`: `#db` never keeps an open request that failed
 //   - `invCoalescedReconnectSingleReplacement`: no duplicate `indexedDB.open()` while a healthy/pending slot exists
 
 module connection {
@@ -49,6 +49,7 @@ module connection {
     | PcGotDb
     | PcRetryingOpen
     | PcInTx
+    | PcTxEnded(bool)
     | PcDone
 
   type Outcome =
@@ -69,7 +70,9 @@ module connection {
 
   type Ghost = {
     storesCreatedAfterClose: bool,     // fault flag: onupgradeneeded created stores after close/blocked
-    txCommittedAfterClose: bool,       // observation flag: W3C IDB spec allows in-flight tx to commit on db.close()
+    committed: Set[int],               // callers whose transaction committed
+    txCommittedAfterClose: bool,       // observation flag: a commit already under way beat `close()`
+    txAbortedAfterClose: bool,         // observation flag: a running transaction aborted after `close()`
     forcedCloseSeen: bool,             // observation flag: dbForcedClosing actually fired
     blockedThenLateClosed: bool,       // observation flag: ReqBlocked later fired onsuccess and was closed
     duplicateOpenWhileHealthy: bool,   // fault flag: opened a new req while an existing req/handle was healthy
@@ -81,7 +84,6 @@ module connection {
   var reqs: int -> OpenReq             // openDatabase requests created (1..nextReqId-1)
   var dbs: int -> DbHandle             // IDBDatabase handles returned by onsuccess
   var callers: int -> Caller
-  var closeWaiters: int
   var nextReqId: int
   var ghost: Ghost
 
@@ -112,7 +114,7 @@ module connection {
   pure def allReqsDone(rs: int -> OpenReq): bool =
     rs.keys().forall(id => rs.get(id).phase == ReqDone)
 
-  // Rejects every caller waiting on `rid` with `out` and drops them from `#closeWaiters`.
+  // Rejects every caller waiting on `rid` with `out`.
   pure def failWaiters(cs: int -> Caller, rid: int, out: Outcome): int -> Caller =
     CALLERS.mapBy(c => {
       val st = cs.get(c)
@@ -138,7 +140,9 @@ module connection {
 
   pure val freshGhost: Ghost = {
     storesCreatedAfterClose: false,
+    committed: Set(),
     txCommittedAfterClose: false,
+    txAbortedAfterClose: false,
     forcedCloseSeen: false,
     blockedThenLateClosed: false,
     duplicateOpenWhileHealthy: false,
@@ -157,7 +161,6 @@ module connection {
       outcome: OutNone,
       retriedAfterForcedClose: false,
     }),
-    closeWaiters' = 0,
     nextReqId' = 1,
     ghost' = freshGhost,
   }
@@ -174,7 +177,6 @@ module connection {
           currentSlot' = currentSlot,
           reqs' = reqs,
           dbs' = dbs,
-          closeWaiters' = closeWaiters,
           nextReqId' = nextReqId,
           ghost' = ghost,
         }
@@ -190,14 +192,12 @@ module connection {
                 currentSlot' = currentSlot,
                 reqs' = reqs,
                 dbs' = dbs,
-                closeWaiters' = closeWaiters,
                 nextReqId' = nextReqId,
                 ghost' = ghost,
               }
             } else {
               all {
                 callers' = callers.put(cid, { ...st, pc: PcWaitingOpen, slotId: SomeInt(rid) }),
-                closeWaiters' = closeWaiters + 1,
                 connClosed' = connClosed,
                 currentSlot' = currentSlot,
                 reqs' = reqs,
@@ -214,7 +214,6 @@ module connection {
               currentSlot' = SomeInt(rid),
               reqs' = reqs.put(rid, { phase: ReqPending, settled: false }),
               callers' = callers.put(cid, { ...st, pc: PcWaitingOpen, slotId: SomeInt(rid) }),
-              closeWaiters' = closeWaiters + 1,
               nextReqId' = nextReqId + 1,
               ghost' = {
                 ...ghost,
@@ -241,7 +240,6 @@ module connection {
           currentSlot' = currentSlot,
           reqs' = reqs,
           dbs' = dbs,
-          closeWaiters' = closeWaiters,
           nextReqId' = nextReqId,
           ghost' = ghost,
         }
@@ -258,7 +256,6 @@ module connection {
               currentSlot' = currentSlot,
               reqs' = reqs,
               dbs' = dbs,
-              closeWaiters' = closeWaiters,
               nextReqId' = nextReqId,
               ghost' = ghost,
             }
@@ -284,7 +281,6 @@ module connection {
                     callers' = callers.put(cid, nextCaller),
                     connClosed' = connClosed,
                     reqs' = reqs,
-                    closeWaiters' = closeWaiters,
                     nextReqId' = nextReqId,
                     ghost' = ghost,
                   }
@@ -293,7 +289,6 @@ module connection {
                     currentSlot' = clearedSlot,
                     dbs' = dbsAfterClose,
                     callers' = callers.put(cid, { ...st, pc: PcRetryingOpen, slotId: SomeInt(otherRid), dbId: NoInt, retriedAfterForcedClose: wasForcedClose }),
-                    closeWaiters' = closeWaiters + 1,
                     connClosed' = connClosed,
                     reqs' = reqs,
                     nextReqId' = nextReqId,
@@ -309,7 +304,6 @@ module connection {
                   reqs' = reqs.put(rid, { phase: ReqPending, settled: false }),
                   dbs' = dbsAfterClose,
                   callers' = callers.put(cid, { ...st, pc: PcRetryingOpen, slotId: SomeInt(rid), dbId: NoInt, retriedAfterForcedClose: wasForcedClose }),
-                  closeWaiters' = closeWaiters + 1,
                   nextReqId' = nextReqId + 1,
                   ghost' = {
                     ...ghost,
@@ -326,20 +320,58 @@ module connection {
     }
   }
 
-  // ---- Action 3: In-flight `IDBTransaction` commits (`tx.oncomplete`) ----
-  // Per W3C IndexedDB, an already-started transaction finishes even if `db.close()` ran meanwhile.
-  action finishTx(cid: int): bool = {
+  // ---- Action 3: In-flight `IDBTransaction` ends, then `transact()` tells its caller ----
+  // `close()` aborts every running transaction, but one whose commit already started still commits.
+  // The browser may abort one at any time, for example for want of space.
+  action endTx(cid: int, committed: bool): bool = {
     val st = callers.get(cid)
     all {
       st.pc == PcInTx,
-      callers' = callers.put(cid, { ...st, pc: PcDone, outcome: OutCommitted }),
-      ghost' = { ...ghost, txCommittedAfterClose: ghost.txCommittedAfterClose or connClosed },
+      callers' = callers.put(cid, { ...st, pc: PcTxEnded(committed) }),
+      ghost' = {
+        ...ghost,
+        committed: if (committed) ghost.committed.union(Set(cid)) else ghost.committed,
+        txCommittedAfterClose:
+          ghost.txCommittedAfterClose or (committed and connClosed),
+        txAbortedAfterClose: ghost.txAbortedAfterClose or (not(committed) and connClosed),
+      },
       connClosed' = connClosed,
       currentSlot' = currentSlot,
       reqs' = reqs,
       dbs' = dbs,
-      closeWaiters' = closeWaiters,
       nextReqId' = nextReqId,
+    }
+  }
+
+  // `runTransaction()` resolves on `complete`, whether or not `close()` ran since, and the `catch`
+  // in `transact()` turns a failure into `InvalidStateError` once closed. The callers here write: one
+  // that only reads gets `InvalidStateError` either way.
+  action settleTx(cid: int): bool = {
+    val st = callers.get(cid)
+    match st.pc {
+      | PcTxEnded(resolved) => all {
+        callers' = callers.put(cid, {
+          ...st,
+          pc: PcDone,
+          outcome: if (resolved) OutCommitted else if (connClosed) OutClosed else OutUnavailable,
+        }),
+        ghost' = ghost,
+        connClosed' = connClosed,
+        currentSlot' = currentSlot,
+        reqs' = reqs,
+        dbs' = dbs,
+        nextReqId' = nextReqId,
+      }
+      | _ => all {
+        false,
+        callers' = callers,
+        ghost' = ghost,
+        connClosed' = connClosed,
+        currentSlot' = currentSlot,
+        reqs' = reqs,
+        dbs' = dbs,
+        nextReqId' = nextReqId,
+      }
     }
   }
 
@@ -354,12 +386,11 @@ module connection {
       val db = dbs.get(did)
       if (currentSlot == SomeInt(did)) { ...db, closed: true } else db
     }),
-    // Notify all `#closeWaiters` immediately with `InvalidStateError`.
+    // Aborting the close signal rejects every waiting caller immediately with `InvalidStateError`.
     callers' = CALLERS.mapBy(c => {
       val st = callers.get(c)
       if (isWaiting(st.pc)) { ...st, pc: PcDone, outcome: OutClosed } else st
     }),
-    closeWaiters' = 0,
     reqs' = reqs,
     nextReqId' = nextReqId,
     ghost' = ghost,
@@ -378,7 +409,6 @@ module connection {
           reqs' = reqs.put(rid, { ...r, phase: ReqDone, settled: true }),
           currentSlot' = if (currentSlot == SomeInt(rid)) NoInt else currentSlot,
           callers' = nextCallers,
-          closeWaiters' = waitingCount(nextCallers),
           connClosed' = connClosed,
           dbs' = dbs,
           nextReqId' = nextReqId,
@@ -395,7 +425,6 @@ module connection {
           currentSlot' = currentSlot,
           dbs' = dbs,
           callers' = callers,
-          closeWaiters' = closeWaiters,
           nextReqId' = nextReqId,
         }
       }
@@ -414,7 +443,6 @@ module connection {
         reqs' = reqs.put(rid, { ...r, phase: ReqBlocked, settled: true }),
         currentSlot' = if (currentSlot == SomeInt(rid)) NoInt else currentSlot,
         callers' = nextCallers,
-        closeWaiters' = waitingCount(nextCallers),
         connClosed' = connClosed,
         dbs' = dbs,
         nextReqId' = nextReqId,
@@ -434,7 +462,6 @@ module connection {
         reqs' = reqs.put(rid, { ...r, phase: ReqDone, settled: true }),
         currentSlot' = if (currentSlot == SomeInt(rid)) NoInt else currentSlot,
         callers' = nextCallers,
-        closeWaiters' = waitingCount(nextCallers),
         connClosed' = connClosed,
         dbs' = dbs,
         nextReqId' = nextReqId,
@@ -461,7 +488,6 @@ module connection {
           connClosed' = connClosed,
           currentSlot' = currentSlot,
           callers' = callers,
-          closeWaiters' = closeWaiters,
           nextReqId' = nextReqId,
         }
       } else if (not(schemaOk)) {
@@ -472,7 +498,6 @@ module connection {
           dbs' = dbs.put(rid, { closed: true, forcedClosing: false }),
           currentSlot' = if (currentSlot == SomeInt(rid)) NoInt else currentSlot,
           callers' = nextCallers,
-          closeWaiters' = waitingCount(nextCallers),
           connClosed' = connClosed,
           nextReqId' = nextReqId,
           ghost' = ghost,
@@ -483,7 +508,6 @@ module connection {
           reqs' = reqs.put(rid, { ...r, phase: ReqDone, settled: true }),
           dbs' = dbs.put(rid, { closed: false, forcedClosing: false }),
           callers' = nextCallers,
-          closeWaiters' = waitingCount(nextCallers),
           connClosed' = connClosed,
           currentSlot' = currentSlot,
           nextReqId' = nextReqId,
@@ -502,7 +526,6 @@ module connection {
     connClosed' = connClosed,
     reqs' = reqs,
     callers' = callers,
-    closeWaiters' = closeWaiters,
     nextReqId' = nextReqId,
     ghost' = ghost,
   }
@@ -517,7 +540,6 @@ module connection {
     connClosed' = connClosed,
     reqs' = reqs,
     callers' = callers,
-    closeWaiters' = closeWaiters,
     nextReqId' = nextReqId,
   }
 
@@ -528,7 +550,6 @@ module connection {
     reqs' = reqs,
     dbs' = dbs,
     callers' = callers,
-    closeWaiters' = closeWaiters,
     nextReqId' = nextReqId,
     ghost' = ghost,
   }
@@ -538,7 +559,8 @@ module connection {
     any {
       startTransact(cid),
       beginTx(cid),
-      finishTx(cid),
+      { nondet committed = Set(true, false).oneOf() endTx(cid, committed) },
+      settleTx(cid),
     },
     closeConnection,
     all {
@@ -571,23 +593,26 @@ module connection {
   invariant invNoLeakedOpenHandlesAfterClose =
     (connClosed and allReqsDone(reqs)) implies dbs.keys().forall(did => dbs.get(did).closed)
 
-  // C2: `#closeWaiters` always matches the exact number of callers suspended in `#acquire()`.
-  invariant invCloseWaitersExact =
-    closeWaiters == waitingCount(callers)
+  // C2: A caller told `InvalidStateError` wrote nothing, and one whose transaction committed is told so.
+  invariant invClosedMeansNothingWritten =
+    CALLERS.forall(c => {
+      val st = callers.get(c)
+      st.pc == PcDone implies (c.in(ghost.committed) iff st.outcome == OutCommitted)
+    })
 
-  // C3: Closing immediately clears `#db`, `#closeWaiters`, and every waiting caller.
+  // C3: Closing immediately clears `#db` and rejects every waiting caller.
   invariant invNoDeadlockedWaitersAfterClose =
-    connClosed implies (currentSlot == NoInt and closeWaiters == 0 and waitingCount(callers) == 0)
+    connClosed implies (currentSlot == NoInt and waitingCount(callers) == 0)
 
   // C4: Late/post-close `onupgradeneeded` never creates stores.
   invariant invNoStoresCreatedAfterClose =
     not(ghost.storesCreatedAfterClose)
 
-  // C5: `#db` only ever points to an existing open request.
+  // C5: `#db` points to a request still open, or to the database it opened: one that failed is let go.
   invariant invCurrentSlotValid =
     match currentSlot {
       | NoInt => true
-      | SomeInt(rid) => rid.in(reqs.keys())
+      | SomeInt(rid) => not(reqs.get(rid).settled) or (hasDb(dbs, rid) and not(dbs.get(rid).closed))
     }
 
   // C6: Callers coalesce onto an active/healthy slot and never open a duplicate replacement request.
@@ -619,9 +644,12 @@ module connection {
       and 1.in(dbs.keys())
       and dbs.get(1).closed
 
-  // W3C IDB spec nuance: an already-started transaction commits even when `close()` fires mid-tx.
+  // A commit already under way when `close()` runs still commits.
   observation obsInFlightTxCommittedAfterClose =
     ghost.txCommittedAfterClose
+
+  observation obsTxAbortedAfterClose =
+    ghost.txAbortedAfterClose
 
   // =========================================================================
   // Executable Quint Scenario Tests (`quint test`)
@@ -636,8 +664,8 @@ module connection {
       .then(beginTx(0))   // opens replacement req 2
       .then(beginTx(1))   // coalesces onto req 2 (no req 3!)
       .then(reqSuccess(2, true))
-      .then(finishTx(0))
-      .then(finishTx(1))
+      .then(endTx(0, true)).then(settleTx(0))
+      .then(endTx(1, true)).then(settleTx(1))
       .expect(
         nextReqId == 3
         and ghost.forcedCloseSeen
@@ -661,8 +689,8 @@ module connection {
       .then(beginTx(0))
       .then(beginTx(1))
       .then(reqSuccess(2, true))
-      .then(finishTx(0))
-      .then(finishTx(1))
+      .then(endTx(0, true)).then(settleTx(0))
+      .then(endTx(1, true)).then(settleTx(1))
       .then(dbForcedClosing(2))   // unrelated forced close on DB 2
       .expect(
         not(dbs.get(1).forcedClosing)
@@ -673,7 +701,7 @@ module connection {
     init
       .then(startTransact(0))
       .then(closeConnection)
-      .expect(callers.get(0).outcome == OutClosed and closeWaiters == 0)
+      .expect(callers.get(0).outcome == OutClosed)
       .then(reqUpgrade(1))
       .expect(reqs.get(1).phase == ReqDone and not(ghost.storesCreatedAfterClose))
 
