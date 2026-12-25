@@ -1,9 +1,10 @@
 # `@libid/vault`
 
-Browser-native, post-quantum-resistant private-key vault over IndexedDB with strict ACID guarantees.
+Browser-native private-key vault over IndexedDB with passkey protection, post-quantum keys and sealing, and strict ACID guarantees.
 
-- **No plaintext keys at rest:** sealed keys (`ed25519`, `secp256k1`, `ml-dsa-65`) are encrypted under a per-vault hybrid **ECDH P-256 + FIPS 203 ML-KEM-768 → HKDF-SHA-256 → AES-256-GCM** envelope.
-- **Optional, upgradeable passkey protection:** works silently without a passkey; `vault.protect()` rotates wrapping keys, re-seals every key outside any transaction, and commits the new header and all re-sealed keys atomically in one `durability: 'strict'` transaction under WebAuthn PRF.
+- **No plaintext keys at rest:** private keys (`ed25519`, `secp256k1`, `ml-dsa-65`) are encrypted under a non-extractable browser key, or, once protected, sealed to a hybrid **ECDH P-256 + FIPS 203 ML-KEM-768 → HKDF-SHA-256 → AES-256-GCM** key pair only the unlock passkey opens.
+- **Optional, upgradeable passkey protection:** works silently without a passkey; `vault.protect()` re-seals every key and commits the new header and all keys atomically in one `durability: 'strict'` transaction under WebAuthn PRF. `Vault.open({ requireProtection: true })` stores no key without it.
+- **Bound to the vault it opened:** once a `Vault` object has seen a protected vault, any other in storage (tampered with, evicted, or set up again) makes every call that reaches storage throw `replaced`, or `corrupted` or `incompatible` if it cannot be read, and nothing is written. Only `wipe()` still works, if the header is missing or unreadable but the database opens.
 - **Cheap to add, gated to use:** generating sealed keys never prompts or unlocks, even while a protected vault is locked.
 - **Pluggable key types:** `ed25519` (RFC 8032), `secp256k1` (SHA-256 or prehashed 32-byte digest with `recovery` for EVM `ecrecover`), `ml-dsa-65` (FIPS 204 post-quantum), and `passkey` (WebAuthn ES256 with UV verification and fresh-device 2-assertion recovery).
 - **Fail-closed & multi-tab safe:** strict record validation, single-transaction ACID mutations, optimistic retry convergence, and `BroadcastChannel` change notifications.
@@ -20,12 +21,15 @@ const vault = await Vault.open()
 const scope = vault.scope('https://app.example')
 
 // Check PRF capability once on load (outside click handlers so user gestures stay intact)
-const canProtect = (await Vault.protectionSupport()) === 'unknown'
+const canProtect = await Vault.canProtect()
 
 // Generate classical & post-quantum keys (no prompt, no unlock)
 const edKey = await scope.generate('ed25519', { label: 'Primary' })
 const secpKey = await scope.generate('secp256k1', { label: 'EVM Session' })
 const pqKey = await scope.generate('ml-dsa-65', { label: 'PQ Root' })
+
+// Records this version cannot read are listed apart, and `scope.delete()` accepts them
+const { keys, unreadable } = await scope.list()
 
 // Sign (private key material never leaves the vault)
 const msg = new TextEncoder().encode('hello')
@@ -47,6 +51,8 @@ onProtectClick(() => {
 onUnlockClick(() => vault.unlock()) // 1 prompt when vault.state() === 'locked'
 ```
 
+When a call throws a `VaultError` with `code === 'replaced'`, another tab wiped the vault or something tampered with it. Close it, tell the user, and call `Vault.open()` again. In a newly opened protected vault, unlock before generating keys that matter: only `unlock()` proves it is the user's own.
+
 ## Requirements & Develop
 
 Requires TypeScript >= 5.7 (for generic `Uint8Array<ArrayBuffer>` DOM declarations) or TypeScript 7, and a browser supporting IndexedDB and WebCrypto (`ECDH` P-256, `AES-GCM`, `HKDF`, `Ed25519`).
@@ -63,8 +69,8 @@ pnpm test:e2e         # Playwright E2E across Chromium, Firefox, and WebKit
 pnpm spec:typecheck   # Quint type & effect check on spec/*.qnt
 pnpm spec:test        # executable Quint scenario tests
 pnpm spec:run         # high-speed Quint Rust simulator (30k randomized traces)
-pnpm spec:verify      # exhaustive TLC model checking + observation search (requires Java)
-pnpm spec:crypto      # Tamarin Prover unified stateful & hybrid PQ crypto proofs (31 lemmas)
+pnpm spec:verify      # exhaustive TLC model checking + observation search (requires Java 21 or newer)
+pnpm spec:crypto      # Tamarin Prover unified stateful & hybrid PQ crypto proofs (28 lemmas)
 pnpm demo             # start interactive local demo page via Vite
 pnpm build:demo       # build static demo bundle into demo/dist/
 ```
