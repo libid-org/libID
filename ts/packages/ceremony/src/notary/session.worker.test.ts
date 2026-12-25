@@ -726,7 +726,7 @@ it.each([
     await expect.poll(() => w.b.replied('error')).toBe(true)
     expect(w.b.postMessage).toHaveBeenLastCalledWith({
       type: 'error',
-      message: 'unexpected end of file (notary connection closed: 1006)',
+      message: 'unexpected end of file (notary connection closed: 1006 silent 0.0 s)',
     })
   },
 )

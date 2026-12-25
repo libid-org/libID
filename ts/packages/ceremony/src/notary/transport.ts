@@ -86,6 +86,19 @@ export function waitForOpen(socket: WebSocket): Promise<void> {
 /** A notary socket's Io, and how its socket closed when not as a session ends. */
 export type SocketIo = Io & { readonly closed?: string }
 
+/**
+ * A connection lost without a close frame looks the same from here whether the link or the server
+ * dropped it. What separates them: how long the socket had heard nothing, upload the browser still
+ * held, and whether the browser knew it was offline. Seconds and KB, so the numbers stay short.
+ */
+function lost(socket: WebSocket, heard: number): string {
+  const silent = ` silent ${((performance.now() - heard) / 1000).toFixed(1)} s`
+  const unsent = socket.bufferedAmount
+    ? ` unsent ${Math.ceil(socket.bufferedAmount / 1024)} KB`
+    : ''
+  return `${silent}${unsent}${navigator.onLine === false ? ' offline' : ''}`
+}
+
 export function socketIo(
   socket: WebSocket,
   turns?: Pick<SetupTurns, 'sent' | 'received'>,
@@ -105,12 +118,15 @@ export function socketIo(
   }
 
   socket.binaryType = 'arraybuffer'
+  // The last arrival, else the socket's making.
+  let heard = performance.now()
   socket.addEventListener('message', (event) => {
     if (end) return
     if (!(event.data instanceof ArrayBuffer))
       return settle(new Error('Notary sent non-binary data'))
     const chunk = new Uint8Array(event.data)
-    turns?.received(chunk, performance.now())
+    heard = performance.now()
+    turns?.received(chunk, heard)
     const reader = readers.shift()
     if (reader) reader.resolve(chunk)
     else chunks.push(chunk)
@@ -122,7 +138,7 @@ export function socketIo(
     // reason; 1006 is a connection lost without one. Recorded before reading ends, so a failure
     // it causes can name it.
     if (!wasClean || (code !== 1000 && code !== 1005))
-      closed = `${code}${reason ? ` ${reason}` : ''}`
+      closed = `${code}${reason ? ` ${reason}` : ''}${code === 1006 ? lost(socket, heard) : ''}`
     settle(null)
   })
 

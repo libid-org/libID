@@ -102,6 +102,12 @@ class Session implements NotarySession {
   /** Replies currently awaited, oldest first; any other reply fails the session. */
   private readonly pending: Waiter[] = []
   private readonly abort = () => this.fail(this.signal.reason)
+  /** Whether this page was hidden or frozen while the session ran, a lost connection's likely cause. */
+  private paused?: 'hidden' | 'frozen'
+  private readonly watch = (event: Event) => {
+    if (event.type === 'resume') this.paused = 'frozen'
+    else if (document.hidden) this.paused ??= 'hidden'
+  }
 
   constructor(
     private readonly url: string,
@@ -116,6 +122,11 @@ class Session implements NotarySession {
     },
   ) {
     signal.addEventListener('abort', this.abort, { once: true })
+    if (typeof document !== 'undefined') {
+      if (document.hidden) this.paused = 'hidden'
+      document.addEventListener('visibilitychange', this.watch)
+      document.addEventListener('resume', this.watch)
+    }
     this.channel.port1.onmessageerror = () => this.fail(new Error('Invalid notarization message'))
     this.channel.port1.onmessage = (event: MessageEvent<FromWorker>) => {
       try {
@@ -227,9 +238,11 @@ class Session implements NotarySession {
   private receive(message: FromWorker): void {
     if (this.phase === 'ended') return
     if (message.type === 'error') {
-      this.fail(
-        new Error(typeof message.message === 'string' ? message.message : 'Notarization failed'),
-      )
+      let text = typeof message.message === 'string' ? message.message : 'Notarization failed'
+      // Only a lost connection's text grows: callers match other failures' text to its end.
+      if (this.paused && text.includes('notary connection closed: 1006'))
+        text += ` (page ${this.paused})`
+      this.fail(new Error(text))
       return
     }
     // In-order delivery also requires the final attestation to follow its openings.
@@ -249,6 +262,10 @@ class Session implements NotarySession {
     this.channel.port1.onmessageerror = null
     this.channel.port1.close()
     this.signal.removeEventListener('abort', this.abort)
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.watch)
+      document.removeEventListener('resume', this.watch)
+    }
   }
 
   private fail(error: unknown): void {

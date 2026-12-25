@@ -99,16 +99,38 @@ describe('socketIo', () => {
   it.each([
     ['a session end', closing(1005, '', true), undefined],
     ['a normal close', closing(1000, '', true), undefined],
-    ['a lost connection', closing(1006, '', false), '1006'],
+    ['a lost connection', closing(1006, '', false), '1006 silent 0.0 s'],
     ['an abort', closing(1011, 'UPSTREAM_CONNECT_FAILED', true), '1011 UPSTREAM_CONNECT_FAILED'],
   ])('ends reading at %s, naming any other close', async (_, event, closed) => {
+    vi.spyOn(performance, 'now').mockReturnValue(0)
     const socket = new EventTarget() as WebSocket
     const io = socketIo(socket)
     const read = io.read()
     socket.dispatchEvent(event)
     await expect(read).resolves.toBeNull()
     expect(io.closed).toBe(closed)
+    vi.restoreAllMocks()
   })
+
+  it.each([
+    [true, 0, '1006 silent 12.5 s'],
+    [false, 2049, '1006 silent 12.5 s unsent 3 KB offline'],
+  ])(
+    'tells how long a lost connection was silent, what it left unsent, and whether the browser was offline (online %s)',
+    (onLine, bufferedAmount, closed) => {
+      const clock = vi.spyOn(performance, 'now').mockReturnValue(1_000)
+      vi.stubGlobal('navigator', { onLine })
+      const socket = Object.assign(new EventTarget(), { bufferedAmount }) as WebSocket
+      const io = socketIo(socket)
+      clock.mockReturnValue(3_000)
+      socket.dispatchEvent(new MessageEvent('message', { data: new ArrayBuffer(1) }))
+      clock.mockReturnValue(15_500)
+      socket.dispatchEvent(closing(1006, '', false))
+      expect(io.closed).toBe(closed)
+      vi.unstubAllGlobals()
+      vi.restoreAllMocks()
+    },
+  )
 })
 
 describe('waitForOpen', () => {
