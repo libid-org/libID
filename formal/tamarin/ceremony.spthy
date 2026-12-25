@@ -1,6 +1,6 @@
 /* ============================================================================
  * libID 1A End-to-End Identity Ceremony Protocol (Tamarin Prover 1.12)
- * Target specifications (pinned at libid@efcd296):
+ * Target specifications (pinned at libid@4c6738e3):
  *   - specs/libid.md
  *   - specs/ceremony-common.md     (SP-BIND-01, SP-EXCHANGE-01, REQ-COMMON-16/16A,
  *                                   SP-REPLAY-01, SP-PRIV-01, REQ-COMMON-01B/C/G..K,
@@ -163,6 +163,12 @@ restriction UniqueAccountPerUserPlatform:
   "All u p id1 id2 h1 h2 #i #j.
     AccountCreated(u, p, id1, h1) @ #i & AccountCreated(u, p, id2, h2) @ #j
     ==> #i = #j"
+
+restriction VerifierVersionSingleKeyList:
+  "All ch plat vver cver kl1 kl2 #i #j.
+    RegisterVerifierVersion(ch, plat, vver, cver, kl1) @ #i
+    & RegisterVerifierVersion(ch, plat, vver, cver, kl2) @ #j
+    ==> kl1 = kl2"
 
 /* ============================================================================
  * 1. Ideal Sound Zero-Knowledge Proof Oracles (Public Prover Capability)

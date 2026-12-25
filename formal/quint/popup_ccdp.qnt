@@ -1,6 +1,6 @@
 // ============================================================================
 // libID 1B Popup Transport + CCDP Asynchronous Concurrency Model (Quint 0.35.1)
-// Target specifications (pinned at libid@efcd296):
+// Target specifications (pinned at libid@4c6738e3):
 //   - specs/popup-transport.md (SP-POPUP-01..06, REQ-POPUP-ALLOW-01..04 exact-origin opener path,
 //                               REQ-POPUP-DELIVER-01..06, REQ-POPUP-CONT-01..07 excl. 05A/Fallback Carrier,
 //                               REQ-POPUP-CONTROL-01..02/04A/05..06/08 + direct-control refusal of 04,
@@ -10,14 +10,14 @@
 //                               Callback opener failures, REQ-CCDP-03A/03B UI copy excluded)
 //   - specs/ccdp-distribution.md (REQ-DIST-03)
 //   - specs/oauth-bridge.md    (REQ-BRIDGE-01..04)
-// Implementation references (libid@efcd296):
+// Implementation references (libid@4c6738e3):
 //   - ts/packages/popup/src/port.ts        (lines 89-221, 293-309)
 //   - ts/packages/popup/src/worker.ts      (lines 40-46, 54-62, 83-86, 108-118)
 //   - ts/packages/popup/src/connection.ts  (lines 296-315, 326-360, 381-391,
 //                                           432-435, 465-468, 501-556, 625-678,
 //                                           741-744, 764-787, 843-871, 936-945,
 //                                           970-1041)
-//   - ts/packages/ceremony/src/ccdp/client/ceremony.ts (lines 225-269, 298-307, 337-379)
+//   - ts/packages/ceremony/src/ccdp/client/ceremony.ts (lines 226-272, 301-310, 346-388)
 //   - ts/packages/ceremony/src/ccdp/client/sequence.ts (lines 37-118)
 //   - ts/packages/ceremony/src/ccdp/documents/prefetch.ts (lines 23-48, 77-84)
 //   - ts/packages/ceremony/src/ccdp/documents/callback.ts (lines 127-145)
@@ -25,12 +25,12 @@
 //
 // Deployment & profile scope:
 //   - Models the split-origin deployment (`bridgeOrigin != ccdpOrigin`,
-//     `specs/ccdp.md:1022-1027`), where Bridge ("bridge") and CCDP ("ccdp") are
-//     distinct browser origins; same-origin Bridge (`ceremony.ts:231-233`) is
+//     `specs/ccdp.md:1029-1034`), where Bridge ("bridge") and CCDP ("ccdp") are
+//     distinct browser origins; same-origin Bridge (`ceremony.ts:234-236`) is
 //     documented in `formal/README.md`.
 //   - Models the notarized proving profile (abstracting the six X/GitHub proving
-//     operations at `specs/ccdp.md:623`, `notarized/events.ts:6` into `"notary"` and
-//     `"zk"` buckets); OIDC `"zk"`-only profiles (`specs/ccdp.md:623-625`,
+//     operations at `specs/ccdp.md:630`, `notarized/events.ts:6` into `"notary"` and
+//     `"zk"` buckets); OIDC `"zk"`-only profiles (`specs/ccdp.md:630-632`,
 //     `google/1/events.ts:5`, `telegram/1/events.ts:5`), per-platform operation-set
 //     and dependency checking (`sequence.ts:107-108`), `navigate` control, destination
 //     validation (`REQ-POPUP-CONTROL-03`), origin patterns, native-anchor binding,
@@ -212,6 +212,7 @@ module popup_ccdp {
     popupSawProveRequest: bool,
     proverReturnAdmittedTriggered: bool,
     proverProofPort: int,
+    proverProofOps: str -> str,
     credentialHandoffs: List[CredentialHandoff],
     proverDeliveries: List[ProverDeliveryRecord],
     outcomeHistory: List[Outcome],
@@ -416,6 +417,7 @@ module popup_ccdp {
       popupSawProveRequest: false,
       proverReturnAdmittedTriggered: false,
       proverProofPort: -1,
+      proverProofOps: Map(),
       credentialHandoffs: [{ destOrigin: "ccdp", allowedOrigin: "app" }],
       proverDeliveries: [],
       outcomeHistory: [],
@@ -491,7 +493,7 @@ module popup_ccdp {
   var popupProverConsumedReturn: bool
   var popupProvingInFlight: bool     // async window between ProveIdentity admission & proof/fail
   var popupEnded: bool               // exact mirror of `ProverDocument.ended` (`prover.ts:136`)
-  var popupOps: str -> str           // Prover's own required-operation completion state (`specs/ccdp.md:600-631`)
+  var popupOps: str -> str           // Prover's own required-operation completion state (`specs/ccdp.md:607-638`)
   var popupKeeperChecked: bool       // enforces PortKeeper claim precedence (`connection.ts:764-784`)
   var popupFallbackDone: bool        // prevents fallback loop if fallback arrives unisolated
   var popupPrefetchWorkerReady: bool // `prefetch.ts:30-48` worker register+dispatch before done
@@ -514,6 +516,7 @@ module popup_ccdp {
   var popupSawProveRequest: bool
   var proverReturnAdmittedTriggered: bool
   var proverProofPort: int
+  var proverProofOps: str -> str
   var credentialHandoffs: List[CredentialHandoff]
   var proverDeliveries: List[ProverDeliveryRecord]
   var outcomeHistory: List[Outcome]
@@ -577,6 +580,7 @@ module popup_ccdp {
     popupSawProveRequest: popupSawProveRequest,
     proverReturnAdmittedTriggered: proverReturnAdmittedTriggered,
     proverProofPort: proverProofPort,
+    proverProofOps: proverProofOps,
     credentialHandoffs: credentialHandoffs,
     proverDeliveries: proverDeliveries,
     outcomeHistory: outcomeHistory,
@@ -641,6 +645,7 @@ module popup_ccdp {
     popupSawProveRequest' = s.popupSawProveRequest,
     proverReturnAdmittedTriggered' = s.proverReturnAdmittedTriggered,
     proverProofPort' = s.proverProofPort,
+    proverProofOps' = s.proverProofOps,
     credentialHandoffs' = s.credentialHandoffs,
     proverDeliveries' = s.proverDeliveries,
     outcomeHistory' = s.outcomeHistory,
@@ -710,6 +715,7 @@ module popup_ccdp {
     popupSawProveRequest' = false,
     proverReturnAdmittedTriggered' = false,
     proverProofPort' = -1,
+    proverProofOps' = Map(),
     credentialHandoffs' = [],
     proverDeliveries' = [],
     outcomeHistory' = [],
@@ -741,7 +747,7 @@ module popup_ccdp {
   }
 
   // Standalone `@libid/popup` generic started-port FIFO initializer (explicitly
-  // decoupled from live CCDP Prover state per `specs/ccdp.md:234-238, 845-853`!)
+  // decoupled from live CCDP Prover state per `specs/ccdp.md:241-245, 852-860`!)
   action initTransportFifo = {
     val p1 = { ...emptyPort(1, 1, "app", "ccdp"), handshakeAcked: true }
     loadSnapshot({
@@ -808,6 +814,7 @@ module popup_ccdp {
     popupSawProveRequest' = popupSawProveRequest,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
     credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
     outcomeHistory' = outcomeHistory, dupKeepTriggered' = dupKeepTriggered,
     keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -824,7 +831,7 @@ module popup_ccdp {
   }
 
   // Step 2: Opener answers handshake; gated strictly on transport lifetime
-  // `not(appConnClosed)` (NOT ceremony settlement, `specs/ccdp.md:365-371`)!
+  // `not(appConnClosed)` (NOT ceremony settlement, `specs/ccdp.md:372-378`)!
   action openerSendHandshakePort: bool = all {
     hsReq.pending,
     appOpenerHandleAlive,
@@ -873,6 +880,7 @@ module popup_ccdp {
     popupSawProveRequest' = popupSawProveRequest,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
       credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
       outcomeHistory' = outcomeHistory, dupKeepTriggered' = dupKeepTriggered,
       keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -906,6 +914,7 @@ module popup_ccdp {
       if (popupDoc == DocProverUnisolated) false else true
     all {
       popupDoc == DocPrefetch or popupDoc == DocCallback or isProverDoc(popupDoc),
+      not(popupEnded),
       isProverDoc(popupDoc) implies popupKeeperChecked,
       popupPort == -1,
       not(ch.handshakeAcked),
@@ -969,6 +978,7 @@ module popup_ccdp {
     popupSawProveRequest' = popupSawProveRequest,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
       credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
       outcomeHistory' = outcomeHistory, dupKeepTriggered' = dupKeepTriggered,
       keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -987,6 +997,7 @@ module popup_ccdp {
 
   action popupRefuseHonestPending: bool = all {
     popupDoc == DocCallback or isProverDoc(popupDoc),
+    not(popupEnded),
     isProverDoc(popupDoc) implies popupKeeperChecked,
     popupPort == -1,
     appPendingPort != -1,
@@ -1038,6 +1049,7 @@ module popup_ccdp {
     popupSawProveRequest' = popupSawProveRequest,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
     credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
     outcomeHistory' = outcomeHistory, dupKeepTriggered' = dupKeepTriggered,
     keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -1139,6 +1151,7 @@ module popup_ccdp {
     popupSawProveRequest' = popupSawProveRequest,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
       credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
       dupKeepTriggered' = dupKeepTriggered,
       keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -1196,6 +1209,7 @@ module popup_ccdp {
     popupSawProveRequest' = popupSawProveRequest,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
     credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
     outcomeHistory' = outcomeHistory, dupKeepTriggered' = dupKeepTriggered,
     keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -1252,6 +1266,7 @@ module popup_ccdp {
     popupSawProveRequest' = popupSawProveRequest,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
     credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
     outcomeHistory' = outcomeHistory, dupKeepTriggered' = dupKeepTriggered,
     keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -1267,7 +1282,7 @@ module popup_ccdp {
     bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
   }
 
-  // Prefetch fails locally before connecting (`specs/ccdp.md:812-813`, `prefetch.ts:77-84`)
+  // Prefetch fails locally before connecting (`specs/ccdp.md:819-820`, `prefetch.ts:77-84`)
   // either because opener handle is lost OR because a live silent opener times out
   // after Prefetch sent its handshake request!
   action prefetchFailBeforeConnect(closeAccepted: bool): bool = all {
@@ -1310,6 +1325,7 @@ module popup_ccdp {
     popupSawProveRequest' = popupSawProveRequest,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
     credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
     outcomeHistory' = outcomeHistory, dupKeepTriggered' = dupKeepTriggered,
     keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -1389,6 +1405,7 @@ module popup_ccdp {
     popupSawProveRequest' = popupSawProveRequest,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
     credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
     outcomeHistory' = outcomeHistory, dupKeepTriggered' = dupKeepTriggered,
     keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -1405,7 +1422,7 @@ module popup_ccdp {
   }
 
   // Application Direct-Control `navigateAway(authorizationUrl)` (`REQ-POPUP-CONTROL-04A`,
-  // `specs/popup-transport.md:398-402`, `ceremony.ts:239-248`, `connection.ts:531-540, 625-641`):
+  // `specs/popup-transport.md:398-402`, `ceremony.ts:242-251`, `connection.ts:531-540, 625-641`):
   //   1. Handle lost/closed (`not(appOpenerHandleAlive)` or `popupDoc != DocPrefetch`):
   //      fails ceremony (`lostAtNavTriggered`) while keeping transport open (`REQ-POPUP-LIFE-07`).
   //   2. Handle usable & browser refuses `location.replace` (`navRefused == true`):
@@ -1522,6 +1539,7 @@ module popup_ccdp {
     popupSawProveRequest' = popupSawProveRequest,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
     credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
     dupKeepTriggered' = dupKeepTriggered,
     keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -1570,6 +1588,7 @@ module popup_ccdp {
     popupSawProveRequest' = popupSawProveRequest,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
     credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
     outcomeHistory' = outcomeHistory, dupKeepTriggered' = dupKeepTriggered,
     keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -1623,6 +1642,7 @@ module popup_ccdp {
     popupSawProveRequest' = popupSawProveRequest,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
     credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
     outcomeHistory' = outcomeHistory, dupKeepTriggered' = dupKeepTriggered,
     keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -1683,6 +1703,7 @@ module popup_ccdp {
     popupSawProveRequest' = popupSawProveRequest,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
     credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
     outcomeHistory' = outcomeHistory, dupKeepTriggered' = dupKeepTriggered,
     keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -1751,6 +1772,7 @@ module popup_ccdp {
     popupSawProveRequest' = popupSawProveRequest,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
     credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
     dupKeepTriggered' = dupKeepTriggered,
     keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -1801,6 +1823,7 @@ module popup_ccdp {
     popupSawProveRequest' = popupSawProveRequest,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
     credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
     outcomeHistory' = outcomeHistory, dupKeepTriggered' = dupKeepTriggered,
     keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -1818,7 +1841,7 @@ module popup_ccdp {
 
   // Callback fails locally when opener is lost OR live opener stays silent after
   // Callback sent its handshake request (`specs/popup-transport.md:364-370`,
-  // `specs/ccdp.md:227-232, 1017-1021`, `callback.ts:140-156`, `openerCause.ts:8-10`):
+  // `specs/ccdp.md:234-239, 1024-1028`, `callback.ts:140-156`, `openerCause.ts:8-10`):
   // drops the OAuth return and navigates to the opener-cause document (`DocOpenerCause`),
   // which then requests `window.close()` via `openerCauseClose`.
   action callbackFailNoOpener: bool = all {
@@ -1860,6 +1883,7 @@ module popup_ccdp {
     popupSawProveRequest' = popupSawProveRequest,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
     credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
     outcomeHistory' = outcomeHistory, dupKeepTriggered' = dupKeepTriggered,
     keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -1915,6 +1939,7 @@ module popup_ccdp {
     popupSawProveRequest' = popupSawProveRequest,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
     credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
     outcomeHistory' = outcomeHistory, dupKeepTriggered' = dupKeepTriggered,
     keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -1930,7 +1955,7 @@ module popup_ccdp {
     bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
   }
 
-  // Opener-cause document requests window closure (`specs/ccdp.md:884-887`,
+  // Opener-cause document requests window closure (`specs/ccdp.md:891-894`,
   // `openerCause.ts:8-10`): when accepted, clears `appOpenerHandleAlive` so
   // `appDetectWindowLost` settles the ceremony cleanly; when refused, stays open.
   action openerCauseClose(closeAccepted: bool): bool = all {
@@ -1967,6 +1992,7 @@ module popup_ccdp {
     popupSawProveRequest' = popupSawProveRequest,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
     credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
     outcomeHistory' = outcomeHistory, dupKeepTriggered' = dupKeepTriggered,
     keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -1982,7 +2008,7 @@ module popup_ccdp {
     bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
   }
 
-  // Honest technical failure on Callback after connecting (`specs/ccdp.md:359, 957-959`,
+  // Honest technical failure on Callback after connecting (`specs/ccdp.md:366, 964-966`,
   // `callback.ts:127-145`, `callback.test.ts:232-239, 386-391`)
   action callbackSendCeremonyFailed(closeAccepted: bool): bool = all {
     popupDoc == DocCallback,
@@ -2032,6 +2058,7 @@ module popup_ccdp {
     popupSawProveRequest' = popupSawProveRequest,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
     credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
     outcomeHistory' = outcomeHistory, dupKeepTriggered' = dupKeepTriggered,
     keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -2101,6 +2128,7 @@ module popup_ccdp {
     retiredDeliveryCount' = retiredDeliveryCount,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
     proverDeliveries' = proverDeliveries, outcomeHistory' = outcomeHistory,
     dupKeepTriggered' = dupKeepTriggered,
     keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -2155,6 +2183,7 @@ module popup_ccdp {
     popupSawProveRequest' = popupSawProveRequest,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
     credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
     outcomeHistory' = outcomeHistory, dupKeepTriggered' = dupKeepTriggered,
     keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -2222,6 +2251,7 @@ module popup_ccdp {
     popupSawProveRequest' = popupSawProveRequest,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
     credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
     outcomeHistory' = outcomeHistory, dupKeepTriggered' = dupKeepTriggered,
     keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -2294,6 +2324,7 @@ module popup_ccdp {
     popupSawProveRequest' = popupSawProveRequest,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
     credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
     outcomeHistory' = outcomeHistory, dupKeepTriggered' = dupKeepTriggered,
     keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -2359,6 +2390,7 @@ module popup_ccdp {
     popupSawProveRequest' = popupSawProveRequest,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
     credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
     outcomeHistory' = outcomeHistory, dupKeepTriggered' = dupKeepTriggered,
     keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -2426,6 +2458,7 @@ module popup_ccdp {
     popupSawProveRequest' = popupSawProveRequest,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
     credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
     outcomeHistory' = outcomeHistory,
     keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -2481,6 +2514,7 @@ module popup_ccdp {
     popupSawProveRequest' = popupSawProveRequest,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
     credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
     outcomeHistory' = outcomeHistory, dupKeepTriggered' = dupKeepTriggered,
     keeperPolicyMismatchTriggered' = keeperPolicyMismatchTriggered,
@@ -2531,6 +2565,7 @@ module popup_ccdp {
     popupSawProveRequest' = popupSawProveRequest,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
     credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
     outcomeHistory' = outcomeHistory, dupKeepTriggered' = dupKeepTriggered,
     keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -2612,6 +2647,7 @@ module popup_ccdp {
     retiredDeliveryCount' = retiredDeliveryCount,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
     credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
     outcomeHistory' = outcomeHistory, dupKeepTriggered' = dupKeepTriggered,
     keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -2701,6 +2737,7 @@ module popup_ccdp {
     popupSawProveRequest' = popupSawProveRequest,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
     credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
     outcomeHistory' = outcomeHistory, dupKeepTriggered' = dupKeepTriggered,
     keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -2765,6 +2802,7 @@ module popup_ccdp {
     popupSawProveRequest' = popupSawProveRequest,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
     credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
     outcomeHistory' = outcomeHistory, dupKeepTriggered' = dupKeepTriggered,
     keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -2832,6 +2870,7 @@ module popup_ccdp {
     popupSawProveRequest' = popupSawProveRequest,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
     credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
     outcomeHistory' = outcomeHistory, dupKeepTriggered' = dupKeepTriggered,
     keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -2848,7 +2887,7 @@ module popup_ccdp {
   }
 
   // --- Unified Application Receive Dispatcher (`connection.ts:299-351`,
-  //     `ceremony.ts:225-269`, `sequence.ts:37-118`) -------------------------
+  //     `ceremony.ts:226-272`, `sequence.ts:37-118`) -------------------------
   // Checks:
   //   1. Non-active / retired carriers -> completely inert (audited on ALL fields
   //      including `appConnClosed` and `appPendingPort`!).
@@ -3206,6 +3245,7 @@ module popup_ccdp {
         popupSawProveRequest' = popupSawProveRequest,
         proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
         proverProofPort' = proverProofPort,
+        proverProofOps' = proverProofOps,
         hsReq' = hsReq, nextPortId' = nextPortId, swKeeper' = swKeeper,
         credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
         dupKeepTriggered' = dupKeepTriggered,
@@ -3270,6 +3310,7 @@ module popup_ccdp {
     popupSawProveRequest' = popupSawProveRequest,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
     credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
     outcomeHistory' = outcomeHistory, dupKeepTriggered' = dupKeepTriggered,
     keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -3340,6 +3381,7 @@ module popup_ccdp {
     popupSawProveRequest' = popupSawProveRequest,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
     credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
     outcomeHistory' = outcomeHistory, dupKeepTriggered' = dupKeepTriggered,
     keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -3402,6 +3444,7 @@ module popup_ccdp {
     popupSawProveRequest' = popupSawProveRequest,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
     credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
     outcomeHistory' = outcomeHistory, dupKeepTriggered' = dupKeepTriggered,
     keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -3468,6 +3511,7 @@ module popup_ccdp {
     popupSawProveRequest' = popupSawProveRequest,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
     credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
     outcomeHistory' = outcomeHistory, dupKeepTriggered' = dupKeepTriggered,
     keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -3540,6 +3584,7 @@ module popup_ccdp {
     popupSawProveRequest' = popupSawProveRequest,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
     credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
     outcomeHistory' = outcomeHistory, dupKeepTriggered' = dupKeepTriggered,
     keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -3805,6 +3850,7 @@ module popup_ccdp {
     lastRetiredPreState' = noRetiredPreState,
     retiredDeliveryCount' = retiredDeliveryCount,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
     credentialHandoffs' = credentialHandoffs, outcomeHistory' = outcomeHistory,
     dupKeepTriggered' = dupKeepTriggered,
     keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -3819,7 +3865,7 @@ module popup_ccdp {
   }
 
   // Honest Prover tracks its own required operations (`"notary"` and `"zk"`,
-  // `specs/ccdp.md:600-606, 621-631, 866-875`), allowing overlap between distinct
+  // `specs/ccdp.md:607-613, 628-638, 873-882`), allowing overlap between distinct
   // operations while enforcing started -> finished per operation!
   action proverEmitOperationEvent(op: str, ph: str): bool = all {
     popupDoc == DocProverIsolated,
@@ -3865,6 +3911,7 @@ module popup_ccdp {
     popupSawProveRequest' = popupSawProveRequest,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
     credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
     outcomeHistory' = outcomeHistory, dupKeepTriggered' = dupKeepTriggered,
     keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -3922,6 +3969,7 @@ module popup_ccdp {
     popupSawProveRequest' = popupSawProveRequest,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
     credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
     outcomeHistory' = outcomeHistory, dupKeepTriggered' = dupKeepTriggered,
     keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -3938,7 +3986,7 @@ module popup_ccdp {
   }
 
   // Honest Prover completes proving:
-  //   - `succeeded == true`  (`REQ-CCDP-08B`, `TEST-CCDP-08B`, `specs/ccdp.md:600-631, 866-875, 1075-1078`,
+  //   - `succeeded == true`  (`REQ-CCDP-08B`, `TEST-CCDP-08B`, `specs/ccdp.md:607-638, 873-882, 1082-1085`,
   //     `prover.ts:225-230`): requires BOTH `"notary"` and `"zk"` operations `"finished"`
   //     (notarized profile); sends `MsgIdentityProof`, then calls `connection.close()`
   //     retiring the Prover endpoint and emitting `CtrlDocumentDeparted` EVEN WHEN the
@@ -3970,6 +4018,7 @@ module popup_ccdp {
         popupPort' = -1,
         popupPortStarted' = false,
         proverProofPort' = popupPort,
+        proverProofOps' = popupOps,
         appOpenerHandleAlive' = if (closeAccepted) false else appOpenerHandleAlive
       } else if (closeAccepted) all {
         ports' = ports.put(popupPort, {
@@ -3982,6 +4031,7 @@ module popup_ccdp {
         popupPort' = -1,
         popupPortStarted' = false,
         proverProofPort' = proverProofPort,
+        proverProofOps' = proverProofOps,
         appOpenerHandleAlive' = false
       } else all {
         // Browser refused closure under REQ-CCDP-08A
@@ -3992,6 +4042,7 @@ module popup_ccdp {
         popupPort' = popupPort,
         popupPortStarted' = popupPortStarted,
         proverProofPort' = proverProofPort,
+        proverProofOps' = proverProofOps,
         appOpenerHandleAlive' = appOpenerHandleAlive
       }
     },
@@ -4072,6 +4123,7 @@ module popup_ccdp {
     popupSawProveRequest' = popupSawProveRequest,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
     credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
     outcomeHistory' = outcomeHistory, dupKeepTriggered' = dupKeepTriggered,
     keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -4092,7 +4144,7 @@ module popup_ccdp {
   // connection before Bridge re-entered): closes the departing Prover's port end,
   // clears Prover's private return/op state, and allows Bridge to authenticate via
   // the real 3-step handshake and try delivering forged `MsgIdentityProof` or
-  // `MsgUserDenied` during `PhaseProving` (`ceremony.test.ts:982-992`)!
+  // `MsgUserDenied` during `PhaseProving` (`ceremony.test.ts:993-1003`)!
   action popupNavigatesToBridgeDuringProving: bool = all {
     appPhase == PhaseProving,
     appOutcome == OutcomeNone,
@@ -4139,6 +4191,7 @@ module popup_ccdp {
     retiredDeliveryCount' = retiredDeliveryCount,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
     credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
     outcomeHistory' = outcomeHistory, dupKeepTriggered' = dupKeepTriggered,
     keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -4194,6 +4247,7 @@ module popup_ccdp {
     popupSawProveRequest' = popupSawProveRequest,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
     credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
     outcomeHistory' = outcomeHistory, dupKeepTriggered' = dupKeepTriggered,
     keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -4255,6 +4309,7 @@ module popup_ccdp {
     popupSawProveRequest' = popupSawProveRequest,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
     credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
     outcomeHistory' = outcomeHistory, dupKeepTriggered' = dupKeepTriggered,
     keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -4306,6 +4361,7 @@ module popup_ccdp {
     popupSawProveRequest' = popupSawProveRequest,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
       credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
       outcomeHistory' = outcomeHistory, dupKeepTriggered' = dupKeepTriggered,
       keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -4322,7 +4378,7 @@ module popup_ccdp {
     }
   }
 
-  // Application cancels locally (`ceremony.ts:298-307`, `connection.ts:649-665`)
+  // Application cancels locally (`ceremony.ts:301-310`, `connection.ts:649-665`)
   action appLocalCancel: bool = all {
     appOrigin == "app",
     appOutcome == OutcomeNone,
@@ -4400,6 +4456,7 @@ module popup_ccdp {
     popupSawProveRequest' = popupSawProveRequest,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
     credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
     dupKeepTriggered' = dupKeepTriggered,
     keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -4461,6 +4518,7 @@ module popup_ccdp {
     popupSawProveRequest' = popupSawProveRequest,
     proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
     proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
     credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
     outcomeHistory' = outcomeHistory, dupKeepTriggered' = dupKeepTriggered,
     keeperExpiredTriggered' = keeperExpiredTriggered,
@@ -4739,11 +4797,12 @@ module popup_ccdp {
     ((appOutcome == OutcomeProof or appOutcome == OutcomeDenied) implies terminalDeliveryOrigin == "ccdp") and
     (appOutcome == OutcomeDenied implies appProvingObs.keys().size() == 0)
 
-  // 9. REQ-CCDP-06 / REQ-CCDP-08B / TEST-CCDP-08B (`specs/ccdp.md:866-875, 897-901, 1075-1078`):
+  // 9. REQ-CCDP-06 / REQ-CCDP-08B / TEST-CCDP-08B (`specs/ccdp.md:873-882, 904-908, 1082-1085`):
   //    (a) `OutcomeProof` requires BOTH required notarized buckets (`"notary"` & `"zk"`)
   //        to have been observed `"finished"` on the CCDP channel.
   //    (b) Once Prover emits `MsgIdentityProof` on `proverProofPort`, BOTH required
-  //        Prover operations (`"notary"` & `"zk"`) must be `"finished"` in `popupOps`
+  //        Prover operations (`"notary"` & `"zk"`) must be `"finished"` in `proverProofOps`
+  //        (preserved across later `popupUserClose`)
   //        AND that Prover endpoint is retired (`not(popupOpen)` and `popupPort != proverProofPort`),
   //        even when the browser refuses `window.close()`!
   val inv_proof_completion_and_retirement =
@@ -4752,8 +4811,8 @@ module popup_ccdp {
       opHasState(appProvingObs, "zk", "finished")
     )) and
     (proverProofPort != -1 implies (
-      opHasState(popupOps, "notary", "finished") and
-      opHasState(popupOps, "zk", "finished") and
+      opHasState(proverProofOps, "notary", "finished") and
+      opHasState(proverProofOps, "zk", "finished") and
       ports.keys().contains(proverProofPort) and
       not(ports.get(proverProofPort).popupOpen) and
       popupPort != proverProofPort
@@ -4771,7 +4830,7 @@ module popup_ccdp {
     inv_proof_completion_and_retirement
   )
 
-  // --- Scripted Regression & Reachability Tests (50 total) ------------------
+  // --- Scripted Regression & Reachability Tests (53 total) ------------------
 
   // Test 1: Happy DIP path with worker dispatch, direct navigateAway, ignored
   // Prefetch departure, overlapping notary+zk ops, and REQ-CCDP-08B Proof + close
@@ -4880,7 +4939,7 @@ module popup_ccdp {
       .then(appReceive) // inert after settlement
       .expect(appOutcome == OutcomeFailed and appSettleCount == 1 and not(appConnClosed) and inv_all)
 
-  // Test 6: Bridge re-entering during PhaseProving and sending MsgIdentityProof is REJECTED (`ceremony.test.ts:982-992`)
+  // Test 6: Bridge re-entering during PhaseProving and sending MsgIdentityProof is REJECTED (`ceremony.test.ts:993-1003`)
   run bridgeForgesProofInProvingRejectedTest =
     init
       .then(popupSendHandshakeReq).then(openerSendHandshakePort).then(popupVerifyAndEchoPort).then(appCompleteHandshake)
@@ -4898,7 +4957,7 @@ module popup_ccdp {
       .then(appReceive) // MUST reject Bridge result during PhaseProving!
       .expect(bridgeResultRejectedTriggered and appOutcome == OutcomeFailed and not(appConnClosed) and inv_all)
 
-  // Test 7: Bridge re-entering during PhaseProving and sending MsgUserDenied is REJECTED (`ceremony.test.ts:982-992`)
+  // Test 7: Bridge re-entering during PhaseProving and sending MsgUserDenied is REJECTED (`ceremony.test.ts:993-1003`)
   run bridgeForgesDenialInProvingRejectedTest =
     init
       .then(popupSendHandshakeReq).then(openerSendHandshakePort).then(popupVerifyAndEchoPort).then(appCompleteHandshake)
@@ -5156,7 +5215,7 @@ module popup_ccdp {
       .then(appReceive) // MUST reject -> OutcomeFailed (NOT OutcomeDenied!)
       .expect(appOutcome == OutcomeFailed and not(appConnClosed) and inv_all)
 
-  // Test 23: TEST-CCDP-08B (`specs/ccdp.md:1075-1078`, `prover.ts:225-230`):
+  // Test 23: TEST-CCDP-08B (`specs/ccdp.md:1082-1085`, `prover.ts:225-230`):
   // Proof sent + browser refuses `window.close()` STILL retires the Prover endpoint
   // (`not(ports.get(3).popupOpen)` & `popupPort == -1`) and emits `MsgIdentityProof`
   // BEFORE `CtrlDocumentDeparted`, while the popup window stays open!
@@ -5212,7 +5271,7 @@ module popup_ccdp {
       .then(appReceive) // MsgCeremonyFailed only
       .expect(popupDoc == DocPrefetch and popupEnded and appOutcome == OutcomeFailed and not(appConnClosed) and inv_all)
 
-  // Test 27: Prefetch pre-connect failure (`specs/ccdp.md:812-813`, `prefetch.ts:77-84`):
+  // Test 27: Prefetch pre-connect failure (`specs/ccdp.md:819-820`, `prefetch.ts:77-84`):
   // Prefetch sends handshake request, live opener stays silent -> closes popup -> Application detects window loss
   run prefetchFailBeforeConnectTest =
     init
@@ -5257,7 +5316,7 @@ module popup_ccdp {
 
   // Test 30: OAuth COOP severs opener handle -> Callback transitions to `DocOpenerCause`
   // without credential release -> opener-cause closes -> Application detects window loss
-  // (`specs/ccdp.md:227-232, 1017-1021, 1061-1062`, `callback.ts:140-156`, `connection.ts:465-468`)
+  // (`specs/ccdp.md:234-239, 1024-1028, 1068-1069`, `callback.ts:140-156`, `connection.ts:465-468`)
   run oauthCoopCallbackFailNoOpenerTest =
     init
       .then(popupSendHandshakeReq).then(openerSendHandshakePort).then(popupVerifyAndEchoPort).then(appCompleteHandshake)
@@ -5308,7 +5367,7 @@ module popup_ccdp {
         appConnClosed and appOutcome == OutcomeFailed and credentialHandoffs.length() == 0 and inv_all
       )
 
-  // Test 33: Honest technical failure on Callback after connecting (`specs/ccdp.md:359, 884-887, 957-959`,
+  // Test 33: Honest technical failure on Callback after connecting (`specs/ccdp.md:366, 891-894, 964-966`,
   // `callback.ts:127-145`, `callback.test.ts:232-239, 386-391`) — asserts MsgCeremonyFailed BEFORE departure!
   run callbackTechnicalFailureTest =
     init
@@ -5391,7 +5450,7 @@ module popup_ccdp {
       .expect(not(popupStartedSent) and popupEnded and appOutcome == OutcomeFailed and appConnClosed and inv_all)
 
   // Test 38: Application local cancellation with live handle closes popup immediately
-  // (`ceremony.ts:298-307`, `connection.ts:649-665`)
+  // (`ceremony.ts:301-310`, `connection.ts:649-665`)
   run appLocalCancelHandleAliveTest =
     init
       .then(popupSendHandshakeReq).then(openerSendHandshakePort).then(popupVerifyAndEchoPort).then(appCompleteHandshake)
@@ -5487,7 +5546,7 @@ module popup_ccdp {
 
   // --- Tests 43..50: 100% ALL-Variable Reachability & Direct Initializer Checks! ---
   // Tests 43..48 verify EVERY SINGLE ONE of the 6 `initAtProver` (dip x rk) variants
-  // AND EVERY SINGLE ONE of the 3 `initAtProverReady` (rk) variants against ALL 61
+  // AND EVERY SINGLE ONE of the 3 `initAtProverReady` (rk) variants against ALL 62
   // state variables via `FullSnapshot`; Tests 49..50 exercise `initAtProver` and
   // `initAtProverReady` directly through `loadSnapshot`!
 
@@ -5571,7 +5630,7 @@ module popup_ccdp {
       .expect(currentSnapshot == mkAtProverReadySnapshot(popupReturnKind) and inv_all)
 
   // Test 51: Invalid OAuth return fails ceremony (`OutcomeFailed`, NOT `OutcomeDenied`)
-  // without setting `proverReturnAdmittedTriggered` (`specs/ccdp.md:857-862`)!
+  // without setting `proverReturnAdmittedTriggered` (`specs/ccdp.md:864-869`)!
   run invalidReturnFailsCeremonyTest =
     init
       .then(popupSendHandshakeReq).then(openerSendHandshakePort).then(popupVerifyAndEchoPort).then(appCompleteHandshake)
@@ -5589,5 +5648,51 @@ module popup_ccdp {
         popupDoc == DocClosed and popupReturnKind == RetNone and popupEnded and
         appOutcome == OutcomeFailed and appPhase == PhaseTerminal and inv_all
       )
+
+
+  // Test 52: User closes a delivered Prover window after browser refused window.close()
+  // (`REQ-CCDP-08B` + `popupUserClose`): `inv_proof_completion_and_retirement` remains
+  // true because operation completion is preserved in `proverProofOps` across window close!
+  run proofCloseRefusedThenUserCloseTest =
+    init
+      .then(popupSendHandshakeReq).then(openerSendHandshakePort).then(popupVerifyAndEchoPort).then(appCompleteHandshake)
+      .then(prefetchRegisterAndDispatch).then(prefetchFinish).then(appReceive).then(appNavigateAwayToOAuth(false))
+      .then(oauthRedirectToCallback(RetAccepted))
+      .then(popupSendHandshakeReq).then(openerSendHandshakePort).then(popupVerifyAndEchoPort).then(appCompleteHandshake)
+      .then(callbackHandoffToProver(true)).then(appReceive)
+      .then(proverCheckKeeperEmpty)
+      .then(popupSendHandshakeReq).then(openerSendHandshakePort).then(popupVerifyAndEchoPort).then(appCompleteHandshake)
+      .then(proverEmitStarted).then(appReceive)
+      .then(proverReceiveMsg(true))
+      .then(proverEmitOperationEvent("notary", "started")).then(proverEmitOperationEvent("notary", "finished"))
+      .then(proverEmitOperationEvent("zk", "started")).then(proverEmitOperationEvent("zk", "finished"))
+      .then(appReceive).then(appReceive).then(appReceive).then(appReceive)
+      .then(proverFinishProving(true, false))
+      .then(appReceive)
+      .then(appReceive)
+      .then(popupUserClose)
+      .expect(
+        appOutcome == OutcomeProof and appConnClosed and popupDoc == DocClosed and
+        popupOps == Map() and opHasState(proverProofOps, "notary", "finished") and
+        opHasState(proverProofOps, "zk", "finished") and inv_all
+      )
+
+  // Test 53: After live-opener handshake timeout with refused window.close() (`popupEnded == true`),
+  // an ended Prover endpoint MUST NOT accept or refuse a late pending handshake offer (`REQ-POPUP-LIFE-02`,
+  // `port.ts:172-175, 209`).
+  run endedPopupRejectsLateHandshakeOfferTest =
+    init
+      .then(popupSendHandshakeReq).then(openerSendHandshakePort).then(popupVerifyAndEchoPort).then(appCompleteHandshake)
+      .then(prefetchRegisterAndDispatch).then(prefetchFinish).then(appReceive).then(appNavigateAwayToOAuth(false))
+      .then(oauthRedirectToCallback(RetAccepted))
+      .then(popupSendHandshakeReq).then(openerSendHandshakePort).then(popupVerifyAndEchoPort).then(appCompleteHandshake)
+      .then(callbackHandoffToProver(true)).then(appReceive)
+      .then(proverCheckKeeperEmpty)
+      .then(popupSendHandshakeReq)
+      .then(openerSendHandshakePort) // unacked port offer pending for popupGen
+      .then(proverFailFallbackUnavailable(false)) // refused close -> popupEnded = true, DocProverIsolated stays open
+      .expect(fallbackUnavailableTriggered and popupEnded and popupDoc == DocProverIsolated and popupPort == -1 and inv_all)
+      .then(popupVerifyAndEchoPort)
+      .fail()
 
 }

@@ -1,6 +1,6 @@
 /* ============================================================================
  * libID 1B Popup Transport + CCDP Multi-Origin Browser Security Model (Tamarin)
- * Target specifications (pinned at libid@efcd296):
+ * Target specifications (pinned at libid@4c6738e3):
  *   - specs/popup-transport.md (SP-POPUP-01..06, REQ-POPUP-ALLOW-01..06,
  *                               REQ-POPUP-CONT-01..08, REQ-POPUP-CONTROL-01..08,
  *                               REQ-POPUP-FAIL-02)
@@ -8,13 +8,13 @@
  *   - specs/ceremony-common.md (SP-DELIVERY-01)
  *   - specs/oauth-bridge.md    (REQ-BRIDGE-01..04)
  *   - specs/platform-ceremonies.md (REQ-PLAT-34A GitHub `iss` mix-up defense)
- * Implementation references (libid@efcd296):
+ * Implementation references (libid@4c6738e3, pre-#401 PortKeeper):
  *   - ts/packages/popup/src/{port.ts, keeper.ts, worker.ts, connection.ts}
  *   - ts/packages/ceremony/src/ccdp/documents/{prefetch.ts, callback.ts, prover.ts}
  *   - ts/packages/ceremony/src/platforms/{oauthReturn.ts, index.ts, notarized/validation.ts}
  *
  * Deployment scope: models the split-origin deployment (`bridgeOrigin != ccdpOrigin`,
- * `specs/ccdp.md:1022-1027`), where Bridge ("bridge") and CCDP ("ccdp") are
+ * `specs/ccdp.md:1029-1034`), where Bridge ("bridge") and CCDP ("ccdp") are
  * separate browser origins. Browser-channel verifier secrecy (`sp_ccdp_01_code_verifier_secrecy`)
  * covers browser transport confidentiality prior to authorized token-exchange
  * disclosure (`specs/ceremony-common.md:1034-1050`).
@@ -38,7 +38,7 @@
  *     `ProverCanConsumeReturn(~popWin, ~connId)`, `ProverCanRedeem(~popWin, ~connId)`)
  *     across mutually exclusive admission (`Prover_Admit_Return_Code`), denial
  *     (`Prover_Validate_Return_And_Deliver_Denial`), and invalid-return rejection
- *     (`Prover_Reject_Invalid_Return`) transitions (`specs/ccdp.md:356-359, 463-470`,
+ *     (`Prover_Reject_Invalid_Return`) transitions (`specs/ccdp.md:363-366, 470-477`,
  *     `prover.ts:135-143, 211-214, 255-267`), making `REQ-PLAT-34A`
  *     (`iss = 'github_oauth'`) independently load-bearing BEFORE redemption or
  *     denial classification!
@@ -264,7 +264,7 @@ rule Prefetch_Verify_And_Ready:
   [ !PortAck(~portId, ~connId),
     !PortPrefetchDone(~portId) ]
 
-/* Phase 1 receipt (`ceremony.ts:225-228`): Application receives prefetch-dispatch
+/* Phase 1 receipt (`ceremony.ts:226-231`): Application receives prefetch-dispatch
  * on the active Prefetch carrier (`AppUsedCarrier` happens strictly BEFORE retirement!). */
 rule App_Receive_PrefetchDone:
   [ !AppCeremony(~appWin, ~connId, ~cv)[no_precomp],
@@ -276,7 +276,7 @@ rule App_Receive_PrefetchDone:
       AppReceivedPrefetchOnce(~connId) ]->
   [ !AppReadyToAuthorize(~appWin, ~connId, ~popWin, ~portId) ]
 
-/* Direct navigateAway (`REQ-POPUP-CONTROL-04A`, `ceremony.ts:239-248`, `connection.ts:625-641`):
+/* Direct navigateAway (`REQ-POPUP-CONTROL-04A`, `ceremony.ts:242-251`, `connection.ts:625-641`):
  * Retires Prefetch's carrier (`AppCarrierRetired`) and navigates popup directly
  * to OAuth carrying `pkce_ch(~cv)` privately! */
 rule App_NavigateAway_To_OAuth:
@@ -321,7 +321,9 @@ rule OAuth_Issue_Code_Attacker_GitHub:
   [ OAuthServerCode(~atkCode, atkCc, 'github_oauth'),
     Out(~atkCode) ]
 
-/* RFC 9207 Mix-Up Oracle: malicious issuer `'evil_oauth'` observes `cc` */
+/* RFC 9207 Mix-Up Oracle: malicious issuer `'evil_oauth'` issues a code bound
+ * to `cc` without leaking `cc` via `Out(cc)` (see README on `cc` confidentiality
+ * scope for `sp_ccdp_01_proof_matches_issued_oauth_code`). */
 rule OAuth_Issue_Code_EvilIss_Mixup:
   [ !PopupAtOAuth(~popWin, ~appWin, ~connId, cc)[no_precomp],
     Fr(~evilCode) ]
@@ -492,7 +494,7 @@ rule Prover_Reject_Invalid_Return:
       ProverRejectedReturn(~popWin, ~connId, $iss) ]->
   [ ]
 
-/* Application proof assembly (`notarized/validation.ts:43-52`, `specs/ccdp.md:494-502`):
+/* Application proof assembly (`notarized/validation.ts:43-52`, `specs/ccdp.md:501-509`):
  * Accepts independent symbolic `proofCc` without comparing it against `pkce_ch(~cv)`;
  * `proofCc = pkce_ch(cv)` is PROVED as a theorem in `sp_ccdp_01_proof_matches_issued_oauth_code`! */
 rule App_Accept_IdentityProof:
@@ -585,17 +587,17 @@ rule Attack_Bridge_Reads_ProveIdentity:
   -->
   [ Out(~cv) ]
 
-/* End-to-End Cross-Tab PortKeeper Finding (`worker.ts:40-46, 108-118`,
+/* End-to-End Cross-Tab PortKeeper Finding (pre-#401 `worker.ts:40-46, 108-118`,
  * `prover.ts:46-53`, `oauthReturn.ts:75-125`; assumes public `connId`, known
- * Application origin `'app'`, and GitHub profile return format) */
+ * Application origin `'app'`, and arbitrary attacker-chosen return/issuer). */
 rule Attack_Open_Rogue_Fallback_Tab:
-  [ In(~connId), Fr(~rogueWin) ]
+  [ In(~connId), Fr(~rogueWin), In(inRet) ]
   --[ RogueFallbackTabOpened(~rogueWin, ~connId) ]->
   [ ProverCanClaim(~rogueWin),
-    !ProverFallback(~rogueWin, ~connId, 'app', state_v1(~connId), 'access_denied', 'github_oauth') ]
+    !ProverFallback(~rogueWin, ~connId, 'app', state_v1(~connId), inRet, $iss) ]
 
 /* ============================================================================
- * 6. Lemmas: Provenance, Reachability, Security Guarantees & Finding (16 total)
+ * 6. Lemmas: Provenance, Reachability, Security Guarantees & Finding (17 total)
  * ============================================================================ */
 
 /* Inductive popup-window disjointness: no window bound to an honest Application
@@ -635,7 +637,7 @@ lemma sp_popup_cont_one_shot_keeper_claim [reuse, heuristic={keeper_tactic}]:
     & SWPortClaimed(connId2, portId, peer2) @ #j
     ==> #i = #j & connId1 = connId2 & peer1 = peer2"
 
-/* Per-document one-shot return consumption (`specs/ccdp.md:356-359, 463-470`, `prover.ts:135-143`) */
+/* Per-document one-shot return consumption (`specs/ccdp.md:363-366, 470-477`, `prover.ts:135-143`) */
 lemma req_ccdp_prover_consumes_return_at_most_once [reuse, heuristic={return_tactic}]:
   "All popWin connId #i #j.
     ProverConsumedReturn(popWin, connId) @ #i
@@ -662,7 +664,7 @@ lemma sp_ccdp_01_proof_matches_issued_oauth_code [heuristic={proof_tactic}]:
         & (Ex #o. OAuthReturnIssued(app, connId, code, 'github_oauth') @ #o & #o < #i)
         & not(Ex app2 connId2 cv2 proofCc2 #j. AppAcceptedProof(app2, connId2, code, cv2, proofCc2) @ #j & not(#i = #j))"
 
-/* Single-decision honest OAuth authorization (`specs/ccdp.md:817-824`,
+/* Single-decision honest OAuth authorization (`specs/ccdp.md:824-831`,
  * `specs/platform-ceremonies.md:1549`): one authorization yields at most one
  * honest OAuth outcome (never two codes or contradictory code + denial). */
 lemma oauth_single_honest_outcome [heuristic={oauth_tactic}]:
