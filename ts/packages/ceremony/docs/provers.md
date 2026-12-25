@@ -17,6 +17,14 @@ failures throw with operation context. Platform code has no popup connection.
 admission, denial, delivery and cleanup. Its private capture never reaches a
 prover.
 
+A code can run out before the token session is ready to send it. Where the version
+declares `renewal` and the Callback said when it began, the context carries a
+[CodeRenewal](../src/platforms/context.ts). The prover asks it once, just before its
+only token request: a code within 3 s of its end is dropped unsent, and
+[renewAuthorization](../src/ccdp/documents/renewAuthorization.ts) offers the person a
+button that opens the platform again for the same request. The answer returns through
+`/ccdp/v1/prover/renewal`.
+
 Validate the return, state and required inputs before credential use. Each
 version declares its return rules (transport, credential field, rejected
 fields, issuer). [One parser](../src/platforms/oauthReturn.ts) decodes every value
