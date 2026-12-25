@@ -1111,8 +1111,6 @@ type Landed = {
   txHashes: Hex[]
   blockNumber: number
   holdings: Holding[]
-  /// The root operation's own transactions. Unset, the relayer ran none.
-  root?: { txHashes: Hex[]; blockNumber: number }
 }
 
 type WaitOptions = {
@@ -1130,8 +1128,6 @@ type WaitOptions = {
 /// shows it landed anyway, as below for a dropped request. With `client` and
 /// `connected`, also the wallet's `holdings` of its claimed tokens at the
 /// inclusion block, net of the swap and the refund.
-/// For a batch that queues a root operation the relayer runs, it waits for
-/// that too, as `root`, and throws `RootNotExecuted` when it did not run.
 /// A request the relayer dropped, past its receipt's lag, is `UnknownRequest`:
 /// with `client` and `connected` the chain answers instead, settled once the
 /// wallet has code and each key its session, at the latest block, with no
@@ -1212,9 +1208,8 @@ async function settle(
       if (!settled) throw cancelled()
       return included(settled, end)
     }
-    if (s.status === 'included' && !s.reverted) {
-      if (!stepRuns(s)) return included(s, end)
-    } else if (s.status === 'included') {
+    if (s.status === 'included' && !s.reverted) return included(s, end)
+    if (s.status === 'included') {
       // Anyone may send a copy of the signed batch; the relayer's reverts once one landed,
       // at or before its block, which the client's chain must reach first.
       await reach(BigInt(s.blockNumber as number), end)
@@ -1228,14 +1223,12 @@ async function settle(
   throw timedOut(id, timeoutMs)
 
   // The balances are read at the batch's block, which the client's chain must reach first.
-  async function included({ root, ...s }: RelayStatus, end: number): Promise<Landed> {
-    if (root && (root.status !== 'included' || root.reverted)) throw new RootNotExecuted(root)
+  async function included(s: RelayStatus, end: number): Promise<Landed> {
     const blockNumber = s.blockNumber as number
     if (client && connected) await reach(BigInt(blockNumber), end)
     const holdings =
       client && connected ? await balances(client, connected, BigInt(blockNumber)) : []
-    const ran = root && { txHashes: root.txHashes ?? [], blockNumber: root.blockNumber as number }
-    return { txHashes: s.txHashes, blockNumber, holdings, ...(ran && { root: ran }) }
+    return { txHashes: s.txHashes, blockNumber, holdings }
   }
 }
 
@@ -1309,31 +1302,6 @@ type RelayStatus = {
   blockNumber?: number
   reverted?: boolean
   error?: unknown
-  /// Null when the relayer runs no queued operation.
-  root?: RootStep | null
-}
-
-/// Whether the relayer has yet to settle the request's root operation.
-const stepRuns = ({ root }: RelayStatus) =>
-  root ? ['waiting', 'queued', 'sent'].includes(root.status) : false
-
-/// The relayer's `executeRoot` of the one root operation a batch queued.
-export type RootStep = Omit<RelayStatus, 'status' | 'root' | 'txHashes'> & {
-  /// `waiting` for the batch to land; `skipped` when the batch brought none, as
-  /// one that did not repay.
-  status: RelayStatus['status'] | 'waiting' | 'skipped'
-  /// Unset while `waiting`, and when `skipped`.
-  txHashes?: Hex[]
-}
-
-/// The batch landed, but the relayer did not run the root operation it queued.
-/// It may still be queued, or run or cancelled by someone else: the wallet's
-/// state decides.
-export class RootNotExecuted extends Error {
-  override readonly name = 'RootNotExecuted'
-  constructor(readonly root: RootStep) {
-    super(`the batch landed, but its root operation did not run: ${root.status}`)
-  }
 }
 
 /// A request the relayer no longer holds, its key not connected.

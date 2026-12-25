@@ -457,24 +457,6 @@ wei throws `ZeroRefundLeaf`; `agentPolicy` refuses a `maxFeePerGas`,
 fallback for them. A
 repay batch that fails ends the identity's sponsorship.
 
-## A root operation
-
-`unlink`, `setThreshold` and the wallet's other root operations run in two
-transactions: a batch queues one, and `executeRoot` runs it after the wallet's
-`rootDelay`. The relayer sends the second one itself, paid by the batch's
-refund, when the batch queues exactly one and the delay is at most the
-config's `maxRootDelaySeconds`. `waitFor` then returns once both have landed,
-with the second one's `{ txHashes, blockNumber }` as `root`.
-
-- `RootNotExecuted { root }`: the batch landed, and the relayer did not run the
-  operation. Someone else may have run or cancelled it, so read the wallet.
-  Still queued, anyone can send its `executeRoot`.
-- No `root` in the result: the relayer ran none. After a longer delay anyone
-  sends `executeRoot(keccak256(data))`.
-
-This package signs no batch that queues one, so `connect` and `relaySession`
-refuse a quote whose `minRefund` pays for a second transaction.
-
 ## Known limits
 
 - Once the relayer drops a request's row, `waitFor` reads the chain, which
