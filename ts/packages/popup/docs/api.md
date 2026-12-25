@@ -365,8 +365,10 @@ exposing only the caller's exact opaque fragment on `popupWindow.fragment`
 mutation changes nothing, and never puts the caller fragment or capability in
 durable storage or a diagnostic (and never puts the caller fragment in the
 worker). `accept` takes both the snapshot and any continuity capability from
-the window and drops them when that endpoint ends; an isolated document, or one
-accepted without `isolationFallbackUrl`, keeps no fragment snapshot.
+the window (clearing `popupWindow.fragment` synchronously, so callers must read
+`popupWindow.fragment` before calling `accept`) and drops them when that
+endpoint ends; an isolated document, or one accepted without
+`isolationFallbackUrl`, keeps no fragment snapshot.
 
 ```ts
 PopupConnection.accept(popupWindow, {

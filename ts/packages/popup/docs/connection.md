@@ -23,9 +23,11 @@ delivery across carrier retirement or replay messages lost during navigation.
 type ConnectionVersion = 1
 ```
 
-`ConnectionVersion` exact-matches the connection's private authentication,
-carrier, signaling, framing, and continuity controls. It does not version or
-describe any caller protocol.
+`ConnectionVersion` exact-matches the connection's private cross-origin
+authentication, carrier, signaling, and framing controls. It does not version
+or describe any caller protocol. Same-origin continuity records between a popup
+document and its host-deployed Service Worker (`@libid/popup/worker`) require
+matching `@libid/popup` releases (see [Versioning](#versioning)).
 
 ### Connection ID
 
@@ -176,8 +178,8 @@ constructs a `PortKeeper`. `PopupWindow.current()` captures the popup document,
 its opener, and the origin's host-registered Service Worker registrations. By
 default a keep uses the registration that will control the destination URL and
 a claim asks every registration on the origin at once, so the port is found
-whichever registration controls the claiming document, including after a
-non-participating hop. With `scope`, keep and claim use the registration with
+whichever registration controls the claiming document. With `scope`, keep and
+claim use the registration with
 exactly that same-origin scope and no other. In both modes the registration
 may not exist yet when the hop begins; the keep waits up to the keeper reply
 deadline for it to activate, including through the interval an engine exposes
@@ -418,6 +420,7 @@ interface MessageType<M extends Message> {
 
 declare class PopupWindow {
   readonly opened: boolean
+  readonly fragment: string
 
   /** @internal PopupConnection.connect calls this after exact validation. */
   bind(source: WindowProxy): void
@@ -890,10 +893,14 @@ continuity.
 ## Versioning
 
 The package supplies one `ConnectionVersion` to both endpoints; there is no
-runtime negotiation. The unpublished implementation remains at version 1.
-After publication, breaking private authentication, carrier, signaling, framing,
-or continuity changes increment it independently of every caller protocol;
-compatible changes keep the version.
+runtime negotiation. Breaking cross-origin authentication, carrier, signaling,
+or framing changes increment `ConnectionVersion` independently of every caller
+protocol; compatible changes keep the version. Same-origin continuity records
+between a popup document and its host-deployed Service Worker (`@libid/popup/worker`)
+use exact-key schema validation and require matching `@libid/popup` releases on
+that origin (a page/worker mismatch fails closed rather than negotiating), so
+continuity upgrades do not break independently deployed cross-origin
+applications.
 
 ## Authenticated peer origin
 

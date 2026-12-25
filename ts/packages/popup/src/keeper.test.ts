@@ -18,6 +18,7 @@ import { CONNECTION_VERSION } from './message.js'
 import { APP_ORIGIN, fakeScope, ID, OTHER_ID, tick } from './testing/fakes.js'
 import { PRESENCE_CHECK_MS } from './worker.js'
 
+const OTHER_APP_ORIGIN = 'https://other-app.example'
 const TOKEN = 'a'.repeat(64)
 const OTHER_TOKEN = 'b'.repeat(64)
 
@@ -86,6 +87,7 @@ describe('PortKeeper [POPUP-KEEPER-001/004]', () => {
     for (const raw of [
       'c=1&x=y%20z&x=dup+plus',
       '&leading-amp=1',
+      '#leading-hash=1',
       `${CLAIM_FRAGMENT_PREFIX}${OTHER_TOKEN}&nested=1`,
     ]) {
       const wrappedUrl = attachClaimToken(`https://popup.example/fallback#${raw}`, token)
@@ -118,18 +120,15 @@ describe('PortKeeper [POPUP-KEEPER-001/004]', () => {
 })
 
 describe('worker validation [POPUP-KEEPER-002]', () => {
-  it('rejects a duplicate keep for a live id and closes both ports', async () => {
+  it('rejects a duplicate keep for the same (id, claimToken) and closes both ports', async () => {
     const scope = fakeScope()
     const keeper = new PortKeeper(scope.worker)
     const first = new MessageChannel()
     const second = new MessageChannel()
     const departures = [nextMessage(first.port2), nextMessage(second.port2)]
     await keeper.keep(ID, first.port1, APP_ORIGIN, TOKEN)
-    await expect(keeper.keep(ID, second.port1, APP_ORIGIN, OTHER_TOKEN)).rejects.toThrow(
-      'keep-failed',
-    )
+    await expect(keeper.keep(ID, second.port1, APP_ORIGIN, TOKEN)).rejects.toThrow('keep-failed')
     expect(await keeper.claim(ID, TOKEN)).toBeNull()
-    expect(await keeper.claim(ID, OTHER_TOKEN)).toBeNull()
     await expect(scope.pending[0]).resolves.toBeUndefined()
     // Both applications learn their document departed.
     expect(await Promise.all(departures)).toEqual([
@@ -137,6 +136,33 @@ describe('worker validation [POPUP-KEEPER-002]', () => {
       { type: 'document-departed' },
     ])
     for (const channel of [first, second]) channel.port2.close()
+  })
+
+  it('isolates concurrent keeps for the same id under distinct claimTokens without eviction', async () => {
+    const scope = fakeScope()
+    const keeper = new PortKeeper(scope.worker)
+    const victim = new MessageChannel()
+    const rogue = new MessageChannel()
+    const rogueDup = new MessageChannel()
+    await keeper.keep(ID, victim.port1, APP_ORIGIN, TOKEN)
+    // A second KEEP under the same connectionId with a distinct claimToken must not evict victim.
+    await keeper.keep(ID, rogue.port1, OTHER_APP_ORIGIN, OTHER_TOKEN)
+    // Even a duplicate KEEP colliding on OTHER_TOKEN must leave TOKEN untouched.
+    const dupDepartures = [nextMessage(rogue.port2), nextMessage(rogueDup.port2)]
+    await expect(keeper.keep(ID, rogueDup.port1, OTHER_APP_ORIGIN, OTHER_TOKEN)).rejects.toThrow(
+      'keep-failed',
+    )
+    expect(await Promise.all(dupDepartures)).toEqual([
+      { type: 'document-departed' },
+      { type: 'document-departed' },
+    ])
+    const restored = await keeper.claim(ID, TOKEN)
+    expect(restored?.peerOrigin).toBe(APP_ORIGIN)
+    const pending = nextMessage(restored!.port)
+    victim.port2.postMessage({ type: 'victim-intact' })
+    expect(await pending).toEqual({ type: 'victim-intact' })
+    restored!.port.close()
+    for (const channel of [victim, rogue, rogueDup]) channel.port2.close()
   })
 
   it('ignores a client from another origin, which the keeper treats as absent', async () => {
@@ -162,6 +188,45 @@ describe('worker validation [POPUP-KEEPER-002]', () => {
     channel.port1.postMessage('still open')
     expect(await received).toBe('still open')
     expect(scope.pending).toHaveLength(0)
+  })
+
+  it('fails fast on legacy pre-token keep/claim records without leaking ports or evicting held entries', async () => {
+    const scope = fakeScope()
+    const keeper = new PortKeeper(scope.worker)
+    const heldChannel = new MessageChannel()
+    await keeper.keep(ID, heldChannel.port1, APP_ORIGIN, TOKEN)
+
+    // Legacy KEEP without claimToken: rejects immediately and sends document-departed on its port.
+    const legacyKeepPort = new MessageChannel()
+    const legacyKeepReply = new MessageChannel()
+    const legacyDeparted = nextMessage(legacyKeepPort.port2)
+    const legacyKeepAnswer = nextMessage(legacyKeepReply.port2)
+    scope.postRaw(
+      {
+        type: KEEP,
+        connectionVersion: CONNECTION_VERSION,
+        connectionId: ID,
+        peerOrigin: APP_ORIGIN,
+      },
+      [legacyKeepPort.port1, legacyKeepReply.port1],
+    )
+    expect(await legacyKeepAnswer).toEqual({ ok: false })
+    expect(await legacyDeparted).toEqual({ type: 'document-departed' })
+
+    // Legacy CLAIM without claimToken: returns { port: false } without evicting the real entry.
+    const legacyClaimReply = new MessageChannel()
+    const legacyClaimAnswer = nextMessage(legacyClaimReply.port2)
+    scope.postRaw({ type: CLAIM, connectionVersion: CONNECTION_VERSION, connectionId: ID }, [
+      legacyClaimReply.port1,
+    ])
+    expect(await legacyClaimAnswer).toEqual({ port: false })
+
+    // The held capability-authenticated entry remains intact.
+    const restored = await keeper.claim(ID, TOKEN)
+    expect(restored?.peerOrigin).toBe(APP_ORIGIN)
+    restored!.port.close()
+    for (const channel of [heldChannel, legacyKeepPort, legacyKeepReply, legacyClaimReply])
+      channel.port2.close()
   })
 
   it('decodes exact requests only', () => {

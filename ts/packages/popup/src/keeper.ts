@@ -53,12 +53,14 @@ export function constantTimeEqual(a: string, b: string): boolean {
   return diff === 0
 }
 
-/** Wraps an opaque caller fragment (with or without leading `#`) with a per-hop claim token. */
-export function wrapClaimFragment(fragment: string, claimToken: string): string {
-  const raw = fragment.startsWith('#') ? fragment.slice(1) : fragment
-  return raw === ''
+/**
+ * Wraps an opaque raw caller fragment (already without its URL `#` delimiter)
+ * with a per-hop claim token.
+ */
+export function wrapClaimFragment(rawFragment: string, claimToken: string): string {
+  return rawFragment === ''
     ? `${CLAIM_FRAGMENT_PREFIX}${claimToken}`
-    : `${CLAIM_FRAGMENT_PREFIX}${claimToken}&${raw}`
+    : `${CLAIM_FRAGMENT_PREFIX}${claimToken}&${rawFragment}`
 }
 
 /**
@@ -122,6 +124,32 @@ export function decodeKeeperRequest(value: unknown): KeeperRequest | null {
     return null
   }
   return value as KeeperRequest
+}
+
+/**
+ * Matches pre-capability v1 keep/claim records (without `claimToken`) so an
+ * upgraded worker can fail fast during a rolling deploy instead of hanging the
+ * departing document and leaking its transferred port.
+ */
+export function isLegacyKeeperRequest(
+  value: unknown,
+): value is { type: typeof KEEP | typeof CLAIM } {
+  if (!isRecord(value) || value.connectionVersion !== CONNECTION_VERSION) return false
+  if (!isConnectionId(value.connectionId)) return false
+  if (value.type === CLAIM) {
+    return hasExactKeys(value, ['type', 'connectionVersion', 'connectionId'])
+  }
+  if (value.type !== KEEP) return false
+  const keys =
+    'backlog' in value
+      ? ['type', 'connectionVersion', 'connectionId', 'peerOrigin', 'backlog']
+      : ['type', 'connectionVersion', 'connectionId', 'peerOrigin']
+  return (
+    hasExactKeys(value, keys) &&
+    typeof value.peerOrigin === 'string' &&
+    isAllowedOrigin(value.peerOrigin, '*') &&
+    (!('backlog' in value) || isBacklog(value.backlog))
+  )
 }
 
 /** Closes a port, telling the application first: a closed port alone tells it nothing. */

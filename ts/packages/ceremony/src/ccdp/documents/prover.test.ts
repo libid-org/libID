@@ -804,3 +804,9 @@ it('unwraps a @libid/popup continuity envelope before parsing Prover fields', as
   connection.receive(proveIdentity('github'))
   await vi.waitFor(() => expect(sentTypes()).toContain('identity-proof'))
 })
+
+it('still rejects malformed double-hash Prover fragments after unwrapping', async () => {
+  await startProver(`##${proverInput('github')}`)
+  expect(accept).not.toHaveBeenCalled()
+  expect(ui.failures).toEqual([messages.returnToApplication('Invalid navigation fields')])
+})

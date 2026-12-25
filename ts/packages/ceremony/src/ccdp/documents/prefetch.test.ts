@@ -289,3 +289,9 @@ it('unwraps a @libid/popup continuity envelope before parsing Prefetch fields', 
     phase: 'finished',
   })
 })
+
+it('still rejects malformed double-hash Prefetch fragments after unwrapping', async () => {
+  await startPrefetch(`##${fragment('github')}`)
+  expect(dispatchPrefetch).not.toHaveBeenCalled()
+  expect(ui.failures).toEqual([messages.returnToApplication('Invalid navigation fields')])
+})

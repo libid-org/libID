@@ -174,7 +174,7 @@ function resolveIsolationFallback(value: string, location: Location, fragment: s
       'isolationFallbackUrl must be a same-origin HTTPS (or localhost HTTP) URL without fragment',
     )
   }
-  url.hash = fragment
+  url.hash = fragment === '' ? '' : `#${fragment}`
   return url
 }
 
@@ -816,6 +816,7 @@ class PopupEndpoint<Out extends Message, In extends Message> extends Endpoint<Ou
         return this.fail('isolation-unavailable', true)
       }
       this.report('isolation-fallback')
+      if (this.ended) return
       const { href } = this.isolationFallback
       this.release()
       this.popup.replace(href)
@@ -864,6 +865,7 @@ class PopupEndpoint<Out extends Message, In extends Message> extends Endpoint<Ou
     if (!this.isolationFallback || this.popup.isolated) return this.install(carrier, code)
     if (!this.checkPeer(carrier)) return
     this.report(code)
+    if (this.ended) return this.discard(carrier)
     if (sameDocument(this.isolationFallback, location)) {
       // Already the isolation fallback and still not isolated: the host's
       // policy is not taking effect. Never loop, and end the application's
@@ -873,6 +875,7 @@ class PopupEndpoint<Out extends Message, In extends Message> extends Endpoint<Ou
     }
     this.leaving = true
     this.report('isolation-fallback')
+    if (this.ended) return this.discard(carrier)
     this.carrier = carrier // retired by release(), never started for delivery
     try {
       await this.leaveFor(this.isolationFallback.href, true)
@@ -1035,6 +1038,7 @@ class PopupEndpoint<Out extends Message, In extends Message> extends Endpoint<Ou
     }
     if (this.ended) throw new PopupError('connection-closed')
     this.report('keep-acknowledged', performance.now() - startedAt)
+    if (this.ended) throw new PopupError('connection-closed')
   }
 
   /**

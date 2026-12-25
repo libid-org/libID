@@ -399,12 +399,15 @@ test('[POPUP-KEEPER-003] [POPUP-CONNECTION-003] a long non-participating hop exp
   await expectPong(page, 0)
   await workersReady(popup)
   const next = encodeURIComponent(`${POPUP}/p#c=${id}`)
-  await nextDocument(popup, () => navigate(page, `${POPUP}/external?delay=5500&next=${next}`))
+  await nextDocument(popup, () =>
+    navigate(page, `${POPUP}/external?delay=5500&forwardHash=1&next=${next}`),
+  )
   await expect(popup.locator('#status')).toHaveText('external')
   await nextDocument(popup, () => popup.getByRole('button', { name: 'Return' }).click())
   await expect(popup.locator('#status')).toHaveText('connected')
-  // Expired in the worker and no continuity capability carried: fresh document used its opener.
-  expect(await diag(popup)).toEqual(['carrier-message-port'])
+  // The forwarded continuity capability queried the worker after the 5 s deadline,
+  // found the entry expired (`claim-empty`), and re-established over its opener.
+  expect(await diag(popup)).toEqual(['claim-empty', 'carrier-message-port'])
   await ping(page, 5)
   expect(await expectPong(page, 5)).toMatchObject({ path: '/p' })
   expect((await diag(page)).filter((c) => c === 'carrier-message-port')).toHaveLength(2)
@@ -457,6 +460,13 @@ test('[POPUP-KEEPER-003] a short non-participating hop without the continuity ca
   expect(await diag(popup)).toEqual(['carrier-message-port'])
   await ping(page, 6)
   await expectPong(page, 6)
+  // A subsequent same-origin hop while the earlier unclaimed entry is still live
+  // uses a fresh claimToken and must not collide with the stale entry.
+  await nextDocument(popup, () => navigate(page, `${POPUP}/isolated#c=${id}`))
+  await expect(popup.locator('#status')).toHaveText('connected')
+  expect(await diag(popup)).toEqual(['carrier-restored'])
+  await ping(page, 7)
+  expect(await expectPong(page, 7)).toMatchObject({ path: '/isolated', isolated: true })
 })
 
 test('[POPUP-KEEPER-002] a same-origin tab knowing only connectionId cannot hijack or evict a held port', async ({
@@ -474,25 +484,40 @@ test('[POPUP-KEEPER-002] a same-origin tab knowing only connectionId cannot hija
   await navigate(page, `${POPUP}/p?hold=${hold}#c=${id}`)
   expect((await request.get(`${POPUP}/held?hold=${hold}`)).ok()).toBe(true)
 
-  // Two unrelated same-origin tabs in the same browser context (same Service Worker)
-  // try to claim the held port knowing only the public connectionId: one with no token,
-  // one with a forged 64-hex token. Neither may claim or evict the genuine entry.
-  const [rogueNoToken, rogueForgedToken] = await Promise.all([context.newPage(), context.newPage()])
-  await Promise.all([
+  // 1. Rogue same-origin CLAIM attempts (no token and forged 64-hex token)
+  // 2. Rogue same-origin KEEP eviction attempt from an attacker app opening a
+  //    wildcard-allowlist page (/p-any, like /prefetch) with the victim's public id
+  //    and triggering a same-origin navigate (KEEP under a distinct token).
+  const [rogueNoToken, rogueForgedToken, attackerApp] = await Promise.all([
+    context.newPage(),
+    context.newPage(),
+    context.newPage(),
+  ])
+  const [, , attackerPopup] = await Promise.all([
     rogueNoToken.goto(`${POPUP}/p#c=${id}`),
     rogueForgedToken.goto(`${POPUP}/p#!libid-popup-claim=${'f'.repeat(64)}&c=${id}`),
+    open(attackerApp, { app: APP_B, id, href: `${POPUP}/p-any#c=${id}` }).then((r) => r.popup),
   ])
   await Promise.all([
     expect(rogueNoToken.locator('#status')).toHaveText('failed: fallback-unavailable'),
     expect(rogueForgedToken.locator('#status')).toHaveText('failed: fallback-unavailable'),
+    expect(attackerPopup.locator('#status')).toHaveText('connected'),
   ])
+  // Attacker triggers a real PortKeeper KEEP under the victim's connectionId.
+  await nextDocument(attackerPopup, () => navigate(attackerApp, `${POPUP}/external#c=${id}`))
+  await expect(attackerPopup.locator('#status')).toHaveText('external')
   expect(await diag(rogueNoToken)).toEqual(['fallback-unavailable', 'connection-failed'])
   expect(await diag(rogueForgedToken)).toEqual([
     'claim-empty',
     'fallback-unavailable',
     'connection-failed',
   ])
-  await Promise.all([rogueNoToken.close(), rogueForgedToken.close()])
+  await Promise.all([
+    rogueNoToken.close(),
+    rogueForgedToken.close(),
+    attackerPopup.close(),
+    attackerApp.close(),
+  ])
 
   // Release the genuine destination: it still restores the exact held port.
   await nextDocument(popup, async () => {

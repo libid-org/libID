@@ -1995,6 +1995,44 @@ describe('isolation fallback [POPUP-CONNECTION-011/012]', () => {
     await app.connection.close()
   })
 
+  it('preserves a literal leading # in the captured fragment across isolation fallback [POPUP-CONNECTION-013]', async () => {
+    const pair = fakePair()
+    pair.relocate(POPUP_ORIGIN, '/prover', '##chapter')
+    const app = connectApp(pair)
+    const scope = fakeScope()
+    const unisolated = acceptIsolating(pair, { worker: scope.worker })
+    expect(await unisolated.endpoint.closed).toEqual({ outcome: 'closed' })
+    expectKeptUrl(pair.popupProxy.replaced[0], `${POPUP_ORIGIN}${FALLBACK}`, '#chapter')
+    const adopted = new CurrentWindow(
+      pair.popupWindow,
+      registrationWith(scope.worker),
+      fragmentOf(pair.popupProxy.replaced[0]),
+    )
+    expect(adopted.fragment).toBe('#chapter')
+    await app.connection.close()
+  })
+
+  it('does not navigate when closed synchronously during keep-acknowledged diagnostic', async () => {
+    const pair = fakePair()
+    pair.relocate(POPUP_ORIGIN, '/prover')
+    const app = connectApp(pair)
+    const scope = fakeScope()
+    const endpoint = PopupConnection.accept<Messages>(
+      new CurrentWindow(pair.popupWindow, registrationWith(scope.worker)),
+      {
+        connectionId: ID,
+        allowedApplicationOrigins: [APP_ORIGIN],
+        isolationFallbackUrl: FALLBACK,
+        onDiagnostic: (event) => {
+          if (event.code === 'keep-acknowledged') void endpoint.close()
+        },
+      },
+    )
+    expect(await endpoint.closed).toEqual({ outcome: 'closed' })
+    expect(pair.popupProxy.replaced).toEqual([])
+    await app.connection.close()
+  })
+
   it('waits for the pending handshake when COOP precedes acknowledgement delivery [POPUP-CONNECTION-006]', async () => {
     const pair = fakePair()
     pair.relocate(POPUP_ORIGIN, '/prover')
@@ -2686,7 +2724,11 @@ describe('selection order at accept level [POPUP-CONNECTION-002]', () => {
     const registrations = vi.fn(registrationWith(silent))
     const events: PopupDiagnostic[] = []
     const endpoint = PopupConnection.accept<Messages>(
-      new CurrentWindow(pair.popupWindow, registrations),
+      new CurrentWindow(
+        pair.popupWindow,
+        registrations,
+        `#!libid-popup-claim=${'a'.repeat(64)}&c=1`,
+      ),
       {
         connectionId: ID,
         allowedApplicationOrigins: [APP_ORIGIN],

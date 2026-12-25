@@ -143,10 +143,19 @@ const externalPage = html(`
     const params = new URLSearchParams(location.search)
     const next = params.get('next')
     const delay = Number(params.get('delay') ?? '0')
+    const forwardHash = params.has('forwardHash')
     const button = document.getElementById('return')
     // A provider page that cuts its opener, as some do.
     if (params.has('disown')) window.opener = null
-    button.onclick = () => location.replace(next)
+    button.onclick = () => {
+      if (forwardHash && location.hash) {
+        const [base, nextHash = ''] = next.split('#')
+        const sep = nextHash ? '&' : ''
+        location.replace(base + location.hash + sep + nextHash)
+      } else {
+        location.replace(next)
+      }
+    }
     if (next) setTimeout(() => { button.disabled = false }, delay)
   </script>
 `)

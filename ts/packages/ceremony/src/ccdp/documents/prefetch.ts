@@ -21,7 +21,7 @@ export async function startPrefetch(fragment: string): Promise<void> {
   let connection: PopupConnection<Message> | undefined
   try {
     const popup = currentWindow(fragment, { scope: '/' })
-    const input = readPrefetch(popup.fragment)
+    const input = readPrefetch(`#${popup.fragment}`)
     const profile = profileKey(input.platformId, input.platformCeremonyVersion)
     connection = accept(popup, {
       connectionId: input.ceremonyId,

@@ -41,7 +41,7 @@ export async function startProver(fragment: string): Promise<void> {
   const entered = performance.now()
   try {
     const popup = currentWindow(fragment, { scope: '/' })
-    const input = readProver(popup.fragment)
+    const input = readProver(`#${popup.fragment}`)
     // Popup reports the isolation hop just before it releases this page to the fallback.
     const hop = { leaving: false }
     const connection = accept(popup, {

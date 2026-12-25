@@ -225,9 +225,11 @@ selecting a weaker path.
 `PortKeeper` is the carrier's package-private continuity component. It
 encapsulates Service Worker communication, temporary ownership, event lifetime,
 the claim deadline, one-use transfer, and cleanup. It reads neither the port
-nor its backlog. A duplicate keep sends `document-departed` on both ports
-before closing them; an expired port closes silently, so the application keeps
-waiting and a later document can re-establish.
+nor its backlog. A duplicate keep for the exact same `(connectionId, claimToken)`
+sends `document-departed` on both ports before closing them, while distinct
+`claimToken` entries for the same `connectionId` remain isolated; an expired
+port closes silently, so the application keeps waiting and a later document can
+re-establish.
 
 The worker itself is host-owned. The host is the deployment serving the popup
 documents. A Service Worker script must be served from that origin, so the host
@@ -285,13 +287,17 @@ count, duplicate ownership, and one-use claim are checked before ownership
 changes. A record the worker cannot decode, one with another connection
 version included, is not its own: it and its ports pass untouched, as the
 host's traffic does. A keep or claim with the wrong transferable count, or from
-a client on another origin, closes its ports silently. A duplicate keep rejects
-both and first tells each held port's application that its document departed.
+a client on another origin, closes its ports silently. A duplicate keep for the same `(connectionId, claimToken)` rejects both and
+first tells each held port's application that its document departed; a keep
+under a distinct `claimToken` never evicts another hop's entry.
 Expiry deletes the entry and closes its port; an expired or
 already-claimed entry is absent and yields `null`, the worker keeps no record
 of it. Worker loss or a failed `keep` acknowledgement prevents navigation with
 live state; a port the worker never took carries `document-departed` from the
-page before it closes. No `BroadcastChannel`, cookie, IndexedDB record, request, or URL
+page before it closes. Popup documents and the continuity worker must be
+deployed from matching `@libid/popup` releases (`claimToken` is required on
+both sides while `CONNECTION_VERSION` remains `1` for opener handshake
+compatibility). No `BroadcastChannel`, cookie, IndexedDB record, request, or URL
 carries the port.
 
 A started port cannot be stopped, and an engine may drop values it has already
