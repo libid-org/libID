@@ -8,6 +8,7 @@ import {
   executeDigest,
   handleEscrowAbi,
   identityRegistryAbi,
+  OPERATIONS_DOMAIN,
   walletRegistryAbi,
   walletSalt,
   walletTransactionData,
@@ -39,6 +40,7 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import {
+  AlreadyConnected,
   type AgentPolicyOptions,
   agentPolicy,
   type Connect,
@@ -61,6 +63,7 @@ import {
   releasable,
   replacementWallet,
   swapAbi,
+  ThresholdTooHigh,
   waitFor,
   WalletUnconfirmed,
   walletsOf,
@@ -123,8 +126,10 @@ const client = {
   // No wallet, and no L1 fee oracle.
   getCode: async () => '0x',
   getBalance: async () => 0n,
+  getBlockNumber: async () => 42n,
   readContract: async (c: Read) => {
     checked(c)
+    if (c.functionName === 'genesisIdentity') return failedRead() // no wallet of the factory's
     const answers: Record<string, unknown> = {
       walletFor: WALLET,
       factory: FACTORY,
@@ -150,6 +155,21 @@ const client = {
   },
 } as unknown as PublicClient
 
+/// How `OidcPlatformVerifierBase` and `TlsNotaryVerifierBase` lay out a payload's first fields.
+const PROOF = parseAbiParameters(
+  '(uint16 ceremonyVersion, bytes32 operationDomain, bytes32 authorizationNonce, bytes transactionData, bytes proof)',
+)
+/// `l` once its account logged in for its key and policy, and `replacement` when set.
+const proved = <L extends Login>(l: L, replacement?: Replacement): L => {
+  const p = { chainId: config.chainId, registry: REGISTRY, key: l.signer.key, policy: l.policy }
+  const transactionData = connectTransactionData({ ...p, replacement })
+  const nonce = { operationDomain: OPERATIONS_DOMAIN, authorizationNonce: l.idNode }
+  const payload = encodeAbiParameters(PROOF, [
+    { ceremonyVersion: 1, ...nonce, transactionData, proof: l.proof.platformId },
+  ])
+  return { ...l, proof: { ...l.proof, payload: payload.toLowerCase() as Hex } }
+}
+
 const k = privateKeyToAccount(generatePrivateKey())
 /// `on`, its escrow holding `held` for the handle.
 const holding = (held: Holding[], on = client) =>
@@ -162,25 +182,31 @@ const holding = (held: Holding[], on = client) =>
         : on.readContract(c as never)
     },
   }) as unknown as PublicClient
-const newcomer = (held: Holding[]): Connect => ({
-  relayerUrl: 'http://relayer.test',
-  client: holding(held),
-  proof: { platformId: zeroHash, verifierVersion: 1, payload: '0x01' },
-  idNode: ID,
-  signer: { key: k.address, sign: (hash) => k.sign({ hash }) },
-  policy: {
-    validAfter: 0,
-    validUntil: 0,
-    admin: true,
-    signers: 0,
-    rules: { scopeRoot: zeroHash, domainsRoot: zeroHash, paymastersRoot: zeroHash, allowances: [] },
-  },
-  registry: REGISTRY,
-  identityRegistry: a(5),
-  escrow: a(6),
-  handleNode: zeroHash,
-  routes: { 31337: [{ token: TOKEN, fee: 500, router: ROUTER, quoter: ROUTER, weth: a(11) }] },
-})
+const newcomer = (held: Holding[]): Connect =>
+  proved({
+    relayerUrl: 'http://relayer.test',
+    client: holding(held),
+    proof: { platformId: zeroHash, verifierVersion: 1, payload: '0x01' },
+    idNode: ID,
+    signer: { key: k.address, sign: (hash) => k.sign({ hash }) },
+    policy: {
+      validAfter: 0,
+      validUntil: 0,
+      admin: true,
+      signers: 0,
+      rules: {
+        scopeRoot: zeroHash,
+        domainsRoot: zeroHash,
+        paymastersRoot: zeroHash,
+        allowances: [],
+      },
+    },
+    registry: REGISTRY,
+    identityRegistry: a(5),
+    escrow: a(6),
+    handleNode: zeroHash,
+    routes: { 31337: [{ token: TOKEN, fee: 500, router: ROUTER, quoter: ROUTER, weth: a(11) }] },
+  })
 const ethOnly = newcomer([{ token: NATIVE, amount: ETHER }])
 /// `o` on a chain that answers `reads` by function name, a function by its arguments.
 const reading = (o: Connect, reads: Record<string, unknown>): Connect => ({
@@ -304,6 +330,7 @@ const existingWallet = (held: bigint, nonce = 5n) =>
         eip712Domain: ['0x0f', 'WebWallet', '3', 31337n, WALLET, SALT, []],
         getNonce: nonce,
         threshold: 1,
+        sessionOf: { identity: zeroHash },
       }
       const linked = { idBinding: [WALLET, 1n], handleBinding: [WALLET, 1n] }
       checked(c, c.functionName in own ? WALLET : undefined)
@@ -1055,11 +1082,12 @@ describe('connectTransactionData', () => {
 
 describe('connect, a returning user', () => {
   const k2 = privateKeyToAccount(generatePrivateKey())
-  const login = (held: bigint): Connect => ({
-    ...ethOnly,
-    client: existingWallet(held),
-    signer: { key: k2.address, sign: (hash) => k2.sign({ hash }) },
-  })
+  const login = (held: bigint): Connect =>
+    proved({
+      ...ethOnly,
+      client: existingWallet(held),
+      signer: { key: k2.address, sign: (hash) => k2.sign({ hash }) },
+    })
   const priced: Answer = [200, quote(40_000)]
   const relays: Answer = [202, { id: '0xab', status: 'queued' }]
 
@@ -1123,6 +1151,50 @@ describe('connect, a returning user', () => {
     }
   })
 
+  test("the first wallet, once the account's ID is held by another of its own, needs the page's word", async () => {
+    // The person left it for a replacement, and a phished login or a removal brought it back.
+    const LATER = a(16)
+    const later = (genesis: Hex) => ({
+      walletAddress: (_: Hex, idNode: Hex, salt: bigint) =>
+        idNode === genesis && salt === 1n ? LATER : WALLET,
+      genesisIdentity: [zeroHash, genesis, 1n],
+      idBinding: [LATER, 1n],
+    })
+    const seen: string[] = []
+    const sent = relayer({})
+    const e = await connect(watched(reading(login(ETHER), later(ID)), seen)).catch((e) => e)
+    expect(e).toBeInstanceOf(WalletUnconfirmed)
+    expect([e.wallet, sent, seen]).toEqual([WALLET, {}, []])
+    // Confirmed, or held by a wallet that another account opened, it is only linked elsewhere.
+    for (const o of [
+      { ...reading(login(ETHER), later(ID)), wallet: WALLET },
+      reading(login(ETHER), later(OTHER_ID)),
+    ]) {
+      relayer({ '/v1/quote': [priced], '/v1/relay': [relays] })
+      await expect(connect(o)).resolves.toMatchObject({ wallet: WALLET, handle: 'elsewhere' })
+    }
+  })
+
+  test('a retry of a batch that landed says so, and shows the login to nobody', async () => {
+    const seen: string[] = []
+    const o = { ...login(ETHER), session: { key: k.address, policy: ethOnly.policy } }
+    /// `connect` where the wallet has the sessions of `keys`.
+    const again = (keys: Hex[], reads = {}) => {
+      const sessionOf = (key: Hex) => ({ identity: keys.includes(key) ? ID : zeroHash })
+      return connect(watched(reading(o, { sessionOf, ...reads }), seen))
+    }
+    const sent = relayer({})
+    const e = await again([k2.address, k.address]).catch((e) => e)
+    expect(e).toBeInstanceOf(AlreadyConnected)
+    expect([e.wallet, sent, seen]).toEqual([WALLET, {}, []])
+    // A wallet that the page has yet to confirm may say anything.
+    const stranger = again([k2.address, k.address], secondIdentity(OTHER_ID))
+    await expect(stranger).rejects.toBeInstanceOf(WalletUnconfirmed)
+    // The batch adds both keys or none.
+    relayer({ '/v1/quote': [priced], '/v1/relay': [relays] })
+    await expect(again([k.address])).resolves.toMatchObject({ id: '0xab' })
+  })
+
   test('refuses an identity whose wallet is no factory wallet, before quoting', async () => {
     const elsewhere = { name: 'IdentityElsewhere', wallet: WALLET }
     for (const genesisIdentity of [
@@ -1149,10 +1221,9 @@ describe('connect, a returning user', () => {
 
   test("a failed read of the login's fee does not quote the payload", async () => {
     relayer({})
-    const payload = `0x${'c0ffee'.repeat(8)}` as Hex
     const quoteFor = (...args: unknown[]) =>
       oddRead({ abi: walletRegistryAbi, functionName: 'quoteFor', args })
-    const o = reading({ ...login(ETHER), proof: { ...ethOnly.proof, payload } }, { quoteFor })
+    const o = reading(login(ETHER), { quoteFor })
     const e = await connect(o).catch((e) => e)
     expect(e.message).toBe('The contract function "quoteFor" reverted.')
     expect(e.cause).toBeUndefined()
@@ -1222,14 +1293,15 @@ describe('connect with several logins', () => {
   const [X, GITHUB, TELEGRAM] = ['aa', 'bb', 'cc'].map((b) => `0x${b.repeat(32)}` as Hex)
   const node = (platformId: Hex, of: 'id' | 'handle') => keccak256(concat([platformId, toHex(of)]))
   const HOUR = NOW + 3600
-  const login = (platformId: Hex, k: typeof k1, expiresAt?: number): Login => ({
-    proof: { platformId, verifierVersion: 1, payload: `${platformId}01` },
-    expiresAt,
-    idNode: node(platformId, 'id'),
-    handleNode: node(platformId, 'handle'),
-    signer: { key: k.address, sign: (hash) => k.sign({ hash }) },
-    policy: ethOnly.policy,
-  })
+  const login = (platformId: Hex, k: typeof k1, expiresAt?: number): Login =>
+    proved({
+      proof: { platformId, verifierVersion: 1, payload: '0x' },
+      expiresAt,
+      idNode: node(platformId, 'id'),
+      handleNode: node(platformId, 'handle'),
+      signer: { key: k.address, sign: (hash) => k.sign({ hash }) },
+      policy: ethOnly.policy,
+    })
   const [x, github] = [login(X, k1, HOUR), login(GITHUB, k2, HOUR + 60)]
   /// A connect of `first` and `more` to `WALLET` at threshold 2, every handle linked to it.
   const at2 = (first: Login, more: Login[], reads = {}, held: Holding[] = []): Connect =>
@@ -1248,17 +1320,10 @@ describe('connect with several logins', () => {
     expect(sent).toEqual({})
     return e
   }
-  const loginOf = (platformId: Hex) => {
-    const { proof, policy } = login(platformId, k1)
-    const { data } = calls.webWallet.addSessionByLogin(
-      WALLET,
-      FEE,
-      platformId,
-      1,
-      proof.payload,
-      policy,
-    )
-    return { target: WALLET, value: FEE, callData: data }
+  const loginOf = ({ proof, policy }: Login) => {
+    const { platformId, payload } = proof
+    const add = calls.webWallet.addSessionByLogin(WALLET, FEE, platformId, 1, payload, policy)
+    return { target: WALLET, value: FEE, callData: add.data }
   }
 
   test('one login below the threshold says how many platforms are missing, and until when', async () => {
@@ -1277,7 +1342,7 @@ describe('connect with several logins', () => {
 
   test('two platforms at the head of one batch, which both new keys sign', async () => {
     const { done, sent, signed } = await relayed(at2(x, [github]))
-    expect(signed.executions.slice(0, 2)).toEqual([loginOf(X), loginOf(GITHUB)])
+    expect(signed.executions.slice(0, 2)).toEqual([loginOf(x), loginOf(github)])
     expect(signed.executions.slice(2)).toEqual([
       { target: RELAYER, value: 2n * FEE + 1000n, callData: '0x' },
     ])
@@ -1354,28 +1419,27 @@ describe('connect with several logins', () => {
   })
 
   test('one handle is linked a batch, by the last login, whose proof is verified for free', async () => {
-    const free = (idNode: Hex) =>
-      idNode === node(TELEGRAM, 'id') ? [WALLET, 1n] : [zeroAddress, 0n]
-    const reads = { idBinding: free }
-    const { done, signed } = await relayed(
-      at2(x, [github, login(TELEGRAM, k3)], reads, [{ token: NATIVE, amount: 5n }]),
-    )
+    const reads = { idBinding: [zeroAddress, 0n] }
+    const { done, signed } = await relayed(at2(x, [github], reads, [{ token: NATIVE, amount: 5n }]))
     const { payload } = x.proof
     const bind = calls.identityRegistry.bindPrivately(a(5), 0n, X, 1, payload, 0n, zeroAddress)
-    const claim = (l: Login) => calls.handleEscrow.claim(a(6), l.handleNode, [NATIVE], WALLET)
+    const claim = calls.handleEscrow.claim(a(6), x.handleNode, [NATIVE], WALLET)
     expect(signed.executions.slice(0, -1)).toEqual([
-      loginOf(GITHUB),
-      loginOf(TELEGRAM),
-      loginOf(X),
-      ...[bind, claim(x), claim(login(TELEGRAM, k3))].map((c) => ({
-        target: c.to,
-        value: 0n,
-        callData: c.data,
-      })),
+      loginOf(github),
+      loginOf(x),
+      ...[bind, claim].map((c) => ({ target: c.to, value: 0n, callData: c.data })),
     ])
-    expect(signed.value).toBe(3n * FEE)
-    expect(done).toMatchObject({ handle: 'linked', tokens: [NATIVE], loginFee: 3n * FEE })
-    expect(done.more.map((l) => l.handle)).toEqual(['unlinked', 'linked'])
+    expect(signed.value).toBe(2n * FEE)
+    expect(done).toMatchObject({ handle: 'linked', tokens: [NATIVE], loginFee: 2n * FEE })
+    expect(done.more.map((l) => l.handle)).toEqual(['unlinked'])
+  })
+
+  test('a wallet of three platforms asks for no login: the relayer takes two a batch', async () => {
+    for (const more of [[], [github]]) {
+      const e = await refused(at2(x, more, { threshold: 3 }))
+      expect(e).toBeInstanceOf(ThresholdTooHigh)
+      expect(e).toMatchObject({ wallet: WALLET, threshold: 3 })
+    }
   })
 
   test('what waits for either handle repays the relayer', async () => {
@@ -1461,7 +1525,10 @@ describe('connect to the next salt, leaving a lost wallet', () => {
   /// A connect of `next` while the identity is linked to `idHolder`.
   const moved = async (idHolder: Address, reads = {}) => {
     const sent = relayer({ '/v1/quote': [[200, quote(1)]], '/v1/relay': [[202, { id: '0xab' }]] })
-    const o = reading({ ...ethOnly, replacement: next }, { ...lost(idHolder), ...reads })
+    const o = reading(proved({ ...ethOnly, replacement: next }, next), {
+      ...lost(idHolder),
+      ...reads,
+    })
     const rich = { ...o.client, getBalance: async () => ETHER } as unknown as PublicClient
     const done = await connect({ ...o, client: rich })
     const relay = sent['/v1/relay'][0]
@@ -1516,7 +1583,7 @@ describe('connect to the next salt, leaving a lost wallet', () => {
         idNode === other ? OTHER : [LOST, NEXT][Number(salt)],
       genesisIdentity: [zeroHash, other, 0n],
     }
-    const o = reading({ ...ethOnly, replacement: next }, reads)
+    const o = reading(proved({ ...ethOnly, replacement: next }, next), reads)
     await expect(connect(o)).rejects.toMatchObject({ name: 'IdentityElsewhere', wallet: OTHER })
     expect(sent).toEqual({})
   })
@@ -1528,17 +1595,39 @@ describe('connect to the next salt, leaving a lost wallet', () => {
       { ...next, wallet: OTHER },
       { ...next, salt: 2n },
     ]) {
-      const o = reading({ ...ethOnly, replacement: wrong }, { ...lost(LOST), quoteFor })
+      const o = reading(proved({ ...ethOnly, replacement: wrong }, wrong), {
+        ...lost(LOST),
+        quoteFor,
+      })
       await expect(connect(o)).rejects.toThrow(`${wrong.wallet} is not the account's wallet`)
     }
     expect([sent, quoteFor.mock.calls]).toEqual([{}, []])
+  })
+
+  test('is refused, as any other key or policy, where the login does not commit it', async () => {
+    const seen: string[] = []
+    const { signer } = proved({ ...ethOnly, signer: { ...ethOnly.signer, key: a(60) } })
+    const shorter = { ...ethOnly.policy, validAfter: 1 }
+    for (const o of [
+      { ...ethOnly, replacement: next },
+      proved(ethOnly, next),
+      { ...ethOnly, signer },
+      { ...ethOnly, policy: shorter },
+      { ...ethOnly, more: [{ ...ethOnly, signer }] },
+    ]) {
+      const sent = relayer({})
+      const refused = 'does not commit this key, policy and replacement'
+      await expect(connect(watched(reading(o, lost(LOST)), seen))).rejects.toThrow(refused)
+      expect([sent, seen]).toEqual([{}, []])
+    }
   })
 
   test('takes the further logins of the wallet it goes back to, each with its own link', async () => {
     // The first login is the replacement's; the second names no wallet, so its handle takes the
     // registry's link, which this network has not got.
     const second = `0x${'33'.repeat(32)}` as Hex
-    const github = { ...ethOnly, idNode: second, proof: { ...ethOnly.proof, platformId: second } }
+    const proof = { ...ethOnly.proof, platformId: second }
+    const github = proved({ ...ethOnly, idNode: second, proof })
     const reads = {
       ...lost(LOST),
       walletFor: (_: Hex, idNode: Hex) => (idNode === second ? NEXT : LOST),
@@ -1547,7 +1636,8 @@ describe('connect to the next salt, leaving a lost wallet', () => {
       walletRegistry: () => failedRead(REVERTS),
     }
     const sent = relayer({ '/v1/quote': [[200, quote(1)]], '/v1/relay': [[202, { id: '0xab' }]] })
-    const o = { ...ethOnly, client: existingWallet(ETHER), replacement: next, more: [github] }
+    const rich = { client: existingWallet(ETHER), replacement: next, more: [github] }
+    const o = proved({ ...ethOnly, ...rich }, next)
     const done = await connect(reading(o, reads))
     expect(done).toMatchObject({ wallet: NEXT, created: false, handle: 'linked' })
     expect(done.more).toMatchObject([{ handle: 'unlinked' }])

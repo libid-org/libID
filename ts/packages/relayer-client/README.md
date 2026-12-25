@@ -53,14 +53,16 @@ long a signed batch may wait to land. The page also trusts its RPC node: one
 that lies about the registry can do what a false registry does.
 
 The new key signs the batch, so its policy is admin, which
-`connectTransactionData` checks before anyone logs in.
+`connectTransactionData` checks before anyone logs in. `connect` refuses a
+login whose proof does not carry the `connectTransactionData` of its `signer`,
+`policy` and `replacement`, before it shows the login to anyone.
 
 The wallet is the one the `WalletRegistry` gives the identity (`walletFor`):
 
 | The identity                                           | The wallet                              |
 | ------------------------------------------------------ | --------------------------------------- |
 | is new                                                 | its first address, created by the batch |
-| has its first wallet                                   | that wallet                             |
+| has its first wallet                                   | that wallet; see below if it left it    |
 | has another wallet, or is linked to another identity's | that wallet, once the page confirms it  |
 
 `created` says which.
@@ -69,7 +71,9 @@ Any wallet but the first may be the user's own, or a thief's. One phished login
 is enough: it links the account to a stranger's wallet, or moves it to another
 of its own wallets, past the first one's threshold, with the thief's key there.
 So `connect` throws `WalletUnconfirmed { wallet }`, unless that is the first
-wallet of one of the logins' accounts. Ask the user whether `wallet` is theirs,
+wallet of one of the logins' accounts. It throws it for the first one too when
+another wallet of the same account holds a login's ID in the `IdentityRegistry`:
+the person left the first one, and something brought it back. Ask the user whether `wallet` is theirs,
 and only then call again with `wallet` set to it. Until then `connect` has
 shown the login's payload to nobody, the RPC node included.
 A page that knows the user's wallet sets `wallet` from the start, and any other
@@ -136,8 +140,9 @@ commits its own `connectTransactionData`, of its own key and policy.
 
 - For a wallet the page has yet to confirm, `WalletUnconfirmed` comes first.
 - Logins of one platform count once.
-- The relayer takes at most two logins a batch, else `TooManyLogins`: at a
-  `threshold` of 3 a new device cannot sign in through it.
+- `ThresholdTooHigh { wallet, threshold }`: the relayer takes at most two
+  logins a batch, so no login connects a new key to a wallet with a `threshold`
+  of 3 or more. Its own keys can add one. Do not ask for another login.
 - `DifferentWallets { logins }`: they do not share a wallet. An account linked
   to no wallet is one of them, with the address it would start.
 - `LoginExpired { platformId, expiresAt }`: a login ends before the batch must
@@ -297,6 +302,10 @@ a block past it, then settles from the chain as above or throws `Cancelled`;
 without them it throws `Cancelled` at once. `args.deadline` is the one in
 `connected`.
 
+`AlreadyConnected { wallet }`: every new key has its session there. An earlier
+`connect` with these logins landed, and its answer was lost: go on with
+`wallet`.
+
 A refusal throws `RelayerError` with the HTTP `status` and the relayer's
 `name`, `message` and `args`; `IdentityBusy` carries the request in flight as
 `args.id`. `DeadlineTooFar` means the batch was signed to expire after
@@ -310,6 +319,11 @@ repays it. `StaleProof` means the login is not newer than the account's last
 removal, or than the link or login that gave it its wallet: log in again. So a
 page asks for a login only once a link or a removal has landed. Two devices
 that log in to a new account at once can meet it too.
+`DigestSpent` means the login was used before, and `SessionExists` that a key
+is in the wallet: the batch of an earlier `connect` landed in the meantime, so
+the next call is `AlreadyConnected`, or the page used a login or a key twice.
+`AppNotListed` means the wallet takes logins of that account from other apps
+only: this page cannot connect to it until its owner lists the page's app.
 `waitFor` throws on a reverted inclusion, a failure or a
 cancellation. The relayer holds one request per identity: right after an
 earlier one, `connect` is `IdentityBusy` until that request's row is dropped,
