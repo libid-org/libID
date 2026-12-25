@@ -20,8 +20,10 @@ import {
 //
 // Only before the first release may the file be replaced: WRITE_FORMAT_FIXTURE=1 pnpm test format
 const FILE = fileURLToPath(new URL('./format-v1.json', import.meta.url))
-const PASSWORD: UnlockMethod = { type: 'password', password: 'correct horse' }
-const SCOPE = 'https://app.example'
+// Text that another encoding, normalization, or limit would change
+const PASSWORD: UnlockMethod = { type: 'password', password: 'correct \ufb01ne ho\u0308rse' }
+const SCOPE = 'https://app.example/\u00fc\u{1f511}'
+const LABEL = '\u00fc'.repeat(256)
 const APP_DATA = new Uint8Array(40).fill(7)
 
 interface Fixture {
@@ -54,6 +56,43 @@ async function revive(value: unknown): Promise<unknown> {
   return crypto.subtle.importKey('raw', object.raw, object.algorithm, false, object.usages)
 }
 
+/** Has this build store a vault, and returns what is in storage. */
+async function store(protect: boolean): Promise<Fixture['vaults']['protected']> {
+  const name = uniqueDbName('fixture')
+  const vault = await Vault.open({ name })
+  const scope = vault.scope(SCOPE)
+  for (const type of Object.keys(keyTypes) as (keyof typeof keyTypes)[]) {
+    await (type === 'passkey'
+      ? scope.generate(type, { label: type, appData: APP_DATA })
+      : scope.generate(type, { label: type }))
+  }
+  await scope.generate('ed25519')
+  await scope.generate('ed25519', { label: LABEL })
+  if (protect) {
+    await vault.protect({ type: 'passkey', key: { scope: SCOPE, existing: true } })
+    await vault.addUnlockMethod({ type: 'passkey' }, PASSWORD)
+    await vault.addUnlockMethod(PASSWORD, { type: 'passkey' })
+  }
+  const { keys } = await scope.list()
+  vault.close()
+  const records = await Promise.all(keys.map(({ id }) => readRawKey(name, SCOPE, id)))
+  return JSON.parse(JSON.stringify({ header: await readRawHeader(name), keys: records }, toJson))
+}
+
+/** What two vaults with the same keys and methods have in common: all but random bytes and times. */
+function shape({ header, keys }: Fixture['vaults']['protected']): unknown {
+  const byName = (a: StoredKey, b: StoredKey) =>
+    `${a.type} ${a.label}` < `${b.type} ${b.label}` ? -1 : 1
+  return JSON.parse(
+    JSON.stringify({ header, keys: [...keys].sort(byName) }, (field, value) => {
+      if (field === 'raw') return undefined
+      if (field === 'base64') return Buffer.from(value, 'base64').byteLength
+      if (field === 'createdAt') return String(value).length
+      return field === 'id' && typeof value === 'string' ? value.length : value
+    }),
+  )
+}
+
 describe('Vaults stored by earlier builds', { timeout: 30_000 }, () => {
   let webauthn: FakeWebAuthn
 
@@ -81,33 +120,26 @@ describe('Vaults stored by earlier builds', { timeout: 30_000 }, () => {
       raw.set(key.algorithm.name, bytes)
       return known as never
     })
-    const store = async (protect: boolean) => {
-      const name = uniqueDbName('fixture')
-      const vault = await Vault.open({ name })
-      const scope = vault.scope(SCOPE)
-      for (const type of Object.keys(keyTypes) as (keyof typeof keyTypes)[]) {
-        await (type === 'passkey'
-          ? scope.generate(type, { label: type, appData: APP_DATA })
-          : scope.generate(type, { label: type }))
-      }
-      await scope.generate('ed25519')
-      if (protect) {
-        await vault.protect({ type: 'passkey', key: { scope: SCOPE, existing: true } })
-        await vault.addUnlockMethod({ type: 'passkey' }, PASSWORD)
-        await vault.addUnlockMethod(PASSWORD, { type: 'passkey' })
-      }
-      const { keys } = await scope.list()
-      vault.close()
-      const records = await Promise.all(keys.map(({ id }) => readRawKey(name, SCOPE, id)))
-      return JSON.parse(
-        JSON.stringify({ header: await readRawHeader(name), keys: records }, toJson),
-      )
-    }
     const fixture: Fixture = {
       vaults: { unprotected: await store(false), protected: await store(true) },
       passkeys: webauthn.credentials,
     }
     writeFileSync(FILE, `${JSON.stringify(fixture, toJson, 2)}\n`)
+  })
+
+  it('look like those this build stores', async () => {
+    const { vaults } = JSON.parse(readFileSync(FILE, 'utf8')) as Fixture
+    const create = vi.spyOn(navigator.credentials, 'create')
+    expect(shape(await store(false))).toEqual(shape(vaults.unprotected))
+    // Some authenticators can only unlock with a passkey that was created for it
+    expect(create.mock.lastCall![0]!.publicKey!.extensions).toHaveProperty('prf')
+    webauthn.credentials.length = 0
+    expect(shape(await store(true))).toEqual(shape(vaults.protected))
+
+    const vault = await Vault.open()
+    expect(await indexedDB.databases()).toContainEqual({ name: 'vault', version: 1 })
+    vault.scope('\u00fc'.repeat(1024))
+    vault.close()
   })
 
   /** Puts a vault of the file into storage, and its passkeys into the authenticator. */

@@ -7,8 +7,9 @@ alternatives, and known limits. Section numbers (§) are the specification's.
 
 ## Tests
 
-[`src/format.test.ts`](../src/format.test.ts) opens vaults kept in a file, so a
-change of the storage format does not go unnoticed (§2.4).
+[`src/format.test.ts`](../src/format.test.ts) opens vaults kept in a file, and
+compares what this build writes with them, so that the storage format does not
+change by accident (§2.4).
 
 | Guarantee against | Tests |
 |---|---|
