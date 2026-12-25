@@ -852,9 +852,8 @@ describe('waitFor', () => {
     const step = (root: unknown): Answer => [200, { ...landed, root }]
 
     test('waits for the operation to run', async () => {
-      const [waiting, queued, sent] = ['waiting', 'queued', 'sent'].map((status) =>
-        step({ status, txHashes: [] }),
-      )
+      const waiting = step({ status: 'waiting' })
+      const [queued, sent] = ['queued', 'sent'].map((status) => step({ status, txHashes: [] }))
       relayer({ [path]: [[200, { status: 'sent', root: { status: 'waiting' } }], waiting] })
       await expect(wait()).rejects.toThrow('did not settle')
       relayer({ [path]: [waiting, queued, sent, step(ran)] })
@@ -871,7 +870,7 @@ describe('waitFor', () => {
       for (const root of [
         { status: 'failed', txHashes: [], error },
         { status: 'cancelled', txHashes: [] },
-        { status: 'skipped', txHashes: [] },
+        { status: 'skipped' },
         { ...ran, reverted: true },
       ]) {
         relayer({ [path]: [step(root)] })

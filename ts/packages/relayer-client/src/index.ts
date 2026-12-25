@@ -1234,7 +1234,7 @@ async function settle(
     if (client && connected) await reach(BigInt(blockNumber), end)
     const holdings =
       client && connected ? await balances(client, connected, BigInt(blockNumber)) : []
-    const ran = root && { txHashes: root.txHashes, blockNumber: root.blockNumber as number }
+    const ran = root && { txHashes: root.txHashes ?? [], blockNumber: root.blockNumber as number }
     return { txHashes: s.txHashes, blockNumber, holdings, ...(ran && { root: ran }) }
   }
 }
@@ -1318,13 +1318,17 @@ const stepRuns = ({ root }: RelayStatus) =>
   root ? ['waiting', 'queued', 'sent'].includes(root.status) : false
 
 /// The relayer's `executeRoot` of the one root operation a batch queued.
-export type RootStep = Omit<RelayStatus, 'status' | 'root'> & {
-  /// `waiting` for the batch to land; `skipped` when it landed without queueing.
+export type RootStep = Omit<RelayStatus, 'status' | 'root' | 'txHashes'> & {
+  /// `waiting` for the batch to land; `skipped` when the batch brought none, as
+  /// one that did not repay.
   status: RelayStatus['status'] | 'waiting' | 'skipped'
+  /// Unset while `waiting`, and when `skipped`.
+  txHashes?: Hex[]
 }
 
 /// The batch landed, but the relayer did not run the root operation it queued.
-/// Someone else may have run or cancelled it: the wallet's state decides.
+/// It may still be queued, or run or cancelled by someone else: the wallet's
+/// state decides.
 export class RootNotExecuted extends Error {
   override readonly name = 'RootNotExecuted'
   constructor(readonly root: RootStep) {

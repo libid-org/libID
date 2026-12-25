@@ -458,6 +458,7 @@ with the second one's `{ txHashes, blockNumber }` as `root`.
 
 - `RootNotExecuted { root }`: the batch landed, and the relayer did not run the
   operation. Someone else may have run or cancelled it, so read the wallet.
+  Still queued, anyone can send its `executeRoot`.
 - No `root` in the result: the relayer ran none. After a longer delay anyone
   sends `executeRoot(keccak256(data))`.
 
