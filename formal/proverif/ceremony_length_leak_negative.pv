@@ -1,0 +1,28 @@
+(* ============================================================================
+ * Negative Control 3 (ProVerif 2.05): Public Commitment Range-Length Leakage
+ *
+ * Sensitivity control for the equal-public-length qualification of
+ * `ceremony_unlinkability.pv` & `ceremony_bearer_hiding.pv`
+ * (`specs/ceremony-common.md:2009-2010`, `specs/platform-ceremonies.md:1016-1025`).
+ * Because Notary attestations publish commitment start/end offsets (and thus
+ * byte lengths of committed uid, handle, and bearer ranges), two worlds with
+ * differing handle byte lengths (`LEN_SHORT` vs `LEN_LONG`) are immediately
+ * distinguishable even though the commitments themselves are hiding.
+ *
+ * Expected ProVerif output:
+ *   A trace has been found.
+ *   RESULT Observational equivalence cannot be proved.
+ * ============================================================================ *)
+
+free net : channel.
+
+const LEN_SHORT : bitstring.
+const LEN_LONG  : bitstring.
+
+fun commit(bitstring, bitstring) : bitstring.
+
+process
+  new h_short : bitstring;
+  new h_long  : bitstring;
+  new r_h     : bitstring;
+  out(net, (choice[LEN_SHORT, LEN_LONG], commit(choice[h_short, h_long], r_h)))

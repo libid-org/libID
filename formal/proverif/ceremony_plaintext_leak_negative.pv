@@ -1,0 +1,94 @@
+(* ============================================================================
+ * Negative Control 2 (ProVerif 2.05): Plaintext Identity Disclosure Sensitivity
+ *
+ * Direct mutation of `ceremony_unlinkability.pv` (X + Google): models the
+ * known sibling-repo regression where `oidc-google` exposes plaintext
+ * `sub`/`email` alongside X's private hashed nodes. Equivalence breaks
+ * immediately because the attacker checks `sha256((TAG_X_UID, ug)) =?= idN_x`.
+ *
+ * Expected ProVerif output:
+ *   A trace has been found.
+ *   RESULT Observational equivalence cannot be proved.
+ * ============================================================================ *)
+
+free net : channel.
+
+type skey.
+type pkey.
+
+const PLAT_X          : bitstring.
+const PLAT_GOOGLE     : bitstring.
+const HOST_X          : bitstring.
+const METHOD_POST     : bitstring.
+const METHOD_GET      : bitstring.
+const PATH_X_TOK      : bitstring.
+const PATH_X_ID       : bitstring.
+const TAG_X_UID       : bitstring.
+const TAG_X_HANDLE    : bitstring.
+const DOMAIN_BIND     : bitstring.
+const VER_V1          : bitstring.
+const GRANT_AUTH_CODE : bitstring.
+const CID_X           : bitstring.
+const CID_GOOGLE      : bitstring.
+const RURI_X          : bitstring.
+const TARGET_A        : bitstring.
+const TARGET_C        : bitstring.
+const LEN_BEARER      : bitstring.
+const LEN_UID         : bitstring.
+const LEN_HANDLE      : bitstring.
+
+fun pk(skey) : pkey.
+fun sign(bitstring, skey) : bitstring.
+reduc forall m : bitstring, k : skey; checksign(sign(m, k), pk(k)) = m.
+
+fun sha256(bitstring) : bitstring.
+fun keccak256(bitstring) : bitstring.
+fun fold(bitstring) : bitstring.
+fun commit(bitstring, bitstring) : bitstring.
+
+fun zk_bearer_link(
+  bitstring, bitstring, bitstring,
+  bitstring, bitstring, bitstring, bitstring,
+  bitstring, bitstring, bitstring
+) : bitstring.
+
+reduc forall b:bitstring, rt:bitstring, ri:bitstring,
+             u:bitstring, ru:bitstring, h:bitstring, rh:bitstring,
+             rzk:bitstring, tu:bitstring, th:bitstring;
+  verify_bearer_link(
+    zk_bearer_link(b, rt, ri, u, ru, h, rh, rzk, tu, th),
+    commit(b, rt), commit(b, ri), commit(u, ru), commit(h, rh),
+    sha256((tu, u)), sha256((th, fold(h))), tu, th
+  ) = true.
+
+process
+  new sk_notary : skey;
+  out(net, pk(sk_notary));
+
+  new u_same : bitstring; new h_same : bitstring;
+  new u_x    : bitstring; new h_x    : bitstring;
+  new u_g    : bitstring; new h_g    : bitstring;
+
+  (* Full X submission with private nodes *)
+  let ux = choice[u_same, u_x] in
+  let hx = choice[h_same, h_x] in
+  new bx : bitstring; new nx : bitstring; new code_x : bitstring;
+  new rt_x : bitstring; new ri_x : bitstring;
+  new ru_x : bitstring; new rh_x : bitstring;
+  new rzk_x : bitstring; new t1_x : bitstring; new t2_x : bitstring;
+  let dig_x = keccak256((DOMAIN_BIND, VER_V1, nx, TARGET_A)) in
+  let cv_x  = sha256((dig_x, nx)) in
+  let att_x_tok = (HOST_X, METHOD_POST, PATH_X_TOK, t1_x, (GRANT_AUTH_CODE, CID_X, code_x, RURI_X, cv_x), (LEN_BEARER, commit(bx, rt_x))) in
+  let att_x_id  = (HOST_X, METHOD_GET,  PATH_X_ID,  t2_x, (LEN_BEARER, commit(bx, ri_x)), ((LEN_UID, commit(ux, ru_x)), (LEN_HANDLE, commit(hx, rh_x)))) in
+  let idN_x = sha256((TAG_X_UID, ux)) in
+  let hN_x  = sha256((TAG_X_HANDLE, fold(hx))) in
+  let pf_x  = zk_bearer_link(bx, rt_x, ri_x, ux, ru_x, hx, rh_x, rzk_x, TAG_X_UID, TAG_X_HANDLE) in
+  out(net, (PLAT_X, VER_V1, DOMAIN_BIND, nx, TARGET_A,
+            att_x_tok, sign(att_x_tok, sk_notary),
+            att_x_id,  sign(att_x_id,  sk_notary),
+            idN_x, hN_x, pf_x));
+
+  (* Regression: Google exposes plaintext sub & email instead of private nodes *)
+  let ug = choice[u_same, u_g] in
+  let hg = choice[h_same, h_g] in
+  out(net, (PLAT_GOOGLE, VER_V1, DOMAIN_BIND, TARGET_C, CID_GOOGLE, ug, hg))
