@@ -11,20 +11,8 @@ circuits). One Distribution serves any number of Bridges and keeps no list
 of them. It may be the canonical libID release or one an operator publishes
 ([Distribution boundary](/specs/ccdp-distribution/#distribution-boundary)).
 
-```mermaid
-flowchart TB
-  App[Application] -->|reads versions.json| Dist[(CCDP Distribution)]
-  Dist -->|callback.html,<br/>fetched server-side| Bridge[OAuth Bridge]
-  subgraph Popup[One ceremony popup]
-    direction TB
-    Prefetch --> SignIn[Platform sign-in] --> Callback --> Prover
-  end
-  Dist -->|served from<br/>the CCDP origin| Prefetch
-  Dist -->|served from<br/>the CCDP origin| Prover
-  Bridge -->|served at its<br/>/auth/callback| Callback
-  Prefetch -->|registers| Worker[Service Worker]
-  Worker -->|proving assets,<br/>cached| Prover
-```
+![One popup shows four pages in turn. 1: Prefetch starts the downloads; the Distribution, trusted, serves the page, and its worker fetches the proving files. 2: you sign in on the platform's own page; the platform is trusted. 3: Callback takes the answer; the OAuth Bridge serves the Distribution's page, with the apps it allows. 4: Prover makes the proof; the Distribution serves the page, and the files wait in the browser's cache. Before it opens the popup, the app reads which versions the Distribution has.](../diagrams/distribution-pages.svg)
+![One popup shows four pages in turn. 1: Prefetch starts the downloads; the Distribution, trusted, serves the page, and its worker fetches the proving files. 2: you sign in on the platform's own page; the platform is trusted. 3: Callback takes the answer; the OAuth Bridge serves the Distribution's page, with the apps it allows. 4: Prover makes the proof; the Distribution serves the page, and the files wait in the browser's cache. Before it opens the popup, the app reads which versions the Distribution has.](../diagrams/distribution-pages.dark.svg)
 
 The popup is one window whose page changes at each step. Prefetch and Prover
 run on the CCDP origin, the platform's sign-in on the platform's, and
@@ -114,11 +102,13 @@ Callback on the Bridge's
   privacy of the account behind a binding rests on it
   ([System model](/specs/#system-model-and-specification-ownership)).
 
-A Distribution is not trusted to choose the account, change the operation a
-proof authorizes, or extend how long a proof is valid: the platform's
+Once a proof is made, nobody can change its account, its wallet, its
+operation or how long it is valid, a Distribution included: the platform's
 evidence, the Authorization Digest and the Platform Verifier fix those
-([System model](/specs/#system-model-and-specification-ownership),
-[How libID protects a binding](/docs/protocol/protections/#the-app)).
+([System model](/specs/#system-model-and-specification-ownership)). Before
+that, the ceremony code handles the sign-in, so false code could have it
+prove another wallet
+([How libID protects a binding](/docs/protocol/protections/#the-app)).
 
 ## Further reading
 

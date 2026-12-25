@@ -9,16 +9,8 @@ token exchange and the identity request. The notary signs a record of each
 session, and the chain checks those records. Contract links show the
 `libid-contracts` v0.27.0 release.
 
-```mermaid
-flowchart TB
-  T["Token exchange through the notary<br/>record: request revealed, token committed"]
-  I["Identity request through the notary<br/>record: token, id, handle committed"]
-  P["Browser proves the two tokens match<br/>and outputs the id and handle hashes"]
-  V["Platform Verifier: host, request, time,<br/>code_verifier, proof"]
-  S["Notary Service: signed by a trusted key?<br/>one fee per record"]
-  T --> I --> P --> V
-  V --> S
-```
+![Your browser asks X or GitHub, trusted, twice, through the notary, trusted, which signs a record of each. 1: the first record is a code for an access token: the whole request is in the open, tied to the digest, and the token is sealed. 2: the second record says who this is: the request to the platform is in the open; the token, your id and your handle are sealed. Sealed means from the chain: in today's Proxy mode the notary itself sees what is inside. 3: your browser proves that both records hold the same token; out come two hashes, of your id and your handle. 4: your wallet sends records and proof. 5: on chain, the Notary Service checks that a trusted notary signed each record, for one fee each. 6: the verifier checks the platform, the request, the time, the digest and the proof.](../diagrams/notary-records.svg)
+![Your browser asks X or GitHub, trusted, twice, through the notary, trusted, which signs a record of each. 1: the first record is a code for an access token: the whole request is in the open, tied to the digest, and the token is sealed. 2: the second record says who this is: the request to the platform is in the open; the token, your id and your handle are sealed. Sealed means from the chain: in today's Proxy mode the notary itself sees what is inside. 3: your browser proves that both records hold the same token; out come two hashes, of your id and your handle. 4: your wallet sends records and proof. 5: on chain, the Notary Service checks that a trusted notary signed each record, for one fee each. 6: the verifier checks the platform, the request, the time, the digest and the proof.](../diagrams/notary-records.dark.svg)
 
 ## What it does
 
@@ -127,7 +119,7 @@ covers those.
   power over bindings. Its key is an AWS KMS key that only the notary
   service can use. Running the notary inside a TEE (a trusted execution
   environment) is planned, and so is spreading it across independent
-  operators ([What you rely on](/docs/overview/why-safe/#what-you-rely-on)).
+  operators ([What you rely on](/docs/security/whom-you-trust/#what-you-rely-on)).
 - **A compromised key is removed by its owner.** Nothing on chain detects
   it; once the owner removes the key, no record it signs counts.
 - **No promise on retention.** The protocol does not promise that the

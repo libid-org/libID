@@ -10,16 +10,9 @@ misbehaved, and the mechanism that bounds it. Every protection links to the
 [specification](/specs/) section that requires it and the contract line that
 enforces it. Contract links show the [`libid-contracts`
 v0.27.0](https://github.com/libid-org/libid-contracts/tree/v0.27.0) release.
-`GoogleJwtRoots` runs v0.22.0 (v0.24.1 on five networks), where a Google key
-that a new reading replaces stays trusted up to 30 days after the last
-reading that listed it, unless Google rotates its keys again first; v0.27.0
-cuts that to two hours. `NotaryService`, the GitHub verifier and, on eight
-networks, the Google verifier run earlier builds, so their deployed code can
-differ from the lines linked here. One difference: the Google verifier on
-Ethereum, Arbitrum One, Base, BNB Smart Chain, Eden and the three testnets
-runs v0.22.0's code, which checks no `AUTHORITY`, so there the owners can
-set any key list ([v0.22.0
-`GooglePlatformVerifier.sol:107-115`](https://github.com/libid-org/libid-contracts/blob/v0.22.0/solidity/contracts/ceremony/GooglePlatformVerifier.sol#L107-L115)).
+Some networks run earlier builds of a few contracts;
+[Deployed versions](/docs/reference/addresses/#deployed-versions) says which,
+and what differs.
 
 ## In short
 
@@ -38,25 +31,12 @@ set any key list ([v0.22.0
   only limit is that every such change is a public transaction; the
   contracts add no waiting period. The owner key is an AWS KMS key: its
   private key never leaves KMS, and AWS access policies decide who can have
-  it sign ([What you rely on](/docs/overview/why-safe/#what-you-rely-on)).
+  it sign ([What you rely on](/docs/security/whom-you-trust/#what-you-rely-on)).
 
 ## The trust boundaries
 
-```mermaid
-flowchart TB
-  Bridge[OAuth Bridge<br/>settings and callback] --> App
-  subgraph Browser
-    App --> Runtime[Ceremony runtime<br/>from the Distribution]
-  end
-  Runtime --> Platforms[Platforms, and the<br/>notary for X and GitHub]
-  Platforms -->|their answer, as a proof<br/>sent from the holder's wallet| Registry
-  subgraph Chain
-    Registry[IdentityRegistry] --> Verifiers[Proof and Platform<br/>Verifiers]
-    Verifiers --> Trust[Notary Service<br/>and key lists]
-  end
-  Owners[Contract owners] -.->|choose verifiers,<br/>notary keys, key lists| Verifiers
-  Keeper[Keeper] -->|key readings| Trust
-```
+![Your browser prepares the proof and decides nothing. 1: your app starts the ceremony, with settings and a page from the OAuth Bridge and the Distribution, trusted. 2: you sign in, and the ceremony makes the proof with the platforms and the notary, all trusted. 3: your wallet sends the proof. The chain, public, decides. 4: the verifiers, trusted, check proof, evidence and time by the keys. 5: the registry writes the binding. The keys are the notary's and the platforms' key lists; the keeper, or anyone, brings fresh key readings. The owners, trusted, choose verifiers, keys and lists, and can upgrade it all.](../diagrams/who-decides.svg)
+![Your browser prepares the proof and decides nothing. 1: your app starts the ceremony, with settings and a page from the OAuth Bridge and the Distribution, trusted. 2: you sign in, and the ceremony makes the proof with the platforms and the notary, all trusted. 3: your wallet sends the proof. The chain, public, decides. 4: the verifiers, trusted, check proof, evidence and time by the keys. 5: the registry writes the binding. The keys are the notary's and the platforms' key lists; the keeper, or anyone, brings fresh key readings. The owners, trusted, choose verifiers, keys and lists, and can upgrade it all.](../diagrams/who-decides.dark.svg)
 
 Everything in the Browser box prepares a proof but decides nothing on chain.
 The Chain box decides: the registry accepts a binding only after the Platform
@@ -67,13 +47,14 @@ Verifier has checked the proof, its evidence and its time.
 | Party | Trusted for | If it misbehaves | Bounded by |
 | --- | --- | --- | --- |
 | The user | choosing the account and approving the binding | nothing beyond their own account | the proof names their address, and only that address can send it |
-| The app | running the ceremony and building the bind call | can refuse to work, disclose a handle the user wanted kept private, or set the service fee and its receiver | the platform's evidence fixes the account, the digest fixes the address and the operation, the contract fixes the time limits; only the user's review of the call checks the fee |
+| The app | starting the ceremony for the user's own address and building the bind call | can start it for another address and so link the account there; refuse to work, disclose a handle the user wanted kept private, or set the service fee and its receiver | the platform's evidence fixes the account; once the user signs in, the digest fixes the address and the operation; the contract fixes the time limits; only the user's choice of app checks the address it starts with, and only their review of the call the fee |
+| The CCDP Distribution, which the Bridge names | serving the ceremony code the popup runs | false code handles the sign-in in the browser, so it can link the account to another address | no proof without the user's sign-in; no part in what the chain accepts |
 | The platform | saying who owns an account | can bind any account on that platform | the pinned circuit, which derives nodes under that platform's tag |
 | The notary | signing only sessions it observed, with a true time | can bind any X or GitHub account, and, through a false key reading, any Google or Telegram account | removal of its key from the Notary Service; keys it admitted lapse within 30 days |
 | Google's and Telegram's keys | signing true ID tokens | a stolen key can bind any account of that issuer | key lists filled only by notarized readings, each lapsing at most 30 days after one |
 | The verifiers | checking proofs correctly | any of them can write or move any binding, and a far-future time leaves it irreplaceable | a pinned circuit and fixed parameters in the code the owners select |
 | The contract owners | selecting verifiers, notary keys and key lists, and upgrading the contracts | can change every rule; through a verifier they select or an upgrade, move any stored binding; through a notary key, Notary Service or key list they select, install signing keys | no operation that writes a binding directly; every change is a public transaction |
-| The OAuth Bridge | serving public configuration and the callback | can stop the ceremony; leak Telegram's client secret; see Telegram identities and, through the callback page, Google's; offer substitute Telegram keys | no part in what the chain accepts; substituted keys fail on chain |
+| The OAuth Bridge | serving public configuration and the callback | can stop the ceremony; name a Distribution that serves false code; leak Telegram's client secret; see Telegram identities and, through the callback page, Google's; offer substitute Telegram keys | no part in what the chain accepts; substituted keys fail on chain |
 | The keeper | submitting fresh key readings | can stop submitting; anyone else can submit instead | every reading checked against the notary's signature and the issuer's host |
 | The chain | naming the transaction's sender and the time | the usual risks of the chain | its own consensus |
 
@@ -111,6 +92,8 @@ the bind call. It decides when work starts and what the user sees.
 - **The address and the operation are fixed by the digest.** The
   Authorization Digest commits to the operation and the address before the
   user signs in, and the Platform Verifier rebuilds it from the bind call.
+  The app names that address, so a dishonest app can start the ceremony for
+  its own: the user should sign in only from an app they trust.
   On Google and Telegram the proof must carry that digest as the signed
   `nonce`
   ([REQ-COMMON-02A](/specs/ceremony-common/#5-authorization-digest),
@@ -134,8 +117,10 @@ the bind call. It decides when work starts and what the user sees.
   ([Security Considerations](/specs/platform-ceremonies/#9-security-considerations)).
 
 The ceremony code the app loads comes from a CCDP Distribution. It is trusted
-to serve correct code and proving assets, and holds no authority over what
-the chain accepts ([ASM-CCDP-01](/specs/ccdp/#conventions-and-boundary)).
+to serve correct code and proving assets: false code would handle the sign-in,
+and could link the account to another address. It cannot make a proof without
+the user's sign-in, and holds no authority over what the chain accepts
+([ASM-CCDP-01](/specs/ccdp/#conventions-and-boundary)).
 
 ## The platform
 
@@ -168,7 +153,7 @@ platform's published signing keys. It is trusted to sign only what it
 observed, with a true time
 ([ASM-NOTARY-01](/specs/ceremony-common/#3-assumptions)). Its key is an AWS
 KMS key that only the notary service can use
-([What you rely on](/docs/overview/why-safe/#what-you-rely-on)).
+([What you rely on](/docs/security/whom-you-trust/#what-you-rely-on)).
 
 - **Only trusted notary keys count.** The Notary Service accepts an
   attestation only under a key it holds as trusted

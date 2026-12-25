@@ -8,17 +8,8 @@ Telegram into a proof the chain accepts for one transaction only. It runs in
 the user's browser, in a popup the app opens. Contract links show the
 `libid-contracts` v0.27.0 release.
 
-```mermaid
-flowchart TB
-  A["App fixes the transaction<br/>and its Authorization Digest"]
-  B["Popup: sign-in carrying the digest<br/>(Google, X, GitHub or Telegram)"]
-  N["X and GitHub: a notary<br/>signs the sessions"]
-  C["Popup makes the proof,<br/>returns it to the app"]
-  D["Bind call from the user's address"]
-  E["Chain recomputes the digest,<br/>verifies, records it, writes"]
-  A --> B --> C --> D --> E
-  B -.-> N -.-> C
-```
+![1: in your browser, your app fixes the transaction first: one hash of it, the digest. 2: you sign in at Google, Telegram, X or GitHub, trusted, and the digest goes with you. 3: in the popup, the evidence comes back with the digest in it: a signed token from Google or Telegram; for X and GitHub, records a notary signed. 4: the popup proves, in your browser, whose account it is; your id and handle leave it only as hashes. 5: your wallet sends the proof with bind. 6: the chain, public, computes the digest again from the call. With the same digest in the evidence, never used before and still in time, the binding is written. Another wallet gives another digest and is refused.](../diagrams/ceremony.svg)
+![1: in your browser, your app fixes the transaction first: one hash of it, the digest. 2: you sign in at Google, Telegram, X or GitHub, trusted, and the digest goes with you. 3: in the popup, the evidence comes back with the digest in it: a signed token from Google or Telegram; for X and GitHub, records a notary signed. 4: the popup proves, in your browser, whose account it is; your id and handle leave it only as hashes. 5: your wallet sends the proof with bind. 6: the chain, public, computes the digest again from the call. With the same digest in the evidence, never used before and still in time, the binding is written. Another wallet gives another digest and is refused.](../diagrams/ceremony.dark.svg)
 
 ## What it does
 

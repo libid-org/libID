@@ -1,8 +1,6 @@
 ---
 title: Addresses
 description: libID contract addresses on every network, and on a local stack.
-sidebar:
-  order: 3
 ---
 
 libID deploys every contract through a factory with CREATE3. An address
@@ -66,7 +64,7 @@ has:
 <!-- /generated -->
 
 `HandleResolver` answers for the ENS names under `handles.link`, so it only
-exists on the chain ENS runs on. See [How it works](/docs/ens/how-it-works/).
+exists on the chain ENS runs on. See [How ENS names work](/docs/use-handles/ens/how-it-works/).
 
 [All networks](/docs/networks/) lists which networks are mainnets and which
 are testnets.
@@ -138,7 +136,7 @@ Each row gives the release whose build matches the deployed code:
 `local-dev.toml` in chain-configurations deploys the full stack the way the
 public networks do: through a factory with CREATE3, with anvil's first
 account as the deployer. With release v0.27.0, which
-[Test on a local chain](/docs/guides/local-chain/) installs, a fresh anvil
+[Test on a local chain](/docs/reference/local-chain/) installs, a fresh anvil
 gets:
 
 <!-- generated: networks addresses group=local -->
@@ -159,4 +157,4 @@ gets:
 <!-- /generated -->
 
 To run the guides against Sepolia's contracts and bindings on your machine,
-fork Sepolia instead; see [Test on a local chain](/docs/guides/local-chain/).
+fork Sepolia instead; see [Test on a local chain](/docs/reference/local-chain/).

@@ -35,31 +35,26 @@ The [libID protocol specification](/specs/) defines it in full.
 You sign in to your account inside an app that uses libID, your browser
 turns the sign-in into a proof, and your wallet sends the proof to the
 registry, which checks it and records the binding. Your sign-in itself
-never goes on chain. [How libID works](/docs/overview/) walks through each
-step, and [How binding works](/docs/how-binding-works/) gives builders the
-detail.
+never goes on chain. [How binding works](/docs/how-binding-works/) walks
+through each step.
 
-```mermaid
-flowchart TD
-  S["You sign in to X, GitHub,<br>Google or Telegram"] --> P["Your browser makes a proof"]
-  P --> W["Your wallet records the link<br>in the libID registry"]
-  W --> U["Apps and contracts read it"]
-  class W public
-```
+![1: you sign in to X, GitHub, Google or Telegram. 2: your browser makes a proof that the account is yours. 3: your wallet sends the proof to the libID registry, on chain and public, which keeps your account next to your wallet. 4: an app, a contract or another wallet reads it, for free.](./diagrams/introduction.svg)
+![1: you sign in to X, GitHub, Google or Telegram. 2: your browser makes a proof that the account is yours. 3: your wallet sends the proof to the libID registry, on chain and public, which keeps your account next to your wallet. 4: an app, a contract or another wallet reads it, for free.](./diagrams/introduction.dark.svg)
 
-## What you can do with it
+## Start here
 
-- **Find a wallet by account:** look up which wallet `@octocat` on GitHub is
-  linked to, straight from the chain, with no libID server to ask.
-- **Pay someone by their handle,** even before they have linked it: the
-  payment waits for them.
-- **Show names instead of addresses:** a wallet can show a linked handle as
-  its name.
-- **Admit only verified accounts:** a contract can let in only wallets
-  linked to an account.
-- **Send to a name:** most linked handles are also ENS names, the readable
-  wallet names of the Ethereum Name Service, so a wallet that resolves ENS
-  names offchain can send to them.
+| I want to… | Start here |
+| --- | --- |
+| Read my first binding in a few minutes | [Quickstart](/docs/get-started/quickstart/) |
+| Let my users link their accounts | [Link accounts](/docs/link-accounts/) |
+| Find the wallet behind a handle, such as `@octocat` on GitHub | [Resolve a handle](/docs/use-handles/resolve-handle/) |
+| Show a name instead of an address | [Look up a wallet](/docs/use-handles/lookup-wallet/) |
+| Pay someone by their handle, even before they have linked it | [Send funds to a handle](/docs/use-handles/pay-a-handle/) |
+| Let only verified accounts into my contract | [Gate a contract](/docs/use-handles/gate-contract/) |
+| Send to a handle from a wallet that supports ENS, the Ethereum Name Service | [ENS names](/docs/use-handles/ens/names/) |
+| Know what I can rely on | [Why it is safe](/docs/security/) |
+| Look up an address, a network or a function | [Addresses](/docs/reference/addresses/), [Networks](/docs/networks/), [IdentityRegistry](/docs/reference/identity-registry/) |
+| Link my own account | [Linking your account](/docs/for-users/) |
 
 ## What libID provides
 
@@ -67,45 +62,11 @@ flowchart TD
   lookups. It runs on ten mainnets, Ethereum among them, and three
   testnets.
 - **The escrow,** a contract that pays a handle, or holds the payment until
-  its owner links the handle and claims it.
-- **The notary,** the service that vouches for X and GitHub sign-ins.
+  its owner links the handle and claims it. After 30 days the sender can take
+  back what nobody has claimed.
+- **The notary,** the service that vouches for X and GitHub sign-ins. It is
+  the one libID service whose word the chain accepts.
 - **Open code to build with:** packages that run the sign-in and make the
   proof in the browser, and libraries for the contracts in TypeScript and
   Rust. The other services an app needs are open code: an app runs its own
   OAuth Bridge, the sign-in server, for the platforms it offers.
-
-## Linking your own account
-
-You need a wallet app, which holds your address and approves transactions,
-and an app built on libID; [handles.link](https://handles.link) is one.
-Linking pays the network's transaction fee, a small fee for GitHub and X,
-and the app's own fee if it has one.
-[Linking your account](/docs/overview/for-users/) says what happens and who
-can see the link, and [Fees](/docs/reference/fees/) gives the amounts.
-
-## Checked by the chain
-
-The chain checks every proof. The notary is the one libID service whose
-word the chain accepts, with a plan to spread it across independent
-operators.
-Today an owner key, held under AWS KMS policy, chooses the verifiers,
-notary keys and key lists and can upgrade the contracts; upgrades are
-planned to end as the protocol matures.
-[What protects you](/docs/overview/why-safe/) shows each part.
-
-## Start here
-
-To understand libID: [How libID works](/docs/overview/),
-[Linking your account](/docs/overview/for-users/) and
-[What protects you](/docs/overview/why-safe/).
-
-To build on it:
-
-- [Quickstart](/docs/get-started/quickstart/): read your first binding in a
-  few minutes.
-- [Link an account from your app](/docs/get-started/link-an-account/): a page
-  that links a user's account, showing the cost before they sign.
-- [Test on a local chain](/docs/guides/local-chain/): run the guides on a
-  fork of Sepolia.
-- Before you build: [What a binding proves](/docs/concepts/trust/),
-  [Security](/docs/resources/security/) and [Networks](/docs/networks/).

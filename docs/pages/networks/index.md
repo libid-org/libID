@@ -34,12 +34,11 @@ The guides' examples, such as `testyakly`, are bound on
 [Sepolia](/docs/networks/sepolia/).
 
 `FROM_BLOCK` is the block `IdentityRegistry` was deployed in. The
-[events guide](/docs/guides/events/) reads from there. Any RPC for the same
+[events guide](/docs/use-handles/events/) reads from there. Any RPC for the same
 chain works, as long as it keeps logs that old.
 
-An X or GitHub binding pays the notary fee twice, once for each
-attestation; a Google or Telegram binding pays none. Each network sets its
-own fee, so read it with `quoteBind` instead of hard-coding it.
+Each network sets its own [verification fee](/docs/link-accounts/fees/), so
+read it with `quoteBind` instead of hard-coding it.
 
 Where the data comes from:
 

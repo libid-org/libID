@@ -6,11 +6,12 @@ import specMarkdown from './src/spec-markdown.mjs';
 import { description } from './src/tagline.mjs';
 
 // A sidebar group listing one folder of the docs.
-const group = (label, dir) => ({ label, items: [{ autogenerate: { directory: `docs/${dir}` } }] });
+const group = (label, dir) => ({ label, collapsed: true, items: [{ autogenerate: { directory: `docs/${dir}` } }] });
+// A sidebar entry; the label defaults to the page's title.
+const page = (slug, label) => ({ slug: `docs/${slug}`, ...(label && { label }) });
 
 export default defineConfig({
   site: 'https://lib.id',
-  redirects: { '/docs/advanced/how-binding-works/': '/docs/how-binding-works/' },
   markdown: { processor: unified({ remarkPlugins: [specMarkdown] }) },
   integrations: [
     mermaid({
@@ -56,21 +57,84 @@ export default defineConfig({
         {
           label: 'Docs',
           items: [
-            { label: 'Introduction', slug: 'docs' },
-            group('Overview', 'overview'),
-            { label: 'How binding works', slug: 'docs/how-binding-works' },
-            ...[
-              ['Get started', 'get-started'],
-              ['Concepts', 'concepts'],
-              ['Guides', 'guides'],
-              ['ENS', 'ens'],
-              ['Examples', 'examples'],
-              ['Reference', 'reference'],
-              ['Networks', 'networks'],
-              ['Resources', 'resources'],
-              ['Protocol', 'protocol'],
-              ['Advanced', 'advanced'],
-            ].map(([label, dir]) => group(label, dir)),
+            {
+              label: 'Get started',
+              items: [
+                { label: 'Introduction', slug: 'docs' },
+                page('get-started/quickstart'),
+                page('how-binding-works'),
+                page('get-started/glossary'),
+              ],
+            },
+            {
+              label: 'Link accounts',
+              items: [
+                page('link-accounts', 'Overview'),
+                page('link-accounts/link-an-account'),
+                page('link-accounts/platforms'),
+                page('link-accounts/freshness'),
+                page('link-accounts/fees'),
+              ],
+            },
+            {
+              label: 'Use handles',
+              items: [
+                page('use-handles', 'Overview'),
+                page('use-handles/resolve-handle'),
+                page('use-handles/lookup-wallet'),
+                page('use-handles/pay-a-handle'),
+                page('use-handles/gate-contract'),
+                page('use-handles/events'),
+                page('use-handles/primary-handle'),
+                {
+                  label: 'ENS',
+                  collapsed: true,
+                  items: [page('use-handles/ens/names'), page('use-handles/ens/resolve'), page('use-handles/ens/how-it-works')],
+                },
+              ],
+            },
+            {
+              label: 'Security',
+              items: [
+                page('security'),
+                page('security/whom-you-trust'),
+                page('security/what-protects-you'),
+                page('security/audits'),
+              ],
+            },
+            {
+              label: 'Reference',
+              items: [
+                {
+                  label: 'Contracts',
+                  items: [page('reference/identity-registry'), page('reference/handle-escrow')],
+                },
+                page('reference/addresses'),
+                group('Networks', 'networks'),
+                page('reference/packages'),
+                page('reference/local-chain'),
+                page('reference/examples'),
+              ],
+            },
+            {
+              label: 'Protocol',
+              collapsed: true,
+              items: [
+                page('protocol/ceremony'),
+                page('protocol/notary'),
+                page('protocol/google-and-telegram'),
+                page('protocol/proofs'),
+                page('protocol/oauth-bridge'),
+                page('protocol/distribution'),
+                page('protocol/contracts'),
+                page('protocol/keeper'),
+                page('protocol/protections'),
+              ],
+            },
+            {
+              label: 'For users',
+              items: [page('for-users'), page('for-users/faq')],
+            },
           ],
         },
         { label: 'Specs', items: [{ autogenerate: { directory: 'specs' } }] },
