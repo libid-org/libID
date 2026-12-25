@@ -39,6 +39,8 @@ threads at four and its own hardware concurrency, then requires at least two
 before starting bb.js. Missing hardware concurrency counts as one. Either check fails
 as `zk-proof-preparation`, which the notarized prover observes at once, retiring its
 sessions rather than finishing them first.
+If bb's first creation runs short of memory (a `RangeError`, or a `RuntimeError`
+trap), the worker creates it once more with a 1 GiB maximum.
 
 The engine supplies each circuit's matching released verification key to
 `circuitProve`, avoiding local key generation. Missing or empty keys fail.

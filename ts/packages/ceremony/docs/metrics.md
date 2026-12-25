@@ -146,6 +146,14 @@ return's `error` and `error_description`, the HTTP status of a public fetch (Goo
 signing keys, the Bridge's configuration), and which Google ID token check failed,
 its audience or its expiry.
 
+### Proof backend memory
+
+`proof-backend-initialization.finished` carries `error` when bb's first creation
+fell short of memory and its one retry, at the 1 GiB maximum bb.js gives iOS,
+succeeded: `RangeError` where the browser refused the reservation (WebKit),
+`RuntimeError` where it reserved less and bb's first allocation trapped (Chrome
+on Android). A retry that fails too ends the operation with its own error.
+
 ## Resource accounting
 
 Distinguish a resource request, an actual network download and a single-flight
