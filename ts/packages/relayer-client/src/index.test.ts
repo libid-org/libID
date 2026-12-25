@@ -62,6 +62,7 @@ import {
   replacementWallet,
   swapAbi,
   waitFor,
+  WalletUnconfirmed,
   walletsOf,
 } from './index.js'
 
@@ -1078,12 +1079,39 @@ describe('connect, a returning user', () => {
   })
   const OTHER_ID = `0x${'22'.repeat(32)}` as Hex
 
-  test('a linked second identity signs in to the wallet it is linked to', async () => {
+  test('a linked second identity signs in to the wallet it is linked to, once the page names it', async () => {
     const sent = relayer({ '/v1/quote': [priced], '/v1/relay': [relays] })
-    const done = await connect(reading(login(ETHER), secondIdentity(OTHER_ID)))
-    expect(done).toMatchObject({ wallet: WALLET, created: false })
+    const unlinked = [zeroAddress, 0n]
+    const reads = { ...secondIdentity(OTHER_ID), idBinding: unlinked, handleBinding: unlinked }
+    const done = await connect({ ...reading(login(ETHER), reads), wallet: WALLET })
+    expect(done).toMatchObject({ wallet: WALLET, created: false, handle: 'linked' })
     expect(sent['/v1/relay'][0]).toMatchObject({ wallet: WALLET })
     expect(sent['/v1/relay'][0].create).toBeUndefined()
+  })
+
+  test('a wallet another account opened, unnamed by the page, gets no payload from anyone', async () => {
+    // Its owner needs the login's proof alone to take the handle.
+    const seen: string[] = []
+    const watched = (reads: Record<string, unknown>, o: Partial<Connect> = {}) => {
+      const on = reading({ ...login(ETHER), ...o }, reads)
+      const readContract = async (c: { functionName: string; args?: unknown[] }) => {
+        if (c.args?.includes(on.proof.payload)) seen.push(c.functionName)
+        return on.client.readContract(c as never)
+      }
+      return { ...on, client: { ...on.client, readContract } as unknown as PublicClient }
+    }
+    for (const o of [
+      watched(secondIdentity(OTHER_ID)),
+      watched(secondIdentity(OTHER_ID), { wallet: a(12) }),
+      // The page expects another wallet than the identity's own.
+      watched({}, { wallet: a(12) }),
+    ]) {
+      const sent = relayer({})
+      const e = await connect(o).catch((e) => e)
+      expect(e).toBeInstanceOf(WalletUnconfirmed)
+      expect(e.wallet).toBe(WALLET)
+      expect([sent, seen]).toEqual([{}, []])
+    }
   })
 
   test('refuses an identity whose wallet is no factory wallet, before quoting', async () => {
@@ -1250,6 +1278,18 @@ describe('connect with several logins', () => {
       }
     }
     await expect(relayed(at2({ ...x, signer: new Kms() }, [github]))).resolves.toBeDefined()
+  })
+
+  test('any of the logins may be the account that opened the wallet', async () => {
+    const opener = (l: Login) => ({
+      walletAddress: (_: Hex, idNode: Hex) => (idNode === l.idNode ? WALLET : a(12)),
+      genesisIdentity: [l.proof.platformId, l.idNode, 0n],
+    })
+    for (const l of [x, github]) {
+      await expect(relayed(at2(x, [github], opener(l)))).resolves.toBeDefined()
+    }
+    const e = await refused(at2(x, [github], opener(login(TELEGRAM, k3))))
+    expect(e).toBeInstanceOf(WalletUnconfirmed)
   })
 
   test('two logins of one platform count once', async () => {

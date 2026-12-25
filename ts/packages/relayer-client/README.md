@@ -49,9 +49,21 @@ The wallet is the one the `WalletRegistry` gives the identity (`walletFor`):
 | ------------------------------------- | --------------------------------------- |
 | is new                                | its first address, created by the batch |
 | has a wallet                          | that wallet                             |
-| is linked to another identity's wallet | that wallet                             |
+| is linked to another identity's wallet | that wallet, once the page confirms it  |
 
-`created` says which. When the registry names a contract that is no wallet of
+`created` says which.
+
+A wallet that another account opened may be the user's own, or a stranger's
+that a phished link tied their account to. So `connect` throws
+`WalletUnconfirmed { wallet }`, unless one of the logins is by the account that
+opened it. Ask the user whether `wallet` is theirs, and only then call again
+with `wallet` set to it. If it is not, drop the login and send its payload
+nowhere: with the payload alone the stranger takes the handle and what waits
+for it. Until then `connect` has shown it to nobody, the RPC node included.
+A page that knows the user's wallet sets `wallet` from the start, and any other
+one is refused.
+
+When the registry names a contract that is no wallet of
 the factory's, `connect` throws `IdentityElsewhere { wallet }` before it
 quotes: the relayer sends for those wallets alone, and the login goes nowhere
 else. The registry refuses a proof that would give the identity a second
@@ -137,6 +149,11 @@ const elsewhere = await walletsOf(networks, platformId, idNode) // [{ chainId, w
 
 `networks` is a `{ client, registry }` per network. It rejects when one cannot
 be read: unknown is not "none".
+
+The login's link names no network: until the login expires, a wallet that the
+account is tied to on another network, whose registry has the same address,
+can take the handle there. `connect` checks its own network alone, so have the
+user confirm a wallet `walletsOf` finds elsewhere too.
 
 ### A second key
 

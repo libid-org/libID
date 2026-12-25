@@ -181,6 +181,17 @@ export class IdentityElsewhere extends Error {
   }
 }
 
+/// None of the logins' accounts opened `wallet`, or the page expects another:
+/// `Connect.wallet` confirms it. Until then the login's payload goes to nobody:
+/// the owner of a wallet the account was tricked into could take the handle, and
+/// what waits for it, with the payload alone.
+export class WalletUnconfirmed extends Error {
+  override readonly name = 'WalletUnconfirmed'
+  constructor(readonly wallet: Address) {
+    super(`the page has not confirmed that the user's wallet is ${wallet}`)
+  }
+}
+
 /// The registry names no wallet: its owner has not run `setFactory`, or it is
 /// a release without `walletFor`.
 export class RegistryWithoutFactory extends Error {
@@ -336,7 +347,7 @@ export async function releasable(o: {
     walletFor(client, registry, platformId, idNode),
     walletAddress(client, factory, platformId, idNode),
   ])
-  if (isAddressEqual(entry, first) || (await isFactoryWallet(client, factory, entry))) {
+  if (isAddressEqual(entry, first) || (await genesisOf(client, factory, entry))) {
     return undefined
   }
   // An account runs a wallet's code by EIP-7702; any other contract is none, whatever it says.
@@ -395,6 +406,9 @@ export type Connect = Login & {
   /// Logins of further platforms, for a wallet that takes more than one, each
   /// with a key of its own.
   more?: readonly Login[]
+  /// The wallet the page expects: needed for one that none of the logins'
+  /// accounts opened, after `WalletUnconfirmed`.
+  wallet?: Address
   /// The one the login names.
   replacement?: Replacement
   identityRegistry: Address
@@ -509,8 +523,9 @@ export type Connected = {
 /// Finds the identity's wallet, or creates it, and quotes, signs and relays the
 /// batch that connects the key to it; `waitFor` follows it on chain. Before
 /// quoting it throws `DifferentWallets` for logins that do not share a wallet,
-/// `IdentityElsewhere` for one that is no factory wallet, `LoginExpired`, and
-/// `MoreSignersNeeded` when the logins' keys cannot sign for it. It throws
+/// `IdentityElsewhere` for one that is no factory wallet, `LoginExpired`,
+/// `MoreSignersNeeded` when the logins' keys cannot sign for it, and
+/// `WalletUnconfirmed` for one the page must confirm. It throws
 /// `BalanceTooLow` when the wallet's ETH and what it claims cannot repay the
 /// relayer; and `QuoteOutOfBounds`, before signing, for a quote outside `bounds`.
 export async function connect(o: Connect): Promise<Connected> {
@@ -519,21 +534,11 @@ export async function connect(o: Connect): Promise<Connected> {
   const given: Login[] = [o, ...(o.more ?? [])]
   const { platformId } = o.proof
   const salt = o.replacement?.salt ?? 0n
-  const [entries, own, fees, coin] = await Promise.all([
+  const [entries, own, coin] = await Promise.all([
     Promise.all(
       given.map((l) => walletFor(o.client, config.registry, l.proof.platformId, l.idNode)),
     ),
     walletAddress(o.client, config.factory, platformId, o.idNode, salt),
-    Promise.all(
-      given.map(({ proof: p }) =>
-        o.client.readContract({
-          address: config.registry,
-          abi: walletRegistryAbi,
-          functionName: 'quoteFor',
-          args: [p.platformId, p.verifierVersion, p.payload],
-        }),
-      ),
-    ),
     o.client.readContract({ address: o.escrow, abi: handleEscrowAbi, functionName: 'NATIVE' }),
   ])
   const wallet = o.replacement ? own : entries[0]
@@ -544,9 +549,11 @@ export async function connect(o: Connect): Promise<Connected> {
     })
     throw new DifferentWallets(given.map(goes))
   }
-  if (!isAddressEqual(wallet, own) && !(await isFactoryWallet(o.client, config.factory, wallet))) {
-    throw new IdentityElsewhere(wallet)
-  }
+  const identities = given.map((l) => identityOf(l.proof.platformId, l.idNode))
+  const genesis = isAddressEqual(wallet, own)
+    ? identities[0]
+    : await genesisOf(o.client, config.factory, wallet)
+  if (!genesis) throw new IdentityElsewhere(wallet)
   const created = !(await hasCode(o.client, wallet))
   const { block, at, domain, nonce, held } = created
     ? await newWalletState(o.client, chainId, wallet, config.factory)
@@ -554,6 +561,19 @@ export async function connect(o: Connect): Promise<Connected> {
   const lands = deadlineOf(config, { validUntil: at + config.quoteValiditySeconds })
   landUnexpired(given, lands)
   if (!created) await reachesThreshold(o.client, wallet, given, lands - at)
+  const confirmed = o.wallet ? isAddressEqual(o.wallet, wallet) : identities.includes(genesis)
+  if (!confirmed) throw new WalletUnconfirmed(wallet)
+  // The first to see a payload is the node that answers this.
+  const fees = await Promise.all(
+    given.map(({ proof: p }) =>
+      o.client.readContract({
+        address: config.registry,
+        abi: walletRegistryAbi,
+        functionName: 'quoteFor',
+        args: [p.platformId, p.verifierVersion, p.payload],
+      }),
+    ),
+  )
   const routes = (o.routes ?? SWAP_ROUTES)[chainId] ?? []
   // From the chain: an indexer misses the deposits it has not indexed.
   const candidates = [coin, ...routes.map((r) => r.token)]
@@ -737,14 +757,14 @@ async function handleLink(
   return { handle: bind ? 'linked' : 'unlinked', bind }
 }
 
-/// Whether `factory` puts a wallet with `wallet`'s genesis identity at `wallet`.
-async function isFactoryWallet(client: PublicClient, factory: Address, wallet: Address) {
+/// The identity that opened `wallet`; undefined when it is no wallet of `factory`'s.
+async function genesisOf(client: PublicClient, factory: Address, wallet: Address) {
   const read = { address: wallet, abi: webWalletAbi, functionName: 'genesisIdentity' } as const
   const genesis = await answered(client.readContract(read))
-  return (
-    genesis !== undefined &&
-    isAddressEqual(await walletAddress(client, factory, ...genesis), wallet)
-  )
+  if (!genesis) return undefined
+  const [platformId, idNode] = genesis
+  const itself = isAddressEqual(await walletAddress(client, factory, ...genesis), wallet)
+  return itself ? identityOf(platformId, idNode) : undefined
 }
 
 /// `read`'s answer; undefined when the contract reverts or has no such function.
