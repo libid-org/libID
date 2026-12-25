@@ -75,8 +75,9 @@ export * from './swap.js'
 export type RelayerConfig = {
   chainId: number
   relayer: Address
+  /// The contracts the relayer sends for. `connect` refuses any but the page's
+  /// registry and its factory.
   factory: Address
-  /// The wallets' `WalletRegistry`.
   registry: Address
   inclusionWindowSeconds: number
   quoteValiditySeconds: number
@@ -247,7 +248,7 @@ export type Signer = { key: Hex; sign(digest: Hex): Promise<Hex> }
 
 /// What the login commits under `OPERATIONS_DOMAIN`: a session of `key` under
 /// `policy`, and the handle's link. Neither names a wallet: both go to the one
-/// `registry`, `RelayerConfig.registry`, gives the identity that logs in.
+/// `registry`, the page's own, gives the identity that logs in.
 /// A `replacement` is named by both, so that the wallet the registry still gives
 /// can spend neither.
 /// The policy must be admin: only such keys sign a connect.
@@ -308,6 +309,14 @@ export async function walletFor(
   return wallet
 }
 
+/// The factory of `registry`'s wallets.
+async function factoryOf(client: PublicClient, registry: Address): Promise<Address> {
+  const read = { address: registry, abi: walletRegistryAbi, functionName: 'factory' } as const
+  const factory = await answered(client.readContract(read))
+  if (!factory || isAddressEqual(factory, zeroAddress)) throw new RegistryWithoutFactory(registry)
+  return factory
+}
+
 /// The wallet the identity has on each of `networks`, one entry per network
 /// that has one: `connect` on another would create a second wallet, where a
 /// link from this one is wanted. Rejects when any network cannot be read.
@@ -320,7 +329,7 @@ export async function walletsOf(
     const [chainId, wallet, factory] = await Promise.all([
       client.getChainId(),
       walletFor(client, registry, platformId, idNode),
-      client.readContract({ address: registry, abi: walletRegistryAbi, functionName: 'factory' }),
+      factoryOf(client, registry),
     ])
     // `walletFor` also names the wallet a first login would create, which anyone may deploy.
     const first = await walletAddress(client, factory, platformId, idNode)
@@ -333,16 +342,16 @@ export async function walletsOf(
 
 /// The contract in the identity's entry that a login may release, so that the
 /// identity can start a wallet or be linked to one; undefined when there is
-/// none. A wallet of `factory`'s stays, and so does an EIP-7702 account while
+/// none. A wallet of the factory's stays, and so does an EIP-7702 account while
 /// it links the identity: released, it would keep the identity's sessions.
 export async function releasable(o: {
   client: PublicClient
   registry: Address
-  factory: Address
   platformId: Hex
   idNode: Hex
 }): Promise<Address | undefined> {
-  const { client, registry, factory, platformId, idNode } = o
+  const { client, registry, platformId, idNode } = o
+  const factory = await factoryOf(client, registry)
   const [entry, first] = await Promise.all([
     walletFor(client, registry, platformId, idNode),
     walletAddress(client, factory, platformId, idNode),
@@ -367,14 +376,15 @@ export type Replacement = { salt: bigint; wallet: Address }
 /// after a phished login moved them off it.
 export async function replacementWallet(o: {
   client: PublicClient
-  factory: Address
+  registry: Address
   platformId: Hex
   idNode: Hex
   salt?: bigint
 }): Promise<Replacement> {
+  const factory = await factoryOf(o.client, o.registry)
   const read = { abi: webWalletAbi, functionName: 'hadSession' } as const
   for (let salt = o.salt ?? 0n; ; salt++) {
-    const wallet = await walletAddress(o.client, o.factory, o.platformId, o.idNode, salt)
+    const wallet = await walletAddress(o.client, factory, o.platformId, o.idNode, salt)
     if (o.salt !== undefined) return { salt, wallet }
     const used = await answered(o.client.readContract({ ...read, address: wallet }))
     if (!used) return { salt, wallet }
@@ -397,6 +407,9 @@ export type Login = {
 export type Connect = Login & {
   relayerUrl: string
   client: PublicClient
+  /// The network's `WalletRegistry`, from the page's own settings: the relayer
+  /// could name one that gives the account a stranger's wallet.
+  registry: Address
   /// Logins of further platforms, for a wallet that takes more than one, each
   /// with a key of its own.
   more?: readonly Login[]
@@ -473,7 +486,7 @@ function execution(c: Call): Execution {
   return { target: c.to, value: c.value ?? 0n, callData: c.data }
 }
 
-/// `GET /v1/config`: among others, the factory `walletAddress` reads.
+/// `GET /v1/config`.
 export async function relayerConfig(relayerUrl: string): Promise<RelayerConfig> {
   return (await relayerHttp(relayerUrl)('GET', '/v1/config')) as RelayerConfig
 }
@@ -525,21 +538,25 @@ export type Connected = {
 export async function connect(o: Connect): Promise<Connected> {
   const http = relayerHttp(o.relayerUrl)
   const { config, chainId } = await sameChain(o)
+  const { registry } = o
+  const factory = await factoryOf(o.client, registry)
+  for (const [name, own] of Object.entries({ registry, factory })) {
+    const named = config[name as 'registry' | 'factory']
+    if (!isAddressEqual(named, own)) {
+      throw new Error(`the relayer's ${name} is ${named}, the chain's is ${own}`)
+    }
+  }
   const given: Login[] = [o, ...(o.more ?? [])]
   const { platformId } = o.proof
   const [entries, firsts, coin] = await Promise.all([
-    Promise.all(
-      given.map((l) => walletFor(o.client, config.registry, l.proof.platformId, l.idNode)),
-    ),
-    Promise.all(
-      given.map((l) => walletAddress(o.client, config.factory, l.proof.platformId, l.idNode)),
-    ),
+    Promise.all(given.map((l) => walletFor(o.client, registry, l.proof.platformId, l.idNode))),
+    Promise.all(given.map((l) => walletAddress(o.client, factory, l.proof.platformId, l.idNode))),
     o.client.readContract({ address: o.escrow, abi: handleEscrowAbi, functionName: 'NATIVE' }),
   ])
   const { salt, wallet } = o.replacement ?? { salt: 0n, wallet: entries[0] }
   if (o.replacement) {
     // The login lets that address take the handle, so it is never the page's word alone.
-    const own = await walletAddress(o.client, config.factory, platformId, o.idNode, salt)
+    const own = await walletAddress(o.client, factory, platformId, o.idNode, salt)
     if (!isAddressEqual(own, wallet)) {
       throw new Error(`the replacement ${wallet} is not the account's wallet at salt ${salt}`)
     }
@@ -555,26 +572,26 @@ export async function connect(o: Connect): Promise<Connected> {
   const identity = identityOf(platformId, o.idNode)
   const genesis = isAddressEqual(entries[0], firsts[0])
     ? identity
-    : await genesisOf(o.client, config.factory, entries[0])
+    : await genesisOf(o.client, factory, entries[0])
   if (!genesis || (o.replacement && genesis !== identity)) throw new IdentityElsewhere(entries[0])
   const expected = o.wallet ? [o.wallet] : o.replacement ? [wallet] : firsts
   if (!expected.some((e) => isAddressEqual(e, wallet))) throw new WalletUnconfirmed(wallet)
   const created = !(await hasCode(o.client, wallet))
   const { block, at, domain, nonce, held } = created
-    ? await newWalletState(o.client, chainId, wallet, config.factory)
+    ? await newWalletState(o.client, chainId, wallet, factory)
     : await walletState(o.client, chainId, wallet)
   const lands = deadlineOf(config, { validUntil: at + config.quoteValiditySeconds })
   landUnexpired(given, lands)
   if (!created) await reachesThreshold(o.client, wallet, given, lands - at)
   // The first to see a payload is the node that answers this.
-  const fees = await Promise.all(given.map((l) => feeOf(o.client, config.registry, l)))
+  const fees = await Promise.all(given.map((l) => feeOf(o.client, registry, l)))
   const routes = (o.routes ?? SWAP_ROUTES)[chainId] ?? []
   // From the chain: an indexer misses the deposits it has not indexed.
   const candidates = [coin, ...routes.map((r) => r.token)]
   const links = await Promise.all(
     given.map((l, n) => {
       const left = n === 0 && o.replacement ? entries[0] : undefined
-      return handleLink(o, l, config.registry, wallet, left)
+      return handleLink(o, l, registry, wallet, left)
     }),
   )
   // One link a batch: a second one would verify its login's proof again.
@@ -632,7 +649,7 @@ export async function connect(o: Connect): Promise<Connected> {
     { ...o, http, chainId, block, fee, feePercent: config.feePercent, body: { wallet, create } },
     created
       ? (data) => ({
-          to: config.factory,
+          to: factory,
           data: encodeFunctionData({
             abi: walletFactoryAbi,
             functionName: 'createAndExecute',

@@ -175,6 +175,7 @@ const newcomer = (held: Holding[]): Connect => ({
     signers: 0,
     rules: { scopeRoot: zeroHash, domainsRoot: zeroHash, paymastersRoot: zeroHash, allowances: [] },
   },
+  registry: REGISTRY,
   identityRegistry: a(5),
   escrow: a(6),
   handleNode: zeroHash,
@@ -194,6 +195,14 @@ const reading = (o: Connect, reads: Record<string, unknown>): Connect => ({
     },
   } as unknown as PublicClient,
 })
+/// `o` on a chain that adds to `seen` each function it is shown the login's payload in.
+const watched = (o: Connect, seen: string[]): Connect => {
+  const readContract = async (c: Read) => {
+    if (c.args?.includes(o.proof.payload)) seen.push(c.functionName)
+    return o.client.readContract(c as never)
+  }
+  return { ...o, client: { ...o.client, readContract } as unknown as PublicClient }
+}
 /// How viem fails a read the node answers with `error`, or with no data.
 const failedRead = (error?: { code: number; message: string }) => {
   const request = async () => {
@@ -792,6 +801,17 @@ describe('connect', () => {
     await expect(connect(ethOnly)).rejects.toMatchObject({ status: 503 })
   }, 10_000)
 
+  test('refuses a relayer of another registry or factory, which gets no payload', async () => {
+    // Its factory would name a stranger's contract as the account's first wallet.
+    const seen: string[] = []
+    for (const [name, own] of Object.entries({ registry: REGISTRY, factory: FACTORY })) {
+      const sent = relayer({ '/v1/config': [[200, { ...config, [name]: a(50) }]] })
+      const refused = `the relayer's ${name} is ${a(50)}, the chain's is ${own}`
+      await expect(connect(watched(ethOnly, seen))).rejects.toThrow(refused)
+      expect([sent, seen]).toEqual([{}, []])
+    }
+  })
+
   test('OnboardingUnsponsored is its own RelayerError', async () => {
     const unsponsored = { name: 'OnboardingUnsponsored', message: 'not on this network' }
     relayer({ '/v1/quote': [[400, { error: unsponsored }]] })
@@ -1084,22 +1104,16 @@ describe('connect, a returning user', () => {
     // Its owner needs the login's proof alone to take the handle. One phished login moves the
     // account to a wallet at another salt, past the threshold of the one it had.
     const seen: string[] = []
-    const watched = (reads: Record<string, unknown>, o: Partial<Connect> = {}) => {
-      const on = reading({ ...login(ETHER), ...o }, reads)
-      const readContract = async (c: { functionName: string; args?: unknown[] }) => {
-        if (c.args?.includes(on.proof.payload)) seen.push(c.functionName)
-        return on.client.readContract(c as never)
-      }
-      return { ...on, client: { ...on.client, readContract } as unknown as PublicClient }
-    }
+    const at = (reads: Record<string, unknown>, o: Partial<Connect> = {}) =>
+      watched(reading({ ...login(ETHER), ...o }, reads), seen)
     for (const o of [
-      watched(secondIdentity(OTHER_ID)),
-      watched(secondIdentity(OTHER_ID), { wallet: a(12) }),
-      watched(secondIdentity(ID, 7n)),
+      at(secondIdentity(OTHER_ID)),
+      at(secondIdentity(OTHER_ID), { wallet: a(12) }),
+      at(secondIdentity(ID, 7n)),
       // Before a second login is asked for on its behalf.
-      watched({ ...secondIdentity(OTHER_ID), threshold: 2 }),
+      at({ ...secondIdentity(OTHER_ID), threshold: 2 }),
       // The page expects another wallet than the identity's own.
-      watched({}, { wallet: a(12) }),
+      at({}, { wallet: a(12) }),
     ]) {
       const sent = relayer({})
       const e = await connect(o).catch((e) => e)
@@ -1170,7 +1184,7 @@ describe('connect, a returning user', () => {
 
 describe('releasable', () => {
   const ENTRY = a(20)
-  const at = { registry: REGISTRY, factory: FACTORY, platformId: zeroHash, idNode: ID }
+  const at = { registry: REGISTRY, platformId: zeroHash, idNode: ID }
   /// The answer where the entry names `ENTRY`, which has `code` and answers `reads`.
   const asked = (code: Hex, reads: Record<string, unknown> = {}) => {
     const names = { walletFor: ENTRY, genesisIdentity: [zeroHash, zeroHash, 0n], ...reads }
@@ -1466,7 +1480,7 @@ describe('connect to the next salt, leaving a lost wallet', () => {
         // Past the used ones, one that is deployed, then none.
         return salt < used ? true : salt === used && used === 2 ? false : failedRead()
       }
-      const at = { factory: FACTORY, platformId: zeroHash, idNode: ID, salt }
+      const at = { registry: REGISTRY, platformId: zeroHash, idNode: ID, salt }
       return replacementWallet({ ...at, client: { ...client, readContract } as never })
     }
     expect(await chosen(0)).toEqual({ salt: 0n, wallet: a(40) })
@@ -1542,17 +1556,27 @@ describe('connect to the next salt, leaving a lost wallet', () => {
 })
 
 test('a registry whose owner has not named a factory is RegistryWithoutFactory', async () => {
-  const unset = { walletFor: () => failedRead(REVERTS), factory: zeroAddress }
-  relayer({})
-  const refused = await connect(reading(ethOnly, unset)).catch((e) => e)
-  expect(refused).toBeInstanceOf(RegistryWithoutFactory)
-  expect(refused).toMatchObject({ registry: REGISTRY })
-  const { client } = reading(ethOnly, unset)
-  await expect(walletsOf([{ client, registry: REGISTRY }], zeroHash, ID)).rejects.toBeInstanceOf(
-    RegistryWithoutFactory,
-  )
+  const p = { registry: REGISTRY, platformId: zeroHash, idNode: ID }
+  // A release from before `walletFor`, too, or a contract that is no registry.
+  for (const factory of [zeroAddress, () => failedRead(REVERTS)]) {
+    const unset = reading(ethOnly, { walletFor: () => failedRead(REVERTS), factory })
+    const at = { ...p, client: unset.client }
+    relayer({})
+    for (const asked of [
+      connect(unset),
+      walletsOf([at], zeroHash, ID),
+      replacementWallet(at),
+      releasable(at),
+    ]) {
+      const refused = await asked.catch((e) => e)
+      expect(refused).toBeInstanceOf(RegistryWithoutFactory)
+      expect(refused).toMatchObject({ registry: REGISTRY })
+    }
+  }
   const down = () => failedRead({ code: -32603, message: 'header not found' })
-  await expect(connect(reading(ethOnly, { walletFor: down }))).rejects.toThrow('header not found')
+  for (const read of ['walletFor', 'factory']) {
+    await expect(connect(reading(ethOnly, { [read]: down }))).rejects.toThrow('header not found')
+  }
 })
 
 describe('walletsOf', () => {

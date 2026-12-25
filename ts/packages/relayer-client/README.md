@@ -14,24 +14,28 @@ The login commits the new key and its policy, and no wallet: the page needs to
 know neither who signs in nor whether they have a wallet.
 
 ```ts
-import { connect, connectTransactionData, relayerConfig, waitFor } from '@libid/relayer-client'
+import { connect, connectTransactionData, waitFor } from '@libid/relayer-client'
+
+// The network's contracts, from the page's own settings.
+const contracts = { registry, identityRegistry, escrow }
 
 // 1. Before the ceremony: what the login commits.
-const { chainId, registry } = await relayerConfig(relayerUrl)
+const chainId = await client.getChainId()
 const transactionData = connectTransactionData({ chainId, registry, key, policy })
 // ... run the ceremony with `transactionData` under OPERATIONS_DOMAIN ...
 
-// 2. After it: `idNode` and `handleNode` are the ceremony result's `identity`.
+// 2. After it: `idNode` and `handleNode` are the ceremony result's `identity`,
+// and `expiresAt` its `oauthProof.expiresAt`.
 const connected = await connect({
+  ...contracts,
   relayerUrl,
   client,
   proof: { platformId, verifierVersion, payload },
+  expiresAt,
   idNode,
   handleNode,
   signer: { key, sign: (digest) => kms.sign(digest) },
   policy,
-  identityRegistry,
-  escrow,
 })
 const { holdings } = await waitFor(relayerUrl, connected.id, { client, connected })
 ```
@@ -39,6 +43,14 @@ const { holdings } = await waitFor(relayerUrl, connected.id, { client, connected
 `client` is a viem `PublicClient` on the relayer's chain. `key` is the new
 session key, 20 bytes for ECDSA, and `sign` returns a 65-byte signature of the
 digest. The client never sees a private key.
+
+Take the contracts from the page's own settings, never from the relayer: a
+`WalletRegistry` of its choice could give the account a stranger's wallet, which
+takes the handle and its escrow. `connect` reads the wallet factory from
+`registry` and refuses a relayer whose config names another of either. The
+relayer's word is still taken for the address its refund goes to, and for how
+long a signed batch may wait to land. The page also trusts its RPC node: one
+that lies about the registry can do what a false registry does.
 
 The new key signs the batch, so its policy is admin, which
 `connectTransactionData` checks before anyone logs in.
@@ -79,7 +91,7 @@ else. The registry refuses a proof that would give the identity a second
 wallet with the same error, from `connect`, `waitFor` or any relayed link.
 
 An entry can name a contract that is no wallet, after a phished link, or an
-EIP-7702 account that is one no more. `releasable({ client, registry, factory,
+EIP-7702 account that is one no more. `releasable({ client, registry,
 platformId, idNode })` returns that address when a login may release it, and
 `undefined` otherwise: do not offer a release then. An EIP-7702 account that
 still links the identity is a wallet in use, and keeps its sessions if
@@ -197,8 +209,7 @@ that never had a session. The login names it, so the page knows the identity
 beforehand:
 
 ```ts
-const { chainId, registry, factory } = await relayerConfig(relayerUrl)
-const replacement = await replacementWallet({ client, factory, platformId, idNode })
+const replacement = await replacementWallet({ client, registry, platformId, idNode })
 // Both take it: `connectTransactionData({ ..., replacement })`, `connect({ ..., replacement })`.
 ```
 
@@ -214,7 +225,8 @@ first, after a phished login moved them off it.
 
 ### What `connect` does
 
-1. Reads the relayer's config, the wallet and its state, the login fee
+1. Reads the relayer's config, checks its registry and factory, then reads the
+   wallet and its state, the login fee
    (`WalletRegistry.quoteFor`), the handle's link, the chain's time, and what
    the escrow holds for the handle of the chain's coin and each approved token
    (`HandleEscrow.escrowed`).
