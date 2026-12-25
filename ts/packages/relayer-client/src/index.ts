@@ -182,10 +182,10 @@ export class IdentityElsewhere extends Error {
 }
 
 /// `wallet` is not the first one of any of the logins' accounts, or another
-/// wallet of its account holds a login's ID, or the page expects another:
-/// `Connect.wallet` confirms it. Until then the login's payload
-/// goes to nobody: the owner of a wallet the account was tricked into could take
-/// the handle, and what waits for it, with the payload alone.
+/// wallet of its account holds a login's ID, or the page expects another one:
+/// `Connect.wallet` confirms it. Until then the login's payload goes to nobody:
+/// the owner of a wallet the account was tricked into could take the handle, and
+/// what waits for it, with the payload alone.
 export class WalletUnconfirmed extends Error {
   override readonly name = 'WalletUnconfirmed'
   constructor(readonly wallet: Address) {
@@ -856,9 +856,8 @@ async function genesisOf(client: PublicClient, factory: Address, wallet: Address
   return itself ? identityOf(platformId, idNode) : undefined
 }
 
-/// `read`'s answer; undefined when the contract reverts, has no such function or
-/// answers something else. Throws when the node cannot say: when `failed` does
-/// not match its message.
+/// `read`'s answer; undefined when the contract has no such function, answers
+/// something else, or fails as `failed` words it. Throws when the node cannot say.
 async function answered<T>(read: Promise<T>, failed = /revert/): Promise<T | undefined> {
   try {
     return await read
