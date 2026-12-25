@@ -64,6 +64,7 @@ pnpm spec:typecheck   # Quint type & effect check on spec/*.qnt
 pnpm spec:test        # executable Quint scenario tests
 pnpm spec:run         # high-speed Quint Rust simulator (30k randomized traces)
 pnpm spec:verify      # exhaustive TLC model checking + observation search (requires Java)
+pnpm spec:crypto      # Tamarin Prover unified stateful & hybrid PQ crypto proofs (31 lemmas)
 pnpm demo             # start interactive local demo page via Vite
 pnpm build:demo       # build static demo bundle into demo/dist/
 ```

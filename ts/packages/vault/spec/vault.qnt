@@ -54,16 +54,20 @@ module vault_protocol {
 
   type AddPhase =
     | AddFindKey
+    | AddFocusWait
     | AddCommit
 
   type ProtPhase =
     | ProtPrecheck
+    | ProtStep1
     | ProtPrompted
     | ProtResealed
+    | ProtCommitted(ProtHdr)
 
   type UnlockPhase =
     | UnlockColdRead
     | UnlockPrompting
+    | UnlockUnwrapping(ProtHdr)
 
   type TabOp =
     | OpIdle
@@ -100,6 +104,9 @@ module vault_protocol {
     wronglyReportedCancel: bool,
     signedWithMismatchedWp: bool,
     staleUnlockRevivedAfterLock: bool,
+    staleHeaderInstalled: bool,
+    resurrectedDeletedKey: bool,
+    closedSeeAccepted: bool,
   }
 
   // ---- Shared IndexedDB state & per-tab in-memory state ----
@@ -128,10 +135,15 @@ module vault_protocol {
   pure def finishOp(t: TabState): TabState =
     { ...t, op: OpIdle, lockEpoch: 0, headerEpoch: 0 }
 
-  // Exact mirror of `Unlock.see(header)` including Fix #5 (`if (this.#closed) return`).
-  pure def applySee(t: TabState, h: Header): TabState =
+  type SeeResult = {
+    tab: TabState,
+    threwClosed: bool,
+  }
+
+  // Exact mirror of `Unlock.see(header)` (`src/unlock.ts:157-159`): throws `closedError()` when closed.
+  pure def applySeeResult(t: TabState, h: Header): SeeResult =
     if (t.closed) {
-      t
+      { tab: t, threwClosed: true }
     } else {
       val nextObs = match h {
         | HProt(p) => SomeProt(p)
@@ -143,14 +155,28 @@ module vault_protocol {
       }
       val changed = nextObs != t.observed
       val nextHe = if (t.op == OpIdle) 0 else if (changed) 1 else t.headerEpoch
-      { ...t, observed: nextObs, held: nextHeld, headerEpoch: nextHe }
+      { tab: { ...t, observed: nextObs, held: nextHeld, headerEpoch: nextHe }, threwClosed: false }
     }
 
-  pure def resealKeys(ks: int -> KeyRec, newWp: int): int -> KeyRec =
-    ks.keys().mapBy(id => {
-      val rec = ks.get(id)
-      if (rec.kind == KindSealed) { ...rec, sealedWp: newWp } else rec
-    })
+  pure def applySee(t: TabState, h: Header): TabState =
+    applySeeResult(t, h).tab
+
+  // Faithful to `protect.ts`: `for (const record of resealed) putKeyRecord(tx, record)` writes every
+  // key from `snapKeys` over `curKeys`, leaving concurrently added keys under their old `sealedWp`
+  // AND resurrecting concurrently deleted keys if the snapshot equality check were removed.
+  pure def applySnapshotReseal(
+    curKeys: int -> KeyRec,
+    snapKeys: int -> KeyRec,
+    newWp: int
+  ): int -> KeyRec =
+    curKeys.keys().union(snapKeys.keys()).mapBy(id =>
+      if (id.in(snapKeys.keys())) {
+        val rec = snapKeys.get(id)
+        if (rec.kind == KindSealed) { ...rec, sealedWp: newWp } else rec
+      } else {
+        curKeys.get(id)
+      }
+    )
 
   pure def freshTab: TabState = {
     closed: false,
@@ -168,6 +194,9 @@ module vault_protocol {
     wronglyReportedCancel: false,
     signedWithMismatchedWp: false,
     staleUnlockRevivedAfterLock: false,
+    staleHeaderInstalled: false,
+    resurrectedDeletedKey: false,
+    closedSeeAccepted: false,
   }
 
   // ---- Initialization ----
@@ -287,7 +316,7 @@ module vault_protocol {
     }
   }
 
-  // `#findKey(id)` completes; Fix #3 (D2): checks `not(closed)` BEFORE launching 2nd WebAuthn prompt.
+  // `#findKey(id)` completes; checks `not(closed)` before entering `secondPrompt()` focus wait.
   action addPasskeyFindKey(tid: int): bool = {
     val t = tabs.get(tid)
     match t.op {
@@ -307,10 +336,35 @@ module vault_protocol {
             }
           } else {
             all {
-              tabs' = tabs.put(tid, { ...t1, op: OpAddPasskey({ ...a, phase: AddCommit }) }),
-              ghost' = { ...ghost, promptedAfterClose: ghost.promptedAfterClose or t1.closed },
-              dbHeader' = dbHeader, dbKeys' = dbKeys, nextWp' = nextWp, nextKeyId' = nextKeyId,
+              tabs' = tabs.put(tid, { ...t1, op: OpAddPasskey({ ...a, phase: AddFocusWait }) }),
+              dbHeader' = dbHeader, dbKeys' = dbKeys, nextWp' = nextWp, nextKeyId' = nextKeyId, ghost' = ghost,
             }
+          }
+        }
+      }
+      | _ => all {
+        false,
+        dbHeader' = dbHeader, dbKeys' = dbKeys, nextWp' = nextWp, nextKeyId' = nextKeyId, tabs' = tabs, ghost' = ghost,
+      }
+    }
+  }
+
+  // `secondPrompt()` focus wait completes; rechecks `isClosed()` right BEFORE launching 2nd WebAuthn prompt.
+  action addPasskeySecondPrompt(tid: int): bool = {
+    val t = tabs.get(tid)
+    match t.op {
+      | OpAddPasskey(a) => all {
+        a.phase == AddFocusWait,
+        if (t.closed) {
+          all {
+            tabs' = tabs.put(tid, finishOp(t)),
+            dbHeader' = dbHeader, dbKeys' = dbKeys, nextWp' = nextWp, nextKeyId' = nextKeyId, ghost' = ghost,
+          }
+        } else {
+          all {
+            tabs' = tabs.put(tid, { ...t, op: OpAddPasskey({ ...a, phase: AddCommit }) }),
+            ghost' = { ...ghost, promptedAfterClose: ghost.promptedAfterClose or t.closed },
+            dbHeader' = dbHeader, dbKeys' = dbKeys, nextWp' = nextWp, nextKeyId' = nextKeyId,
           }
         }
       }
@@ -401,7 +455,7 @@ module vault_protocol {
               lockEpoch: 0,
               headerEpoch: 0,
               op: OpProtect({
-                phase: ProtPrompted,
+                phase: ProtStep1,
                 cred: cred,
                 snapHeader: HEmpty,
                 snapKeys: Map(),
@@ -415,7 +469,7 @@ module vault_protocol {
     }
   }
 
-  // Pre-check completes; Fix #3 (D1): checks `not(closed)` BEFORE calling `createUnlockPasskey()`.
+  // Pre-check completes; checks `not(closed)` BEFORE calling `createUnlockPasskey()`.
   action protectPrecheck(tid: int): bool = {
     val t = tabs.get(tid)
     match t.op {
@@ -439,7 +493,7 @@ module vault_protocol {
               val cred = nextWp
               all {
                 nextWp' = nextWp + 1,
-                tabs' = tabs.put(tid, { ...t1, op: OpProtect({ ...p, phase: ProtPrompted, cred: cred }) }),
+                tabs' = tabs.put(tid, { ...t1, op: OpProtect({ ...p, phase: ProtStep1, cred: cred }) }),
                 ghost' = { ...ghost, promptedAfterClose: ghost.promptedAfterClose or t1.closed },
                 dbHeader' = dbHeader, dbKeys' = dbKeys, nextKeyId' = nextKeyId,
               }
@@ -454,6 +508,33 @@ module vault_protocol {
     }
   }
 
+  // Two-step PRF `createUnlockPasskey(isClosed)` boundary: rechecks `isClosed()` before 2nd `get()` prompt.
+  action protectSecondPrompt(tid: int): bool = {
+    val t = tabs.get(tid)
+    match t.op {
+      | OpProtect(p) => all {
+        p.phase == ProtStep1,
+        if (t.closed) {
+          all {
+            tabs' = tabs.put(tid, finishOp(t)),
+            dbHeader' = dbHeader, dbKeys' = dbKeys, nextWp' = nextWp, nextKeyId' = nextKeyId, ghost' = ghost,
+          }
+        } else {
+          all {
+            tabs' = tabs.put(tid, { ...t, op: OpProtect({ ...p, phase: ProtPrompted }) }),
+            ghost' = { ...ghost, promptedAfterClose: ghost.promptedAfterClose or t.closed },
+            dbHeader' = dbHeader, dbKeys' = dbKeys, nextWp' = nextWp, nextKeyId' = nextKeyId,
+          }
+        }
+      }
+      | _ => all {
+        false,
+        dbHeader' = dbHeader, dbKeys' = dbKeys, nextWp' = nextWp, nextKeyId' = nextKeyId, tabs' = tabs, ghost' = ghost,
+      }
+    }
+  }
+
+  // `tryProtect` part 1: readonly snapshot + off-tx re-sealing.
   action protectReadAndReseal(tid: int): bool = {
     val t = tabs.get(tid)
     match t.op {
@@ -506,18 +587,12 @@ module vault_protocol {
           }
         } else if (dbHeader == p.snapHeader and dbKeys == p.snapKeys) {
           val newProt = { wp: p.cred, cred: p.cred }
-          val lockedDuringProtect = t.lockEpoch != 0
-          val nextHeld = if (lockedDuringProtect) NoProt else SomeProt(newProt)
-          val t1 = finishOp({ ...t, observed: SomeProt(newProt), held: nextHeld })
+          val resurrected = p.snapKeys.keys().exists(id => not(id.in(dbKeys.keys())))
           all {
             dbHeader' = HProt(newProt),
-            dbKeys' = resealKeys(dbKeys, newProt.wp),
-            tabs' = tabs.put(tid, t1),
-            ghost' = {
-              ...ghost,
-              staleUnlockRevivedAfterLock:
-                ghost.staleUnlockRevivedAfterLock or (lockedDuringProtect and nextHeld != NoProt),
-            },
+            dbKeys' = applySnapshotReseal(dbKeys, p.snapKeys, newProt.wp),
+            tabs' = tabs.put(tid, { ...t, op: OpProtect({ ...p, phase: ProtCommitted(newProt) }) }),
+            ghost' = { ...ghost, resurrectedDeletedKey: ghost.resurrectedDeletedKey or resurrected },
             nextWp' = nextWp, nextKeyId' = nextKeyId,
           }
         } else if (p.attempt < MAX_ATTEMPTS) {
@@ -535,6 +610,45 @@ module vault_protocol {
           }
         }
       }
+      | _ => all {
+        false,
+        dbHeader' = dbHeader, dbKeys' = dbKeys, nextWp' = nextWp, nextKeyId' = nextKeyId, tabs' = tabs, ghost' = ghost,
+      }
+    }
+  }
+
+  // `protectVault` post-commit completion: if `close()` raced tx completion, wipes `mlKemSeed` and
+  // resolves cleanly without calling `unlock.hold()`; otherwise holds if `lockEpoch` stayed unchanged.
+  action protectPostCommit(tid: int): bool = {
+    val t = tabs.get(tid)
+    match t.op {
+      | OpProtect(p) =>
+        match p.phase {
+          | ProtCommitted(newProt) =>
+            if (t.closed) {
+              all {
+                tabs' = tabs.put(tid, finishOp(t)),
+                dbHeader' = dbHeader, dbKeys' = dbKeys, nextWp' = nextWp, nextKeyId' = nextKeyId, ghost' = ghost,
+              }
+            } else {
+              val lockedDuringProtect = t.lockEpoch != 0
+              val nextHeld = if (lockedDuringProtect) NoProt else SomeProt(newProt)
+              val t1 = finishOp({ ...t, observed: SomeProt(newProt), held: nextHeld })
+              all {
+                tabs' = tabs.put(tid, t1),
+                ghost' = {
+                  ...ghost,
+                  staleUnlockRevivedAfterLock:
+                    ghost.staleUnlockRevivedAfterLock or (lockedDuringProtect and nextHeld != NoProt),
+                },
+                dbHeader' = dbHeader, dbKeys' = dbKeys, nextWp' = nextWp, nextKeyId' = nextKeyId,
+              }
+            }
+          | _ => all {
+            false,
+            dbHeader' = dbHeader, dbKeys' = dbKeys, nextWp' = nextWp, nextKeyId' = nextKeyId, tabs' = tabs, ghost' = ghost,
+          }
+        }
       | _ => all {
         false,
         dbHeader' = dbHeader, dbKeys' = dbKeys, nextWp' = nextWp, nextKeyId' = nextKeyId, tabs' = tabs, ghost' = ghost,
@@ -612,7 +726,8 @@ module vault_protocol {
     }
   }
 
-  action unlockSucceed(tid: int): bool = {
+  // Post-prompt `readHeaderInto()` completes and begins async `unwrapWrappingKey()`.
+  action unlockReadHeader(tid: int): bool = {
     val t = tabs.get(tid)
     match t.op {
       | OpUnlock(u) => all {
@@ -625,18 +740,18 @@ module vault_protocol {
         } else {
           val t1 = applySee(t, dbHeader)
           match dbHeader {
-            | HProt(p) => {
-              val credOk = p.cred == u.askedCred
-              val heOk = t1.headerEpoch == u.expectedHeaderEpoch
-              val leOk = t1.lockEpoch == 0
-              val nextHeld = if (credOk and heOk and leOk) SomeProt(p) else t1.held
-              val revived = (not(leOk) and credOk and heOk and nextHeld == SomeProt(p) and t1.held == NoProt)
-              all {
-                tabs' = tabs.put(tid, finishOp({ ...t1, held: nextHeld })),
-                ghost' = { ...ghost, staleUnlockRevivedAfterLock: ghost.staleUnlockRevivedAfterLock or revived },
-                dbHeader' = dbHeader, dbKeys' = dbKeys, nextWp' = nextWp, nextKeyId' = nextKeyId,
+            | HProt(p) =>
+              if (p.cred == u.askedCred) {
+                all {
+                  tabs' = tabs.put(tid, { ...t1, op: OpUnlock({ ...u, phase: UnlockUnwrapping(p) }) }),
+                  dbHeader' = dbHeader, dbKeys' = dbKeys, nextWp' = nextWp, nextKeyId' = nextKeyId, ghost' = ghost,
+                }
+              } else {
+                all {
+                  tabs' = tabs.put(tid, finishOp(t1)),
+                  dbHeader' = dbHeader, dbKeys' = dbKeys, nextWp' = nextWp, nextKeyId' = nextKeyId, ghost' = ghost,
+                }
               }
-            }
             | _ => all {
               tabs' = tabs.put(tid, finishOp(t1)),
               dbHeader' = dbHeader, dbKeys' = dbKeys, nextWp' = nextWp, nextKeyId' = nextKeyId, ghost' = ghost,
@@ -644,6 +759,49 @@ module vault_protocol {
           }
         }
       }
+      | _ => all {
+        false,
+        dbHeader' = dbHeader, dbKeys' = dbKeys, nextWp' = nextWp, nextKeyId' = nextKeyId, tabs' = tabs, ghost' = ghost,
+      }
+    }
+  }
+
+  // `unwrapWrappingKey()` completes and calls `unlock.hold(header, privateKey, startLockEpoch, headerEpoch)`.
+  // Splitting from `unlockReadHeader` makes `heOk` strictly mutation-sensitive: if `wipe()`/`state()`
+  // changed `observed` while unwrapping, omitting `heOk` installs stale `SomeProt(p)` and violates
+  // both `invHeldMatchesObserved` and `invNoStaleHeaderUnlock`.
+  action unlockInstallHeld(tid: int): bool = {
+    val t = tabs.get(tid)
+    match t.op {
+      | OpUnlock(u) =>
+        match u.phase {
+          | UnlockUnwrapping(p) =>
+            if (t.closed) {
+              all {
+                tabs' = tabs.put(tid, finishOp(t)),
+                dbHeader' = dbHeader, dbKeys' = dbKeys, nextWp' = nextWp, nextKeyId' = nextKeyId, ghost' = ghost,
+              }
+            } else {
+              val heOk = t.headerEpoch == u.expectedHeaderEpoch
+              val leOk = t.lockEpoch == 0
+              val nextHeld = if (heOk and leOk) SomeProt(p) else t.held
+              val revived = (not(leOk) and heOk and nextHeld == SomeProt(p) and t.held == NoProt)
+              val staleInstalled = (not(heOk) and nextHeld == SomeProt(p))
+              all {
+                tabs' = tabs.put(tid, finishOp({ ...t, held: nextHeld })),
+                ghost' = {
+                  ...ghost,
+                  staleUnlockRevivedAfterLock: ghost.staleUnlockRevivedAfterLock or revived,
+                  staleHeaderInstalled: ghost.staleHeaderInstalled or staleInstalled,
+                },
+                dbHeader' = dbHeader, dbKeys' = dbKeys, nextWp' = nextWp, nextKeyId' = nextKeyId,
+              }
+            }
+          | _ => all {
+            false,
+            dbHeader' = dbHeader, dbKeys' = dbKeys, nextWp' = nextWp, nextKeyId' = nextKeyId, tabs' = tabs, ghost' = ghost,
+          }
+        }
       | _ => all {
         false,
         dbHeader' = dbHeader, dbKeys' = dbKeys, nextWp' = nextWp, nextKeyId' = nextKeyId, tabs' = tabs, ghost' = ghost,
@@ -707,30 +865,33 @@ module vault_protocol {
     }
   }
 
+  // Step 2 (`wrappingPrivateKey`): checks `t.closed` BEFORE checking `#heldFor(header)`.
+  // Models explicit classification: `SignClosed` if closed, `SignLocked` if protected & locked,
+  // `SignOk` otherwise — so `signClosedReturnedLocked` is non-tautologically computed from the branch.
   action signFinish(tid: int): bool = {
     val t = tabs.get(tid)
     match t.op {
-      | OpSign(s) =>
-        if (t.closed) {
-          // Fix #4: `wrappingPrivateKey` checks `this.#closed` first -> `InvalidStateError` (never `locked`).
-          all {
-            tabs' = tabs.put(tid, finishOp(t)),
-            dbHeader' = dbHeader, dbKeys' = dbKeys, nextWp' = nextWp, nextKeyId' = nextKeyId, ghost' = ghost,
-          }
-        } else {
-          val canUnseal = match s.loadedHeader {
-            | HEmpty => false
-            | HUnprot(_) => true
-            | HProt(p) => t.held == SomeProt(p)
-          }
-          val wpMismatch =
-            canUnseal and s.loadedKey.kind == KindSealed and s.loadedKey.sealedWp != headerWp(s.loadedHeader)
-          all {
-            tabs' = tabs.put(tid, finishOp(t)),
-            ghost' = { ...ghost, signedWithMismatchedWp: ghost.signedWithMismatchedWp or wpMismatch },
-            dbHeader' = dbHeader, dbKeys' = dbKeys, nextWp' = nextWp, nextKeyId' = nextKeyId,
-          }
+      | OpSign(s) => {
+        val outcome =
+          if (t.closed) 0                 // InvalidStateError (`closedError()`)
+          else if (match s.loadedHeader {
+            | HProt(p) => t.held != SomeProt(p)
+            | _ => false
+          }) 1                            // VaultError('locked')
+          else 2                          // Sign succeeds (or empty -> not-found)
+        val canUnseal = outcome == 2 and s.loadedHeader != HEmpty
+        val wpMismatch =
+          canUnseal and s.loadedKey.kind == KindSealed and s.loadedKey.sealedWp != headerWp(s.loadedHeader)
+        all {
+          tabs' = tabs.put(tid, finishOp(t)),
+          ghost' = {
+            ...ghost,
+            signClosedReturnedLocked: ghost.signClosedReturnedLocked or (t.closed and outcome == 1),
+            signedWithMismatchedWp: ghost.signedWithMismatchedWp or wpMismatch,
+          },
+          dbHeader' = dbHeader, dbKeys' = dbKeys, nextWp' = nextWp, nextKeyId' = nextKeyId,
         }
+      }
       | _ => all {
         false,
         dbHeader' = dbHeader, dbKeys' = dbKeys, nextWp' = nextWp, nextKeyId' = nextKeyId, tabs' = tabs, ghost' = ghost,
@@ -814,14 +975,22 @@ module vault_protocol {
     }
   }
 
-  // Late in-flight IDB `oncomplete` invoking `unlock.see(dbHeader)` AFTER `Vault.close()` (Fix #5).
+  // Late in-flight IDB `oncomplete` invoking `unlock.see(dbHeader)` AFTER `Vault.close()`:
+  // Calls `applySeeResult` directly so mutating `applySeeResult` to return silently on closed tabs fails TLC.
   action lateSeeAfterClose(tid: int): bool = {
     val t = tabs.get(tid)
     all {
       t.closed,
       dbHeader != HEmpty,
-      tabs' = tabs.put(tid, applySee(t, dbHeader)),
-      dbHeader' = dbHeader, dbKeys' = dbKeys, nextWp' = nextWp, nextKeyId' = nextKeyId, ghost' = ghost,
+      val res = applySeeResult(t, dbHeader)
+      all {
+        tabs' = tabs.put(tid, res.tab),
+        ghost' = {
+          ...ghost,
+          closedSeeAccepted: ghost.closedSeeAccepted or not(res.threwClosed) or res.tab.observed != NoProt or res.tab.held != NoProt,
+        },
+        dbHeader' = dbHeader, dbKeys' = dbKeys, nextWp' = nextWp, nextKeyId' = nextKeyId,
+      }
     }
   }
 
@@ -839,14 +1008,18 @@ module vault_protocol {
         addPasskeyStart(tid, kid)
       },
       addPasskeyFindKey(tid),
+      addPasskeySecondPrompt(tid),
       addPasskeyCommit(tid),
       protectStart(tid),
       protectPrecheck(tid),
+      protectSecondPrompt(tid),
       protectReadAndReseal(tid),
       protectCommit(tid),
+      protectPostCommit(tid),
       unlockStart(tid),
       unlockColdRead(tid),
-      unlockSucceed(tid),
+      unlockReadHeader(tid),
+      unlockInstallHeld(tid),
       unlockCancel(tid),
       all {
         dbKeys.keys().size() > 0,
@@ -903,6 +1076,15 @@ module vault_protocol {
   invariant invLockEpochSoundness =
     not(ghost.staleUnlockRevivedAfterLock)
 
+  invariant invNoStaleHeaderUnlock =
+    not(ghost.staleHeaderInstalled)
+
+  invariant invNoResurrectedDeletedKey =
+    not(ghost.resurrectedDeletedKey)
+
+  invariant invClosedSeeNeverAccepted =
+    not(ghost.closedSeeAccepted)
+
   invariant invHeldMatchesObserved =
     TABS.forall(tid => {
       val t = tabs.get(tid)
@@ -918,8 +1100,12 @@ module vault_protocol {
       and dbKeys.keys().exists(id => dbKeys.get(id).kind == KindSealed)
       and TABS.exists(tid => tabs.get(tid).held != NoProt)
 
+  // Both tabs hold the exact current protected header (requires cross-tab `unlock()`).
   observation obsCrossTabUnlock =
-    isProtectedHeader(dbHeader) and TABS.forall(tid => tabs.get(tid).held != NoProt)
+    match dbHeader {
+      | HProt(p) => TABS.forall(tid => tabs.get(tid).held == SomeProt(p))
+      | _ => false
+    }
 
   observation obsTwoKeysSealedUnderProtected =
     isProtectedHeader(dbHeader)
@@ -954,9 +1140,11 @@ module vault {
       .then(genSealedStart(0))
       .then(genSealedCommit(0))       // HUnprot(1) + key 1 (wp=1)
       .then(protectStart(0))          // allocates cred=2
+      .then(protectSecondPrompt(0))
       .then(protectReadAndReseal(0))  // snapshots HUnprot(1), {1}
       .then(genSealedStart(1))        // T1 seals key 2 under wp=1
       .then(protectCommit(0))         // T0 atomically rotates to HProt(2,2) + reseals key 1 -> wp=2
+      .then(protectPostCommit(0))
       .then(genSealedCommit(1))       // T1 sees wp=2 != 1 -> retries against wp=2
       .then(genSealedCommit(1))       // T1 writes key 2 sealed under wp=2
       .expect(
@@ -971,9 +1159,11 @@ module vault {
   run lockDuringProtectStaysLockedAndCachesCredTest =
     init
       .then(protectStart(0))
+      .then(protectSecondPrompt(0))
       .then(protectReadAndReseal(0))
       .then(opLock(0))
       .then(protectCommit(0))
+      .then(protectPostCommit(0))
       .expect(
         dbHeader == HProt({ wp: 1, cred: 1 })
         and tabs.get(0).held == NoProt
@@ -983,48 +1173,82 @@ module vault {
   run staleUnlockAfterWipeReprotectRejectedTest =
     init
       .then(protectStart(0))
+      .then(protectSecondPrompt(0))
       .then(protectReadAndReseal(0))
       .then(protectCommit(0))         // HProt(1, 1)
+      .then(protectPostCommit(0))
       .then(opLock(0))
       .then(unlockStart(0))           // T0 prompting for cred=1
       .then(opWipe(1))                // T1 wipes
       .then(protectStart(1))
+      .then(protectSecondPrompt(1))
       .then(protectReadAndReseal(1))
       .then(protectCommit(1))         // T1 re-protects with HProt(2, 2)
-      .then(unlockSucceed(0))         // T0's stale unlock sees cred=2 != 1 -> stays locked, caches cred=2
+      .then(protectPostCommit(1))
+      .then(unlockReadHeader(0))      // T0's stale unlock sees cred=2 != 1 -> stays locked, caches cred=2
       .expect(
         dbHeader == HProt({ wp: 2, cred: 2 })
         and tabs.get(0).held == NoProt
         and tabs.get(0).observed == SomeProt({ wp: 2, cred: 2 })
       )
 
+  run unlockUnwrapAfterWipeRejectedByHeaderEpochTest =
+    init
+      .then(protectStart(0))
+      .then(protectSecondPrompt(0))
+      .then(protectReadAndReseal(0))
+      .then(protectCommit(0))
+      .then(protectPostCommit(0))
+      .then(opLock(0))
+      .then(unlockStart(0))
+      .then(unlockReadHeader(0))      // enters UnlockUnwrapping(1, 1)
+      .then(opWipe(0))                // clears observed & increments headerEpoch during unwrap
+      .then(unlockInstallHeld(0))     // MUST NOT install stale held state
+      .expect(
+        dbHeader == HEmpty
+        and tabs.get(0).held == NoProt
+        and tabs.get(0).observed == NoProt
+        and not(ghost.staleHeaderInstalled)
+      )
+
   run closeGuardsPreventPromptsAndStateRevivalTest =
     init
       .then(protectStart(0))
+      .then(protectSecondPrompt(0))
       .then(protectReadAndReseal(0))
       .then(protectCommit(0))         // HProt(1, 1)
+      .then(protectPostCommit(0))
       .then(opState(1))               // T1 caches cred=1
       .then(opWipe(0))                // T0 wipes
       .then(protectStart(1))          // T1 enters ProtPrecheck
       .then(opClose(1))               // T1 closes mid-precheck
       .then(protectPrecheck(1))       // MUST abort without prompting (nextWp stays 2)
       .then(protectStart(0))          // T0 protects with HProt(2, 2)
+      .then(protectSecondPrompt(0))
       .then(protectReadAndReseal(0))
       .then(protectCommit(0))
-      .then(lateSeeAfterClose(1))     // late IDB see(HProt(2, 2)) after close() is a no-op
+      .then(opClose(0))               // T0 closes right after commit before post-commit hold
+      .then(protectPostCommit(0))     // MUST stay closed without holding/observing
+      .then(lateSeeAfterClose(1))     // late IDB see(HProt(2, 2)) after close() rejects without reviving state
       .expect(
         nextWp == 3
+        and tabs.get(0).closed
+        and tabs.get(0).held == NoProt
+        and tabs.get(0).observed == NoProt
         and tabs.get(1).closed
         and tabs.get(1).held == NoProt
         and tabs.get(1).observed == NoProt
         and not(ghost.promptedAfterClose)
+        and not(ghost.closedSeeAccepted)
       )
 
   run cancelledUnlockAfterWipeReturnsNotFoundTest =
     init
       .then(protectStart(0))
+      .then(protectSecondPrompt(0))
       .then(protectReadAndReseal(0))
       .then(protectCommit(0))
+      .then(protectPostCommit(0))
       .then(opState(1))
       .then(unlockStart(1))
       .then(opWipe(0))
