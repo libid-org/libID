@@ -118,8 +118,8 @@ memory, so the next Prefetch reports what the Worker did meanwhile:
   unless it serves a Prover document; static routing sends only Prover loads there.
   Where the application is same-site with the CCDP and static routing is
   missing, the warm frame's loads count too and may start the Worker.
-- `asset-download-stall` records each first-wave attempt abandoned after 30
-  seconds without bytes, including a retry that also stalls. It has no phase.
+- `asset-download-stall` records each download attempt abandoned after 30
+  seconds in which no download received bytes, including a retry that also stalls. It has no phase.
   Its timestamp and optional browser estimates `downlink-mbps` and `rtt-ms`
   are captured at abandonment. The Worker records the event once its one retry
   settles; the retry's own stall is recorded at once.

@@ -1,5 +1,5 @@
 import { type CrsObservation, type CrsReport, isG1 } from './crs.js'
-import { Download, Stalled } from './download.js'
+import { Download, type Link, Stalled } from './download.js'
 import type { AssetRequest } from './index.js'
 import { requestKey } from './keys.js'
 import { AssetStorage, forRequest } from './storage.js'
@@ -71,6 +71,7 @@ export class AssetCache {
   private readonly fetched = new Map<string, Span>()
   /** Requests of a taken pause: a retrieval started for one waits for its `resume`. */
   private readonly holding = new Set<string>()
+  private readonly link: Link = { lastBytes: 0 }
   private readonly storage: AssetStorage
 
   constructor(
@@ -135,7 +136,6 @@ export class AssetCache {
       dispatched: source(load),
       received: load.received,
       retry: () => load.retry,
-      watch: () => download.watch(),
       progress: () => download.read,
       complete: load.complete,
     }
@@ -195,15 +195,17 @@ export class AssetCache {
 
   /**
    * Return the existing flight for `spec` or start one backed by Cache Storage then `fetch`. A
-   * miss held by a pause is already dispatched and retrieving.
+   * miss held by a pause is already dispatched and retrieving. `stalled` is the silent download
+   * this one retries, continued from the bytes it holds where they can be.
    */
-  private flight(spec: AssetRequest, retry = false): PendingLoad {
+  private flight(spec: AssetRequest, stalled?: Download): PendingLoad {
     const key = requestKey(spec)
     const existing = this.pending.get(key)
     if (existing) return existing
     const dispatched = Promise.withResolvers<AssetSource>()
     let stage: ReturnType<PendingLoad['stage']> = 'lookup'
-    const download = new Download()
+    const download = new Download(this.link)
+    const held = stalled?.held
     if (this.holding.has(key)) download.pause()
     let writing: Promise<void> | undefined
     let source: CrsReport['crs-source'] = 'full'
@@ -227,7 +229,11 @@ export class AssetCache {
       } else {
         stage = 'retrieving'
         dispatched.resolve('network')
-        const { bytes, headers } = await download.run(spec, this.origin, prefix ?? undefined)
+        const { bytes, headers } = await download.run(
+          spec,
+          this.origin,
+          held ?? prefix ?? undefined,
+        )
         if (prefix !== undefined) source = download.reused ? 'suffix' : 'fallback'
         this.fetched.set(key, { started: download.started!, settled: performance.now() })
         stored = new Response(bytes, { headers })
@@ -250,9 +256,8 @@ export class AssetCache {
       if (!writing) remove()
       if (stall) {
         // Retry once, also during consent; waiting and later readers share the retry.
-        if (!retry) {
-          replacement = this.flight(spec, true)
-          replacement.download.watch()
+        if (!stalled) {
+          replacement = this.flight(spec, download)
           load.retry = replacement.received
         }
         reported = this.onStall?.(spec, stall, load.retry).catch(() => {})

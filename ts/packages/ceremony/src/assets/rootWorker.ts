@@ -188,8 +188,6 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
     arrived: Promise<boolean>,
   ): Promise<void> {
     const total = first.reduce((sum, r) => sum + (r.bytes ?? 0), 0)
-    // Keep tracking these flights even if the document leaves or another run retries a URL.
-    for (const job of jobs) job.watch()
     const progress = () => jobs.reduce((sum, job) => sum + job.progress(), 0)
     const report = () => reply.postMessage({ received: progress(), total })
     report()
