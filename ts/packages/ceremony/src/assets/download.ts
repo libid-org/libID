@@ -111,7 +111,9 @@ async function fetchedBody(
     if (resumed) throw new ResumeRefused()
     throw new Error('Incomplete asset body')
   }
-  if (into?.cached && !(await matchesPin(spec, bytes).catch(() => false))) throw new ResumeRefused()
+  // The parts of a continued file may come from two answers, so its hash is checked whole.
+  if ((resumed || into?.cached) && !(await matchesPin(spec, bytes).catch(() => false)))
+    throw new ResumeRefused()
   const headers = new Headers(received.headers)
   headers.delete('content-encoding')
   // The stored copy describes the whole bytes, as an unpaused retrieval's does.
@@ -201,8 +203,11 @@ export class Download {
   }
 
   resume(): void {
-    this.paused?.resolve()
+    if (!this.paused) return
+    this.paused.resolve()
     this.paused = undefined
+    // A browser may never end the paused attempt.
+    this.arm()
   }
 
   run(spec: AssetRequest, origin: string, cached?: PartialBody) {
@@ -264,7 +269,7 @@ export class Download {
         return await this.attempt(spec, origin, controller.signal)
       } catch (error) {
         if (controller.signal.reason instanceof Stalled) throw controller.signal.reason
-        // A pause does not spend a retry. A bad cached prefix gets one full fetch.
+        // A pause does not spend a retry. A refused continuation gets one full fetch.
         if (controller.signal.aborted && !(error instanceof ResumeRefused)) continue
         if (!(error instanceof TypeError) || retries >= NETWORK_RETRIES) {
           if (!this.prefix?.cached && !(error instanceof ResumeRefused)) throw error

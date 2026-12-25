@@ -843,8 +843,11 @@ function streaming(...answers: Answer[]) {
 
 const local = { url: 'https://ccdp.example/ccdp/assets/proof.wasm', bytes: 4 }
 
-/** A CRS file the build published under its pin; this origin answers it unencoded, with ranges. */
-const crs = { url: `https://ccdp.example/ccdp/assets/crs/${'0'.repeat(64)}/g2.dat`, bytes: 4 }
+/** A CRS file of the bytes 1 to 4 under its hash; this origin answers it unencoded, with ranges. */
+const crs = {
+  url: 'https://ccdp.example/ccdp/assets/crs/9f64a747e1b97f131fabb6b447296c9b6f0201e79fb3c5356e6c77e89b6a806a/g2.dat',
+  bytes: 4,
+}
 
 /** What the origin answers a CRS file with. */
 const ranges = { 'Accept-Ranges': 'bytes' }
@@ -1085,6 +1088,24 @@ it('retries a dropped CRS retrieval from the bytes it holds', async () => {
   expect(new Uint8Array(await copy.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3, 4]))
 })
 
+it('fetches a CRS file whole once when its resumed bytes do not match its hash [LIBID-ASSET-021]', async () => {
+  vi.useFakeTimers()
+  const stored = memoryCaches()
+  const fetching = streaming(
+    { headers: ranges, chunks: [[1, 2]], drop: true },
+    { status: 206, headers: { 'Content-Range': 'bytes 2-3/4' }, chunks: [[9, 9]] },
+    { chunks: [[1, 2, 3, 4]] },
+  )
+  const load = new AssetCache('https://ccdp.example').prefetch(crs)
+  await vi.advanceTimersByTimeAsync(1000)
+  await load.complete
+  expect(fetching).toHaveBeenCalledTimes(3)
+  expect(initOf(fetching, 1).headers).toEqual({ Range: 'bytes=2-3' })
+  expect(initOf(fetching, 2).headers).toEqual({})
+  const [copy] = stored.values()
+  expect(new Uint8Array(await copy.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3, 4]))
+})
+
 it('holds a retry through a pause and lets a joined reader consume the resumed CRS file', async () => {
   vi.useFakeTimers()
   memoryCaches()
@@ -1245,6 +1266,28 @@ it('asks again for a silent later download once its pause ends, not counting the
   expect(await later.received).toBe('stalled')
   expect(await later.retry()).toBe('received')
   expect(fetching).toHaveBeenCalledTimes(2)
+})
+
+it('asks again 30 seconds after a pause ends when the browser never ends the paused request [LIBID-BROWSER-029]', async () => {
+  vi.useFakeTimers()
+  memoryCaches()
+  const fetching = vi
+    .fn<() => Promise<Response>>()
+    .mockReturnValueOnce(new Promise<Response>(() => {}))
+    .mockImplementation(async () => new Response(new Uint8Array([1, 2, 3, 4])))
+  vi.stubGlobal('fetch', fetching)
+  const cache = new AssetCache('https://ccdp.example')
+  const later = cache.prefetch(local, true)
+  await vi.advanceTimersByTimeAsync(10_000)
+  expect(cache.pause([local])).toBe(true)
+  await vi.advanceTimersByTimeAsync(45_000)
+  cache.resume([local])
+  await vi.advanceTimersByTimeAsync(29_999)
+  expect(fetching).toHaveBeenCalledOnce()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(fetching).toHaveBeenCalledTimes(2)
+  expect(await later.received).toBe('stalled')
+  expect(await later.retry()).toBe('received')
 })
 
 it('fetches anew for a reader that comes after both requests fell silent [LIBID-BROWSER-029]', async () => {

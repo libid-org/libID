@@ -74,7 +74,8 @@ Two independent clocks handle silence. Prefetch moves on to OAuth after
 The Worker gives each network attempt **30 seconds** without new
 bytes, including the wait for headers. A chunk of any download resets that clock,
 since a server can hold one file back until others are sent. A download
-can take minutes while bytes keep arriving. Paused time does not count.
+can take minutes while bytes keep arriving. Paused time does not count: the
+clock starts anew when a pause ends.
 A profile without later requests has no first wave.
 
 At the Worker deadline a stalled first-wave attempt releases its place in the
@@ -90,8 +91,9 @@ abandonment in its [journal](metrics.md#root-worker-journal).
 Range. [AssetStorage](../src/assets/storage.ts) looks up and validates stored
 responses, evicts invalid entries and handles writes. On a miss,
 [Download](../src/assets/download.ts) can resume an unencoded CRS file of known
-size after a pause, a silence or a network failure. Its URL identifies the
-immutable bytes. Every other file restarts whole. The first response of a
+size after a pause, a silence or a network failure. Its URL holds the hash of
+its bytes. A continued file that does not match it is fetched whole once. Every
+other file restarts whole. The first response of a
 compressed file advertises byte ranges, but a browser asks for a range without
 compression, and Cloudflare answers that with the whole file unencoded: 12.6 MB
 for X's notary client, against 2.4 MB for a compressed restart.
