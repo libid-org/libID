@@ -26,10 +26,9 @@ import {
   webWalletAbi,
 } from '@libid/contracts'
 import {
-  AbiDecodingDataSizeTooSmallError,
-  AbiDecodingZeroDataError,
   type Address,
-  BaseError,
+  CallExecutionError,
+  ContractFunctionExecutionError,
   decodeErrorResult,
   encodeAbiParameters,
   encodeFunctionData,
@@ -181,10 +180,10 @@ export class IdentityElsewhere extends Error {
   }
 }
 
-/// None of the logins' accounts opened `wallet`, or the page expects another:
-/// `Connect.wallet` confirms it. Until then the login's payload goes to nobody:
-/// the owner of a wallet the account was tricked into could take the handle, and
-/// what waits for it, with the payload alone.
+/// `wallet` is not the first one of any of the logins' accounts, or the page
+/// expects another: `Connect.wallet` confirms it. Until then the login's payload
+/// goes to nobody: the owner of a wallet the account was tricked into could take
+/// the handle, and what waits for it, with the payload alone.
 export class WalletUnconfirmed extends Error {
   override readonly name = 'WalletUnconfirmed'
   constructor(readonly wallet: Address) {
@@ -249,7 +248,8 @@ export type Signer = { key: Hex; sign(digest: Hex): Promise<Hex> }
 /// What the login commits under `OPERATIONS_DOMAIN`: a session of `key` under
 /// `policy`, and the handle's link. Neither names a wallet: both go to the one
 /// `registry`, `RelayerConfig.registry`, gives the identity that logs in.
-/// A `replacement` is named by the session, and by the link when it moves one.
+/// A `replacement` is named by both, so that the wallet the registry still gives
+/// can spend neither.
 /// The policy must be admin: only such keys sign a connect.
 export function connectTransactionData(p: {
   chainId: number | bigint
@@ -265,7 +265,7 @@ export function connectTransactionData(p: {
       domain: ADD_SESSION_DOMAIN,
       data: walletTransactionData(p.chainId, wallet, wallet, p.key, p.policy),
     },
-    p.replacement?.moves ? bindOperation(wallet) : bindWalletOperation(p.registry),
+    p.replacement ? bindOperation(wallet) : bindWalletOperation(p.registry),
   ])
 }
 
@@ -358,33 +358,27 @@ export async function releasable(o: {
   return (await answered(client.readContract({ ...read, args }))) ? undefined : entry
 }
 
-/// A new wallet at `salt` for a user who lost theirs. `moves`: its login takes
-/// the handle's link along.
-export type Replacement = { salt: bigint; wallet: Address; moves: boolean }
+/// The wallet at `salt` of a user who leaves the one the registry gives them.
+export type Replacement = { salt: bigint; wallet: Address }
 
-/// The `replacement` of a login for the wallet at `salt`. It moves the handle's
-/// link only from the wallet the registry gives the identity, the lost one: a
-/// link to any other address stays.
+/// The `replacement` of a login by a user who lost their wallet: their first one
+/// that never had a session, so that nobody holds a key of it. With `salt`, the
+/// wallet there, whoever holds its keys: the way back to one the user knows,
+/// after a phished login moved them off it.
 export async function replacementWallet(o: {
   client: PublicClient
-  registry: Address
   factory: Address
-  identityRegistry: Address
   platformId: Hex
   idNode: Hex
-  salt: bigint
+  salt?: bigint
 }): Promise<Replacement> {
-  const [entry, wallet, [holder]] = await Promise.all([
-    walletFor(o.client, o.registry, o.platformId, o.idNode),
-    walletAddress(o.client, o.factory, o.platformId, o.idNode, o.salt),
-    o.client.readContract({
-      address: o.identityRegistry,
-      abi: identityRegistryAbi,
-      functionName: 'idBinding',
-      args: [o.idNode],
-    }),
-  ])
-  return { salt: o.salt, wallet, moves: isAddressEqual(holder, entry) }
+  const read = { abi: webWalletAbi, functionName: 'hadSession' } as const
+  for (let salt = o.salt ?? 0n; ; salt++) {
+    const wallet = await walletAddress(o.client, o.factory, o.platformId, o.idNode, salt)
+    if (o.salt !== undefined) return { salt, wallet }
+    const used = await answered(o.client.readContract({ ...read, address: wallet }))
+    if (!used) return { salt, wallet }
+  }
 }
 
 /// One account's login, and the new key it commits.
@@ -406,8 +400,8 @@ export type Connect = Login & {
   /// Logins of further platforms, for a wallet that takes more than one, each
   /// with a key of its own.
   more?: readonly Login[]
-  /// The wallet the page expects: needed for one that none of the logins'
-  /// accounts opened, after `WalletUnconfirmed`.
+  /// The wallet the page expects: needed for one that is not the first of any of
+  /// the logins' accounts, after `WalletUnconfirmed`.
   wallet?: Address
   /// The one the login names.
   replacement?: Replacement
@@ -533,15 +527,16 @@ export async function connect(o: Connect): Promise<Connected> {
   const { config, chainId } = await sameChain(o)
   const given: Login[] = [o, ...(o.more ?? [])]
   const { platformId } = o.proof
-  const salt = o.replacement?.salt ?? 0n
-  const [entries, own, coin] = await Promise.all([
+  const [entries, firsts, coin] = await Promise.all([
     Promise.all(
       given.map((l) => walletFor(o.client, config.registry, l.proof.platformId, l.idNode)),
     ),
-    walletAddress(o.client, config.factory, platformId, o.idNode, salt),
+    Promise.all(
+      given.map((l) => walletAddress(o.client, config.factory, l.proof.platformId, l.idNode)),
+    ),
     o.client.readContract({ address: o.escrow, abi: handleEscrowAbi, functionName: 'NATIVE' }),
   ])
-  const wallet = o.replacement ? own : entries[0]
+  const { salt, wallet } = o.replacement ?? { salt: 0n, wallet: entries[0] }
   if (entries.slice(1).some((e) => !isAddressEqual(e, wallet))) {
     const goes = (l: Login, n: number) => ({
       platformId: l.proof.platformId,
@@ -549,11 +544,12 @@ export async function connect(o: Connect): Promise<Connected> {
     })
     throw new DifferentWallets(given.map(goes))
   }
-  const identities = given.map((l) => identityOf(l.proof.platformId, l.idNode))
-  const genesis = isAddressEqual(wallet, own)
-    ? identities[0]
-    : await genesisOf(o.client, config.factory, wallet)
-  if (!genesis) throw new IdentityElsewhere(wallet)
+  // The registry replaces only a wallet that the identity opened itself.
+  const identity = identityOf(platformId, o.idNode)
+  const genesis = isAddressEqual(entries[0], firsts[0])
+    ? identity
+    : await genesisOf(o.client, config.factory, entries[0])
+  if (!genesis || (o.replacement && genesis !== identity)) throw new IdentityElsewhere(entries[0])
   const created = !(await hasCode(o.client, wallet))
   const { block, at, domain, nonce, held } = created
     ? await newWalletState(o.client, chainId, wallet, config.factory)
@@ -561,24 +557,18 @@ export async function connect(o: Connect): Promise<Connected> {
   const lands = deadlineOf(config, { validUntil: at + config.quoteValiditySeconds })
   landUnexpired(given, lands)
   if (!created) await reachesThreshold(o.client, wallet, given, lands - at)
-  const confirmed = o.wallet ? isAddressEqual(o.wallet, wallet) : identities.includes(genesis)
-  if (!confirmed) throw new WalletUnconfirmed(wallet)
+  const expected = o.wallet ? [o.wallet] : o.replacement ? [wallet] : firsts
+  if (!expected.some((e) => isAddressEqual(e, wallet))) throw new WalletUnconfirmed(wallet)
   // The first to see a payload is the node that answers this.
-  const fees = await Promise.all(
-    given.map(({ proof: p }) =>
-      o.client.readContract({
-        address: config.registry,
-        abi: walletRegistryAbi,
-        functionName: 'quoteFor',
-        args: [p.platformId, p.verifierVersion, p.payload],
-      }),
-    ),
-  )
+  const fees = await Promise.all(given.map((l) => feeOf(o.client, config.registry, l)))
   const routes = (o.routes ?? SWAP_ROUTES)[chainId] ?? []
   // From the chain: an indexer misses the deposits it has not indexed.
   const candidates = [coin, ...routes.map((r) => r.token)]
   const links = await Promise.all(
-    given.map((l) => handleLink(o, l, config.registry, wallet, entries[0])),
+    given.map((l, n) => {
+      const left = n === 0 && o.replacement ? entries[0] : undefined
+      return handleLink(o, l, config.registry, wallet, left)
+    }),
   )
   // One link a batch: a second one would verify its login's proof again.
   const linking = links.findIndex((l) => l.bind)
@@ -730,27 +720,26 @@ async function reachesThreshold(
 }
 
 /// Where the identity's handle goes, and whether the batch links it to `wallet`.
-/// An identity linked to another address stays there, unless that is `entry`,
-/// the lost wallet, and the login moves the link to its replacement.
+/// An identity linked to another address stays there, unless that is `left`,
+/// the wallet that the login leaves for its replacement.
 async function handleLink(
-  o: Pick<Connect, 'client' | 'identityRegistry' | 'replacement'>,
+  o: Pick<Connect, 'client' | 'identityRegistry'>,
   l: Login,
   registry: Address,
   wallet: Address,
-  entry: Address,
+  left?: Address,
 ): Promise<{ handle: HandleLink; bind: boolean }> {
   const read = { address: o.identityRegistry, abi: identityRegistryAbi } as const
-  const moves = o.replacement?.moves ?? false
   const [[idHolder], [handleHolder], linksFor] = await Promise.all([
     o.client.readContract({ ...read, functionName: 'idBinding', args: [l.idNode] }),
     o.client.readContract({ ...read, functionName: 'handleBinding', args: [l.handleNode] }),
-    // The entry that moves a link names its wallet: every IdentityRegistry takes it.
-    moves ? registry : answered(o.client.readContract({ ...read, functionName: 'walletRegistry' })),
+    // A replacement's login names the wallet: every IdentityRegistry takes it.
+    left ? registry : answered(o.client.readContract({ ...read, functionName: 'walletRegistry' })),
   ])
   if ([idHolder, handleHolder].every((h) => isAddressEqual(h, wallet))) {
     return { handle: 'linked', bind: false }
   }
-  if (![zeroAddress, wallet, moves ? entry : wallet].some((h) => isAddressEqual(h, idHolder))) {
+  if (![zeroAddress, wallet, left ?? wallet].some((h) => isAddressEqual(h, idHolder))) {
     return { handle: 'elsewhere', bind: false }
   }
   const bind = linksFor !== undefined && isAddressEqual(linksFor, registry)
@@ -767,22 +756,30 @@ async function genesisOf(client: PublicClient, factory: Address, wallet: Address
   return itself ? identityOf(platformId, idNode) : undefined
 }
 
-/// `read`'s answer; undefined when the contract reverts or has no such function.
-/// Throws when the node cannot say.
+/// `read`'s answer; undefined when the contract reverts, has no such function or
+/// answers something else. Throws when the node cannot say.
 async function answered<T>(read: Promise<T>): Promise<T | undefined> {
   try {
     return await read
   } catch (e) {
+    if (!(e instanceof ContractFunctionExecutionError)) throw e
+    // With none, the call went through and its answer did not decode.
+    const failed = e.walk((c) => c instanceof CallExecutionError)
     // A node reports a revert as code 3, or by its message alone.
-    const refused = (c: unknown) =>
-      c instanceof AbiDecodingZeroDataError ||
-      c instanceof AbiDecodingDataSizeTooSmallError ||
-      (c as { code?: number }).code === 3
-    if (e instanceof BaseError && (e.walk(refused) || e.details.includes('revert'))) {
-      return undefined
-    }
+    const reverted = e.walk((c) => (c as { code?: number }).code === 3)
+    if (!failed || reverted || e.details.includes('revert')) return undefined
     throw e
   }
+}
+
+/// What the registry charges for the login. viem's errors quote the arguments,
+/// here the payload, so only their summary is thrown.
+async function feeOf(client: PublicClient, registry: Address, { proof: p }: Login) {
+  const read = { address: registry, abi: walletRegistryAbi, functionName: 'quoteFor' } as const
+  const args = [p.platformId, p.verifierVersion, p.payload] as const
+  return client.readContract({ ...read, args }).catch((e) => {
+    throw new Error(e.shortMessage ?? 'the fee of the login cannot be read')
+  })
 }
 
 /// The wallet's ETH, with what a connect claims, cannot pay the batch's value

@@ -187,6 +187,17 @@ const failedRead = (error?: { code: number; message: string }) => {
   })
 }
 const REVERTS = { code: 3, message: 'execution reverted' }
+/// How viem reads `call` of a contract that answers every call with the number `n`, or reverts.
+const oddRead = (call: object, n?: bigint) => {
+  const request = async () => {
+    if (n === undefined) throw REVERTS
+    return toHex(n, { size: 32 })
+  }
+  const on = createPublicClient({ transport: custom({ request }, { retryCount: 0 }) })
+  return on.readContract({ address: a(5), ...call } as never)
+}
+const GENESIS = { abi: webWalletAbi, functionName: 'genesisIdentity' }
+const IS_LINKED = { abi: webWalletAbi, functionName: 'isLinked', args: [zeroHash] }
 
 type Answer = [number, unknown]
 
@@ -1030,12 +1041,9 @@ describe('connectTransactionData', () => {
     expect(connectTransactionData(p)).toBe(encodeOperationList(entries))
   })
 
-  test("names a lost wallet's replacement, and takes the handle along only from the lost one", () => {
-    const next = { salt: 1n, wallet: WALLET }
-    const data = (moves: boolean) =>
-      connectTransactionData({ ...p, replacement: { ...next, moves } })
-    expect(data(true)).toBe(encodeOperationList([login(WALLET), bindOperation(WALLET)]))
-    expect(data(false)).toBe(encodeOperationList([login(WALLET), bindWalletOperation(REGISTRY)]))
+  test('names a replacement twice, so that the wallet left behind can spend neither entry', () => {
+    const data = connectTransactionData({ ...p, replacement: { salt: 1n, wallet: WALLET } })
+    expect(data).toBe(encodeOperationList([login(WALLET), bindOperation(WALLET)]))
   })
 
   test('refuses a policy that is not admin, before anyone logs in for it', () => {
@@ -1072,10 +1080,12 @@ describe('connect, a returning user', () => {
     expect(await recoverAddress({ hash: signed.digest, signature })).toBe(k2.address)
   })
 
-  /// The identity is linked into `WALLET`, whose genesis is `identity`; its own would be at `a(12)`.
-  const secondIdentity = (identity: Hex) => ({
-    walletAddress: (_: Hex, idNode: Hex) => (idNode === identity ? WALLET : a(12)),
-    genesisIdentity: [zeroHash, identity, 0n],
+  /// The registry names `WALLET`, which `identity` opened at `salt`: by default not the identity
+  /// that logs in, whose first wallet is `a(12)`.
+  const secondIdentity = (identity: Hex, salt = 0n) => ({
+    walletAddress: (_: Hex, idNode: Hex, at: bigint) =>
+      idNode === identity && at === salt ? WALLET : a(12),
+    genesisIdentity: [zeroHash, identity, salt],
   })
   const OTHER_ID = `0x${'22'.repeat(32)}` as Hex
 
@@ -1089,8 +1099,9 @@ describe('connect, a returning user', () => {
     expect(sent['/v1/relay'][0].create).toBeUndefined()
   })
 
-  test('a wallet another account opened, unnamed by the page, gets no payload from anyone', async () => {
-    // Its owner needs the login's proof alone to take the handle.
+  test('a wallet that is not the first of the account, unnamed by the page, gets no payload', async () => {
+    // Its owner needs the login's proof alone to take the handle. One phished login moves the
+    // account to a wallet at another salt, past the threshold of the one it had.
     const seen: string[] = []
     const watched = (reads: Record<string, unknown>, o: Partial<Connect> = {}) => {
       const on = reading({ ...login(ETHER), ...o }, reads)
@@ -1103,6 +1114,7 @@ describe('connect, a returning user', () => {
     for (const o of [
       watched(secondIdentity(OTHER_ID)),
       watched(secondIdentity(OTHER_ID), { wallet: a(12) }),
+      watched(secondIdentity(ID, 7n)),
       // The page expects another wallet than the identity's own.
       watched({}, { wallet: a(12) }),
     ]) {
@@ -1121,6 +1133,7 @@ describe('connect, a returning user', () => {
       [zeroHash, zeroHash, 0n],
       () => failedRead(REVERTS),
       () => failedRead(),
+      () => oddRead(GENESIS, 1n),
     ]) {
       const sent = relayer({})
       const o = reading(login(ETHER), { ...secondIdentity(OTHER_ID), genesisIdentity })
@@ -1132,6 +1145,17 @@ describe('connect, a returning user', () => {
     const genesisIdentity = () => failedRead({ code: -32603, message: 'header not found' })
     const down = reading(login(ETHER), { ...secondIdentity(OTHER_ID), genesisIdentity })
     await expect(connect(down)).rejects.toThrow('header not found')
+  })
+
+  test("a failed read of the login's fee does not quote the payload", async () => {
+    relayer({})
+    const payload = `0x${'c0ffee'.repeat(8)}` as Hex
+    const quoteFor = (...args: unknown[]) =>
+      oddRead({ abi: walletRegistryAbi, functionName: 'quoteFor', args })
+    const o = reading({ ...login(ETHER), proof: { ...ethOnly.proof, payload } }, { quoteFor })
+    const e = await connect(o).catch((e) => e)
+    expect(e.message).toBe('The contract function "quoteFor" reverted.')
+    expect(e.cause).toBeUndefined()
   })
 
   test("repays the identity's debt in its refund", async () => {
@@ -1187,6 +1211,9 @@ describe('releasable', () => {
 
   test("a stranger's contract, whatever it says of itself", async () => {
     await expect(asked('0x01', { isLinked: true })).resolves.toBe(ENTRY)
+    const odd = { genesisIdentity: () => oddRead(GENESIS, 1n) }
+    await expect(asked('0x01', odd)).resolves.toBe(ENTRY)
+    await expect(asked(account, { isLinked: () => oddRead(IS_LINKED, 2n) })).resolves.toBe(ENTRY)
   })
 })
 
@@ -1424,65 +1451,94 @@ describe("connect, the handle's link", () => {
 
 describe('connect to the next salt, leaving a lost wallet', () => {
   const [LOST, NEXT, OTHER] = [a(15), WALLET, a(13)]
+  /// The identity's wallets by salt, the lost one its first.
   const lost = (idHolder: Address) => ({
     walletFor: LOST,
-    walletAddress: (_: Hex, __: Hex, salt: bigint) => (salt === 1n ? NEXT : LOST),
+    walletAddress: (_: Hex, __: Hex, salt: bigint) => [LOST, NEXT][Number(salt)] ?? a(30),
     idBinding: [idHolder, 1n],
   })
-  const chosen = (idHolder: Address) =>
-    replacementWallet({
-      client: reading(ethOnly, lost(idHolder)).client,
-      registry: REGISTRY,
-      factory: FACTORY,
-      identityRegistry: a(5),
-      platformId: zeroHash,
-      idNode: ID,
-      salt: 1n,
-    })
-  /// A connect of `replacement`, by the time of which the identity is linked to `idHolder`.
-  const moved = async (replacement: Replacement, idHolder: Address, reads = {}) => {
+  const next: Replacement = { salt: 1n, wallet: NEXT }
+  /// A connect of `next` while the identity is linked to `idHolder`.
+  const moved = async (idHolder: Address, reads = {}) => {
     const sent = relayer({ '/v1/quote': [[200, quote(1)]], '/v1/relay': [[202, { id: '0xab' }]] })
-    const o = reading({ ...ethOnly, replacement }, { ...lost(idHolder), ...reads })
+    const o = reading({ ...ethOnly, replacement: next }, { ...lost(idHolder), ...reads })
     const rich = { ...o.client, getBalance: async () => ETHER } as unknown as PublicClient
     const done = await connect({ ...o, client: rich })
     const relay = sent['/v1/relay'][0]
     const targets = decoded(relay.data as Hex).executions.map((e) => e.target)
     return { done, relay, targets }
   }
-  const next = { salt: 1n, wallet: NEXT }
 
-  test('moves the handle only from the wallet the registry names', async () => {
-    expect(await chosen(LOST)).toEqual({ ...next, moves: true })
-    expect(await chosen(OTHER)).toEqual({ ...next, moves: false })
-    expect(await chosen(zeroAddress)).toEqual({ ...next, moves: false })
+  test('is the first wallet of the identity that never had a session, or the one named', async () => {
+    const chosen = (used: number, salt?: bigint) => {
+      const { client } = reading(ethOnly, {
+        walletAddress: (_: Hex, __: Hex, salt: bigint) => a(40 + Number(salt)),
+      })
+      const readContract = async (c: { functionName: string; address: Address }) => {
+        if (c.functionName !== 'hadSession') return client.readContract(c as never)
+        const salt = Number(c.address) - 40
+        // Past the used ones, one that is deployed, then none.
+        return salt < used ? true : salt === used && used === 2 ? false : failedRead()
+      }
+      const at = { factory: FACTORY, platformId: zeroHash, idNode: ID, salt }
+      return replacementWallet({ ...at, client: { ...client, readContract } as never })
+    }
+    expect(await chosen(0)).toEqual({ salt: 0n, wallet: a(40) })
+    expect(await chosen(1)).toEqual({ salt: 1n, wallet: a(41) })
+    expect(await chosen(2)).toEqual({ salt: 2n, wallet: a(42) })
+    // The way back to a wallet that a phished login moved the account from.
+    expect(await chosen(2, 0n)).toEqual({ salt: 0n, wallet: a(40) })
   })
 
-  test('creates it, and takes the handle from the lost wallet on any network', async () => {
-    const reads = { walletRegistry: () => failedRead(REVERTS) }
-    const { done, relay, targets } = await moved(await chosen(LOST), LOST, reads)
-    expect(done).toMatchObject({ wallet: NEXT, created: true, handle: 'linked' })
-    expect(relay.create).toEqual({ platformId: zeroHash, idNode: ID, salt: '1' })
-    expect(targets).toEqual([NEXT, a(5), a(6), RELAYER])
+  test("creates it, and takes a handle that is free or the lost wallet's, on any network", async () => {
+    const before = { walletRegistry: () => failedRead(REVERTS) }
+    for (const holder of [LOST, zeroAddress]) {
+      const { done, relay, targets } = await moved(holder, before)
+      expect(done).toMatchObject({ wallet: NEXT, created: true, handle: 'linked' })
+      expect(relay.create).toEqual({ platformId: zeroHash, idNode: ID, salt: '1' })
+      expect(targets).toEqual([NEXT, a(5), a(6), RELAYER])
+    }
   })
 
   test('leaves a handle linked to another address, and says so', async () => {
-    const { done, targets } = await moved(await chosen(OTHER), OTHER)
+    const { done, targets } = await moved(OTHER)
     expect(done).toMatchObject({ wallet: NEXT, handle: 'elsewhere', tokens: [] })
     expect(targets).toEqual([NEXT, RELAYER])
   })
 
-  test('links an unlinked handle as any connect does', async () => {
-    const free = await chosen(zeroAddress)
-    expect((await moved(free, zeroAddress)).done.handle).toBe('linked')
-    const before = { walletRegistry: () => failedRead(REVERTS) }
-    expect((await moved(free, zeroAddress, before)).done.handle).toBe('unlinked')
+  test('is refused before quoting while the registry names a wallet another account opened', async () => {
+    const sent = relayer({})
+    const other = `0x${'22'.repeat(32)}` as Hex
+    const reads = {
+      ...lost(zeroAddress),
+      walletFor: OTHER,
+      walletAddress: (_: Hex, idNode: Hex, salt: bigint) =>
+        idNode === other ? OTHER : [LOST, NEXT][Number(salt)],
+      genesisIdentity: [zeroHash, other, 0n],
+    }
+    const o = reading({ ...ethOnly, replacement: next }, reads)
+    await expect(connect(o)).rejects.toMatchObject({ name: 'IdentityElsewhere', wallet: OTHER })
+    expect(sent).toEqual({})
   })
 
-  test('follows a link that changed since the login, but never moves it', async () => {
-    // The login may move it from the lost wallet, and it has gone elsewhere.
-    expect((await moved({ ...next, moves: true }, OTHER)).done.handle).toBe('elsewhere')
-    // The login may move none, and it has come to the lost wallet.
-    expect((await moved({ ...next, moves: false }, LOST)).done.handle).toBe('elsewhere')
+  test('takes the further logins of the wallet it goes back to, each with its own link', async () => {
+    // The first login is the replacement's; the second names no wallet, so its handle takes the
+    // registry's link, which this network has not got.
+    const second = `0x${'33'.repeat(32)}` as Hex
+    const github = { ...ethOnly, idNode: second, proof: { ...ethOnly.proof, platformId: second } }
+    const reads = {
+      ...lost(LOST),
+      walletFor: (_: Hex, idNode: Hex) => (idNode === second ? NEXT : LOST),
+      idBinding: (idNode: Hex) => (idNode === second ? [zeroAddress, 0n] : [NEXT, 1n]),
+      handleBinding: [NEXT, 1n],
+      walletRegistry: () => failedRead(REVERTS),
+    }
+    const sent = relayer({ '/v1/quote': [[200, quote(1)]], '/v1/relay': [[202, { id: '0xab' }]] })
+    const o = { ...ethOnly, client: existingWallet(ETHER), replacement: next, more: [github] }
+    const done = await connect(reading(o, reads))
+    expect(done).toMatchObject({ wallet: NEXT, created: false, handle: 'linked' })
+    expect(done.more).toMatchObject([{ handle: 'unlinked' }])
+    expect(sent['/v1/relay'][0].create).toBeUndefined()
   })
 })
 

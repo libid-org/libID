@@ -45,23 +45,32 @@ The new key signs the batch, so its policy is admin, which
 
 The wallet is the one the `WalletRegistry` gives the identity (`walletFor`):
 
-| The identity                          | The wallet                              |
-| ------------------------------------- | --------------------------------------- |
-| is new                                | its first address, created by the batch |
-| has a wallet                          | that wallet                             |
-| is linked to another identity's wallet | that wallet, once the page confirms it  |
+| The identity                                           | The wallet                              |
+| ------------------------------------------------------ | --------------------------------------- |
+| is new                                                 | its first address, created by the batch |
+| has its first wallet                                   | that wallet                             |
+| has another wallet, or is linked to another identity's | that wallet, once the page confirms it  |
 
 `created` says which.
 
-A wallet that another account opened may be the user's own, or a stranger's
-that a phished link tied their account to. So `connect` throws
-`WalletUnconfirmed { wallet }`, unless one of the logins is by the account that
-opened it. Ask the user whether `wallet` is theirs, and only then call again
-with `wallet` set to it. If it is not, drop the login and send its payload
-nowhere: with the payload alone the stranger takes the handle and what waits
-for it. Until then `connect` has shown it to nobody, the RPC node included.
+Any wallet but the first may be the user's own, or a thief's. One phished login
+is enough: it links the account to a stranger's wallet, or moves it to another
+of its own wallets, past the first one's threshold, with the thief's key there.
+So `connect` throws `WalletUnconfirmed { wallet }`, unless that is the first
+wallet of one of the logins' accounts. Ask the user whether `wallet` is theirs,
+and only then call again with `wallet` set to it. Until then `connect` has
+shown the login's payload to nobody, the RPC node included.
 A page that knows the user's wallet sets `wallet` from the start, and any other
 one is refused.
+
+If the wallet is not theirs, drop the login and send its payload nowhere: with
+it alone the wallet's owner takes the handle and what waits for it. Then the
+way out is a new login:
+
+- from another wallet of the same account, the one for a `replacement`, below;
+- from a stranger's wallet, one for that wallet's `removeSessionsByLogin`, with
+  no key, sent by the submitter it names. The next login must be newer: ask for
+  it once the first has landed.
 
 When the registry names a contract that is no wallet of
 the factory's, `connect` throws `IdentityElsewhere { wallet }` before it
@@ -74,7 +83,7 @@ EIP-7702 account that is one no more. `releasable({ client, registry, factory,
 platformId, idNode })` returns that address when a login may release it, and
 `undefined` otherwise: do not offer a release then. An EIP-7702 account that
 still links the identity is a wallet in use, and keeps its sessions if
-released. The release is a login of its own, alone in its proof, under
+released. The account's own code says so, and a hostile one can lie. The release is a login of its own, alone in its proof, under
 `RELEASE_IDENTITY_DOMAIN` with `walletTransactionData(chainId, entry,
 submitter, '0x', policy)` of `@libid/contracts`. The page sends it to
 `WalletRegistry.release` from `submitter`: the relayer does not.
@@ -168,21 +177,25 @@ too.
 
 ### Leaving a lost wallet
 
-A user whose wallet is in someone else's hands starts a new one, at the next
-salt. The login names it, so the page knows the identity beforehand:
+A user whose wallet is in someone else's hands starts a new one, their first
+that never had a session. The login names it, so the page knows the identity
+beforehand:
 
 ```ts
 const { chainId, registry, factory } = await relayerConfig(relayerUrl)
-const replacement = await replacementWallet({
-  client, registry, factory, identityRegistry, platformId, idNode, salt: 1n,
-})
+const replacement = await replacementWallet({ client, factory, platformId, idNode })
 // Both take it: `connectTransactionData({ ..., replacement })`, `connect({ ..., replacement })`.
 ```
 
-`replacement.moves` says whether the login takes the handle's link along: only
-from the lost wallet, the one the registry gives the identity until then. A
-link to any other address stays, and `handle` is `elsewhere`. No other
-`connect` moves a link.
+The login takes the handle's link along from the lost wallet, the one the
+registry gives the identity until then. A link to any other address stays, and
+`handle` is `elsewhere`. No other `connect` moves a link. When the registry
+names a wallet that another account opened, or no wallet, `connect` throws
+`IdentityElsewhere`.
+
+With `salt`, `replacementWallet` returns the wallet there, whoever holds its
+keys. Use it only to go back to a wallet the user knows: `salt: 0n` for their
+first, after a phished login moved them off it.
 
 ### What `connect` does
 
@@ -254,7 +267,8 @@ was dropped. Relay again. `waitFor` polls through network errors and `408` or
 `5xx` answers until its timeout. A cancelled batch may still land, sent by
 anyone, until its deadline: with `client` and `connected`, `waitFor` waits for
 a block past it, then settles from the chain as above or throws `Cancelled`;
-without them it throws `Cancelled` at once, with `args.deadline`.
+without them it throws `Cancelled` at once. `args.deadline` is the one in
+`connected`.
 
 A refusal throws `RelayerError` with the HTTP `status` and the relayer's
 `name`, `message` and `args`; `IdentityBusy` carries the request in flight as
