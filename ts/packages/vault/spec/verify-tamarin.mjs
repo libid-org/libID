@@ -9,14 +9,16 @@
  *   3. No unexpected, unparsed, falsified, or incomplete lemmas appear.
  *
  * Uses local `tamarin-prover` on PATH when installed; otherwise falls back to
- * `TAMARIN_IMAGE` (default `docker.io/protocolresearch/tamarin:latest`) via `podman` or `docker`.
+ * `TAMARIN_IMAGE` (default: the one pinned below) via `podman` or `docker`.
  */
 import { spawnSync } from 'node:child_process'
 import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const specDir = dirname(fileURLToPath(import.meta.url))
-const DEFAULT_IMAGE = process.env.TAMARIN_IMAGE ?? 'docker.io/protocolresearch/tamarin:latest'
+const PINNED_IMAGE =
+  'docker.io/protocolresearch/tamarin@sha256:03a96e6710c4644c2628e46b80c9716e58427bbe6fccd4a207af8cba9859d403'
+const DEFAULT_IMAGE = process.env.TAMARIN_IMAGE ?? PINNED_IMAGE
 
 const CRYPTO_LEMMAS = [
   // Cryptographic security theorems (`all-traces`, ordered for `[reuse]`)
