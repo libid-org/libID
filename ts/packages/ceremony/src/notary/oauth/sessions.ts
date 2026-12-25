@@ -161,7 +161,8 @@ export async function notarizeOAuth(options: {
   const token = await operation(emit, 'token-fetch', async () => {
     const session = await tokenPrepared
     // The only send of a token request: past it no other code is taken.
-    const { input, request } = await currentExchange()
+    const exchange = await currentExchange()
+    const { input, request } = exchange
     const transcript = await session.send(request)
     options.releaseDownloads()
     const secrets = [input.code, input.codeVerifier, input.clientCredential ?? '']
@@ -169,7 +170,8 @@ export async function notarizeOAuth(options: {
       emit,
       'token-fetch',
       () => responseJson(transcript, secrets),
-      options.token.expiredCode,
+      // A renewed code is sent only while it is young, however old the page is.
+      exchange === options.exchange ? options.token.expiredCode : undefined,
     )
     const selected = options.token.select(transcript, input)
     if (!isRecord(body) || body.access_token !== selected.bearer)
