@@ -91,6 +91,11 @@ The release is a login of its own, alone in its proof, under
 submitter, '0x', policy)` of `@libid/contracts`. The page sends it to
 `WalletRegistry.release` from `submitter`: the relayer does not.
 
+A release, or a removal by login, reverts with `ReleaseRefused` or
+`IdentityElsewhere` of the zero address when the contract cleared the entry
+itself a moment before. The account is free then: ask for its next login at
+once, before another phished link enters.
+
 `RegistryWithoutFactory { registry }` is a network's setup, not the user's: the
 `WalletRegistry`'s owner runs `setFactory` before the first `connect` there.
 
