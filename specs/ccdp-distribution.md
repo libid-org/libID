@@ -101,7 +101,8 @@ upstream artifact cache.
 
 All protocol resources send their exact media type and
 `X-Content-Type-Options: nosniff`. Top-level documents additionally send
-`Referrer-Policy: no-referrer` and are not frameable. Document CSP begins with
+`Referrer-Policy: no-referrer` and are not frameable. Document CSP, except the
+warm page's below, begins with
 `default-src 'none'`, `object-src 'none'`, `base-uri 'none'`,
 `form-action 'none'`, and `frame-ancestors 'none'`; admits only the exact
 build-generated entry code, resources, and network sources needed by that
@@ -116,6 +117,7 @@ markup, executable code, or styling input is part of this contract.
 | Prefetch | top-level non-isolated HTML | `Cross-Origin-Opener-Policy: unsafe-none` and no COEP. Script/worker sources remain same-origin; `connect-src` admits only `'self'`. |
 | Prover | top-level HTML | `Document-Isolation-Policy: isolate-and-require-corp`, `Cross-Origin-Opener-Policy: unsafe-none`, and no COEP. |
 | Opener cause | top-level HTML at `/ccdp/v{CCDPVersion}/diag/no-opener` and `/ccdp/v{CCDPVersion}/diag/opener-timeout`, where a Callback with no answering opener moves | Identical bytes at both paths: Callback's own failure text and a close button; the page closes its window once drawn. CSP admits its inline script hash and the document stylesheet and font, and no connect, worker or frame source. The request count per path estimates each cause; anyone can request either path. |
+| Warm page | HTML at `/ccdp/warm.html`, which the Application frames in its own page before a ceremony | `text/html; charset=utf-8`, `no-cache` and ETag, `Referrer-Policy: no-referrer`, `Cross-Origin-Resource-Policy: same-origin`, and exactly the CSP `default-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`, without `frame-ancestors`, so any page may frame it. Its bytes are a doctype, `html lang`, charset and title, with no script, style, link, form, frame or protocol data. Unversioned and absent from the version list: a Distribution without it answers with the inert not-found response, which refuses framing. |
 | Prover isolation fallback | top-level HTML at `/ccdp/v{CCDPVersion}/prover/fallback` | `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. Same Prover entrypoint, fragment contract, and non-isolation response rules. |
 | [Worker](#worker-selection) | self-contained module Service Worker JavaScript at `/ccdp/worker.{hash}.js` | `text/javascript; charset=utf-8`, immutable caching, and `Service-Worker-Allowed: /`. Every Prefetch in a release registers this same script with `scope: '/'`; it remains compatible with every included CCDP version, answers page loads of both Prover routes with the documents of its own release, and passes unrelated requests through unchanged. Code is same-origin; `connect-src` admits only `'self'`. |
 
@@ -519,6 +521,10 @@ notary. Local HTTP exceptions are confined to the popup origin policy.
 The version list gates which CCDP and platform ceremony versions an Application runs; a
 wrong list withholds or fails ceremonies and releases nothing.
 
+Any page may frame the warm page. It has no script, controls or state, so a
+framing page finds nothing to click, read or drive in it; no CCDP document
+accepts anything from it.
+
 Callback deployment inputs are non-executable trusted configuration. Their
 insertion cannot depend on OAuth ingress, change script bytes, or introduce
 markup. The Bridge keeps that configured response separate from its upstream
@@ -535,7 +541,7 @@ deployment tests may qualify them with any serving software that produces
 these observable responses.
 
 - TEST-DIST-01 (exercises REQ-DIST-01):
-  GET/HEAD serve invariant decoded bytes and policy; conditional/encoding responses preserve them. Protocol and asset resources never redirect; unknown paths are inert. Any directory slash redirect stays on the same origin and ends in an inert failure. Both isolation profiles support allowed local and external requests without admitting remote executable code.
+  GET/HEAD serve invariant decoded bytes and policy; conditional/encoding responses preserve them. Protocol and asset resources never redirect; unknown paths are inert. Any directory slash redirect stays on the same origin and ends in an inert failure. Both isolation profiles support allowed local and external requests without admitting remote executable code. Only the warm page omits `frame-ancestors 'none'`, and it holds no executable or loadable content.
 - TEST-DIST-02 (exercises REQ-DIST-02):
   Exactly one data marker is inserted safely; executable hashes remain valid; missing/duplicate slots fail. Query and fragment state select a supported bundled Callback without another script request; missing/retired versions fail locally.
   Callback forbids frames and, without a configured optional carrier fallback,

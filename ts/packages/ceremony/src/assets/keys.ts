@@ -36,3 +36,6 @@ export const CALLBACK_PATH = '/ccdp/callback.html'
 
 /** The Distribution's version list, one unversioned route. */
 export const VERSIONS_PATH = '/ccdp/versions.json'
+
+/** A blank page with no script the Application frames, so the popup's Prefetch finds a CCDP process. */
+export const WARM_PATH = '/ccdp/warm.html'

@@ -63,6 +63,7 @@ with `pnpm exec vitest run src/testing/traceability.test.ts -u`.
 | LIBID-ASSET-025 | [build/archive.test.ts](../build/archive.test.ts), [src/assets/index.test.ts](../src/assets/index.test.ts) |
 | LIBID-ASSET-026 | [build/assets.test.ts](../build/assets.test.ts), [build/distribution.test.ts](../build/distribution.test.ts) |
 | LIBID-ASSET-027 | [build/sws.test.ts](../build/sws.test.ts) |
+| LIBID-ASSET-028 | [build/distribution.test.ts](../build/distribution.test.ts), [build/profiles.test.ts](../build/profiles.test.ts) |
 | LIBID-BROWSER-001 | [e2e/popup.spec.ts](../e2e/popup.spec.ts) |
 | LIBID-BROWSER-002 | [src/ccdp/client/ceremony.test.ts](../src/ccdp/client/ceremony.test.ts) |
 | LIBID-BROWSER-003 | [e2e/popup.spec.ts](../e2e/popup.spec.ts), [src/ccdp/documents/prover.test.ts](../src/ccdp/documents/prover.test.ts) |
@@ -88,6 +89,7 @@ with `pnpm exec vitest run src/testing/traceability.test.ts -u`.
 | LIBID-BROWSER-032 | [e2e/platforms.spec.ts](../e2e/platforms.spec.ts), [src/ccdp/client/ceremony.test.ts](../src/ccdp/client/ceremony.test.ts), [src/ccdp/documents/prover.test.ts](../src/ccdp/documents/prover.test.ts) |
 | LIBID-BROWSER-033 | [e2e/isolation.spec.ts](../e2e/isolation.spec.ts), [e2e/popup.spec.ts](../e2e/popup.spec.ts), [src/ccdp/documents/prover.test.ts](../src/ccdp/documents/prover.test.ts), [src/ccdp/documents/ui.test.ts](../src/ccdp/documents/ui.test.ts) |
 | LIBID-BROWSER-034 | [build/distribution.test.ts](../build/distribution.test.ts), [build/profiles.test.ts](../build/profiles.test.ts), [build/sws.test.ts](../build/sws.test.ts), [e2e/isolation.spec.ts](../e2e/isolation.spec.ts), [src/ccdp/documents/callback.test.ts](../src/ccdp/documents/callback.test.ts), [src/ccdp/documents/openerCause.test.ts](../src/ccdp/documents/openerCause.test.ts) |
+| LIBID-BROWSER-035 | [e2e/warm.spec.ts](../e2e/warm.spec.ts) |
 | LIBID-MOD-002 | [e2e/assets.spec.ts](../e2e/assets.spec.ts) |
 | LIBID-MOD-003 | [build/distribution.test.ts](../build/distribution.test.ts) |
 | LIBID-MOD-011 | [src/ccdp/client/client.test.ts](../src/ccdp/client/client.test.ts), [src/ccdp/client/config.test.ts](../src/ccdp/client/config.test.ts), [src/platforms/conformance/catalog.test.ts](../src/platforms/conformance/catalog.test.ts) |
@@ -101,6 +103,7 @@ with `pnpm exec vitest run src/testing/traceability.test.ts -u`.
 | LIBID-MOD-019 | [src/platforms/conformance/results.test.ts](../src/platforms/conformance/results.test.ts) |
 | LIBID-MOD-020 | [src/ccdp/client/ceremony.test.ts](../src/ccdp/client/ceremony.test.ts) |
 | LIBID-MOD-021 | [build/assetPlugin.test.ts](../build/assetPlugin.test.ts), [build/distribution.test.ts](../build/distribution.test.ts) |
+| LIBID-MOD-022 | [src/ccdp/client/ceremony.test.ts](../src/ccdp/client/ceremony.test.ts), [src/ccdp/client/client.test.ts](../src/ccdp/client/client.test.ts), [src/ccdp/client/warm.test.ts](../src/ccdp/client/warm.test.ts) |
 | LIBID-OAUTH-001 | [src/ccdp/client/config.test.ts](../src/ccdp/client/config.test.ts), [src/platforms/conformance/catalog.test.ts](../src/platforms/conformance/catalog.test.ts) |
 | LIBID-OAUTH-002 | [e2e/popup.spec.ts](../e2e/popup.spec.ts) |
 | LIBID-OAUTH-003 | [src/ccdp/client/ceremony.test.ts](../src/ccdp/client/ceremony.test.ts) |
