@@ -181,6 +181,27 @@ export class IdentityElsewhere extends Error {
   }
 }
 
+/// The registry names no wallet: its owner has not run `setFactory`, or it is
+/// a release without `walletFor`.
+export class RegistryWithoutFactory extends Error {
+  override readonly name = 'RegistryWithoutFactory'
+  constructor(readonly registry: Address) {
+    super(`the WalletRegistry ${registry} has no wallet factory: its owner runs setFactory first`)
+  }
+}
+
+/// `wallet` takes signatures of `threshold` platforms, so the new key alone
+/// cannot sign its batch: another sign-in or key of the wallet must sign too.
+export class MoreSignersNeeded extends Error {
+  override readonly name = 'MoreSignersNeeded'
+  constructor(
+    readonly wallet: Address,
+    readonly threshold: number,
+  ) {
+    super(`the wallet ${wallet} takes ${threshold} platforms' signatures, a connect gives one`)
+  }
+}
+
 /// The new key, wherever it lives: `key` is its session key (an ECDSA
 /// key's 20-byte address), `sign` returns its 65-byte signature of `digest`.
 export type Signer = { key: Hex; sign(digest: Hex): Promise<Hex> }
@@ -189,6 +210,7 @@ export type Signer = { key: Hex; sign(digest: Hex): Promise<Hex> }
 /// `policy`, and the handle's link. Neither names a wallet: both go to the one
 /// `registry`, `RelayerConfig.registry`, gives the identity that logs in.
 /// With `wallet` both name it: a lost wallet's successor, see `Connect.salt`.
+/// The policy must be admin: the key signs the wallet's batch alone.
 export function connectTransactionData(p: {
   chainId: number | bigint
   registry: Address
@@ -196,6 +218,7 @@ export function connectTransactionData(p: {
   policy: SessionPolicy
   wallet?: Address
 }): Hex {
+  if (!p.policy.admin) throw new Error('a connect takes an admin policy')
   const wallet = p.wallet ?? zeroAddress
   return encodeOperationList([
     {
@@ -233,18 +256,16 @@ export function encodeExecutions(executions: readonly Execution[]): Hex {
 
 /// The wallet a login of the identity goes to: the one it is linked to, else
 /// the one `connect` creates for it.
-export function walletFor(
+export async function walletFor(
   client: PublicClient,
   registry: Address,
   platformId: Hex,
   idNode: Hex,
 ): Promise<Address> {
-  return client.readContract({
-    address: registry,
-    abi: walletRegistryAbi,
-    functionName: 'walletFor',
-    args: [platformId, idNode],
-  })
+  const read = { address: registry, abi: walletRegistryAbi, functionName: 'walletFor' } as const
+  const wallet = await answered(client.readContract({ ...read, args: [platformId, idNode] }))
+  if (wallet === undefined) throw new RegistryWithoutFactory(registry)
+  return wallet
 }
 
 /// The wallet the identity has on each of `networks`, one entry per network
@@ -385,7 +406,8 @@ export type Connected = {
 
 /// Finds the identity's wallet, or creates it, and quotes, signs and relays the
 /// batch that connects the key to it; `waitFor` follows it on chain. Throws
-/// `IdentityElsewhere`, before quoting, when that is no factory wallet;
+/// `IdentityElsewhere`, before quoting, when that is no factory wallet, and
+/// `MoreSignersNeeded` when the key alone cannot sign for it;
 /// `BalanceTooLow` when the wallet's ETH and what it claims cannot repay the
 /// relayer; and `QuoteOutOfBounds`, before signing, for a quote outside `bounds`.
 export async function connect(o: Connect): Promise<Connected> {
@@ -409,6 +431,7 @@ export async function connect(o: Connect): Promise<Connected> {
     throw new IdentityElsewhere(wallet)
   }
   const created = !(await hasCode(o.client, wallet))
+  if (!created) await signsAlone(o.client, wallet)
   const [{ block, at, domain, nonce, held }, { handle, bind }] = await Promise.all([
     created
       ? newWalletState(o.client, chainId, wallet, config.factory)
@@ -522,6 +545,13 @@ export async function connect(o: Connect): Promise<Connected> {
         : [],
     }
   })
+}
+
+/// Throws `MoreSignersNeeded` unless one platform's key may sign `wallet`'s batch.
+async function signsAlone(client: PublicClient, wallet: Address) {
+  const read = { address: wallet, abi: webWalletAbi, functionName: 'threshold' } as const
+  const threshold = await client.readContract(read)
+  if (threshold > 1) throw new MoreSignersNeeded(wallet, threshold)
 }
 
 /// Where the identity's handle goes, and whether the batch links it to `wallet`.

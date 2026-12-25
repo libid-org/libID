@@ -38,8 +38,13 @@ const { holdings } = await waitFor(relayerUrl, connected.id, { client, connected
 
 `client` is a viem `PublicClient` on the relayer's chain. `key` is the new
 session key, 20 bytes for ECDSA, and `sign` returns a 65-byte signature of the
-digest. The client never sees a private key. The new key alone signs the batch,
-which it may only under an admin policy on a wallet of threshold 1.
+digest. The client never sees a private key.
+
+The new key alone signs the batch, so its policy is admin, which
+`connectTransactionData` checks before anyone logs in. A returning user's
+wallet may take more signatures: `connect` then throws `MoreSignersNeeded
+{ wallet, threshold }` before it quotes, and another sign-in or key of that
+wallet must sign too, which this package does not do.
 
 The wallet is the one the `WalletRegistry` gives the identity (`walletFor`):
 
@@ -54,6 +59,9 @@ the factory's, `connect` throws `IdentityElsewhere { wallet }` before it
 quotes: the relayer sends for those wallets alone, and the login goes nowhere
 else. The registry refuses a proof that would give the identity a second
 wallet with the same error, from `connect`, `waitFor` or any relayed link.
+
+`RegistryWithoutFactory { registry }` is a network's setup, not the user's: the
+`WalletRegistry`'s owner runs `setFactory` before the first `connect` there.
 
 ### The handle
 

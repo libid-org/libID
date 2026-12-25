@@ -45,8 +45,10 @@ import {
   type Holding,
   IdentityElsewhere,
   MIN_FEE_CAP,
+  MoreSignersNeeded,
   OnboardingUnsponsored,
   type QuoteBounds,
+  RegistryWithoutFactory,
   RelayerError,
   relayerConfig,
   relaySession,
@@ -252,6 +254,7 @@ const existingWallet = (held: bigint, nonce = 5n) =>
       ({
         eip712Domain: ['0x0f', 'WebWallet', '3', 31337n, WALLET, SALT, []],
         getNonce: nonce,
+        threshold: 1,
         idBinding: [WALLET, 1n],
         handleBinding: [WALLET, 1n],
       })[c.functionName] ?? client.readContract(c as never),
@@ -978,6 +981,11 @@ describe('connectTransactionData', () => {
     const entries = [login(WALLET), bindOperation(WALLET)]
     expect(connectTransactionData({ ...p, wallet: WALLET })).toBe(encodeOperationList(entries))
   })
+
+  test('refuses a policy that is not admin, before anyone logs in for it', () => {
+    const policy = { ...ethOnly.policy, admin: false }
+    expect(() => connectTransactionData({ ...p, policy })).toThrow('admin')
+  })
 })
 
 describe('connect, a returning user', () => {
@@ -1041,6 +1049,14 @@ describe('connect, a returning user', () => {
     const genesisIdentity = () => failedRead({ code: -32603, message: 'header not found' })
     const down = reading(login(ETHER), { ...secondIdentity(OTHER_ID), genesisIdentity })
     await expect(connect(down)).rejects.toThrow('header not found')
+  })
+
+  test('refuses a wallet of a higher threshold, which the new key alone cannot sign for', async () => {
+    const sent = relayer({})
+    const refused = await connect(reading(login(ETHER), { threshold: 2 })).catch((e) => e)
+    expect(refused).toBeInstanceOf(MoreSignersNeeded)
+    expect(refused).toMatchObject({ wallet: WALLET, threshold: 2 })
+    expect(sent).toEqual({})
   })
 
   test("repays the identity's debt in its refund", async () => {
@@ -1151,6 +1167,20 @@ describe('connect to the next salt, leaving a lost wallet', () => {
     const { done } = await moved(a(13))
     expect(done).toMatchObject({ wallet: NEXT, handle: 'elsewhere', tokens: [] })
   })
+})
+
+test('a registry whose owner has not named a factory is RegistryWithoutFactory', async () => {
+  const unset = { walletFor: () => failedRead(REVERTS) }
+  relayer({})
+  const refused = await connect(reading(ethOnly, unset)).catch((e) => e)
+  expect(refused).toBeInstanceOf(RegistryWithoutFactory)
+  expect(refused).toMatchObject({ registry: REGISTRY })
+  const { client } = reading(ethOnly, unset)
+  await expect(walletsOf([{ client, registry: REGISTRY }], zeroHash, ID)).rejects.toBeInstanceOf(
+    RegistryWithoutFactory,
+  )
+  const down = () => failedRead({ code: -32603, message: 'header not found' })
+  await expect(connect(reading(ethOnly, { walletFor: down }))).rejects.toThrow('header not found')
 })
 
 describe('walletsOf', () => {
