@@ -17,6 +17,7 @@ import {
   text,
   utf8,
 } from '../../testing/index.js'
+import type { CodeRenewal } from '../context.js'
 import { ceremonyFor, platforms } from '../index.js'
 import { parseOAuthReturn } from '../oauthReturn.js'
 import {
@@ -1073,13 +1074,14 @@ describe.each(notarizedPlatforms)('%s notarized prover', async (platformId) => {
       async function refusedAt(
         outcome: 'token-refused' | 'token-refused-other',
         proverMs?: number,
+        change?: { renewal: CodeRenewal },
       ) {
         const clock =
           proverMs === undefined
             ? undefined
             : vi.spyOn(performance, 'now').mockReturnValue(proverMs)
         try {
-          const staged = stageNotarized(platformId, outcome)
+          const staged = stageNotarized(platformId, outcome, { change })
           const failure = await (await proverOf(platformId)).prove(staged.context).catch((e) => e)
           return { failure, events: staged.events }
         } finally {
@@ -1125,6 +1127,21 @@ describe.each(notarizedPlatforms)('%s notarized prover', async (platformId) => {
           )
         },
       )
+
+      it('does not call a renewed code expired, however old the page is', async () => {
+        const proverMs = expiredCode.lifetimeSeconds * 1000 + 60_000
+        const { failure, events } = await refusedAt('token-refused', proverMs, {
+          renewal: { needed: () => true, renew: async () => 'second-code' },
+        })
+        expect(failure).toMatchObject({ event: 'token-fetch', message: platformSaid })
+        expect(events).toContainEqual(
+          refusalEvent({
+            status: Number(answer.statusLine.slice(0, 3)),
+            error: JSON.parse(answer.body).error,
+            'prover-ms': proverMs,
+          }),
+        )
+      })
 
       it(tagged('never calls another answer expired, however late', tags), async () => {
         const proverMs = expiredCode.lifetimeSeconds * 1000 + 1500
