@@ -19,7 +19,11 @@ export function readOAuthState(state: string): { ccdpVersion: string; ceremonyId
   return match && isCeremonyId(match[2]) ? { ccdpVersion: match[1], ceremonyId: match[2] } : null
 }
 
-function fields<K extends string>(fragment: string, keys: readonly K[]): Record<K, string> {
+function fields<K extends string, O extends string = never>(
+  fragment: string,
+  keys: readonly K[],
+  optional: readonly O[] = [],
+): Record<K, string> & Partial<Record<O, string>> {
   const raw = fragment.startsWith('#') ? fragment.slice(1) : fragment
   // The bound counts the `#`, as the document's capture and Callback's outgoing check do.
   if (raw.length + 1 > MAX_NAVIGATION_FRAGMENT_CHARS)
@@ -27,9 +31,10 @@ function fields<K extends string>(fragment: string, keys: readonly K[]): Record<
   // URLSearchParams accepts malformed escapes; reject them, and malformed UTF-8, first.
   decodeURIComponent(raw.replace(/\+/g, ' '))
   const p = new URLSearchParams(raw)
-  if (p.size !== keys.length || keys.some((k) => p.getAll(k).length !== 1))
+  const present = [...keys, ...optional.filter((k) => p.has(k))]
+  if (p.size !== present.length || present.some((k) => p.getAll(k).length !== 1))
     throw new TypeError('Invalid navigation fields')
-  return Object.fromEntries(p) as Record<K, string>
+  return Object.fromEntries(p) as Record<K, string> & Partial<Record<O, string>>
 }
 
 export function prefetchFragment(
@@ -75,12 +80,19 @@ export function readProver(fragment: string) {
     applicationOrigin,
     oauthQuery: query,
     oauthFragment: hash,
-  } = fields(fragment, ['ceremonyId', 'applicationOrigin', 'oauthQuery', 'oauthFragment'])
+    returnedAt,
+  } = fields(
+    fragment,
+    ['ceremonyId', 'applicationOrigin', 'oauthQuery', 'oauthFragment'],
+    ['returnedAt'],
+  )
   if (
     !isCeremonyId(ceremonyId) ||
     !isOrigin(applicationOrigin) ||
     (query !== '' && !query.startsWith('?')) ||
-    (hash !== '' && !hash.startsWith('#'))
+    (hash !== '' && !hash.startsWith('#')) ||
+    (returnedAt !== undefined &&
+      !(/^[1-9][0-9]*$/.test(returnedAt) && Number.isSafeInteger(Number(returnedAt))))
   )
     throw new TypeError('Invalid Prover input')
   return { ceremonyId, applicationOrigin, oauthReturn: { query, fragment: hash } }

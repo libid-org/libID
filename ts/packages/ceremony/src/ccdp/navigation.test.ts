@@ -75,6 +75,29 @@ it.each(['https://app.test', 'http://localhost:4681', 'http://127.0.0.1:4681'])(
   },
 )
 
+const returnedAt = (...values: string[]) => {
+  const fragment = proverFragment(id, 'https://app.test', { query: '?code=a', fragment: '' })
+  for (const value of values) fragment.append('returnedAt', value)
+  return String(fragment)
+}
+
+it('reads a Prover fragment that says when Callback began [TEST-CCDP-03]', () => {
+  expect(readProver(returnedAt('1798174800000'))).toEqual(readProver(returnedAt()))
+})
+
+it.each([
+  [''],
+  ['0'],
+  ['01'],
+  ['-1'],
+  ['1.5'],
+  ['1e12'],
+  ['9007199254740992'],
+  ['1798174800000', '1798174800000'],
+])('rejects a malformed or repeated time of Callback %s [TEST-CCDP-03]', (...values) => {
+  expect(() => readProver(returnedAt(...values))).toThrow()
+})
+
 it.each([
   '',
   '*',
