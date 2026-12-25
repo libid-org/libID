@@ -122,7 +122,10 @@ try {
 Every login goes in one batch, which every new key signs. A further login
 commits its own `connectTransactionData`, of its own key and policy.
 
+- For a wallet the page has yet to confirm, `WalletUnconfirmed` comes first.
 - Logins of one platform count once.
+- The relayer takes at most two logins a batch, else `TooManyLogins`: at a
+  `threshold` of 3 a new device cannot sign in through it.
 - `DifferentWallets { logins }`: they do not share a wallet. An account linked
   to no wallet is one of them, with the address it would start.
 - `LoginExpired { platformId, expiresAt }`: a login ends before the batch must
