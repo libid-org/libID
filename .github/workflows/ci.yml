@@ -200,6 +200,22 @@ jobs:
       sha_tag: true
       tag: main
 
+  # Says at GitHub which commit and workflow built the image; a release promotes
+  # the same digest. A job of its own, so that no build holds the token that signs.
+  ccdp-attest:
+    name: CCDP image (provenance)
+    needs: [ccdp-publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/libid-org/ccdp
+          subject-digest: ${{ needs.ccdp-publish.outputs.digest }}
+
   # ---------------------------------------------------------------------------
   # DCO: every commit carries a Signed-off-by trailer. Plain git over the
   # event's commit range — no marketplace action, so there is nothing to pin

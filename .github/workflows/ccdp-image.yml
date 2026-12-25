@@ -40,6 +40,10 @@ on:
         description: Also push sha-<commit sha>, the reference a release promotes. Only main publications pass true.
         type: boolean
         default: false
+    outputs:
+      digest:
+        description: The digest of the pushed image; empty when nothing is pushed.
+        value: ${{ jobs.image.outputs.digest }}
   workflow_dispatch:
 
 jobs:
@@ -60,6 +64,8 @@ jobs:
       PUSH: ${{ inputs.push == true }}
       TAG: ${{ inputs.tag }}
       SHA_TAG: ${{ inputs.sha_tag == true }}
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
     steps:
       # SHA_REF is the commit's own tag, which every check runs against; REFS is
       # what a push publishes (SHA_REF only with `sha_tag`, then `tag`).
@@ -164,6 +170,7 @@ jobs:
         run: pnpm -C ts --filter @libid/ceremony test:distribution
 
       - name: Push the image
+        id: push
         if: env.PUSH == 'true'
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -173,6 +180,7 @@ jobs:
           trap 'docker logout ghcr.io >/dev/null' EXIT
           for ref in $REFS; do docker push "$ref"; done
           digest=$(docker image inspect -f '{{index .RepoDigests 0}}' "$SHA_REF")
+          echo "digest=${digest#*@}" >> "$GITHUB_OUTPUT"
           {
             echo "### CCDP image published"
             echo
