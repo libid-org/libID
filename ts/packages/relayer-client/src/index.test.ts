@@ -57,6 +57,7 @@ import {
   RelayerError,
   relayerConfig,
   relaySession,
+  RootNotExecuted,
   replacementWallet,
   swapAbi,
   waitFor,
@@ -829,6 +830,47 @@ describe('waitFor', () => {
     const error = { name: 'RefundTooLow', message: 'm', args: { refund: '1' } }
     relayer({ [path]: [[200, { status: 'failed', txHashes: [], error }]] })
     await expect(wait()).rejects.toMatchObject({ name: 'RefundTooLow', args: { refund: '1' } })
+  })
+
+  describe('of a batch that queues a root operation', () => {
+    const landed = { status: 'included', txHashes: ['0x01'], blockNumber: 7 }
+    const ran = { status: 'included', txHashes: ['0x02'], blockNumber: 9, reverted: false }
+    const step = (root: unknown): Answer => [200, { ...landed, root }]
+
+    test('waits for the operation to run', async () => {
+      const [waiting, queued, sent] = ['waiting', 'queued', 'sent'].map((status) =>
+        step({ status, txHashes: [] }),
+      )
+      relayer({ [path]: [[200, { status: 'sent', root: { status: 'waiting' } }], waiting] })
+      await expect(wait()).rejects.toThrow('did not settle')
+      relayer({ [path]: [waiting, queued, sent, step(ran)] })
+      await expect(wait()).resolves.toEqual({
+        txHashes: ['0x01'],
+        blockNumber: 7,
+        holdings: [],
+        root: { txHashes: ['0x02'], blockNumber: 9 },
+      })
+    })
+
+    test('throws when it did not run, though the batch landed', async () => {
+      const error = { name: 'Reverted', message: 'm', args: { data: '0x' } }
+      for (const root of [
+        { status: 'failed', txHashes: [], error },
+        { status: 'cancelled', txHashes: [] },
+        { status: 'skipped', txHashes: [] },
+        { ...ran, reverted: true },
+      ]) {
+        relayer({ [path]: [step(root)] })
+        const e = await wait().catch((e) => e)
+        expect(e).toBeInstanceOf(RootNotExecuted)
+        expect(e.root).toEqual(root)
+      }
+    })
+
+    test('without a second step from the relayer, there is no `root`', async () => {
+      relayer({ [path]: [step(null)] })
+      expect((await wait()).root).toBeUndefined()
+    })
   })
 
   test('a reverted inclusion settles from the chain once the batch landed anyway', async () => {
