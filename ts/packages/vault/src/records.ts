@@ -167,15 +167,17 @@ export function parseHeader(value: unknown): HeaderRecord {
 function readCryptoKey(
   value: unknown,
   what: string,
-  { name, length }: { readonly name: string; readonly length?: number },
+  { name, length, hash }: Algorithm & Partial<HmacKeyGenParams>,
   usages: readonly KeyUsage[],
 ): CryptoKey {
   if (typeof CryptoKey === 'undefined' || !(value instanceof CryptoKey)) throw corrupted(what)
-  const algorithm = value.algorithm as AesKeyAlgorithm
+  const algorithm = value.algorithm as HmacKeyAlgorithm
   if (
     value.extractable ||
     algorithm.name !== name ||
     algorithm.length !== length ||
+    algorithm.hash?.name !== hash ||
+    value.usages.length !== usages.length ||
     !usages.every((usage) => value.usages.includes(usage))
   ) {
     throw corrupted(what)

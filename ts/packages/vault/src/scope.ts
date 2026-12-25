@@ -1,4 +1,4 @@
-import { type Bytes, copyBytes, equalBytes, isUint8Array } from './bytes.js'
+import { type Bytes, copyBytes, isUint8Array } from './bytes.js'
 import type { Changes } from './changes.js'
 import type { Connection } from './connection.js'
 import { VaultError, webCryptoError } from './errors.js'
@@ -30,6 +30,7 @@ import {
   deleteKeyRecord,
   getKeyRecord,
   listKeyRecords,
+  parseSameKey,
   putHeader,
 } from './storage.js'
 import type { KeyRecord, NewKey, PresentedKey, StoredKey } from './types.js'
@@ -292,7 +293,7 @@ export class Scope {
   /**
    * Stores a generated or recovered key, sealed to the header read just before and re-sealed if
    * another context changed it meanwhile. With `reuseExisting`, a record another context stored
-   * for the same key is returned if its public key matches.
+   * for the same key is returned if it matches.
    */
   async #store(
     type: KeyTypeName,
@@ -311,24 +312,21 @@ export class Scope {
         return this.#unlock.transact('readwrite', async (tx, current) => {
           if (reuseExisting && current) {
             const existing = await getKeyRecord(tx, record.scope, record.id)
-            if (existing !== undefined) return { existing }
+            if (existing !== undefined) {
+              return { record: parseSameKey(existing, record), created: false }
+            }
           }
           if (!sameVault(current, before)) return undefined
           if (!current) putHeader(tx, header)
           addKeyRecord(tx, record)
-          return { record }
+          return { record, created: true }
         })
       })
       if (!outcome) {
         this.#connection.signal.throwIfAborted()
         throw new VaultError('unavailable', 'The vault kept changing while storing the key')
       }
-      if (outcome.record) return { record: outcome.record, created: true }
-      const existing = parseKeyRecord(outcome.existing)
-      if (!equalBytes(existing.publicKey, key.publicKey)) {
-        throw corrupted(`stored key ${existing.id} does not match the recovered public key`)
-      }
-      return { record: existing, created: false }
+      return outcome
     } finally {
       key.erase()
     }

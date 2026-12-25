@@ -82,8 +82,8 @@ Protected vault: hybrid wrapping key pair (ECDH P-256, FIPS 203 ML-KEM-768)
 └─ Private half, wrapped once per unlock method:
      ├─ secret    = passkey:  WebAuthn PRF output for encode('vault/v1/unlock', id), with UV
      │              password: HMAC-SHA-256(browser-held key, Argon2id(password, salt, 64 MiB, 3 passes, 1 lane))
-     ├─ KEK_p256  = HKDF-SHA-256(secret, salt, 'vault/v1/unlock/p256')  → AES-256-GCM wrapKey('pkcs8')
-     ├─ KEK_mlkem = HKDF-SHA-256(secret, salt, 'vault/v1/unlock/mlkem') → AES-256-GCM encrypt(64B seed)
+     ├─ KEK_p256  = HKDF-SHA-256(secret, salt, encode('vault/v1/unlock/p256'))  → AES-256-GCM wrapKey('pkcs8')
+     ├─ KEK_mlkem = HKDF-SHA-256(secret, salt, encode('vault/v1/unlock/mlkem')) → AES-256-GCM encrypt(64B seed)
      └─ AAD = encode('vault/v1/header', method.v, id, wrappingPublicKey.p256, wrappingPublicKey.mlKem768,
                      type, salt, passkey: credentialId, rpId | password: memory, passes)
 
@@ -173,10 +173,10 @@ one that no longer does anything in this vault.
   `incompatible`, so the user reloads or updates; it does not touch the vault
   then, and `wipe()` refuses (an app that must start over can delete the
   database). Such a key is only listed as `unreadable`: it can be deleted, the
-  other keys work, and `protect()`, which would have to re-seal it, throws.
-  Anything else unexpected, an unknown field at a known version included, is
-  `corrupted`. So is a database without the object stores, which Vault does not
-  wipe either.
+  other keys work, `protect()`, which would have to re-seal it, throws, and
+  `wipe()` erases it with the rest. Anything else unexpected, an unknown field
+  at a known version included, is `corrupted`. So is a database without the
+  object stores, which Vault does not wipe either.
 
   How to change each part. The old reader always stays:
 
@@ -187,7 +187,7 @@ one that no longer does anything in this vault.
   | A way to unlock | New `type` of method |
   | An algorithm to sign with, or another encoding of its keys or signatures | New key `type`: the name fixes the algorithm, encodings, and what is sealed. A passkey with another algorithm needs another scope mark too, and an algorithm whose public key cannot be recovered from signatures needs another way to `add()` it |
   | Chains, accounts | Nothing: they are `scope`, `label`, and `appData`, which mean nothing to Vault |
-  | The app's domain | Passkeys keep the `rpId` they were created with, stored with each, and work while the page may use it. `unlock()` asks for those of the current `rpId`, or else of the first one |
+  | The app's domain | Passkeys keep the `rpId` they were created with, stored with each, and work while the page may use it. A prompt can only ask for those of one `rpId`: `unlock()` takes the current one, or else that of the first passkey, and a `Vault` opened with the `rpId` of another asks for that |
   | The object stores | Raise the IndexedDB version and convert in `onupgradeneeded`. Older tabs let go of the database, and say `incompatible` |
 
   Fixed for good, as they are outside the vault or name things in it: scope
@@ -260,18 +260,19 @@ stateDiagram-v2
   (`generate('passkey')`, `add('passkey')`, `sign(passkeyKey, ...)`, `protect()`
   on an unprotected vault, and `unlock()` and `addUnlockMethod()` with cached
   credential ids) calls `navigator.credentials.create/get` synchronously before
-  its first `await`. Two calls read storage first while the object has not yet
-  seen a protected vault: `unlock()`, and creating or adding a passkey with
-  `requireProtection`. `Vault.open()` sees one that already exists, so this only
-  concerns vaults another tab protected since; calling `state()` beforehand, for
-  example from `onChange()`, avoids it.
+  its first `await`. Two calls read storage first: `unlock()` while the object
+  has not yet seen a passkey that unlocks the vault, and creating or adding a
+  passkey with `requireProtection` while it has not seen a protected vault.
+  `Vault.open()` sees what already exists, so this only concerns what another
+  tab set up since; calling `state()` beforehand, for example from `onChange()`,
+  avoids it.
 
 ## 4. Concurrency & ACID Guarantees
 
 IndexedDB transactions auto-commit in Firefox and WebKit if an `await` settles
 in a non-IDB task (including `crypto.subtle`). All asynchronous cryptography
-therefore executes **outside** IndexedDB transactions (only the header is parsed
-inside them, synchronously), followed by a single atomic `readwrite` transaction
+therefore executes **outside** IndexedDB transactions (records are parsed inside
+them, synchronously), followed by a single atomic `readwrite` transaction
 (`{ durability: 'strict' }`) over `['meta', 'keys']` that re-checks
 preconditions:
 
@@ -285,14 +286,16 @@ preconditions:
   `rpIdHash` of a passkey), generates a hybrid wrapping key pair, re-seals every
   key outside any transaction, and commits the new header and all keys in one
   `durability: 'strict'` transaction only if the header and the set of key ids
-  are unchanged (Vault never changes a stored key otherwise, and derives its id
-  from it). If it fails, it asks the browser to forget the passkey it created,
-  once a fresh read shows that storage does not name it.
+  are unchanged (this build never changes a stored key otherwise, and derives
+  its id from it) and no newer build has rewritten a key meanwhile
+  (`incompatible`). If it fails, it asks the browser to forget the passkey it
+  created, once a fresh read shows that storage does not name it.
 - **Concurrent `add('passkey')`:** Commits via optimistic header checks without
   re-prompting, and if another tab inserted the same `[scope, id]` concurrently,
-  verifies the stored record's `publicKey` matches the recovered public key
-  before returning it. `protect()` and `addUnlockMethod()` do the same for a
-  passkey that is a key too, inside their transaction.
+  verifies that the stored record's `publicKey`, `rpId`, and `appData` are those
+  of the presented passkey before returning it. `protect()` and
+  `addUnlockMethod()` do the same for a passkey that is a key too, inside their
+  transaction.
 - **Stale contexts & notifications:** `openDatabase` handles `onblocked`, aborts
   upgrades if closed mid-open, aborts transactions that have not committed when
   `close()` is called, and closes immediately on `onversionchange` so

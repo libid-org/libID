@@ -419,6 +419,17 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     await Promise.all([vault.unlock(), vault.unlock()])
     expect(webauthn.getCalls).toBe(gets + 1)
     expect(await vault.state()).toBe('unlocked')
+
+    // Nor if a password unlocked it while a passkey was asked for
+    const password = { type: 'password', password: 'correct horse' } as const
+    await vault.addUnlockMethod({ type: 'passkey' }, password)
+    vault.lock()
+    navigator.credentials.get = unanswered
+    const open = vault.unlock()
+    await vault.unlock(password)
+    await vault.unlock()
+    vault.lock()
+    await expect(open).rejects.toMatchObject({ code: 'cancelled' })
     vault.close()
   })
 
@@ -1032,6 +1043,24 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     expect((await vault.scope('app').list()).keys).toEqual([added])
     await vault.scope('app').sign(added, new Uint8Array([1]))
     other.close()
+    vault.close()
+  })
+
+  it('does not put an old record back over one a newer build wrote during protect()', async () => {
+    const name = uniqueDbName('protect-migrated')
+    const vault = await Vault.open({ name })
+    const key = await vault.scope('app').generate('secp256k1')
+    const header = await readRawHeader(name)
+    const newer = { ...((await readRawKey(name, 'app', key.id)) as object), v: 2, added: true }
+    const wrap = crypto.subtle.wrapKey.bind(crypto.subtle)
+    const spy = vi.spyOn(crypto.subtle, 'wrapKey').mockImplementation(async (...args) => {
+      spy.mockRestore()
+      await putRawKey(name, newer)
+      return wrap(...args)
+    })
+    await expect(vault.protect()).rejects.toMatchObject({ code: 'incompatible' })
+    expect(await readRawKey(name, 'app', key.id)).toEqual(newer)
+    expect(await readRawHeader(name)).toEqual(header)
     vault.close()
   })
 

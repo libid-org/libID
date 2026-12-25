@@ -1,6 +1,5 @@
-import { equalBytes } from './bytes.js'
 import { request, type Store } from './db.js'
-import type { KeyTypeName } from './key-types.js'
+import { type KeyTypeName, keyType } from './key-types.js'
 import { corrupted } from './readers.js'
 import { parseHeader, parseKeyRecord } from './records.js'
 import type { HeaderRecord, KeyRecord } from './types.js'
@@ -45,10 +44,6 @@ export async function listKeyRecords(tx: IDBTransaction, scope?: string): Promis
   return { keys, values }
 }
 
-export function listRecordKeys(tx: IDBTransaction): Promise<IDBValidKey[]> {
-  return request(tx.objectStore(KEYS_STORE).getAllKeys())
-}
-
 export function putHeader(tx: IDBTransaction, header: HeaderRecord): void {
   tx.objectStore(META_STORE).put(header, HEADER_KEY)
 }
@@ -67,9 +62,22 @@ export async function keepOrAddKeyRecord(
     addKeyRecord(tx, record)
     return record
   }
+  return parseSameKey(value, record)
+}
+
+/**
+ * Parses the stored record of an external key, and throws `corrupted` unless it says of the key what
+ * `record` does, which the user just presented.
+ */
+export function parseSameKey(
+  value: unknown,
+  record: KeyRecord<KeyTypeName>,
+): KeyRecord<KeyTypeName> {
   const stored = parseKeyRecord(value)
-  if (!equalBytes(stored.publicKey, record.publicKey)) {
-    throw corrupted(`stored key ${record.id} does not match the passkey`)
+  for (const field of ['publicKey', ...keyType(record.type).fields]) {
+    if (indexedDB.cmp(stored[field] ?? '', record[field] ?? '') !== 0) {
+      throw corrupted(`${field} of stored key ${record.id} does not match the passkey`)
+    }
   }
   return stored
 }

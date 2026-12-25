@@ -269,8 +269,8 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     const passkey = passkeyOf(protectedHeader)
     const { salt: _salt, ...withoutSalt } = passkey
     const { credentialId: _id, rpId: _rpId, type: _type, ...wrapped } = passkey
-    const hmac = (extractable: boolean, usages: KeyUsage[], length = 256) =>
-      crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256', length }, extractable, usages)
+    const hmac = (extractable: boolean, usages: KeyUsage[], length = 256, hash = 'SHA-256') =>
+      crypto.subtle.generateKey({ name: 'HMAC', hash, length }, extractable, usages)
     const password = {
       ...wrapped,
       type: 'password',
@@ -302,7 +302,9 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       [{ ...password, passes: 65 }],
       [{ ...password, key: await hmac(true, ['sign']) }],
       [{ ...password, key: await hmac(false, ['verify']) }],
+      [{ ...password, key: await hmac(false, ['sign', 'verify']) }],
       [{ ...password, key: await hmac(false, ['sign'], 512) }],
+      [{ ...password, key: await hmac(false, ['sign'], 256, 'SHA-512') }],
       [{ ...password, credentialId: passkey.credentialId }],
     ]) {
       await putRawHeader(name, { ...protectedHeader, methods })

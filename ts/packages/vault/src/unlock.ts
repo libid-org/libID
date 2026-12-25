@@ -223,7 +223,8 @@ export class Unlock {
    */
   unlock(request: UnlockRequest): Promise<void> {
     const prompts = request.type === 'passkey'
-    if (prompts && this.#unlocking) return this.#unlocking
+    // A prompt may still be open although a password unlocked the vault meanwhile.
+    if (prompts && this.#unlocking && !this.#privateKey) return this.#unlocking
     const { session } = this
     const unlocking = this.#unlock(request, session)
       .catch((error: unknown) => {

@@ -286,10 +286,10 @@ export function isUserVerified(authenticatorData: Uint8Array): boolean {
 
 /**
  * Whether `value` can be a relying party ID: a domain name as `location.hostname` spells it, so in
- * ASCII. The browser checks the rest.
+ * lowercase ASCII, and not an origin. The browser checks the rest.
  */
 export function isRpId(value: unknown): value is string {
-  return typeof value === 'string' && /^[!-~]{1,253}$/.test(value)
+  return typeof value === 'string' && /^[!-~]{1,253}$/.test(value) && !/^\.|[A-Z/:]/.test(value)
 }
 
 /** Verifies WebAuthn §7.1 / §7.2 `rpIdHash === SHA-256(rpId)`. */

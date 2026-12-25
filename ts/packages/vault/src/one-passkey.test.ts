@@ -196,7 +196,7 @@ describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
     other.close()
   })
 
-  it('commits neither the key nor the method if a different key is stored in its place', async () => {
+  it('takes no record for the passkey that says something else, even one stored meanwhile', async () => {
     const name = uniqueDbName('conflict')
     const vault = await Vault.open({ name })
     await vault.protect(HORSE)
@@ -207,18 +207,25 @@ describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
     webauthn.deleteCredential(last().id)
     const record = (await readRawKey(donorName, SCOPE, key.id)) as object
     const header = await readRawHeader(name)
-    // Planted after the vault looked for the key
-    let gets = 0
-    webauthn.config.onGet = () => {
-      gets += 1
-      if (gets === 2) void putRawKey(name, { ...record, publicKey })
+    for (const wrong of [{ publicKey }, { appData: ACCOUNT }, { rpId: 'other.example' }]) {
+      for (const use of [
+        () => vault.addUnlockMethod(HORSE, EXISTING),
+        () => vault.scope(SCOPE).add('passkey'),
+      ]) {
+        await vault.scope(SCOPE).delete(key)
+        // Planted after the vault looked for the key
+        let gets = 0
+        webauthn.config.onGet = () => {
+          gets += 1
+          if (gets === 2) void putRawKey(name, { ...record, ...wrong })
+        }
+        await expect(use()).rejects.toMatchObject({ code: 'corrupted' })
+        expect(gets).toBe(2)
+        expect(await readRawHeader(name)).toEqual(header)
+        // A bad key record breaks only itself
+        expect(await vault.state()).toBe('unlocked')
+      }
     }
-    await expect(vault.addUnlockMethod(HORSE, EXISTING)).rejects.toMatchObject({
-      code: 'corrupted',
-    })
-    expect(await readRawHeader(name)).toEqual(header)
-    // A bad key record breaks only itself
-    expect(await vault.state()).toBe('unlocked')
     vault.close()
     donor.close()
   })
@@ -370,7 +377,17 @@ describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
     await vault.removeUnlockMethod(unlockOnly!.id)
     expect(webauthn.forgotten).toEqual([toBase64Url(last().id)])
     vault.close()
-    for (const bad of ['', 1, null, 'ex ample', 'bücher.example', 'a'.repeat(254)]) {
+    for (const bad of [
+      '',
+      1,
+      null,
+      'ex ample',
+      'bücher.example',
+      'Wallet.example',
+      '.wallet.example',
+      'https://wallet.example',
+      'a'.repeat(254),
+    ]) {
       await expect(Vault.open({ name, rpId: bad as string })).rejects.toThrow(TypeError)
     }
   })

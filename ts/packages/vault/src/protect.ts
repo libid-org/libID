@@ -14,7 +14,6 @@ import {
 import {
   keepOrAddKeyRecord,
   listKeyRecords,
-  listRecordKeys,
   putHeader,
   putKeyRecord,
   type StoredRecords,
@@ -76,10 +75,13 @@ async function tryProtect(
   try {
     committed = await unlock.transact('readwrite', async (tx, header) => {
       if (header?.kind === PROTECTED_KIND) throw protectedError()
-      // Vault never changes a record and derives its id from the key, so the same ids are the same
-      // keys. What another writer edits meanwhile, it could as well edit right after.
       if (!sameVault(header, before.header)) return undefined
-      if (!sameKeys(await listRecordKeys(tx), before.keys)) return undefined
+      const now = await listKeyRecords(tx)
+      // This build never changes a record and derives its id from the key, so the same ids are the
+      // same keys. What another writer edits meanwhile, it could as well edit right after.
+      if (!sameKeys(now.keys, before.keys)) return undefined
+      // A newer build may have rewritten one: never put the old version back over it.
+      now.values.forEach(parseKeyRecord)
       putHeader(tx, created.header)
       for (const record of resealed) putKeyRecord(tx, record)
       return { ...created, key: key && (await keepOrAddKeyRecord(tx, key)) }
