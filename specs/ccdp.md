@@ -161,6 +161,13 @@ Worker. Authorization is an external document, not a CCDP resource.
 | Location and context | CCDP origin; unversioned JSON that the Application fetches cross-origin before Prefetch |
 | Role | Names the included CCDP versions and the platform ceremony versions available through each. The [Distribution](ccdp-distribution.md#version-list) owns its grammar and response policy; the [OAuth Bridge contract](oauth-bridge.md#public-configuration) owns how the Application selects a version and client from it. |
 
+### Warm page `GET /ccdp/warm.html`
+
+| Property | Contract |
+|---|---|
+| Location and context | CCDP origin; unversioned, blank HTML that the Application frames in its own page |
+| Role | Not a Participant or Resource: it runs no code, sends no message and joins no connection, and no step of this protocol depends on it. The Application frames it once it has read the version list and removes it at Prefetch readiness. The popup keeps its opener, so a browser that gives each site one process within a browsing context group can then commit Prefetch into a process that has already started. The [Distribution](ccdp-distribution.md#protocol-resources) owns its bytes and response policy. |
+
 ### Common
 
 #### Paths and versioning

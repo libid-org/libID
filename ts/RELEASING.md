@@ -105,4 +105,5 @@ version and configure its trusted publisher as under
 npm versions are independent of CCDP protocol/platform versions and the
 `ccdp-v…` container releases. Changing package code does not itself change the
 wire protocol. Keep compatible package ranges and the deployed CCDP's supported
-ceremony versions aligned.
+ceremony versions aligned. Deploy a Distribution page a package starts to use,
+such as `/ccdp/warm.html`, before releasing that package.

@@ -28,6 +28,17 @@ import {
 import { CeremonyFailed, EventMessage, IdentityProof, UserDenied } from '../index.js'
 import { messages, popupErrorMessages } from '../uiMessages.js'
 import type { CCDPClient } from './client.js'
+import { cool, warmAge } from './warm.js'
+
+// Node has no document, so the frame itself is never made here: these only watch the calls.
+vi.mock('./warm.js', async (original) => {
+  const actual = await original<typeof import('./warm.js')>()
+  return {
+    ...actual,
+    cool: vi.fn(actual.cool),
+    warmAge: vi.fn(actual.warmAge),
+  }
+})
 
 type Spied = FakeConnection & Record<'send' | 'navigate' | 'navigateAway' | 'close', Mock>
 
@@ -1354,4 +1365,58 @@ it('accepts Callback and Prover observations when both share the admitted origin
   connection.receive(event('prover', 'started'))
   connection.receive({ type: 'user-denied' })
   await expect(result).resolves.toEqual({ status: 'denied' })
+})
+
+describe('the warm frame [LIBID-MOD-022]', () => {
+  const ccdp = wireConfig.ccdpOrigin
+
+  it('goes at CCDP Prefetch readiness, before the provider navigation, and at nothing else', async () => {
+    const { connection: c, ceremony } = await setup()
+    vi.mocked(cool).mockClear()
+    const pending = ceremony.proveUserIdentity()
+    // A refused readiness, here from the Bridge, fails the run without touching the frame.
+    c.peerOrigin = BRIDGE
+    c.receive(event('prefetch-dispatch', 'finished', 1))
+    await expect(pending).rejects.toThrow('outside the CCDP')
+    expect(cool).not.toHaveBeenCalled()
+    const next = await setup()
+    void next.ceremony.proveUserIdentity().catch(() => {})
+    next.connection.receive(event('prefetch-dispatch', 'started', 1))
+    expect(cool).not.toHaveBeenCalled()
+    const run = await setup()
+    void run.ceremony.proveUserIdentity().catch(() => {})
+    prefetched(run.connection)
+    expect(vi.mocked(cool).mock.calls).toEqual([[ccdp]])
+    expect(vi.mocked(cool).mock.invocationCallOrder[0]).toBeLessThan(
+      run.connection.navigateAway.mock.invocationCallOrder[0],
+    )
+    run.connection.receive(event('prover', 'started', 3))
+    expect(cool).toHaveBeenCalledOnce()
+  })
+
+  it("reports the frame's age on the run's start only while there is one", async () => {
+    const started = async () => {
+      const { connection, ceremony } = await setup()
+      const events: CeremonyEvent[] = []
+      ceremony.onEvent((e) => events.push(e))
+      void ceremony.proveUserIdentity().catch(() => {})
+      await connection.close()
+      return events[0]
+    }
+    vi.mocked(warmAge).mockReturnValueOnce(1234)
+    expect(await started()).toEqual({
+      event: 'prefetch-dispatch',
+      phase: 'started',
+      timestamp: expect.any(Number),
+      status: 'active',
+      instrumentation: { attributes: { 'warm-frame-ms': 1234 } },
+    })
+    expect(warmAge).toHaveBeenLastCalledWith(ccdp)
+    expect(await started()).toEqual({
+      event: 'prefetch-dispatch',
+      phase: 'started',
+      timestamp: expect.any(Number),
+      status: 'active',
+    })
+  })
 })

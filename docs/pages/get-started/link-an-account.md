@@ -133,7 +133,12 @@ const ceremonies = await createCCDPClient({ oauthBridge: import.meta.env.VITE_BR
 
 `createCCDPClient` reads the Bridge's settings once. Its `enabledPlatforms`
 lists the platforms that Bridge signs in to. The wallet's own connection
-serves both reading and sending.
+serves both reading and sending. Outside Safari and iOS, the client also keeps an
+invisible frame of a blank CCDP page in your page for a few minutes, so the
+sign-in window opens faster where browser extensions are installed. If your
+page sends a Content-Security-Policy that restricts frames, allow the CCDP
+origin in `frame-src`; otherwise the browser logs an error for the refused
+frame.
 
 ## Connect the wallet
 
