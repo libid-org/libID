@@ -1,9 +1,10 @@
 # `@libid/vault`
 
-Browser-native private-key vault over IndexedDB with passkey protection, post-quantum keys and sealing, and strict ACID guarantees.
+Browser-native private-key vault over IndexedDB with passkey or password protection, post-quantum keys and sealing, and strict ACID guarantees.
 
-- **No plaintext keys at rest:** private keys (`ed25519`, `secp256k1`, `ml-dsa-65`) are encrypted under a non-extractable browser key, or, once protected, sealed to a hybrid **ECDH P-256 + FIPS 203 ML-KEM-768 → HKDF-SHA-256 → AES-256-GCM** key pair only the unlock passkey opens.
-- **Optional, upgradeable passkey protection:** works silently without a passkey; `vault.protect()` re-seals every key and commits the new header and all keys atomically in one `durability: 'strict'` transaction under WebAuthn PRF. `Vault.open({ requireProtection: true })` stores no key without it.
+- **No plaintext keys at rest:** private keys (`ed25519`, `secp256k1`, `ml-dsa-65`) are encrypted under a non-extractable browser key, or, once protected, sealed to a hybrid **ECDH P-256 + FIPS 203 ML-KEM-768 → HKDF-SHA-256 → AES-256-GCM** key pair only the user's passkey or password opens.
+- **No signature without protection:** keys can be generated silently right away, but a stored key signs only once `vault.protect()` has sealed all of them to a passkey (WebAuthn PRF) or a password (Argon2id). It commits the new header and every key in one `durability: 'strict'` transaction. `Vault.open({ requireProtection: true })` stores no key before that either.
+- **Several ways to unlock:** add and remove passkeys, on this device or on a phone or security key, and one password, without touching the keys.
 - **Bound to the vault it opened:** once a `Vault` object has seen a protected vault, any other in storage (tampered with, evicted, or set up again) makes every call that reaches storage throw `replaced`, or `corrupted` or `incompatible` if it cannot be read, and nothing is written. Only `wipe()` still works, if the header is missing or unreadable but the database opens.
 - **Cheap to add, gated to use:** generating sealed keys never prompts or unlocks, even while a protected vault is locked.
 - **Pluggable key types:** `ed25519` (RFC 8032), `secp256k1` (SHA-256 or prehashed 32-byte digest with `recovery` for EVM `ecrecover`), `ml-dsa-65` (FIPS 204 post-quantum), and `passkey` (WebAuthn ES256 with UV verification and fresh-device 2-assertion recovery).
@@ -20,8 +21,9 @@ import { Vault } from '@libid/vault'
 const vault = await Vault.open()
 const scope = vault.scope('https://app.example')
 
-// Check PRF capability once on load (outside click handlers so user gestures stay intact)
-const canProtect = await Vault.canProtect()
+// Check once on load (outside click handlers so user gestures stay intact) whether to offer a
+// passkey first. Offer a password either way: the user can decline the passkey.
+const hasDevicePasskey = await Vault.hasDevicePasskey()
 
 // Generate classical & post-quantum keys (no prompt, no unlock)
 const edKey = await scope.generate('ed25519', { label: 'Primary' })
@@ -31,6 +33,12 @@ const pqKey = await scope.generate('ml-dsa-65', { label: 'PQ Root' })
 // Records this version cannot read are listed apart, and `scope.delete()` accepts them
 const { keys, unreadable } = await scope.list()
 
+// Protect before the first signature: `sign()` throws `unprotected` until then. Start a passkey
+// prompt from its own user gesture (click handler) with no preceding await.
+onProtectClick(() => vault.protect()) // passkey on this device
+onProtectExternallyClick(() => vault.protect({ type: 'passkey', external: true }))
+onPasswordSubmit((password) => vault.protect({ type: 'password', password }))
+
 // Sign (private key material never leaves the vault)
 const msg = new TextEncoder().encode('hello')
 const edSig = await scope.sign(edKey, msg)
@@ -38,18 +46,25 @@ const pqSig = await scope.sign(pqKey, msg, { context: new TextEncoder().encode('
 const ethSig = await scope.sign(secpKey, keccak_256(msg), { prehashed: true })
 // ethSig = { type: 'secp256k1', bytes: Uint8Array(64), recovery: 0 | 1 }
 
-// Passkey keys & vault protection: invoke each WebAuthn action from its own user gesture
-// (click handler) with no preceding await:
+// Unlock when vault.state() === 'locked', by a method in `await vault.unlockMethods()`
+onUnlockClick(() => vault.unlock()) // 1 prompt
+onUnlockSubmit((password) => vault.unlock({ type: 'password', password })) // may be `wrong-password`
+
+// Add another way to unlock, by proving one there is. A new password replaces the old one.
+onAddPasswordSubmit((password) =>
+  vault.addUnlockMethod({ type: 'passkey' }, { type: 'password', password }),
+)
+onRemoveClick((method) => vault.removeUnlockMethod(method.id))
+
+// Passkeys as keys, which work without protection
 onCreatePasskeyClick(() => scope.generate('passkey', { label: 'Laptop' }))
 onSignPasskeyClick((passkey) => scope.sign(passkey, msg))
 onRecoverPasskeyClick(() => scope.add('passkey')) // fresh device recovery
-
-onProtectClick(() => {
-  if (canProtect) return vault.protect() // upgrades vault and leaves this context unlocked
-})
-
-onUnlockClick(() => vault.unlock()) // 1 prompt when vault.state() === 'locked'
 ```
+
+A key generated before `protect()` was readable to whoever copied the browser profile until then. Use it for what must not wait for a prompt, and replace it with one generated afterwards.
+
+Vault takes any password that is not empty: how strong it has to be is up to the app, and matters, as whoever copies the browser profile can try passwords offline.
 
 When a call throws a `VaultError` with `code === 'replaced'`, another tab wiped the vault or something tampered with it. Close it, tell the user, and call `Vault.open()` again. In a newly opened protected vault, unlock before generating keys that matter: only `unlock()` proves it is the user's own.
 
@@ -70,7 +85,7 @@ pnpm spec:typecheck   # Quint type & effect check on spec/*.qnt
 pnpm spec:test        # executable Quint scenario tests
 pnpm spec:run         # high-speed Quint Rust simulator (30k randomized traces)
 pnpm spec:verify      # exhaustive TLC model checking + observation search (requires Java 21 or newer)
-pnpm spec:crypto      # Tamarin Prover unified stateful & hybrid PQ crypto proofs (28 lemmas)
+pnpm spec:crypto      # Tamarin Prover unified stateful & hybrid PQ crypto proofs (36 lemmas)
 pnpm demo             # start interactive local demo page via Vite
 pnpm build:demo       # build static demo bundle into demo/dist/
 ```
@@ -89,4 +104,5 @@ pnpm test:packages    # pack npm tarball and verify TS 5 (>= 5.7), TS 7, and Vit
 |---|---|---|---|
 | IndexedDB ACID, multi-tab sync, hybrid `P-256 + ML-KEM-768` sealing, `ed25519`, `secp256k1`, `ml-dsa-65` | Supported (automated E2E) | Supported (automated E2E) | Supported (automated E2E; retries WebKit's ~0.7% Ed25519 `OperationError` and validates P-256 SPKI & Ed25519 strictly) |
 | Passkey keys (`generate`, `sign`, fresh-device `add`, UV check) | Supported (automated via CDP virtual authenticator) | Supported (manual check needed for live authenticators) | Supported (waits briefly for page focus on chained second prompt in Safari 27.2+) |
+| Password protection | Supported (automated E2E) | Supported (automated E2E) | Supported (automated E2E) |
 | Passkey PRF protection (`protect`, 1-prompt `unlock`) | Supported (1 prompt with inline PRF; 2 prompts on `hmac-secret`-only security keys; automated via CDP) | 2 prompts on `protect()` for `hmac-secret` security keys; 1 prompt on `unlock()`. Hybrid phone prompts may cancel cleanly without changing vault. | Supported on platform/hybrid passkeys (1 prompt) and Safari 26.4+ security keys (2 prompts on `protect()`, 1 on `unlock()`). Safari < 26.4 with security keys fails cleanly with `unsupported`. |

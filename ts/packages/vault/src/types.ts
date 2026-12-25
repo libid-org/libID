@@ -13,19 +13,50 @@ export interface UnprotectedHeader {
   readonly key: CryptoKey
 }
 
-/** Header of a protected vault: both hybrid private halves wrapped under PRF-derived AES-256-GCM keys. */
-export interface ProtectedHeader {
-  readonly v: typeof FORMAT_VERSION
-  readonly kind: 'passkey'
-  readonly wrappingPublicKey: WrappingPublicKey
-  readonly credentialId: Bytes
-  readonly salt: Bytes
+/** Both hybrid private halves, each encrypted under its own AES-256-GCM key of one unlock method. */
+export interface WrappedPrivateKey {
   readonly p256Iv: Bytes
   /** PKCS#8 P-256 private key wrapped with AES-256-GCM under KEK_p256. */
   readonly wrappedP256PrivateKey: Bytes
   readonly mlKemIv: Bytes
   /** 64-byte ML-KEM-768 seed encrypted with AES-256-GCM under KEK_mlkem. */
   readonly wrappedMlKemSeed: Bytes
+}
+
+/** What identifies an unlock passkey, and what its PRF output is stretched with. */
+export interface PasskeyIdentity {
+  readonly type: 'passkey'
+  /** Random, so it also tells the methods of a vault apart. */
+  readonly salt: Bytes
+  readonly credentialId: Bytes
+}
+
+/** How an unlock password is turned into a secret. */
+export interface PasswordIdentity {
+  readonly type: 'password'
+  readonly salt: Bytes
+  /** Argon2id memory in KiB. */
+  readonly memory: number
+  /** Argon2id passes over that memory. */
+  readonly passes: number
+  /**
+   * Non-extractable HMAC-SHA-256 key the password only works together with, so that a script which
+   * copies the vault out of the browser cannot guess the password elsewhere.
+   */
+  readonly key: CryptoKey
+}
+
+export type UnlockIdentity = PasskeyIdentity | PasswordIdentity
+
+/** One way to unlock a protected vault. A vault has at most one password. */
+export type StoredUnlockMethod = UnlockIdentity & WrappedPrivateKey
+
+/** Header of a protected vault: one hybrid key pair, whose private half every unlock method opens. */
+export interface ProtectedHeader {
+  readonly v: typeof FORMAT_VERSION
+  readonly kind: 'protected'
+  readonly wrappingPublicKey: WrappingPublicKey
+  readonly methods: readonly StoredUnlockMethod[]
 }
 
 /** The single `meta/header` record. */

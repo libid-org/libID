@@ -4,7 +4,7 @@ import { FORMAT_VERSION } from './db.js'
 import { VaultError, webCryptoError } from './errors.js'
 import { isKeyTypeName, isWellFormedKeyTypeName, type KeyTypeName, keyType } from './key-types.js'
 import { isP256Spki } from './p256-spki.js'
-import { SALT_LENGTH, UNLOCK_KIND } from './protection.js'
+import { HMAC_SHA256, PROTECTED_KIND, SALT_LENGTH } from './protection.js'
 import {
   assertOnlyFields,
   corrupted,
@@ -26,7 +26,15 @@ import {
   SEAL_KEY_USAGES,
   type WrappingPublicKey,
 } from './seal.js'
-import type { HeaderRecord, KeyRecord, ProtectedHeader, UnprotectedHeader } from './types.js'
+import type {
+  HeaderRecord,
+  KeyRecord,
+  ProtectedHeader,
+  StoredUnlockMethod,
+  UnlockIdentity,
+  UnprotectedHeader,
+  WrappedPrivateKey,
+} from './types.js'
 import { MAX_CREDENTIAL_ID_LENGTH } from './webauthn.js'
 
 // Storage format v1 key-id domain separator and metadata bounds.
@@ -40,14 +48,16 @@ const MAX_TIMESTAMP_MS = 8_640_000_000_000_000
 
 const KEY_FIELDS = ['v', 'scope', 'id', 'type', 'publicKey', 'createdAt', 'label'] as const
 
-const PROTECTED_BYTES = [
-  'credentialId',
-  'salt',
+const WRAPPED_FIELDS = [
   'p256Iv',
   'wrappedP256PrivateKey',
   'mlKemIv',
   'wrappedMlKemSeed',
-] as const satisfies readonly (keyof ProtectedHeader)[]
+] as const satisfies readonly (keyof WrappedPrivateKey)[]
+// RFC 9106 §3.1 requires 8 KiB per lane. The upper limits only keep a damaged header from hanging
+// the page.
+const ARGON2_MEMORY_RANGE = [8, 1024 * 1024] as const
+const ARGON2_PASSES_RANGE = [1, 64] as const
 const UNPROTECTED_ID_LENGTH = 16
 
 /** Well-formed UTF-16 string of 1..MAX_SCOPE_NAME_LENGTH code units (compared literally, no normalization). */
@@ -134,57 +144,108 @@ function parseWrappingPublicKey(value: unknown): WrappingPublicKey {
 export function parseHeader(value: unknown): HeaderRecord {
   const header = readObject(value, 'header')
   const v = readVersion(header.v, 'header.v')
-  if (header.kind === UNLOCK_KIND) return parseProtectedHeader(header, v)
+  if (header.kind === PROTECTED_KIND) return parseProtectedHeader(header, v)
   if (header.kind !== 'none') throw corrupted('header.kind')
   assertOnlyFields(header, 'header', ['v', 'kind', 'id', 'key'])
   return {
     v,
     kind: 'none',
     id: readBytes(header.id, 'header.id', UNPROTECTED_ID_LENGTH),
-    key: readHeaderKey(header.key),
+    key: readCryptoKey(header.key, 'header.key', AES_GCM_256, SEAL_KEY_USAGES),
   }
 }
 
-/** The key of an unprotected header: AES-256-GCM, never extractable, and with no other use. */
-function readHeaderKey(value: unknown): CryptoKey {
-  if (typeof CryptoKey === 'undefined' || !(value instanceof CryptoKey)) {
-    throw corrupted('header.key')
-  }
-  const { name, length } = value.algorithm as AesKeyAlgorithm
+/** A key the browser holds for Vault: never extractable, and with no other use. */
+function readCryptoKey(
+  value: unknown,
+  what: string,
+  { name, length }: { readonly name: string; readonly length?: number },
+  usages: readonly KeyUsage[],
+): CryptoKey {
+  if (typeof CryptoKey === 'undefined' || !(value instanceof CryptoKey)) throw corrupted(what)
+  const algorithm = value.algorithm as AesKeyAlgorithm
   if (
     value.extractable ||
-    name !== AES_GCM_256.name ||
-    length !== AES_GCM_256.length ||
-    !SEAL_KEY_USAGES.every((usage) => value.usages.includes(usage))
+    algorithm.name !== name ||
+    algorithm.length !== length ||
+    !usages.every((usage) => value.usages.includes(usage))
   ) {
-    throw corrupted('header.key')
+    throw corrupted(what)
   }
   return value
 }
 
 function parseProtectedHeader(header: Fields, v: typeof FORMAT_VERSION): ProtectedHeader {
-  assertOnlyFields(header, 'header', ['v', 'kind', 'wrappingPublicKey', ...PROTECTED_BYTES])
-  const credentialId = readMinBytes(header.credentialId, 'header.credentialId', 1)
-  if (credentialId.byteLength > MAX_CREDENTIAL_ID_LENGTH) throw corrupted('header.credentialId')
+  assertOnlyFields(header, 'header', ['v', 'kind', 'wrappingPublicKey', 'methods'])
+  const { methods } = header
+  if (!Array.isArray(methods) || methods.length === 0) throw corrupted('header.methods')
+  const parsed = Array.from(methods, parseUnlockMethod)
+  if (parsed.filter(({ type }) => type === 'password').length > 1) {
+    throw corrupted('header.methods: more than one password')
+  }
+  const passkeys = passkeyIds(parsed).map(toBase64Url)
+  if (new Set(passkeys).size < passkeys.length) {
+    throw corrupted('header.methods: the same passkey twice')
+  }
   return {
     v,
-    kind: UNLOCK_KIND,
+    kind: PROTECTED_KIND,
     wrappingPublicKey: parseWrappingPublicKey(header.wrappingPublicKey),
-    credentialId,
-    salt: readBytes(header.salt, 'header.salt', SALT_LENGTH),
-    p256Iv: readBytes(header.p256Iv, 'header.p256Iv', IV_LENGTH),
+    methods: parsed,
+  }
+}
+
+export function passkeyIds(methods: readonly StoredUnlockMethod[]): Bytes[] {
+  return methods.flatMap((method) => (method.type === 'passkey' ? [method.credentialId] : []))
+}
+
+function parseUnlockMethod(value: unknown, index: number): StoredUnlockMethod {
+  const name = `header.methods[${index}]`
+  const method = readObject(value, name)
+  return {
+    ...parseUnlockIdentity(method, name),
+    p256Iv: readBytes(method.p256Iv, `${name}.p256Iv`, IV_LENGTH),
     wrappedP256PrivateKey: readMinBytes(
-      header.wrappedP256PrivateKey,
-      'header.wrappedP256PrivateKey',
+      method.wrappedP256PrivateKey,
+      `${name}.wrappedP256PrivateKey`,
       AES_GCM_TAG_LENGTH + 1,
     ),
-    mlKemIv: readBytes(header.mlKemIv, 'header.mlKemIv', IV_LENGTH),
+    mlKemIv: readBytes(method.mlKemIv, `${name}.mlKemIv`, IV_LENGTH),
     wrappedMlKemSeed: readBytes(
-      header.wrappedMlKemSeed,
-      'header.wrappedMlKemSeed',
+      method.wrappedMlKemSeed,
+      `${name}.wrappedMlKemSeed`,
       ML_KEM_SEED_LENGTH + AES_GCM_TAG_LENGTH,
     ),
   }
+}
+
+function parseUnlockIdentity(method: Fields, name: string): UnlockIdentity {
+  const { type } = method
+  if (type === 'passkey') {
+    assertOnlyFields(method, name, ['type', 'salt', 'credentialId', ...WRAPPED_FIELDS])
+    const credentialId = readMinBytes(method.credentialId, `${name}.credentialId`, 1)
+    if (credentialId.byteLength > MAX_CREDENTIAL_ID_LENGTH) throw corrupted(`${name}.credentialId`)
+    return { type, salt: readBytes(method.salt, `${name}.salt`, SALT_LENGTH), credentialId }
+  }
+  if (type !== 'password') throw corrupted(`${name}.type`)
+  assertOnlyFields(method, name, ['type', 'salt', 'memory', 'passes', 'key', ...WRAPPED_FIELDS])
+  return {
+    type,
+    salt: readBytes(method.salt, `${name}.salt`, SALT_LENGTH),
+    memory: readUintWithin(method.memory, `${name}.memory`, ARGON2_MEMORY_RANGE),
+    passes: readUintWithin(method.passes, `${name}.passes`, ARGON2_PASSES_RANGE),
+    key: readCryptoKey(method.key, `${name}.key`, HMAC_SHA256, ['sign']),
+  }
+}
+
+function readUintWithin(
+  value: unknown,
+  name: string,
+  [min, max]: readonly [number, number],
+): number {
+  const n = readUint(value, name)
+  if (n < min || n > max) throw corrupted(name)
+  return n
 }
 
 /** Creates the header of a new unprotected vault. */
@@ -197,16 +258,18 @@ export async function createUnprotectedHeader(): Promise<UnprotectedHeader> {
   }
 }
 
-/** Whether two headers are the same vault, byte for byte in a protected one. */
-export function sameHeader(a: HeaderRecord | undefined, b: HeaderRecord | undefined): boolean {
+/**
+ * Whether two headers are the same vault, whatever its unlock methods are: these can change, and
+ * only whoever opened one can add another that opens the vault.
+ */
+export function sameVault(a: HeaderRecord | undefined, b: HeaderRecord | undefined): boolean {
   if (a === b) return true
   if (!a || !b) return false
   if (a.kind === 'none') return b.kind === 'none' && equalBytes(a.id, b.id)
   return (
     b.kind !== 'none' &&
     equalBytes(a.wrappingPublicKey.p256, b.wrappingPublicKey.p256) &&
-    equalBytes(a.wrappingPublicKey.mlKem768, b.wrappingPublicKey.mlKem768) &&
-    PROTECTED_BYTES.every((field) => equalBytes(a[field], b[field]))
+    equalBytes(a.wrappingPublicKey.mlKem768, b.wrappingPublicKey.mlKem768)
   )
 }
 

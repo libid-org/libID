@@ -103,9 +103,7 @@ test.describe('ACID crash & tab-close atomicity (Chromium)', () => {
       const state = await v.state()
       const scope = v.scope('crash-scope')
       const keys = (await scope.list()).keys
-      if (state === 'locked') {
-        await v.unlock()
-      }
+      await (state === 'locked' ? v.unlock() : v.protect())
       const msg = new TextEncoder().encode('surviving')
       for (const k of keys) {
         await scope.sign(k, msg)

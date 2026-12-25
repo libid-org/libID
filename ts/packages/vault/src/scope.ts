@@ -19,7 +19,7 @@ import {
   keyId,
   MAX_LABEL_LENGTH,
   parseKeyRecord,
-  sameHeader,
+  sameVault,
 } from './records.js'
 import { MAX_ATTEMPTS, untilUnchanged } from './retry.js'
 import { sealDirect, sealHybrid } from './seal.js'
@@ -204,7 +204,9 @@ export class Scope {
 
   /**
    * Signs `data` with `key`. Private key material never leaves the vault; the produced
-   * signature is verified under the stored public key before being returned.
+   * signature is verified under the stored public key before being returned. A key stored in the
+   * vault signs only once the vault is protected (`unprotected`) and unlocked (`locked`); a passkey
+   * asks the user itself.
    */
   async sign<K extends KeyInfo>(
     key: K,
@@ -299,7 +301,7 @@ export class Scope {
             const existing = await getKeyRecord(tx, record.scope, record.id)
             if (existing !== undefined) return { existing }
           }
-          if (!sameHeader(current, before)) return undefined
+          if (!sameVault(current, before)) return undefined
           if (!current) putHeader(tx, header)
           addKeyRecord(tx, record)
           return { record }

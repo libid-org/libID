@@ -86,6 +86,10 @@ function encodePart(part: string | Bytes | number): Bytes {
   return out
 }
 
+export function encodeUtf8(value: string): Bytes {
+  return copyBytes(utf8.encode(value))
+}
+
 export function concatBytes(...arrays: ReadonlyArray<Uint8Array>): Bytes {
   let total = 0
   for (const array of arrays) total += array.byteLength

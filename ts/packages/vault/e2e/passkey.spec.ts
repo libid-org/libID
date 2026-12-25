@@ -1,4 +1,4 @@
-import { expect, type Page, test } from '@playwright/test'
+import { type CDPSession, expect, type Page, test } from '@playwright/test'
 
 const URL = 'http://localhost:4591/'
 
@@ -14,14 +14,19 @@ async function clickWithGesture<T>(page: Page): Promise<T> {
 
 async function addVirtualAuthenticator(
   page: Page,
-  options: { hasPrf?: boolean; isUserVerified?: boolean } = {},
+  options: {
+    hasPrf?: boolean
+    isUserVerified?: boolean
+    transport?: 'internal' | 'usb'
+    cdp?: CDPSession
+  } = {},
 ) {
-  const cdp = await page.context().newCDPSession(page)
-  await cdp.send('WebAuthn.enable')
+  const cdp = options.cdp ?? (await page.context().newCDPSession(page))
+  if (!options.cdp) await cdp.send('WebAuthn.enable')
   const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', {
     options: {
       protocol: 'ctap2',
-      transport: 'internal',
+      transport: options.transport ?? 'internal',
       hasResidentKey: true,
       hasUserVerification: true,
       isUserVerified: options.isUserVerified ?? true,
@@ -321,7 +326,78 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
     expect(swapCaught).toEqual({ code: 'replaced', wipeCode: 'replaced', state: 'empty' })
   })
 
-  test('fails protect() cleanly with unsupported on an authenticator without PRF, leaving vault unchanged', async ({
+  test('unlocks one vault with a device passkey, a password, or a security key', async ({
+    page,
+  }) => {
+    await openHarness(page)
+    const dbName = `e2e-methods-${Date.now()}-${Math.random().toString(36).slice(2)}`
+    const devicePasskey = () =>
+      page.evaluate(() =>
+        (
+          window as unknown as { __vault: typeof import('../src/index.js') }
+        ).__vault.Vault.hasDevicePasskey(),
+      )
+    const run = async <T>(
+      action: (v: import('../src/index.js').Vault) => Promise<T>,
+    ): Promise<T> => {
+      await page.evaluate(`window.__gestureAction = () => (${String(action)})(window.__v)`)
+      return clickWithGesture<T>(page)
+    }
+    const { cdp, authenticatorId: securityKey } = await addVirtualAuthenticator(page, {
+      transport: 'usb',
+    })
+    // Nobody touches the security key while the device answers.
+    const touch = (enabled: boolean) =>
+      cdp.send('WebAuthn.setAutomaticPresenceSimulation', { authenticatorId: securityKey, enabled })
+    await touch(false)
+    expect(await devicePasskey()).toBe(false)
+    const { authenticatorId: device } = await addVirtualAuthenticator(page, { cdp })
+    expect(await devicePasskey()).toBe(true)
+    const stored = async (authenticatorId: string) =>
+      (await cdp.send('WebAuthn.getCredentials', { authenticatorId })).credentials.length
+
+    await page.evaluate(async (name) => {
+      const { Vault } = (window as unknown as { __vault: typeof import('../src/index.js') }).__vault
+      ;(window as unknown as Record<string, unknown>).__v = await Vault.open({ name })
+    }, dbName)
+    await run((v) => v.protect())
+    expect([await stored(device), await stored(securityKey)]).toEqual([1, 0])
+    await run((v) =>
+      v.addUnlockMethod({ type: 'passkey' }, { type: 'password', password: 'correct horse' }),
+    )
+    await touch(true)
+    await run((v) =>
+      v.addUnlockMethod(
+        { type: 'password', password: 'correct horse' },
+        { type: 'passkey', external: true },
+      ),
+    )
+    expect([await stored(device), await stored(securityKey)]).toEqual([1, 1])
+
+    // Without this device's passkeys, the security key answers
+    await cdp.send('WebAuthn.removeVirtualAuthenticator', { authenticatorId: device })
+    const states = await run(async (v) => {
+      v.lock()
+      await v.unlock()
+      const withKey = await v.state()
+      const [first] = await v.unlockMethods()
+      await v.removeUnlockMethod(first!.id)
+      v.lock()
+      await v.unlock({ type: 'password', password: 'correct horse' })
+      const withPassword = await v.state()
+      return { withKey, withPassword, left: (await v.unlockMethods()).map(({ type }) => type) }
+    })
+    expect(states).toEqual({
+      withKey: 'unlocked',
+      withPassword: 'unlocked',
+      left: ['password', 'passkey'],
+    })
+    await page.evaluate(() =>
+      (window as unknown as { __v: import('../src/index.js').Vault }).__v.close(),
+    )
+  })
+
+  test('falls back to a password on an authenticator without PRF, which leaves the vault unchanged', async ({
     page,
   }) => {
     await openHarness(page)
@@ -342,6 +418,7 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
           code = (err as { code?: string }).code ?? 'other'
         }
         const stateAfter = await v.state()
+        await v.protect({ type: 'password', password: 'correct horse' })
         const sig = await scope.sign(key, new TextEncoder().encode('still works'))
         await v.wipe()
         v.close()

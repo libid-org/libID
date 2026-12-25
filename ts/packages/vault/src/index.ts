@@ -15,4 +15,5 @@ export type {
   SignOptions,
   UnreadableKey,
 } from './scope.js'
-export { type OpenOptions, Vault, type VaultState } from './vault.js'
+export type { UnlockMethod } from './unlock-method.js'
+export { type OpenOptions, type UnlockMethodInfo, Vault, type VaultState } from './vault.js'

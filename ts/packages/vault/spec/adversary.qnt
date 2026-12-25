@@ -3,25 +3,31 @@
 // partial edits, downgrades, eviction, malformed records, replays of older genuine vaults, and
 // every order of putting things back, without listing them.
 //
-// The writer can copy what is public and make up the rest, but cannot make a header the user's
-// passkey opens: `header_aad_authenticity`, proved in `crypto.spthy`.
+// The writer can copy what is public and make up the rest, but cannot set up a method that the
+// user's passkey, or a password it does not know, opens: `header_aad_authenticity`, proved in
+// `crypto.spthy`.
 module storage_writer {
   /** Header ids honest code draws from; reused once nothing refers to them. */
   const HEADER_IDS: Set[int]
   const KEY_IDS: Set[int]
+  /** Unlock methods a vault can have at once. */
+  const SLOTS: Set[int]
 
   import protocol.* from "./protocol"
 
   pure val ATTACKER: int = 9
 
-  pure def genuine(p: Prot): bool = p.wp == p.rest and p.wp != ATTACKER
+  /** Methods the user set up at some time, which the writer can store again, and one of its own. */
+  pure val METHODS: Set[Method] =
+    tuples(HEADER_IDS, SLOTS).map(((id, slot)) => { opens: id, slot: slot }).union(Set({ opens: 0, slot: 1 }))
 
-  // Vault 1 with each half swapped or both, whole vaults, unprotected headers, nothing, garbage.
+  // Any vault with any unlock method, unprotected headers, nothing, garbage. One method at a time
+  // is as good as any set of them: no step looks at more than one, and before the next step the
+  // writer can store another.
   pure val HEADERS: Set[Header] =
-    HEADER_IDS.union(Set(ATTACKER)).map(id => HProt({ wp: id, rest: id }))
+    tuples(HEADER_IDS.union(Set(ATTACKER)), METHODS)
+      .map(((id, method)) => HProt({ wp: id, methods: Set(method) }))
       .union(Set(
-        HProt({ wp: ATTACKER, rest: 1 }),
-        HProt({ wp: 1, rest: ATTACKER }),
         HUnprot(1),
         HUnprot(ATTACKER),
         HEmpty,
@@ -48,12 +54,12 @@ module storage_writer {
     tab' = after.tab,
     val g = audit(ghost, ev, only(tab, db), after)
     val stored = after.db.keys.keys().exclude(db.keys.keys()) != Set()
-    val mine = match after.db.header { | HProt(p) => genuine(p) | _ => false }
+    val mine = match after.db.header { | HProt(p) => p.wp != ATTACKER | _ => false }
     ghost' = {
       ...g,
       faults: if (proven and stored and not(mine)) g.faults.union(Set("stored a key for the writer")) else g.faults,
     },
-    proven' = (after.tab.held != NoProt or (proven and after.tab.pinned != NoProt)),
+    proven' = (after.tab.held != 0 or (proven and after.tab.pinned != 0)),
   }
 
   action transaction(after: Step): bool = all { mayTransact(tab), take(EvTransaction, after) }
@@ -92,14 +98,24 @@ module storage_writer {
     local(adopt(tab)),
   }
   action doUnlockStart: bool = all { mayUnlock(tab), local(unlockStart(tab)) }
-  action doUnlockRead: bool = all {
-    match tab.unlock { | URead(_) => true | UPrompt(_) => true | _ => false },
-    transaction(unlockRead(tab, db)),
+  action doUnlockRead(method: Method): bool = all {
+    match tab.unlock { | URead(_) => true | UPrompt => true | _ => false },
+    transaction(unlockRead(tab, db, method)),
   }
   action doUnlockHold: bool = all {
     match tab.unlock { | UUnwrap(_) => true | _ => false },
-    take(EvLocal, unlockHold(tab, db, match tab.unlock { | UUnwrap(u) => genuine(u.asked) | _ => false })),
+    take(EvLocal, unlockHold(tab, db)),
   }
+  action doAddRead(method: Method): bool = all {
+    mayAdd(tab),
+    transaction(only(addRead(tab, db, method), db)),
+  }
+  action doAddCommit(slot: int, replaced: Method): bool = all {
+    tab.adding != 0,
+    not({ opens: tab.adding, slot: slot }.in(methodsOf(db.header))),
+    commit(addCommit(tab, db, slot, replaced)),
+  }
+  action doRemoveMethod(method: Method): bool = transaction(removeMethod(tab, db, method))
   action doDelete(id: int): bool = transaction(delete(tab, db, id))
   action doWipe: bool = all { mayTransact(tab), take(EvWipe, wipe(tab, db)) }
   action doLock: bool = all { not(tab.closed), take(EvLock, only(lock(tab), db)) }
@@ -150,8 +166,12 @@ module storage_writer {
     { nondet header = HEADER_IDS.oneOf() doProtectCommit(header) },
     doAdopt,
     doUnlockStart,
-    doUnlockRead,
+    { nondet method = METHODS.oneOf() doUnlockRead(method) },
     doUnlockHold,
+    // Without room for another method, adding one would only leave the tab waiting.
+    { nondet method = METHODS.oneOf() all { SLOTS.size() > 1, doAddRead(method) } },
+    { nondet slot = SLOTS.oneOf() nondet replaced = METHODS.oneOf() doAddCommit(slot, replaced) },
+    { nondet method = METHODS.oneOf() doRemoveMethod(method) },
     { nondet id = KEY_IDS.oneOf() doDelete(id) },
     doWipe,
     doLock,
@@ -166,47 +186,42 @@ module storage_writer {
   // Security invariants
   // =========================================================================
 
-  // Nothing is sealed to, written next to, or deleted beside any header but the pinned one, the pin
+  // Nothing is sealed to, written next to, or deleted beside any vault but the pinned one, the pin
   // never moves, `lock()` always sticks, and `requireProtection` never stores a key unprotected.
   // Once unlocked, and also after `lock()`, keys go only to a vault the user's own passkey made.
   invariant invTabIsSound = tabIsSound(tab, ghost)
 
   // Even if the header pinned by `open()` was planted.
-  invariant invUnlockedVaultIsGenuine = match tab.held {
-    | NoProt => true
-    | SomeProt(p) => genuine(p)
-  }
+  invariant invUnlockedVaultIsGenuine = tab.held != ATTACKER and tab.adding != ATTACKER
 
   // =========================================================================
   // Reachability
   // =========================================================================
 
   observation obsUnlockedWithSealedKey =
-    match tab.held {
-      | SomeProt(p) => db.header == HProt(p) and db.keys.keys().exists(id => db.keys.get(id).to == p.wp)
-      | NoProt => false
-    }
+    holds(db, tab.held) and db.keys.keys().exists(id => db.keys.get(id).to == tab.held)
 
   observation obsUnlockAskingForReplacedHeader =
-    match tab.unlock {
-      | UPrompt(p) => genuine(p) and isProt(db.header) and db.header != HProt(p)
-      | _ => false
-    }
+    tab.unlock == UPrompt and tab.pinned != ATTACKER and isProt(db.header) and not(holds(db, tab.pinned))
 
   observation obsRequireProtectionSeals =
-    tab.requireProtection and match tab.write { | WStore(w) => w.hdr == db.header | _ => false }
+    tab.requireProtection and match tab.write { | WStore(w) => w.hdr == bare(db.header) | _ => false }
 
   // The documented limit: a fresh object pins whatever it finds, and only `unlock()` tells.
-  observation obsPlantedHeaderPinned = match tab.pinned {
-    | SomeProt(p) => not(genuine(p))
-    | NoProt => false
-  }
+  observation obsPlantedHeaderPinned = tab.pinned == ATTACKER
+
+  observation obsAddingUnlockMethodToReplacedHeader =
+    tab.adding != 0 and isProt(db.header) and not(holds(db, tab.adding))
+
+  // Another documented limit: the writer can take the unlock methods away.
+  observation obsUnlockMethodsLost =
+    holds(db, tab.held) and methodsOf(db.header).forall(m => m.opens != tab.held)
 }
 
 // Exhaustively checked: `quint verify --backend=tlc spec/adversary.qnt`.
 module adversary {
   import protocol.* from "./protocol"
-  import storage_writer(HEADER_IDS = Set(1, 2), KEY_IDS = Set(1)).*
+  import storage_writer(HEADER_IDS = Set(1, 2), KEY_IDS = Set(1), SLOTS = Set(1)).*
 
   action start(requireProtection: bool): bool = all {
     db' = emptyDb,
@@ -215,25 +230,31 @@ module adversary {
     proven' = false,
   }
 
+  /** What `protect()` writes as vault `wp`, and what the writer makes of it. */
+  pure def vault(wp: int): Header = HProt({ wp: wp, methods: Set(first(wp)) })
+  pure def first(wp: int): Method = { opens: wp, slot: 1 }
+  pure val JUNK: Method = { opens: 0, slot: 1 }
+  pure val PLANTED: Header = HProt({ wp: ATTACKER, methods: Set(JUNK) })
+
   // Protects an empty vault with header 1 and stores key 1 in it.
   run protectedWithKey =
     start(false)
       .then(doProtectRead(true)).then(doProtectCommit(1)).then(doAdopt)
       .then(doSeal(1, 2)).then(doCommitKey)
-      .expect(tab.held == SomeProt({ wp: 1, rest: 1 }) and db.keys.get(1) == { kind: Sealed, to: 1 })
+      .expect(tab.held == 1 and db.keys.get(1) == { kind: Sealed, to: 1 })
 
   run swappedHeaderIsNeverWrittenToTest =
     protectedWithKey
-      .then(writeHeader(HProt({ wp: ATTACKER, rest: ATTACKER })))
+      .then(writeHeader(PLANTED))
       .then(doSeal(2, 2))
-      .expect(tab.write == WIdle and tab.held == NoProt and tab.pinned == SomeProt({ wp: 1, rest: 1 }))
+      .expect(tab.write == WIdle and tab.held == 0 and tab.pinned == 1)
       .then(doDelete(1)).expect(db.keys.keys() == Set(1))
-      .then(doWipe).expect(db.header == HProt({ wp: ATTACKER, rest: ATTACKER }))
+      .then(doWipe).expect(db.header == PLANTED)
 
   run swapBetweenSealAndCommitTest =
     protectedWithKey
       .then(doSeal(2, 2))
-      .then(writeHeader(HProt({ wp: ATTACKER, rest: 1 })))
+      .then(writeHeader(HProt({ wp: ATTACKER, methods: Set(first(1)) })))
       .then(doCommitKey)
       .expect(db.keys.keys() == Set(1) and tab.write == WIdle)
 
@@ -252,23 +273,23 @@ module adversary {
 
   run restoredHeaderStaysLockedTest =
     protectedWithKey
-      .then(doLock).then(doUnlockStart).then(doUnlockRead)
+      .then(doLock).then(doUnlockStart).then(doUnlockRead(first(1)))
       .then(writeHeader(HMalformed)).then(doState)
-      .then(writeHeader(HProt({ wp: 1, rest: 1 })))
+      .then(writeHeader(vault(1)))
       .then(doUnlockHold).then(doState)
-      .expect(tab.held == NoProt and tab.pinned == SomeProt({ wp: 1, rest: 1 }))
+      .expect(tab.held == 0 and tab.pinned == 1)
 
   run swapEndsUnlockInFlightTest =
     protectedWithKey
       .then(doLock).then(doUnlockStart)
-      .then(writeHeader(HProt({ wp: ATTACKER, rest: ATTACKER })))
-      .then(doUnlockRead).expect(tab.unlock == UIdle)
-      .then(writeHeader(HProt({ wp: 1, rest: 1 }))).expect(tab.held == NoProt)
+      .then(writeHeader(PLANTED))
+      .then(doUnlockRead(first(1))).expect(tab.unlock == UIdle)
+      .then(writeHeader(vault(1))).expect(tab.held == 0)
 
   run lockEndsUnlockOfUnlockedVaultTest =
     protectedWithKey
-      .then(doUnlockStart).then(doLock).then(doUnlockRead)
-      .expect(tab.unlock == UIdle and tab.held == NoProt)
+      .then(doUnlockStart).then(doLock).then(doUnlockRead(first(1)))
+      .expect(tab.unlock == UIdle and tab.held == 0)
 
   run keyOfAnotherVaultStopsProtectTest =
     start(false)
@@ -278,20 +299,44 @@ module adversary {
 
   run plantedHeaderNeverUnlocksTest =
     protectedWithKey
-      .then(writeHeader(HProt({ wp: ATTACKER, rest: 1 })))
+      .then(writeHeader(HProt({ wp: ATTACKER, methods: Set(first(1)) })))
       .then(doClose).then(doReopen)
-      .then(doUnlockStart).then(doUnlockRead).then(doUnlockHold)
-      .expect(tab.held == NoProt)
+      .then(doUnlockStart).then(doUnlockRead(first(1))).then(doUnlockHold)
+      .expect(tab.held == 0)
+
+  // Without the user's own methods there is nothing to unlock with, but keys stay safe.
+  run editedMethodsNeverUnlockTest =
+    protectedWithKey
+      .then(doLock)
+      .then(writeHeader(HProt({ wp: 1, methods: Set(JUNK, first(2)) })))
+      .then(doUnlockStart).then(doUnlockRead(first(1))).expect(tab.unlock == UIdle)
+      .then(doUnlockStart).then(doUnlockRead(JUNK)).then(doUnlockHold).expect(tab.held == 0)
+      .then(doUnlockStart).then(doUnlockRead(first(2))).then(doUnlockHold).expect(tab.held == 0)
+      .then(doSeal(2, 2)).then(doCommitKey)
+      .expect(db.keys.get(2).to == 1)
+
+  run swapDuringAddUnlockMethodTest =
+    protectedWithKey
+      .then(doAddRead(first(1))).expect(tab.adding == 1)
+      .then(writeHeader(PLANTED))
+      .then(doAddCommit(2, JUNK))
+      .expect(db.header == PLANTED and tab.adding == 0 and tab.held == 0)
+
+  // Being unlocked is no proof of knowing an unlock method.
+  run addUnlockMethodNeedsOneOfTheVaultTest =
+    protectedWithKey
+      .then(doAddRead(JUNK)).expect(tab.adding == 0)
+      .then(doAddRead(first(2))).expect(tab.adding == 0 and tab.held == 1)
 
   // `unlock()` still unwrapping when the same object wipes and protects again must not bring the
   // old header back as the pinned one.
   run staleUnlockAfterOwnWipeAndProtectTest =
     protectedWithKey
-      .then(doLock).then(doUnlockStart).then(doUnlockRead)
+      .then(doLock).then(doUnlockStart).then(doUnlockRead(first(1)))
       .then(doWipe)
       .then(doProtectRead(true)).then(doProtectCommit(2)).then(doAdopt)
       .then(doUnlockHold)
-      .expect(tab.pinned == SomeProt({ wp: 2, rest: 2 }) and tab.held == tab.pinned)
+      .expect(tab.pinned == 2 and tab.held == tab.pinned)
 
   run unreadableKeyBlocksOnlyProtectTest =
     start(false)
@@ -300,10 +345,16 @@ module adversary {
       .then(doProtectRead(true)).expect(tab.write == WIdle)
       .then(doDelete(2))
       .then(doProtectRead(true)).then(doProtectCommit(2)).then(doAdopt)
-      .expect(db.header == HProt({ wp: 2, rest: 2 }) and db.keys.keys() == Set(1))
+      .expect(db.header == vault(2) and db.keys.keys() == Set(1))
+}
+
+// Adding and removing unlock methods touches no key, so this checks it without.
+// Exhaustively checked: `quint verify --backend=tlc --main=adversary_methods spec/adversary.qnt`.
+module adversary_methods {
+  import storage_writer(HEADER_IDS = Set(1, 2), KEY_IDS = Set(), SLOTS = Set(1, 2)).*
 }
 
 // Larger bounds for random simulation: `quint run --main=adversary_sim spec/adversary.qnt`.
 module adversary_sim {
-  import storage_writer(HEADER_IDS = Set(1, 2, 3), KEY_IDS = Set(1, 2, 3)).*
+  import storage_writer(HEADER_IDS = Set(1, 2, 3), KEY_IDS = Set(1, 2, 3), SLOTS = Set(1, 2)).*
 }

@@ -12,6 +12,8 @@ import { keyTypes } from './key-types.js'
 import {
   FakeWebAuthn,
   installFakeIndexedDb,
+  openProtected,
+  protectedHeader,
   putRawHeader,
   putRawKey,
   readRawHeader,
@@ -50,7 +52,7 @@ describe('Vault core API and key types', () => {
   })
 
   it('generates and signs with ed25519; verifiable outside Vault via WebCrypto and @noble/curves', async () => {
-    const vault = await Vault.open({ name: uniqueDbName('ed25519') })
+    const vault = await openProtected(uniqueDbName('ed25519'))
     const scope = vault.scope('app')
     const key = await scope.generate('ed25519')
     const msg = new TextEncoder().encode('hello ed25519')
@@ -74,7 +76,7 @@ describe('Vault core API and key types', () => {
   })
 
   it('generates and signs with secp256k1 (default SHA-256 and prehashed EVM keccak256 + ecrecover)', async () => {
-    const vault = await Vault.open({ name: uniqueDbName('secp256k1') })
+    const vault = await openProtected(uniqueDbName('secp256k1'))
     const scope = vault.scope('evm-wallet')
     const key = await scope.generate('secp256k1', { label: 'Session' })
     expect(key.publicKey).toHaveLength(33)
@@ -134,7 +136,7 @@ describe('Vault core API and key types', () => {
   })
 
   it('generates and signs with post-quantum ml-dsa-65 (with and without FIPS 204 context)', async () => {
-    const vault = await Vault.open({ name: uniqueDbName('ml-dsa-65') })
+    const vault = await openProtected(uniqueDbName('ml-dsa-65'))
     const scope = vault.scope('pq-app')
     const key = await scope.generate('ml-dsa-65', { label: 'PQ Root' })
     expect(key.type).toBe('ml-dsa-65')
@@ -235,10 +237,12 @@ describe('Vault core API and key types', () => {
       'db.ts',
       'connection.ts',
     ]
-    const concreteTypes = Object.keys(keyTypes)
+    // A passkey is also an unlock method, which these three do name.
+    const unlockMethods = ['vault.ts', 'records.ts', 'unlock.ts']
     for (const file of coreFiles) {
       const source = readFileSync(fileURLToPath(new URL(`./${file}`, import.meta.url)), 'utf8')
-      for (const name of concreteTypes) {
+      for (const name of Object.keys(keyTypes)) {
+        if (name === 'passkey' && unlockMethods.includes(file)) continue
         expect(source, `${file} must not branch on key type '${name}'`).not.toContain(`'${name}'`)
         expect(source, `${file} must not branch on key type "${name}"`).not.toContain(`"${name}"`)
       }
@@ -354,7 +358,7 @@ describe('Vault core API and key types', () => {
   })
 
   it('snapshots non-zero byteOffset subarrays and accepts cross-realm Uint8Array inputs', async () => {
-    const vault = await Vault.open({ name: uniqueDbName('bytes-edge') })
+    const vault = await openProtected(uniqueDbName('bytes-edge'))
     const scope = vault.scope('app')
     const ed = await scope.generate('ed25519')
     const pq = await scope.generate('ml-dsa-65')
@@ -440,7 +444,7 @@ describe('Vault core API and key types', () => {
       await vault.protect()
       await putRawHeader(name, {
         ...((await readRawHeader(name)) as object),
-        salt: new Uint8Array(32),
+        wrappingPublicKey: (await protectedHeader()).wrappingPublicKey,
       })
       const changesBefore = changes
       await expect(scope.delete(key)).rejects.toMatchObject({ code: 'replaced' })

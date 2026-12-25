@@ -5,7 +5,8 @@
  *   2. Every declared observation witness is actually observed (Quint's `--search-observations`
  *      exits 0 even when an observation is unreachable, so this runner strips ANSI codes,
  *      parses every line in the `Observations:` section case-insensitively, and rejects any
- *      unreachable, unparsed, missing, or unexpected observation).
+ *      unreachable, unparsed, missing, or unexpected observation, but for the ones listed as
+ *      `unreachable` in a run with less to observe).
  */
 import { spawnSync } from 'node:child_process'
 import { dirname, resolve } from 'node:path'
@@ -17,6 +18,7 @@ const pkgDir = resolve(specDir, '..')
 const SPECS = [
   {
     file: 'spec/connection.qnt',
+    main: 'connection',
     observations: [
       'obsCoalescedReconnect',
       'obsBlockedThenLateSuccessClosed',
@@ -26,20 +28,44 @@ const SPECS = [
   },
   {
     file: 'spec/adversary.qnt',
+    main: 'adversary',
     observations: [
       'obsUnlockedWithSealedKey',
       'obsUnlockAskingForReplacedHeader',
       'obsRequireProtectionSeals',
       'obsPlantedHeaderPinned',
+      'obsUnlockMethodsLost',
     ],
+    unreachable: ['obsAddingUnlockMethodToReplacedHeader'],
+  },
+  {
+    file: 'spec/adversary.qnt',
+    main: 'adversary_methods',
+    observations: [
+      'obsUnlockAskingForReplacedHeader',
+      'obsPlantedHeaderPinned',
+      'obsUnlockMethodsLost',
+      'obsAddingUnlockMethodToReplacedHeader',
+    ],
+    // It has no keys.
+    unreachable: ['obsUnlockedWithSealedKey', 'obsRequireProtectionSeals'],
   },
   {
     file: 'spec/vault.qnt',
+    main: 'vault',
     observations: [
       'obsBothTabsUnlocked',
       'obsBothKindsUnderProtection',
       'obsTabLeftOnReplacedVault',
     ],
+    unreachable: ['obsSeveralUnlockMethods'],
+  },
+  {
+    file: 'spec/vault.qnt',
+    main: 'vault_methods',
+    observations: ['obsBothTabsUnlocked', 'obsTabLeftOnReplacedVault', 'obsSeveralUnlockMethods'],
+    // It has no keys.
+    unreachable: ['obsBothKindsUnderProtection'],
   },
 ]
 
@@ -50,7 +76,15 @@ let totalObserved = 0
 for (const spec of SPECS) {
   const res = spawnSync(
     'pnpm',
-    ['exec', 'quint', 'verify', '--backend=tlc', '--search-observations', spec.file],
+    [
+      'exec',
+      'quint',
+      'verify',
+      '--backend=tlc',
+      '--search-observations',
+      `--main=${spec.main}`,
+      spec.file,
+    ],
     { cwd: pkgDir, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
   )
   const stdoutText = (res.stdout ?? '').replace(ANSI_ESCAPE_RE, '')
@@ -99,16 +133,16 @@ for (const spec of SPECS) {
       process.exit(1)
     }
     const [, name, verdict] = match
-    if (verdict.toLowerCase() !== 'observed') {
+    if ((verdict.toLowerCase() === 'observed') === (spec.unreachable ?? []).includes(name)) {
       process.stderr.write(rawOutput)
-      console.error(`[FAIL] ${spec.file}: unreachable observation: ${line}`)
+      console.error(`[FAIL] ${spec.file}: not as expected: ${line}`)
       process.exit(1)
     }
     if (observed.has(name)) {
       console.error(`[FAIL] ${spec.file}: duplicate observation '${name}'`)
       process.exit(1)
     }
-    observed.add(name)
+    if (verdict.toLowerCase() === 'observed') observed.add(name)
   }
 
   for (const expected of spec.observations) {
@@ -128,10 +162,10 @@ for (const spec of SPECS) {
 
   totalObserved += observed.size
   console.log(
-    `[ok] ${spec.file}: ${statesMatch[2]} distinct states (${statesMatch[1]} generated, 0 left on queue), ${observed.size}/${spec.observations.length} observations witnessed`,
+    `[ok] ${spec.file} (${spec.main}): ${statesMatch[2]} distinct states (${statesMatch[1]} generated, 0 left on queue), ${observed.size}/${spec.observations.length} observations witnessed`,
   )
 }
 
 console.log(
-  `All ${SPECS.length} Quint specs exhaustively verified (${totalObserved} observations).`,
+  `All ${SPECS.length} Quint models exhaustively verified (${totalObserved} observations).`,
 )

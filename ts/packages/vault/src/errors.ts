@@ -5,18 +5,25 @@ export type VaultErrorCode =
   | 'corrupted'
   /** Storage was written by a newer format version or uses an unknown well-formed key type. */
   | 'incompatible'
-  /** No such key in this scope, no passkey to unlock with, or the passkey presented is another one. */
+  /** No such key in this scope, no such unlock method, or the passkey presented is another one. */
   | 'not-found'
   /** Passkey prompt was declined, timed out, or the authenticator holds no matching credential. */
   | 'cancelled'
   /** Browser, origin, algorithm, or authenticator lacks required WebCrypto or WebAuthn support. */
   | 'unsupported'
+  /** The password does not unlock the vault. */
+  | 'wrong-password'
   /** Operation requires unlocking a protected vault first. */
   | 'locked'
   /** Protection was requested on a vault that is already protected. */
   | 'protected'
-  /** The vault was opened with `requireProtection`, but storage holds no protected vault. */
+  /**
+   * The vault is not protected yet: it signs nothing with the keys it stores and has nothing to
+   * unlock, and with `requireProtection` it stores no key either.
+   */
   | 'unprotected'
+  /** The only unlock method left cannot be removed. */
+  | 'last-method'
   /**
    * The protected vault this `Vault` object opened is gone from storage: wiped, evicted, set up
    * again, or tampered with. Close it, tell the user, and call `Vault.open()` again. What took its

@@ -35,11 +35,10 @@ describe('Concurrency, multi-context convergence, notifications, and database li
     const listed = (await v1.scope('app').list()).keys
     expect(listed.map((k) => k.id).sort()).toEqual([k1.id, k2.id, k3.id].sort())
 
-    // Every concurrently created key opens and signs cleanly under the converged header
+    // Every concurrently created key opens under the converged header, and signs once protected
+    await v1.protect()
     const msg = new TextEncoder().encode('converged')
-    await v2.scope('app').sign(k1, msg)
-    await v3.scope('app').sign(k2, msg)
-    await v1.scope('app').sign(k3, msg)
+    for (const key of [k1, k2, k3]) await v1.scope('app').sign(key, msg)
 
     v1.close()
     v2.close()
@@ -396,18 +395,18 @@ describe('Concurrency, multi-context convergence, notifications, and database li
           expect(unreadable).toEqual([])
           expect(l0.map((k) => k.id)).toEqual(l1.map((k) => k.id))
           if (s0 === 'empty') expect(l0).toHaveLength(0)
-          if (s0 === 'unprotected' || s0 === 'unlocked') {
+          if (s0 === 'unlocked') {
             for (const k of l0) {
               const sig = await tabs[0]!.scope(sc).sign(k, msg)
               if (k.type === 'ed25519' && sig.type === 'ed25519') {
                 expect(ed25519.verify(sig.bytes, msg, k.publicKey, { zip215: false })).toBe(true)
               }
             }
-          } else if (s0 === 'locked') {
+          } else {
             for (const k of l0) {
               if (k.type !== 'passkey') {
                 await expect(tabs[0]!.scope(sc).sign(k, msg)).rejects.toMatchObject({
-                  code: 'locked',
+                  code: s0,
                 })
               }
             }

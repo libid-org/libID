@@ -46,6 +46,7 @@ export function creationOptions(
   userId: Bytes,
   name: string,
   extensions?: PrfExtensionInput,
+  authenticatorAttachment?: AuthenticatorAttachment,
 ): PublicKeyCredentialCreationOptions {
   return {
     rp: { name: RP_NAME },
@@ -56,6 +57,7 @@ export function creationOptions(
       residentKey: 'required',
       requireResidentKey: true,
       userVerification: 'required',
+      ...(authenticatorAttachment !== undefined && { authenticatorAttachment }),
     },
     attestation: 'none',
     ...(extensions !== undefined && {
@@ -131,7 +133,7 @@ export function forgetCredential(credentialId: Bytes): void {
 }
 
 /**
- * Starts a chained second passkey prompt (`add`, two-step `protect`).
+ * Starts a passkey prompt right after another one (`add`, two-step `protect`, `addUnlockMethod`).
  * Waits briefly for page focus on engines like Safari that reclaim focus asynchronously after a prompt.
  * Checks `signal` before and after the focus wait so a closed vault never starts a second prompt.
  */

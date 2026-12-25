@@ -139,7 +139,7 @@ h2 {
   max-width: 100%;
 }
 
-input[type="text"],
+input:not([type="checkbox"]),
 select {
   font: inherit;
   color: var(--text);

@@ -166,7 +166,7 @@ prio:
   regex "RevealedClassical\("
   regex "RevealedPQ\("
 prio:
-  regex "UnlockPasskey\("
+  regex "UnlockMethod\("
 prio:
   regex "!KU\( ~prf_secret"
   regex "!KU\( ~u_key"
@@ -232,7 +232,7 @@ prio:
   regex "RevealedPQ\("
 prio:
   regex "UnlockedSession\("
-  regex "UnlockPasskey\("
+  regex "UnlockMethod\("
   regex "!RotationSecrets\("
   regex "!MigrationCtx\("
   regex "!UnprotSecrets\("
@@ -369,7 +369,9 @@ rule Storage_Reseal_Key:
   ]
 
 /* Phase 3 of `vault.protect()`: atomic commit of the protected header, closing migration and
- * activating `'prot'` and `!UnlockPasskey`.
+ * activating `'prot'` and its first `!UnlockMethod`. `~prf_secret` stands for the 32 secret bytes of
+ * any unlock method, a passkey's PRF output or what a password is stretched to (`password.spthy`),
+ * and `~cred_id` for what else its AAD names: the credential id or the Argon2id parameters.
  */
 rule Commit_Protect_Vault:
   let
@@ -377,7 +379,7 @@ rule Commit_Protect_Vault:
     p_wp_mlkem = kem_pk(~p_mlkem)
     kek_p256 = hkdf_kek(~prf_secret, ~salt, 'vault_v1_unlock_p256')
     kek_mlkem = hkdf_kek(~prf_secret, ~salt, 'vault_v1_unlock_mlkem')
-    aad = prot_aad('v1', p_wp_p256, p_wp_mlkem, 'passkey', ~cred_id, ~salt)
+    aad = prot_aad('v1', p_wp_p256, p_wp_mlkem, $method, ~salt, ~cred_id)
     ct_p256 = senc(~p_p256, aead_k(kek_p256, ~p256_iv, aad))
     ct_mlkem = senc(~p_mlkem, aead_k(kek_mlkem, ~mlkem_iv, aad))
   in
@@ -390,8 +392,40 @@ rule Commit_Protect_Vault:
     , VaultStep(~vid, 'prot', ~rot)
     ]->
   [ VaultState(~vid, 'prot', 'none', ~rot)
-  , !UnlockPasskey(~vid, ~rot, ~cred_id, ~prf_secret)
+  , !UnlockMethod(~vid, ~rot, $method, ~cred_id, ~prf_secret, ~salt)
   , Out(p_wp_p256), Out(p_wp_mlkem), Out(~cred_id), Out(~salt)
+  , Out(~p256_iv), Out(ct_p256), Out(~mlkem_iv), Out(ct_mlkem)
+  ]
+
+/* `vault.addUnlockMethod()`: has another secret open the same private keys. The code first opens them
+ * with a method the vault has, from storage; that those are the vault's own is
+ * `header_aad_authenticity`, for the methods there were before this one.
+ */
+rule Add_Unlock_Method:
+  let
+    p_wp_p256 = 'g'^~p_p256
+    p_wp_mlkem = kem_pk(~p_mlkem)
+    kek_p256 = hkdf_kek(~prf_secret, ~salt, 'vault_v1_unlock_p256')
+    kek_mlkem = hkdf_kek(~prf_secret, ~salt, 'vault_v1_unlock_mlkem')
+    aad = prot_aad('v1', p_wp_p256, p_wp_mlkem, $method, ~salt, ~cred_id)
+    ct_p256 = senc(~p_p256, aead_k(kek_p256, ~p256_iv, aad))
+    ct_mlkem = senc(~p_mlkem, aead_k(kek_mlkem, ~mlkem_iv, aad))
+  in
+  [ VaultState(~vid, 'prot', 'none', ~rot)
+  , !RotationSecrets(~vid, ~rot, ~cred_id1, ~prf_secret1, ~p_p256, ~p_mlkem, ~salt1)
+  , Fr(~cred_id)
+  , Fr(~prf_secret)
+  , Fr(~salt)
+  , Fr(~p256_iv)
+  , Fr(~mlkem_iv)
+  ]
+  --[ UnlockMethodAdded(~vid, ~rot, ~cred_id, p_wp_p256, p_wp_mlkem, ~salt)
+    , PrfSecretCreated(~vid, ~rot, ~prf_secret)
+    , VaultStep(~vid, 'prot', ~rot)
+    ]->
+  [ VaultState(~vid, 'prot', 'none', ~rot)
+  , !UnlockMethod(~vid, ~rot, $method, ~cred_id, ~prf_secret, ~salt)
+  , Out(~cred_id), Out(~salt)
   , Out(~p256_iv), Out(ct_p256), Out(~mlkem_iv), Out(ct_mlkem)
   ]
 
@@ -446,11 +480,11 @@ rule Unlock_Oracle:
   let
     kek_p256 = hkdf_kek(~prf_secret, salt, 'vault_v1_unlock_p256')
     kek_mlkem = hkdf_kek(~prf_secret, salt, 'vault_v1_unlock_mlkem')
-    aad = prot_aad('v1', wp_p256, wp_mlkem, 'passkey', ~cred_id, salt)
+    aad = prot_aad('v1', wp_p256, wp_mlkem, $method, salt, ~cred_id)
     ct_p256 = senc(~sk_p256, aead_k(kek_p256, p256_iv, aad))
     ct_mlkem = senc(~seed_mlkem, aead_k(kek_mlkem, mlkem_iv, aad))
   in
-  [ !UnlockPasskey(~vid, ~rot, ~cred_id, ~prf_secret)
+  [ !UnlockMethod(~vid, ~rot, $method, ~cred_id, ~prf_secret, any_salt)
   , In(wp_p256), In(wp_mlkem), In(salt)
   , In(p256_iv), In(ct_p256), In(mlkem_iv), In(ct_mlkem)
   ]
@@ -522,6 +556,22 @@ rule Reveal_PQ_Key_Ephemeral:
     ]->
   [ Out(~pq_ss) ]
 
+/* An added method's KEKs and secret leak like those of the first one above and below. */
+rule Reveal_Classical_Kek:
+  [ !UnlockMethod(~vid, ~rot, $method, ~cred_id, ~prf_secret, ~salt) ]
+  --[ RevealedClassical(~vid, ~rot) ]->
+  [ Out(hkdf_kek(~prf_secret, ~salt, 'vault_v1_unlock_p256')) ]
+
+rule Reveal_PQ_Kek:
+  [ !UnlockMethod(~vid, ~rot, $method, ~cred_id, ~prf_secret, ~salt) ]
+  --[ RevealedPQ(~vid, ~rot) ]->
+  [ Out(hkdf_kek(~prf_secret, ~salt, 'vault_v1_unlock_mlkem')) ]
+
+rule Reveal_Method_Secret:
+  [ !UnlockMethod(~vid, ~rot, $method, ~cred_id, ~prf_secret, ~salt) ]
+  --[ RevealedPrf(~vid, ~rot) ]->
+  [ Out(~prf_secret) ]
+
 rule Reveal_Prf_Secret:
   [ !RotationSecrets(~vid, ~rot, ~cred_id, ~prf_secret, ~p_p256, ~p_mlkem, ~salt) ]
   --[ RevealedPrf(~vid, ~rot) ]->
@@ -539,7 +589,7 @@ lemma unprot_key_identifies_vault_epoch [reuse, heuristic={vault_disjoint}]:
     UnprotKeyUsed(vid1, ue1, uk) @ #i & UnprotKeyOrigin(vid2, ue2, uk) @ #j
     ==> vid1 = vid2 & ue1 = ue2"
 
-/* S0a: WebAuthn PRF secret remains confidential unless explicitly leaked for its rotation. */
+/* S0a: The secret of every unlock method remains confidential unless one is leaked for its rotation. */
 lemma secrecy_prf_secret [reuse, use_induction, heuristic={vault_secrecy}]:
   "All vid rot prf_s #i #k.
     PrfSecretCreated(vid, rot, prf_s) @ #i & KU(prf_s) @ #k
@@ -585,11 +635,12 @@ lemma secrecy_sealed_ecdh_shared_secret [reuse, heuristic={vault_secrecy}]:
     ==> (Ex #p. RevealedPrf(vid, rot) @ #p)
         | (Ex #c. RevealedClassical(vid, rot) @ #c)"
 
-/* S3: Protected header AAD authenticity */
+/* S3: Protected header AAD authenticity: an unlock method opens only the vault it was set up for */
 lemma header_aad_authenticity [heuristic={vault_header}]:
   "All vid rot cred wp_p256 wp_mlkem salt #i.
     UnlockedHeader(vid, rot, cred, wp_p256, wp_mlkem, salt) @ #i
     ==> (Ex #j. ProtectedHeaderCreated(vid, rot, cred, wp_p256, wp_mlkem, salt) @ #j & #j < #i)
+        | (Ex #j. UnlockMethodAdded(vid, rot, cred, wp_p256, wp_mlkem, salt) @ #j & #j < #i)
         | (Ex #p. RevealedPrf(vid, rot) @ #p)
         | (Ex #c #q. RevealedClassical(vid, rot) @ #c & RevealedPQ(vid, rot) @ #q)"
 
@@ -659,6 +710,24 @@ lemma reach_unlock_header [heuristic={vault_reach}]:
     ProtectedHeaderCreated(vid, rot, cred, wp_p256, wp_mlkem, salt) @ #i1
     & UnlockedHeader(vid, rot, cred, wp_p256, wp_mlkem, salt) @ #i2
     & #i1 < #i2
+    & not(Ex v r c a b s #m. UnlockMethodAdded(v, r, c, a, b, s) @ #m)
+    & not(Ex v u #w. UnprotectedVaultWiped(v, u) @ #w)
+    & not(Ex v r #w. VaultWiped(v, r) @ #w)
+    & not(Ex v u k #g. UnprotectedKeyGenerated(v, u, k) @ #g)
+    & not(Ex v u r k #s. PreUpgradeKeyResealed(v, u, r, k) @ #s)
+    & not(Ex v r k #g. PostUpgradeKeyGenerated(v, r, k) @ #g)
+    & not(Ex v u #r. RevealedUnprotected(v, u) @ #r)
+    & not(Ex v r #c. RevealedClassical(v, r) @ #c)
+    & not(Ex v r #q. RevealedPQ(v, r) @ #q)
+    & not(Ex v r #p. RevealedPrf(v, r) @ #p)"
+
+lemma reach_unlock_added_method [heuristic={vault_reach}]:
+  exists-trace
+  "Ex vid rot cred wp_p256 wp_mlkem salt #i1 #i2.
+    UnlockMethodAdded(vid, rot, cred, wp_p256, wp_mlkem, salt) @ #i1
+    & UnlockedHeader(vid, rot, cred, wp_p256, wp_mlkem, salt) @ #i2
+    & #i1 < #i2
+    & (All v r c a b s #a. UnlockMethodAdded(v, r, c, a, b, s) @ #a ==> #a = #i1)
     & not(Ex v u #w. UnprotectedVaultWiped(v, u) @ #w)
     & not(Ex v r #w. VaultWiped(v, r) @ #w)
     & not(Ex v u k #g. UnprotectedKeyGenerated(v, u, k) @ #g)
@@ -679,6 +748,7 @@ lemma reach_resealed_key_sign_no_label [heuristic={vault_reach}]:
     & #i1 < #i2 & #i2 < #i4
     & (All v u k #a. UnprotectedKeyGenerated(v, u, k) @ #a ==> #a = #i1)
     & (All v u r k #a. PreUpgradeKeyResealed(v, u, r, k) @ #a ==> #a = #i2)
+    & not(Ex v r c a b s #m. UnlockMethodAdded(v, r, c, a, b, s) @ #m)
     & not(Ex v u #w. UnprotectedVaultWiped(v, u) @ #w)
     & not(Ex v r #w. VaultWiped(v, r) @ #w)
     & not(Ex v r k #g. PostUpgradeKeyGenerated(v, r, k) @ #g)
@@ -695,6 +765,7 @@ lemma reach_post_upgrade_key_sign_tagged_label [heuristic={vault_reach}]:
     & SignedWithKey(vid, rot, sk, pub, scope, id, ktype, ts, tagged_label(lbl), msg, sig) @ #i3
     & #i2 < #i3
     & (All v r k #a. PostUpgradeKeyGenerated(v, r, k) @ #a ==> #a = #i2)
+    & not(Ex v r c a b s #m. UnlockMethodAdded(v, r, c, a, b, s) @ #m)
     & not(Ex v u #w. UnprotectedVaultWiped(v, u) @ #w)
     & not(Ex v r #w. VaultWiped(v, r) @ #w)
     & not(Ex v u k #g. UnprotectedKeyGenerated(v, u, k) @ #g)
@@ -714,6 +785,7 @@ lemma reach_classical_compromise [heuristic={vault_reach}]:
     & K(kek_p256) @ #k2
     & K(eph) @ #k3
     & (All v r k #a. PostUpgradeKeyGenerated(v, r, k) @ #a ==> #a = #i1)
+    & not(Ex v r c a b s #m. UnlockMethodAdded(v, r, c, a, b, s) @ #m)
     & not(Ex v u #w. UnprotectedVaultWiped(v, u) @ #w)
     & not(Ex v r #w. VaultWiped(v, r) @ #w)
     & not(Ex v u k #g. UnprotectedKeyGenerated(v, u, k) @ #g)
@@ -729,6 +801,7 @@ lemma reach_pq_compromise [heuristic={vault_reach}]:
     & K(kek_mlkem) @ #k2
     & K(pq_ss) @ #k3
     & (All v r k #a. PostUpgradeKeyGenerated(v, r, k) @ #a ==> #a = #i1)
+    & not(Ex v r c a b s #m. UnlockMethodAdded(v, r, c, a, b, s) @ #m)
     & not(Ex v u #w. UnprotectedVaultWiped(v, u) @ #w)
     & not(Ex v r #w. VaultWiped(v, r) @ #w)
     & not(Ex v u k #g. UnprotectedKeyGenerated(v, u, k) @ #g)
@@ -742,6 +815,7 @@ lemma reach_both_halves_break_recovers_key [heuristic={vault_reach}]:
     & PQMaterialLeaked(vid, rot, p_mlkem, kek_mlkem) @ #q
     & K(sk) @ #k
     & (All v r k #a. PostUpgradeKeyGenerated(v, r, k) @ #a ==> #a = #i)
+    & not(Ex v r c a b s #m. UnlockMethodAdded(v, r, c, a, b, s) @ #m)
     & not(Ex v u #w. UnprotectedVaultWiped(v, u) @ #w)
     & not(Ex v r #w. VaultWiped(v, r) @ #w)
     & not(Ex v u k #g. UnprotectedKeyGenerated(v, u, k) @ #g)
@@ -755,6 +829,7 @@ lemma reach_prf_leak_recovers_key [heuristic={vault_reach}]:
     & RevealedPrf(vid, rot) @ #p
     & K(sk) @ #k
     & (All v r k #a. PostUpgradeKeyGenerated(v, r, k) @ #a ==> #a = #i)
+    & not(Ex v r c a b s #m. UnlockMethodAdded(v, r, c, a, b, s) @ #m)
     & not(Ex v u #w. UnprotectedVaultWiped(v, u) @ #w)
     & not(Ex v r #w. VaultWiped(v, r) @ #w)
     & not(Ex v u k #g. UnprotectedKeyGenerated(v, u, k) @ #g)
@@ -774,6 +849,7 @@ lemma reach_wipe_unprotected_and_reprotect [heuristic={vault_reach}]:
     & (All v r #a. VaultWiped(v, r) @ #a ==> #a = #i2)
     & (All v u k #a. UnprotectedKeyGenerated(v, u, k) @ #a ==> #a = #i3)
     & (All v r k #a. PostUpgradeKeyGenerated(v, r, k) @ #a ==> #a = #i5)
+    & not(Ex v r c a b s #m. UnlockMethodAdded(v, r, c, a, b, s) @ #m)
     & not(Ex v u #w. UnprotectedVaultWiped(v, u) @ #w)
     & not(Ex v u r k #s. PreUpgradeKeyResealed(v, u, r, k) @ #s)
     & not(Ex v u #r. RevealedUnprotected(v, u) @ #r)
