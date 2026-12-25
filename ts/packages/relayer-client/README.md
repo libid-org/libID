@@ -279,7 +279,9 @@ means the batch is neither a login nor a session-only batch of an existing
 wallet. `OnboardingUnsponsored` (HTTP 400), its own subclass of `RelayerError`,
 means the relayer creates no wallet on its network, as on Ethereum. An identity
 with a debt may still connect: the quote's `debt` is part of `R`, so the batch
-repays it. `waitFor` throws on a reverted inclusion, a failure or a
+repays it. `StaleProof` means the login is not newer than the account's last
+removal, or than the login that gave it its wallet, as when two devices log in
+at once: log in again. `waitFor` throws on a reverted inclusion, a failure or a
 cancellation. The relayer holds one request per identity: right after an
 earlier one, `connect` is `IdentityBusy` until that request's row is dropped,
 `receipt_lag_blocks` after its receipt.
