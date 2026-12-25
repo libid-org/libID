@@ -31,7 +31,8 @@ const edKey = await scope.generate('ed25519', { label: 'Primary' })
 const secpKey = await scope.generate('secp256k1', { label: 'EVM Session' })
 const pqKey = await scope.generate('ml-dsa-65', { label: 'PQ Root' })
 
-// Records this version cannot read are listed apart, and `scope.delete()` accepts them
+// Records this version cannot read are listed apart. `scope.delete()` accepts them, but delete only
+// those whose `error.code` is `corrupted`: an `incompatible` one is a good key of a newer version.
 const { keys, unreadable } = await scope.list()
 
 // Protect before the first signature: `sign()` throws `unprotected` until then. Start a passkey
@@ -71,11 +72,13 @@ const existing = { scope: 'https://app.example', existing: true }
 onNewDeviceClick(() => vault.protect({ type: 'passkey', key: existing }))
 ```
 
-Passkeys belong to the host name of the page. To use them on several subdomains, open each vault with their common domain, `Vault.open({ rpId: 'wallet.example' })`: every origin under it can then ask for them, so host nothing untrusted there. It cannot be changed for passkeys that exist: a vault remembers it with each, so they go on working if you change it, as long as the page may use both. Scope names are for good too, as passkeys carry a mark of theirs.
+Passkeys belong to the host name of the page. To use them on several subdomains, open each vault with their common domain, `Vault.open({ rpId: 'wallet.example' })`: every origin under it can then ask for them, so host nothing untrusted there. It cannot be changed for passkeys that exist: a vault remembers it with each, so keys go on signing if you change it, as long as the page may use both. One prompt only covers one domain, though. `unlock()` asks for passkeys of the current one, and for older ones only if the vault has none of it; `add()` and `existing` never find older ones. To use those, open the vault with their `rpId`, which `unlockMethods()` lists. Scope names are for good too, as passkeys carry a mark of theirs.
+
+**Keys can be lost for good.** They exist only in this browser profile, and Vault has no export or backup. Losing the last way to unlock loses every key sealed in the vault, so offer a second one. A user who clears the site's data, or a browser that evicts it, deletes all keys at once: ask for `navigator.storage.persist()`, which not every browser grants, and do not take an empty vault as proof of a new user. Never let such a key be the only way to something valuable. A passkey used as a key lives with its provider instead, and `add()` finds it again.
 
 A key generated before `protect()` was readable to whoever copied the browser profile until then. Use it for what must not wait for a prompt, and replace it with one generated afterwards.
 
-Vault takes any password that is not empty: how strong it has to be is up to the app, and matters, as whoever copies the browser profile can try passwords offline.
+Vault takes any password that is not empty: how strong it has to be is up to the app, and matters, as whoever copies the browser profile can try passwords offline. `unlock()` checks it only while the vault is locked, so it does not confirm who is there in an unlocked one.
 
 Whatever goes wrong in storage, WebCrypto or a passkey prompt is a `VaultError` with a `code`, and `retryable` is `true` only for `unavailable`. A closed vault or a wrong argument throws `InvalidStateError` or `TypeError` instead, before storage or a prompt is touched.
 

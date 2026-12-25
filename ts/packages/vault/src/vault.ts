@@ -39,8 +39,9 @@ export interface OpenOptions {
   /**
    * Relying party ID for new passkeys and for picking existing ones: a domain this page may use them
    * for. A passkey is bound to it for good, and works on every origin that may use it. The vault
-   * remembers it with each passkey, so another value here does not break those it has. Default: the
-   * host name of the page.
+   * remembers it with each passkey, so its keys go on signing with another value here. But `unlock()`
+   * asks for passkeys of this one if the vault has any, and only else for those of its first, and
+   * existing passkeys are looked for under this one alone. Default: the host name of the page.
    */
   readonly rpId?: string
 }
@@ -315,8 +316,9 @@ export class Vault {
   /**
    * Unlocks this context, by default with the passkey. Takes at most one prompt, and none when it is
    * already unlocked; then a password is not checked either. Starts the prompt before any await once
-   * this object has seen the protected vault. Rejects with `cancelled` if `lock()` is called
-   * meanwhile. Unlocked state lives only in memory for this context until `lock()` or `close()`.
+   * this object has seen a passkey of the vault: after another tab adds the first one, only `state()`
+   * or any other read shows it. Rejects with `cancelled` if `lock()` is called meanwhile. Unlocked
+   * state lives only in memory for this context until `lock()` or `close()`.
    */
   async unlock(method: UnlockMethod = { type: 'passkey' }): Promise<void> {
     const request = readUnlockMethod(method)
@@ -341,7 +343,8 @@ export class Vault {
   /**
    * Atomically removes every key of every scope and the vault header. Works in any state, including
    * locked or corrupted. Once bound to a protected vault, throws `replaced` rather than wipe a
-   * different one, and `incompatible` rather than wipe what a newer build wrote.
+   * different one, and `incompatible` for one that only a newer build can open. Keys that only a
+   * newer build can read (`unreadable` in `list()`) go with the rest.
    */
   async wipe(): Promise<void> {
     const erased = await this.#unlock.wipe()
