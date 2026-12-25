@@ -38,7 +38,7 @@ const start = (input = oauthReturn, returnedAt = NOW) =>
 
 it('offers its return on the channel of its state and closes once it is taken', () => {
   start()
-  expect(heard).toEqual([{ type: 'renewed-return', oauthReturn, returnedAt: NOW }])
+  expect(heard).toEqual([{ type: 'renewed-return', oauthReturn, returnedAt: NOW, waitedMs: 0 }])
   prover.postMessage('taken')
   expect(ui.failures).toEqual(['Confirmed. You can close this window.'])
   expect(close).toHaveBeenCalledOnce()
@@ -47,13 +47,13 @@ it('offers its return on the channel of its state and closes once it is taken', 
 })
 
 it.each([
-  ['superseded', 'Go on in the newer window.'],
-  ['stale', 'This confirmation ran out. Go back to the other tab and press the button again.'],
-])('says why a return counts no more: %s', (answer, text) => {
+  ['refused', 'Not confirmed. You can close this window.', 1],
+  ['stale', 'This confirmation ran out. Go back to the other tab.', 0],
+])('says why a return counts no more: %s', (answer, text, closes) => {
   start()
   prover.postMessage(answer)
   expect(ui.failures).toEqual([text])
-  expect(close).not.toHaveBeenCalled()
+  expect(close).toHaveBeenCalledTimes(closes)
 })
 
 it('offers its return to a tab that sleeps until it is 22 s old, then drops it', () => {
@@ -64,9 +64,14 @@ it('offers its return to a tab that sleeps until it is 22 s old, then drops it',
   expect(ui.failures).toEqual([])
   vi.advanceTimersByTime(1)
   expect(heard).toHaveLength(20)
-  expect(ui.failures).toEqual([
-    'This confirmation ran out. Go back to the other tab and press the button again.',
-  ])
+  expect(ui.failures).toEqual(['This confirmation ran out. Go back to the other tab.'])
+})
+
+it('drops a return after 22 s of its own, though the clock was set back meanwhile', () => {
+  start()
+  vi.setSystemTime(NOW - 60_000)
+  vi.advanceTimersByTime(22_000)
+  expect(ui.failures).toEqual(['This confirmation ran out. Go back to the other tab.'])
 })
 
 it.each([

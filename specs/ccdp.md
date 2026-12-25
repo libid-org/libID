@@ -489,8 +489,9 @@ credential that it has not sent and whose measured lifetime has passed. It MUST:
 - open the authorization only on a user action;
 - use a fresh unpredictable `state`, `v<CCDPVersion>.renew.<lowercase UUIDv4>`,
   that it sends in no message to an Application;
-- accept one return, for the latest such `state` alone, from the
-  [renewal page](#renewal-page-get-proverrenewal) of its own origin.
+- accept one credential, from the
+  [renewal page](#renewal-page-get-proverrenewal) of its own origin and for such a
+  `state`. A denial or a malformed return ends the run only for the latest one.
 
 The request is otherwise unchanged. Once any byte of a token request is sent,
 Prover MUST NOT accept another return. Prover offers a renewed authorization

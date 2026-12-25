@@ -49,12 +49,14 @@ export const messages = {
   renewalButton: (platform: string) => `Continue with ${platform}`,
   renewalBlocked: (platform: string) =>
     `Your browser blocked ${platform}'s window. Allow it, then press again.`,
+  renewalClosed: (platform: string) =>
+    `Confirm in the ${platform} window that is open. If you closed it, please start again.`,
   renewalExpired: (platform: string) => `${platform} did not confirm in time. Please start again.`,
   /** The page a renewed authorization returns to. */
   renewalTaken: 'Confirmed. You can close this window.',
   renewalUnanswered: 'Go back to the other tab to finish.',
-  renewalSuperseded: 'Go on in the newer window.',
-  renewalStale: 'This confirmation ran out. Go back to the other tab and press the button again.',
+  renewalRefused: 'Not confirmed. You can close this window.',
+  renewalStale: 'This confirmation ran out. Go back to the other tab.',
   returnToApplication: (message: string) => `${message} Return to your application.`,
   /** The failure page's button, for a browser that refused to close it at once. */
   closeTab: 'Close this tab and go back',

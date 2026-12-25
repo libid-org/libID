@@ -1,7 +1,7 @@
 import type { OAuthReturn } from '../navigation.js'
 import { renewalState } from '../navigation.js'
 import { messages } from '../uiMessages.js'
-import { isRenewedReturn, openRenewalChannel, type RenewalAnswer } from './renewalChannel.js'
+import { ageOf, isRenewedReturn, openRenewalChannel, type RenewalAnswer } from './renewalChannel.js'
 import type { DocumentView } from './ui.js'
 
 /** A code this close to its end is not sent: the request still has to reach the platform. */
@@ -17,7 +17,8 @@ export const isTooOld = (ageMs: number, lifetimeMs: number) => ageMs >= lifetime
 
 /**
  * Get a new code for the same request, in a window the person opens: null when they decline.
- * Each press makes a value of its own, and only the latest one's return counts.
+ * Each press opens a window with a value of its own. The first code from any of them is taken;
+ * a denial or a broken return ends the wait only from the latest.
  */
 export async function renewAuthorization(options: {
   platform: string
@@ -44,39 +45,49 @@ export async function renewAuthorization(options: {
   const expire = () => reject(new Error(messages.renewalExpired(platform)))
   const abort = () => reject(signal.reason)
 
+  function shut() {
+    for (const channel of channels) channel.close()
+  }
+
   function listen(value: string) {
     const channel = openRenewalChannel(value)
     channels.push(channel)
     channel.onmessage = ({ data }) => {
       if (!isRenewedReturn(data)) return
       const answer = (text: RenewalAnswer) => channel.postMessage(text)
-      if (value !== latest) return answer('superseded')
-      if (running() >= LAST_RETURN_MS) return expire()
-      if (isTooOld(Date.now() - data.returnedAt, lifetimeMs)) {
+      if (running() >= LAST_RETURN_MS || isTooOld(ageOf(data), lifetimeMs)) {
         answer('stale')
-        if (running() >= LAST_OFFER_MS) expire()
+        // No other window opens any more.
+        if (value === latest && running() >= LAST_OFFER_MS) expire()
         return
       }
-      latest = undefined
-      answer('taken')
+      let end: () => void
       try {
-        resolve(options.accept(data.oauthReturn, renewalState(value)))
+        const code = options.accept(data.oauthReturn, renewalState(value))
+        answer(code === null ? 'refused' : 'taken')
+        if (code === null && value !== latest) return
+        end = () => resolve(code)
       } catch (error) {
-        reject(error)
+        answer('refused')
+        if (value !== latest) return
+        end = () => reject(error)
       }
+      shut()
+      end()
     }
   }
 
   /** The window opens empty inside the click, so no blocker stops it, and loses its opener. */
   function press() {
     if (running() >= LAST_OFFER_MS) return
+    const value = crypto.randomUUID()
+    const url = options.authorizationUrl(renewalState(value))
     const opened = window.open('about:blank')
     if (!opened) return offer?.blocked()
-    const value = crypto.randomUUID()
     latest = value
     listen(value)
     opened.opener = null
-    opened.location.href = options.authorizationUrl(renewalState(value))
+    opened.location.href = url
     offer?.opened()
   }
 
@@ -102,7 +113,7 @@ export async function renewAuthorization(options: {
   } finally {
     signal.removeEventListener('abort', abort)
     timers.forEach(clearTimeout)
-    for (const channel of channels) channel.close()
+    shut()
     offer?.end()
   }
 }

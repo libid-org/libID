@@ -788,7 +788,7 @@ describe.each(notarizedPlatforms)('%s notarized prover', async (platformId) => {
         const checked = expect(pending).rejects.toMatchObject({
           event: 'token-fetch',
           message:
-            'The connection closed while you were away. Please start again. Notary WebSocket closed',
+            'The connection closed before you confirmed. Please start again. Notary WebSocket closed',
         })
         await vi.waitFor(() => expect(calls).toHaveLength(1))
         lost.abort(new CeremonyError('token-fetch', 'Notary WebSocket closed'))

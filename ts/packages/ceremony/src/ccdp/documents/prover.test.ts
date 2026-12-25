@@ -841,6 +841,7 @@ it.each(['accepted', 'denied'] as const)(
       type: 'renewed-return',
       oauthReturn: { query: `${query}&state=${state}`, fragment: '' },
       returnedAt: Date.now(),
+      waitedMs: 0,
     })
     page.close()
     const [result] = await settled

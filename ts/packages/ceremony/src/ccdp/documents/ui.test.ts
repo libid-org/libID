@@ -220,6 +220,11 @@ it('puts the renewal button in the place of the bar, and the bar back when it en
   expect(label.textContent).toBe("Your browser blocked X's window. Allow it, then press again.")
   offer.opened()
   expect(label.textContent).toBe(needed)
+  offer.close()
+  expect(button.removed).toBe(true)
+  expect(label.textContent).toBe(
+    'Confirm in the X window that is open. If you closed it, please start again.',
+  )
   offer.end()
   expect(button.removed).toBe(true)
   expect(root.children[1]).toBe(bar)
