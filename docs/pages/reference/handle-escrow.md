@@ -59,6 +59,28 @@ Same as `deposit`, but takes the handle as text. The escrow computes the node
 with `IdentityRegistry.handleNodeOf` and emits `HandleRevealed` with the
 folded handle. The handle is public in the calldata and in the log.
 
+### depositWithSource, depositToHandleWithSource
+
+```solidity
+function depositWithSource(
+    bytes32 platformId, bytes32 handleNode, address token, uint256 amount,
+    bytes32 sourcePlatform, bytes32 sourceId
+) payable
+function depositToHandleWithSource(
+    bytes32 platformId, string handle, address token, uint256 amount,
+    bytes32 sourcePlatform, bytes32 sourceId
+) payable
+```
+
+Same as `deposit` and `depositToHandle`, and name what the deposit pays for,
+such as a post: `sourceId` on `sourcePlatform`. The events carry both. Set both
+or neither: zero for both names no source.
+
+Send `sourceFee(sourcePlatform)` in ETH on top: `msg.value` is `amount` plus the
+fee for ETH, and exactly the fee for a token. When someone holds the handle, the
+fee goes back to you. Otherwise it goes to `sourceFeeRecipient()`, and a refund
+of the deposit does not return it.
+
 ### claim
 
 ```solidity
@@ -101,6 +123,16 @@ function contribution(bytes32 handleNode, address token, address sender)
 
 What `sender` has deposited for the handle in one token since the last
 claim, and when `refund` opens for it.
+
+### sourceFee, sourceFeeRecipient
+
+```solidity
+function sourceFee(bytes32 platform) view returns (uint256)
+function sourceFeeRecipient() view returns (address)
+```
+
+What a held deposit with a source on `platform` pays on top, in wei, and who
+gets it. Zero means the source costs nothing.
 
 ### REFUND_GRACE
 
@@ -150,11 +182,13 @@ A contract that deposits owns the deposit, not the user who called it:
 ```solidity
 event Deposited(
     bytes32 indexed handleNode, address indexed token, address indexed sender,
-    uint256 round, uint256 amount, uint64 refundableAt
+    uint256 round, uint256 amount, uint64 refundableAt,
+    bytes32 sourcePlatform, bytes32 sourceId, uint256 fee
 );
 event Forwarded(
     bytes32 indexed handleNode, address indexed token, address indexed sender,
-    address holder, uint256 amount, uint256 received
+    address holder, uint256 amount, uint256 received,
+    bytes32 sourcePlatform, bytes32 sourceId
 );
 event HandleRevealed(bytes32 indexed platformId, bytes32 indexed handleNode, string handle);
 event Claimed(
@@ -165,6 +199,8 @@ event Refunded(
     bytes32 indexed handleNode, address indexed token, address indexed sender,
     address recipient, uint256 round, uint256 released, uint256 received
 );
+event SourceFeeSet(bytes32 indexed platform, uint256 fee);
+event SourceFeeRecipientSet(address recipient);
 ```
 
 `round` groups deposits between claims, separately for each handle and
@@ -177,8 +213,15 @@ sender's whole contribution becomes refundable. `released` is what left the escr
 books, and `received` is what the recipient gained. They differ only for
 tokens that take a fee.
 
+`sourcePlatform` and `sourceId` are zero for a deposit without a source. `fee`
+is the ETH paid to `sourceFeeRecipient`.
+
+`Deposited` and `Forwarded` had no source and no `fee` before
+libID-contracts 0.29.0. Their signature hashes differ, so read both forms to
+get a contract's whole history.
+
 `HandleRevealed` follows the `Deposited` or `Forwarded` of a
-`depositToHandle`. It is the same event `IdentityRegistry` emits for handle
+`depositToHandle` or `depositToHandleWithSource`. It is the same event `IdentityRegistry` emits for handle
 text, and the only escrow event with the platform or the handle. For a node paid with `deposit`, find the platform in the registry's
 `IdentityBound` once someone binds the handle.
 
@@ -188,6 +231,9 @@ text, and the only escrow event with the platform or the handle. For a node paid
 | --- | --- |
 | `ZeroAmount()` | `amount` is zero, or nothing arrived. |
 | `ValueMismatch(uint256 expected, uint256 provided)` | `msg.value` does not match. |
+| `WrongSourceFee(uint256 fee, uint256 value)` | `msg.value` is below the source's fee or, for a token, not exactly the fee. |
+| `SourceIdWithoutPlatform(bytes32 sourceId)` | A source id without its platform. |
+| `SourceWithoutId(bytes32 sourcePlatform)` | A source platform without an id. |
 | `BadToken(address token)` | `token` is not `NATIVE` and has no code. |
 | `PayingYourself(address holder)` | You hold the handle you are paying. |
 | `PlatformAcceptsNoBindings(bytes32 platformId)` | Nobody holds the handle and the platform accepts no new proofs, so the funds could never be claimed. |
@@ -205,6 +251,7 @@ text, and the only escrow event with the platform or the handle. For a node paid
 
 The owner of the contract can upgrade it with `upgradeToAndCall`. The new
 code can read another registry or move the funds the escrow holds. So you
-trust the owner with every held deposit. `renounceOwnership` always reverts.
+trust the owner with every held deposit. The owner also sets the source fees
+and their recipient. `renounceOwnership` always reverts.
 
 See [Security](/docs/resources/security/#admin-keys) for who the owner is.
