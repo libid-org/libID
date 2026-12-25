@@ -3,10 +3,10 @@ import { sha256 } from '@noble/hashes/sha2.js'
 import { type Bytes, equalBytes, fromHex, wipeBytes } from '../bytes.js'
 import { corrupted } from '../readers.js'
 import { AES_GCM_TAG_LENGTH } from '../seal.js'
+import { parsePrehashed } from './prehashed.js'
 import { openSealed, sealedKeyType } from './sealed.js'
 
 const SCALAR_LENGTH = 32
-const DIGEST_LENGTH = 32
 // 48 random bytes reduced mod n keeps scalar bias negligible (FIPS 186-5 A.2.1).
 const SEED_LENGTH = 48
 const ORDER = fromHex('fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141')
@@ -37,28 +37,7 @@ export const secp256k1 = sealedKeyType<Secp256k1Signature, Secp256k1SignOptions 
   ciphertextLength: SCALAR_LENGTH + AES_GCM_TAG_LENGTH,
   isPublicKey: (bytes) => curve.utils.isValidPublicKey(bytes, true),
 
-  parseSignOptions(options, data) {
-    if (options === undefined) return undefined
-    if (typeof options !== 'object' || options === null || Array.isArray(options)) {
-      throw new TypeError('secp256k1 sign options must be an object')
-    }
-    const obj = options as Record<string, unknown>
-    for (const key of Object.keys(obj)) {
-      if (key !== 'prehashed') {
-        throw new TypeError(`Unknown secp256k1 sign option: ${key}`)
-      }
-    }
-    const { prehashed } = obj
-    if (prehashed !== undefined && typeof prehashed !== 'boolean') {
-      throw new TypeError('secp256k1 sign option prehashed must be a boolean')
-    }
-    if (prehashed === true && data.byteLength !== DIGEST_LENGTH) {
-      throw new TypeError(
-        `Prehashed secp256k1 digest must be ${DIGEST_LENGTH} bytes, got ${data.byteLength}`,
-      )
-    }
-    return prehashed === undefined ? undefined : { prehashed }
-  },
+  parseSignOptions: (options, data) => parsePrehashed('secp256k1', options, data),
 
   async generate() {
     const secretKey = randomScalar()

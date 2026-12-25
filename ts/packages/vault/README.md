@@ -7,7 +7,7 @@ Browser-native private-key vault over IndexedDB with passkey or password protect
 - **Several ways to unlock:** add and remove passkeys, on this device or on a phone or security key, and one password, without touching the keys.
 - **Bound to the vault it opened:** once a `Vault` object has seen a protected vault, any other in storage (tampered with, evicted, or set up again) makes every call that reaches storage throw `replaced`, or `corrupted` or `incompatible` if it cannot be read, and nothing is written. Only `wipe()` still works, if the header is missing or unreadable but the database opens.
 - **Cheap to add, gated to use:** generating sealed keys never prompts or unlocks, even while a protected vault is locked.
-- **Pluggable key types:** `ed25519` (RFC 8032), `secp256k1` (SHA-256 or prehashed 32-byte digest with `recovery` for EVM `ecrecover`), `ml-dsa-65` (FIPS 204 post-quantum), and `passkey` (WebAuthn ES256 with UV verification and fresh-device 2-assertion recovery).
+- **Pluggable key types:** `ed25519` (RFC 8032), `secp256k1` (SHA-256 or prehashed 32-byte digest with `recovery` for EVM `ecrecover`), `ml-dsa-65` (FIPS 204 post-quantum), and `passkey` (WebAuthn ES256 over a message or, for on-chain verifiers, a prehashed 32-byte digest, with UV verification and fresh-device 2-assertion recovery).
 - **Fail-closed & multi-tab safe:** strict record validation, single-transaction ACID mutations, optimistic retry convergence, and `BroadcastChannel` change notifications.
 
 See `DESIGN.md` in the `@libid/vault` package directory in this repository for the threat model, cryptographic construction, state machine, concurrency model, and trade-offs.
