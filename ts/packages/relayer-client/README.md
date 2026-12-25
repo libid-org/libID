@@ -57,6 +57,14 @@ quotes: the relayer sends for those wallets alone, and the login goes nowhere
 else. The registry refuses a proof that would give the identity a second
 wallet with the same error, from `connect`, `waitFor` or any relayed link.
 
+An entry can name a contract that is no wallet, after a phished link, or an
+EIP-7702 account that is one no more. `releasable({ client, registry, factory,
+platformId, idNode })` returns that address when a login may release it, and
+`undefined` otherwise: do not offer a release then. An EIP-7702 account that
+still links the identity is a wallet in use, and keeps its sessions if
+released. The page sends `WalletRegistry.release` itself, from the submitter
+that login names: the relayer does not.
+
 `RegistryWithoutFactory { registry }` is a network's setup, not the user's: the
 `WalletRegistry`'s owner runs `setFactory` before the first `connect` there.
 

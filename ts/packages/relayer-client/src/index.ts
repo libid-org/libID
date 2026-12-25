@@ -320,6 +320,33 @@ export async function walletsOf(
   return (await Promise.all(found)).flat()
 }
 
+/// The contract in the identity's entry that a login may release, so that the
+/// identity can start a wallet or be linked to one; undefined when there is
+/// none. A wallet of `factory`'s stays, and so does an EIP-7702 account while
+/// it links the identity: released, it would keep the identity's sessions.
+export async function releasable(o: {
+  client: PublicClient
+  registry: Address
+  factory: Address
+  platformId: Hex
+  idNode: Hex
+}): Promise<Address | undefined> {
+  const { client, registry, factory, platformId, idNode } = o
+  const [entry, first] = await Promise.all([
+    walletFor(client, registry, platformId, idNode),
+    walletAddress(client, factory, platformId, idNode),
+  ])
+  if (isAddressEqual(entry, first) || (await isFactoryWallet(client, factory, entry))) {
+    return undefined
+  }
+  // An account runs a wallet's code by EIP-7702; any other contract is none, whatever it says.
+  const code = (await client.getCode({ address: entry })) ?? '0x'
+  if (!code.startsWith('0xef0100')) return entry
+  const read = { address: entry, abi: webWalletAbi, functionName: 'isLinked' } as const
+  const args = [identityOf(platformId, idNode)] as const
+  return (await answered(client.readContract({ ...read, args }))) ? undefined : entry
+}
+
 /// A new wallet at `salt` for a user who lost theirs. `moves`: its login takes
 /// the handle's link along.
 export type Replacement = { salt: bigint; wallet: Address; moves: boolean }

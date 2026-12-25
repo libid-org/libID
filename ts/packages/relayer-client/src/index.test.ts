@@ -57,6 +57,7 @@ import {
   RelayerError,
   relayerConfig,
   relaySession,
+  releasable,
   RootNotExecuted,
   replacementWallet,
   swapAbi,
@@ -1126,6 +1127,38 @@ describe('connect, a returning user', () => {
       required: FEE + 2000n,
     })
     expect(sent['/v1/relay']).toHaveLength(1)
+  })
+})
+
+describe('releasable', () => {
+  const ENTRY = a(20)
+  const at = { registry: REGISTRY, factory: FACTORY, platformId: zeroHash, idNode: ID }
+  /// The answer where the entry names `ENTRY`, which has `code` and answers `reads`.
+  const asked = (code: Hex, reads: Record<string, unknown> = {}) => {
+    const names = { walletFor: ENTRY, genesisIdentity: [zeroHash, zeroHash, 0n], ...reads }
+    const { client: on } = reading({ ...ethOnly, client }, names)
+    return releasable({ ...at, client: { ...on, getCode: async () => code } as PublicClient })
+  }
+  const account = concat(['0xef0100', a(21)])
+  const failed = () => failedRead()
+
+  test('nothing where the entry is empty, or a wallet of the factory', async () => {
+    const none = { walletFor: WALLET, genesisIdentity: failed }
+    await expect(asked('0x', none)).resolves.toBeUndefined()
+    const walletAddress = (_: Hex, __: Hex, salt: bigint) => (salt === 7n ? ENTRY : WALLET)
+    const wallet = { walletAddress, genesisIdentity: [zeroHash, ID, 7n] }
+    await expect(asked('0x01', wallet)).resolves.toBeUndefined()
+  })
+
+  test('nothing where an EIP-7702 account links the identity, and it once that is over', async () => {
+    await expect(asked(account, { isLinked: true })).resolves.toBeUndefined()
+    await expect(asked(account, { isLinked: false })).resolves.toBe(ENTRY)
+    await expect(asked(account, { isLinked: failed })).resolves.toBe(ENTRY)
+    await expect(asked('0x', { isLinked: failed })).resolves.toBe(ENTRY)
+  })
+
+  test("a stranger's contract, whatever it says of itself", async () => {
+    await expect(asked('0x01', { isLinked: true })).resolves.toBe(ENTRY)
   })
 })
 
