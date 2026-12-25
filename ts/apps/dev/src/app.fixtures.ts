@@ -44,14 +44,21 @@ const googleIdentity = {
 export const versionsUrl = `${ccdp}/ccdp/versions.json`
 export const bundled = { google: [1], x: [1], github: [2] }
 
-/** Answers the Distribution catalog request independently of Bridge registration. */
-export const serveVersions = (page: Page, versions: unknown = bundled) =>
-  page.route(versionsUrl, (route) =>
+/**
+ * Answers the Distribution catalog request independently of Bridge registration, and the blank
+ * page the client then frames.
+ */
+export const serveVersions = async (page: Page, versions: unknown = bundled) => {
+  await page.route(`${ccdp}/ccdp/warm.html`, (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>libID</title>' }),
+  )
+  await page.route(versionsUrl, (route) =>
     route.fulfill({
       json: { ccdpVersions: [1], platforms: versions },
       headers: { 'Access-Control-Allow-Origin': '*' },
     }),
   )
+}
 
 /** Answers the Bridge configuration request with `platforms` in place of the default set. */
 export const serveBridge = (page: Page, platforms: object = config.platforms) =>

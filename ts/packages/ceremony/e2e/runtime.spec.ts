@@ -51,8 +51,8 @@ test('proves again from the decompressed G1 points an earlier proof stored, cut 
   expect(await stored()).toBe(2 * size)
 })
 
-for (const { platform, sessions: count, alongsideProving } of notaryCases)
-  test(`real ${platform} notary: ${count} session(s)${alongsideProving ? ' alongside proving [LIBID-PROVER-001] [LIBID-PROVER-015] [LIBID-ASSET-009]' : ''} [LIBID-PROVER-019] @live`, async ({
+for (const { platform, sessions: count, alongsideProving, serial } of notaryCases)
+  test(`real ${platform} notary: ${count} session(s)${serial ? ' set up in series' : ''}${alongsideProving ? ' alongside proving [LIBID-PROVER-001] [LIBID-PROVER-015] [LIBID-ASSET-009]' : ''} [LIBID-PROVER-019] @live`, async ({
     page,
   }) => {
     test.setTimeout(480000)
@@ -68,14 +68,14 @@ for (const { platform, sessions: count, alongsideProving } of notaryCases)
     })
     const run = () =>
       page.evaluate(
-        async ({ platform, count, alongsideProving }) =>
+        async ({ platform, count, alongsideProving, serial }) =>
           // One shared-runtime coexistence check per engine; X still exercises
           // both one and two real sessions without regenerating the same proof.
           Promise.all([
             alongsideProving ? window.proveBearerFixture() : null,
-            window.notarizeRequests(count, platform),
+            window.notarizeRequests(count, platform, serial),
           ]),
-        { platform, count, alongsideProving },
+        { platform, count, alongsideProving, serial },
       )
     // The sessions reach the live X and GitHub APIs: one retry absorbs a transient failure there.
     const [proof, attestations] = await run()
@@ -217,5 +217,128 @@ for (const stall of ['send', 'reveal'] as const)
     } finally {
       for (const socket of sockets) socket.destroy()
       await new Promise<void>((resolve) => relay.close(() => resolve()))
+    }
+  })
+
+/**
+ * A TCP relay to the notary that keeps every live socket and, per browser connection, the bytes
+ * it sent after its upgrade request. `cut` names a connection to drop once its 101 has passed.
+ */
+async function notaryRelay(cut?: number) {
+  const sockets = new Set<Socket>()
+  const connections: { sentAfterUpgrade: number; cut: boolean }[] = []
+  const relay = createServer((client) => {
+    const upstream = connect(notary, '127.0.0.1')
+    const connection = { sentAfterUpgrade: 0, cut: false }
+    const index = connections.push(connection) - 1
+    sockets.add(client).add(upstream)
+    const drop = () => {
+      client.destroy()
+      upstream.destroy()
+    }
+    for (const socket of [client, upstream])
+      socket.on('error', drop).on('close', () => {
+        sockets.delete(socket)
+        drop()
+      })
+    let head: Buffer | undefined = Buffer.alloc(0)
+    client.on('data', (data: Buffer) => {
+      if (head) {
+        head = Buffer.concat([head, data])
+        const end = head.indexOf('\r\n\r\n')
+        if (end >= 0) {
+          connection.sentAfterUpgrade = head.length - end - 4
+          head = undefined
+        }
+      } else connection.sentAfterUpgrade += data.length
+      upstream.write(data)
+    })
+    upstream.on('data', (data: Buffer) => {
+      if (index !== cut || !data.subarray(0, 12).equals(Buffer.from('HTTP/1.1 101')))
+        return void client.write(data)
+      // The browser opens the socket; the connection is then lost while it idles.
+      client.write(data, () => {
+        connection.cut = true
+        setTimeout(drop, 50)
+      })
+    })
+  })
+  const listening = once(relay, 'listening')
+  relay.listen(0, '127.0.0.1')
+  await listening
+  const address = relay.address()
+  if (!address || typeof address === 'string') throw new Error('Missing relay port')
+  return {
+    address: `http://127.0.0.1:${address.port}`,
+    sockets,
+    connections,
+    close: async () => {
+      for (const socket of sockets) socket.destroy()
+      await new Promise<void>((resolve) => relay.close(() => resolve()))
+    },
+  }
+}
+
+const EARLY_SOCKET = {
+  reused: "X's identity session sets up on the socket opened during token setup [LIBID-PROVER-018]",
+  dropped:
+    "X's identity session replaces the socket opened during token setup when it is dropped while idle [LIBID-PROVER-018]",
+  abandoned:
+    'A caller aborting after token setup closes the socket opened during it and the worker [LIBID-PROVER-018] [LIBID-BROWSER-010]',
+}
+
+for (const fault of ['reused', 'dropped', 'abandoned'] as const)
+  test(EARLY_SOCKET[fault], async ({ page }) => {
+    const relay = await notaryRelay(fault === 'dropped' ? 1 : undefined)
+    try {
+      // Setup only: neither session sends, so nothing reaches X.
+      const runtime = await page.evaluateHandle(async (notaryAddress) => {
+        const abort = new AbortController()
+        const setups: Record<string, number> = {}
+        const notary = new window.NotaryRuntime(notaryAddress, abort.signal, (event) => {
+          const connectMs = event.instrumentation?.attributes?.['connect-ms']
+          if (event.phase === 'finished' && typeof connectMs === 'number')
+            setups[event.event] = connectMs
+        })
+        await notary.prepare(
+          'https://api.x.com/2/oauth2/token',
+          { setup: 'token-setup', fetch: 'token-fetch', attestation: 'token-attestation' },
+          { connectNext: true },
+        )
+        return { abort, notary, setups }
+      }, relay.address)
+      try {
+        await expect.poll(() => relay.connections.length).toBe(2)
+        if (fault === 'abandoned') {
+          await runtime.evaluate(({ abort }) => abort.abort())
+          await expect.poll(() => relay.sockets.size, { timeout: 5000 }).toBe(0)
+          await expect.poll(() => page.workers().length, { timeout: 5000 }).toBe(0)
+          return
+        }
+        if (fault === 'dropped') {
+          await expect.poll(() => relay.connections[1].cut).toBe(true)
+          // The browser sees the lost connection before the identity session asks for it.
+          await page.waitForTimeout(500)
+        }
+        // The spare carried nothing past its upgrade while the token session set up.
+        expect(relay.connections[1].sentAfterUpgrade).toBe(0)
+        const setups = await runtime.evaluate(async ({ notary, setups }) => {
+          await notary.prepare('https://api.x.com/2/users/me', {
+            setup: 'identity-setup',
+            fetch: 'identity-fetch',
+            attestation: 'identity-attestation',
+          })
+          return setups
+        })
+        expect(relay.connections).toHaveLength(fault === 'reused' ? 2 : 3)
+        expect(relay.connections.at(-1)!.sentAfterUpgrade).toBeGreaterThan(0)
+        if (fault === 'reused') expect(setups['identity-setup']).toBeLessThan(50)
+        else expect(setups['identity-setup']).toBeGreaterThan(0)
+      } finally {
+        await runtime.evaluate(({ abort }) => abort.abort()).catch(() => {})
+        await runtime.dispose()
+      }
+    } finally {
+      await relay.close()
     }
   })
