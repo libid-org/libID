@@ -28,8 +28,10 @@ export function startCallback(): void {
       ...new URLSearchParams(oauthReturn.query).getAll('state'),
       ...new URLSearchParams(oauthReturn.fragment.slice(1)).getAll('state'),
     ]
-    if (states.length === 1 && readRenewalState(states[0]))
-      return forwardRenewal(oauthReturn, returnedAt)
+    if (states.length === 1 && readRenewalState(states[0])) {
+      forwardRenewal(oauthReturn, returnedAt)
+      return
+    }
     const returnState = states.length === 1 ? readOAuthState(states[0]) : null
     if (!returnState) throw new TypeError(messages.invalidOAuthState)
     // This closed dispatch retains only implementations supported by this artifact.

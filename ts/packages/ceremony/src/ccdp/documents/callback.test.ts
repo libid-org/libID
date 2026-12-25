@@ -353,7 +353,7 @@ it.each(['connected', 'rejected'] as const)(
       connection.settle(error)
       connection.end({ outcome: 'failed', code: error.code })
     }
-    await vi.waitFor(() => expect(ui.failView).toHaveBeenCalledOnce())
+    await vi.waitFor(() => expect(ui.failures).toHaveLength(1))
     expect(locationInput.replace).not.toHaveBeenCalled()
     expect(window.close).toHaveBeenCalledOnce()
   },
