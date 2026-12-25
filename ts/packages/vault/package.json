@@ -1,7 +1,7 @@
 {
   "name": "@libid/vault",
   "version": "0.1.0",
-  "description": "Browser-native, post-quantum-resistant private-key vault over IndexedDB with strict ACID guarantees.",
+  "description": "Browser-native private-key vault over IndexedDB with passkey protection, post-quantum keys and sealing, and strict ACID guarantees.",
   "license": "(MIT OR Apache-2.0)",
   "repository": {
     "type": "git",
@@ -32,7 +32,7 @@
     "typecheck:e2e": "tsc -p tsconfig.e2e.json",
     "spec:typecheck": "quint typecheck spec/vault.qnt && quint typecheck spec/adversary.qnt && quint typecheck spec/connection.qnt",
     "spec:test": "quint test spec/vault.qnt && quint test spec/adversary.qnt && quint test spec/connection.qnt",
-    "spec:run": "quint run --main=vault_sim --max-samples=10000 --max-steps=30 --verbosity=1 spec/vault.qnt && quint run --max-samples=10000 --max-steps=16 --verbosity=1 spec/adversary.qnt && quint run --max-samples=10000 --max-steps=16 --verbosity=1 spec/connection.qnt",
+    "spec:run": "quint run --main=vault_sim --max-samples=10000 --max-steps=30 --verbosity=1 spec/vault.qnt && quint run --main=adversary_sim --max-samples=10000 --max-steps=30 --verbosity=1 spec/adversary.qnt && quint run --max-samples=10000 --max-steps=16 --verbosity=1 spec/connection.qnt",
     "spec:verify": "node spec/verify-quint.mjs",
     "spec:crypto": "node spec/verify-tamarin.mjs",
     "demo": "vite demo",

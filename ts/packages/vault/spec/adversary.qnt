@@ -1,938 +1,309 @@
-// Formal Quint specification of `@libid/vault` under an adversarial storage writer
-// (`src/unlock.ts`, `src/protect.ts`, `src/scope.ts`, `src/storage.ts`, `src/connection.ts`).
+// `@libid/vault` against a storage writer with no limits: before every step of the protocol
+// (`protocol.qnt`), IndexedDB may hold any header and any key records at all. That covers swaps,
+// partial edits, downgrades, eviction, malformed records, replays of older genuine vaults, and
+// every order of putting things back, without listing them.
 //
-// Models a local Vault context (including concurrent `protect()`, `unlock()`, and
-// split-tx `delete()` flows) facing a storage writer who can mutate IndexedDB records
-// at any `await` boundary:
-//   - Partial header tampering in every direction (downgrade to `none` keeping `wp`,
-//     altering protection fields keeping `wp`, swapping `wp` keeping protection fields)
-//   - Malformed headers (`HCorrupt`) AND missing-header-with-keys (`HEmpty` + `dbKey != KeyAbsent`)
-//   - Single-key record corruption (`KeyCorrupt`) while `meta/header` stays intact
-//   - ABA header swap / downgrade / corruption-then-restore sequences
-//   - `Vault.close()` firing mid-transaction on a tampered vault
-//   - Legitimate remote `wipe()` and disjoint remote `protect()`
-//
-// Epoch bisimulation note:
-//   Rather than saturating bounded integer epochs, each in-flight `protOp` and `unlockOp`
-//   carries exact boolean validity flags (`lockValid`, `headerValid`) cleared by every event
-//   that increments `#lockEpoch` or `#headerEpoch` in `src/unlock.ts`. This is an exact,
-//   non-saturating bisimulation of unbounded monotonic epochs.
+// The writer can copy what is public and make up the rest, but cannot make a header the user's
+// passkey opens: `header_aad_authenticity`, proved in `crypto.spthy`.
+module storage_writer {
+  /** Header ids honest code draws from; reused once nothing refers to them. */
+  const HEADER_IDS: Set[int]
+  const KEY_IDS: Set[int]
 
-module adversary {
-  pure val MAX_ADV_STEPS: int = 3
-  pure val WP_ATTACKER: int = 9
+  import protocol.* from "./protocol"
 
-  type ProtHdr = {
-    wp: int,
-    cred: int,
-    tag: int,
-  }
+  pure val ATTACKER: int = 9
 
-  pure val H1: ProtHdr = { wp: 1, cred: 1, tag: 1 }
+  pure def genuine(p: Prot): bool = p.wp == p.rest and p.wp != ATTACKER
 
-  type OptProt =
-    | NoProt
-    | SomeProt(ProtHdr)
+  // Vault 1 with each half swapped or both, whole vaults, unprotected headers, nothing, garbage.
+  pure val HEADERS: Set[Header] =
+    HEADER_IDS.union(Set(ATTACKER)).map(id => HProt({ wp: id, rest: id }))
+      .union(Set(
+        HProt({ wp: ATTACKER, rest: 1 }),
+        HProt({ wp: 1, rest: ATTACKER }),
+        HUnprot(1),
+        HUnprot(ATTACKER),
+        HEmpty,
+        HMalformed,
+        HUnopenable
+      ))
 
-  type Header =
-    | HEmpty
-    | HUnprot(int)             // wp
-    | HProt(ProtHdr)
-    | HCorrupt
-
-  type KeyRec =
-    | KeyAbsent
-    | KeyValid({ wp: int, ver: int, count: int }) // count in 1..2; `ver` distinguishes replacement keys under same wp
-    | KeyCorrupt
-
-  // Concurrent in-flight `protect()` state (split across readonly snapshot and readwrite commit).
-  // Captures both `snapHdr` and `snapKey` (matching `sameHeader && sameSnapshot` in `src/protect.ts`).
-  type ProtOp =
-    | ProtIdle
-    | ProtSnap({ snapHdr: Header, snapKey: KeyRec, lockValid: bool })
-
-  // Concurrent in-flight `unlock()` state (split across prompt and post-prompt read/hold).
-  // `headerValid` tracks `#headerEpoch == expectedHeaderEpoch` without integer saturation.
-  // `sawHeaderFault` and `onlyKeyCorrupted` are pure ghost history bits updated independently
-  // of `headerValid` so mutating out protocol invalidation is immediately caught by TLC.
-  type UnlockOp =
-    | UnlockIdle
-    | UnlockPrompting({
-        askedCred: int,
-        lockValid: bool,
-        headerValid: bool,
-        sawHeaderFault: bool,
-        onlyKeyCorrupted: bool,
-      })
-
-  // Concurrent in-flight `delete()` transaction state (splits tx begin from `assertHeaderConsistent`).
-  type DelOp =
-    | DelIdle
-    | DelInTx
-
-  // Ghost history and fault flags used to express non-tautological end-to-end invariants.
-  type Ghost = {
-    latchedH1: bool,
-    tamperBypassed: bool,
-    sealedToAttackerWp: bool,
-    keyCorruptLockedVault: bool,
-    keyCorruptAbortedUnlock: bool,
-    corruptHeaderLeftHeld: bool,
-    corruptHeaderDroppedLatch: bool,
-    tamperedDeleteAfterClose: bool,
-    unlockSurvivedHeaderFault: bool,
-  }
-
-  // ---- Storage & tab state variables ----
-  var dbHeader: Header
-  var dbKey: KeyRec
-  var closed: bool
-  var held: OptProt
-  var observed: OptProt
-  var protOp: ProtOp
-  var unlockOp: UnlockOp
-  var delOp: DelOp
-  var advSteps: int
-  var nextNewWp: int           // fresh wp allocated by local protect() (3..4)
-  var nextKeyVer: int          // fresh key version allocated by opGenerate() (2..3)
+  var db: Db
+  var tab: Tab
   var ghost: Ghost
+  /** This object was unlocked since it last opened or wiped the vault. */
+  var proven: bool
 
-  // ---- Pure helpers (exact mirrors of `src/storage.ts` and `src/unlock.ts`) ----
-
-  // `storage.ts:readHeader(tx)` fails closed with `corrupted` on malformed header OR keys without header.
-  pure def isStorageHeaderCorrupt(hdr: Header, key: KeyRec): bool =
-    hdr == HCorrupt or (hdr == HEmpty and key != KeyAbsent)
-
-  // `Unlock.#headerTamperFault`
-  pure def isHeaderTamper(obs: OptProt, hdr: Header): bool =
-    match obs {
-      | NoProt => false
-      | SomeProt(prev) =>
-        match hdr {
-          | HEmpty => false
-          | HCorrupt => false
-          | HUnprot(wp) => wp == prev.wp
-          | HProt(cur) =>
-            if (cur.wp == prev.wp) {
-              cur.cred != prev.cred or cur.tag != prev.tag
-            } else {
-              cur.cred == prev.cred or cur.tag == prev.tag
-            }
-        }
-    }
-
-  pure def nextObservedOnSee(obs: OptProt, hdr: Header): OptProt =
-    match hdr {
-      | HProt(p) => SomeProt(p)
-      | _ => NoProt
-    }
-
-  pure def seeChangesEpoch(obs: OptProt, hdr: Header): bool =
-    nextObservedOnSee(obs, hdr) != obs
-
-  pure def nextHeldOnSee(curHeld: OptProt, hdr: Header): OptProt =
-    match hdr {
-      | HProt(p) => if (curHeld == SomeProt(p)) curHeld else NoProt
-      | _ => NoProt
-    }
-
-  pure def obsCred(o: OptProt): int =
-    match o {
-      | NoProt => -1
-      | SomeProt(p) => p.cred
-    }
-
-  pure def invalidateProtLock(p: ProtOp): ProtOp =
-    match p {
-      | ProtIdle => ProtIdle
-      | ProtSnap(s) => ProtSnap({ ...s, lockValid: false })
-    }
-
-  pure def invalidateUnlockLock(u: UnlockOp): UnlockOp =
-    match u {
-      | UnlockIdle => UnlockIdle
-      | UnlockPrompting(x) => UnlockPrompting({ ...x, lockValid: false })
-    }
-
-  // Pure ghost instrumentation: records that a header fault occurred mid-unlock,
-  // decoupled from protocol `headerValid` invalidation so missing invalidations fail TLC.
-  pure def recordUnlockHeaderFault(u: UnlockOp): UnlockOp =
-    match u {
-      | UnlockIdle => UnlockIdle
-      | UnlockPrompting(x) =>
-        UnlockPrompting({ ...x, sawHeaderFault: true, onlyKeyCorrupted: false })
-    }
-
-  pure def recordUnlockHeaderChanged(u: UnlockOp, changed: bool): UnlockOp =
-    if (not(changed)) u
-    else match u {
-      | UnlockIdle => UnlockIdle
-      | UnlockPrompting(x) => UnlockPrompting({ ...x, onlyKeyCorrupted: false })
-    }
-
-  // Protocol behavior: models `#headerEpoch++` invalidating any pending unlock.
-  pure def invalidateUnlockHeader(u: UnlockOp): UnlockOp =
-    match u {
-      | UnlockIdle => UnlockIdle
-      | UnlockPrompting(x) => UnlockPrompting({ ...x, headerValid: false })
-    }
-
-  pure def maybeInvalidateUnlockHeader(u: UnlockOp, changed: bool): UnlockOp =
-    if (changed) invalidateUnlockHeader(recordUnlockHeaderChanged(u, true)) else u
-
-  pure def isDisjointFromH1(hdr: Header): bool =
-    match hdr {
-      | HEmpty => true
-      | HUnprot(wp) => wp != H1.wp
-      | HProt(p) => p.wp != H1.wp and p.cred != H1.cred and p.tag != H1.tag
-      | HCorrupt => false
-    }
-
-  pure def nextLatchedH1(cur: bool, hdr: Header): bool =
-    if (hdr == HProt(H1)) true
-    else if (cur and isDisjointFromH1(hdr)) false
-    else cur
-
-  pure def recordHeaderFaultGhost(
-    g: Ghost,
-    nextHeld: OptProt,
-    prevObs: OptProt,
-    nextObs: OptProt
-  ): Ghost = {
-    ...g,
-    corruptHeaderLeftHeld: g.corruptHeaderLeftHeld or (nextHeld != NoProt),
-    corruptHeaderDroppedLatch: g.corruptHeaderDroppedLatch or (nextObs != prevObs),
+  action init: bool = all {
+    db' = emptyDb,
+    nondet requireProtection = Set(true, false).oneOf()
+    tab' = open(requireProtection, emptyDb),
+    ghost' = freshGhost(emptyDb),
+    proven' = false,
   }
 
-  pure def freshGhost(l: bool): Ghost = {
-    latchedH1: l,
-    tamperBypassed: false,
-    sealedToAttackerWp: false,
-    keyCorruptLockedVault: false,
-    keyCorruptAbortedUnlock: false,
-    corruptHeaderLeftHeld: false,
-    corruptHeaderDroppedLatch: false,
-    tamperedDeleteAfterClose: false,
-    unlockSurvivedHeaderFault: false,
+  action take(ev: Event, after: Step): bool = all {
+    db' = after.db,
+    tab' = after.tab,
+    val g = audit(ghost, ev, only(tab, db), after)
+    val stored = after.db.keys.keys().exclude(db.keys.keys()) != Set()
+    val mine = match after.db.header { | HProt(p) => genuine(p) | _ => false }
+    ghost' = {
+      ...g,
+      faults: if (proven and stored and not(mine)) g.faults.union(Set("stored a key for the writer")) else g.faults,
+    },
+    proven' = (after.tab.held != NoProt or (proven and after.tab.pinned != NoProt)),
   }
 
-  // ---- Initialization ----
-  action initUnprotected = all {
-    dbHeader' = HUnprot(0),
-    dbKey' = KeyValid({ wp: 0, ver: 1, count: 1 }),
-    closed' = false,
-    held' = NoProt,
-    observed' = NoProt,
-    protOp' = ProtIdle,
-    unlockOp' = UnlockIdle,
-    delOp' = DelIdle,
-    advSteps' = 0,
-    nextNewWp' = 3,
-    nextKeyVer' = 2,
-    ghost' = freshGhost(false),
+  action transaction(after: Step): bool = all { mayTransact(tab), take(EvTransaction, after) }
+  action local(after: Tab): bool = take(EvLocal, only(after, db))
+
+  def freshHeader(id: int): bool = not(id.in(tabHeaderIds(tab).union(dbHeaderIds(db))))
+
+  /** Only an empty vault needs a new header to seal under. */
+  def sealHeaderIds: Set[int] = if (db.header == HEmpty) HEADER_IDS else Set(0)
+
+  // `close()` aborts a commit it overtakes; what it still did is for the audit to judge.
+  action commit(after: Step): bool = if (tab.closed) take(EvLocal, after) else transaction(after)
+
+  // ---- The tab ----
+  action doState: bool = transaction(only(read(tab, db), db))
+  action doSeal(id: int, header: int): bool = all {
+    tab.write == WIdle,
+    db.header == HEmpty implies freshHeader(header),
+    transaction(only(seal(tab, db, id, Sealed, header), db)),
+  }
+  action doCommitKey: bool = all {
+    match tab.write { | WStore(_) => true | _ => false },
+    commit(commitKey(tab, db)),
+  }
+  action doProtectRead(live: bool): bool = all {
+    mayProtect(tab),
+    transaction(only(protectRead(tab, db, live), db)),
+  }
+  action doProtectCommit(header: int): bool = all {
+    match tab.write { | WProtect(_) => true | _ => false },
+    freshHeader(header),
+    commit(protectCommit(tab, db, header)),
+  }
+  action doAdopt: bool = all {
+    match tab.write { | WProtected(_) => true | _ => false },
+    local(adopt(tab)),
+  }
+  action doUnlockStart: bool = all { mayUnlock(tab), local(unlockStart(tab)) }
+  action doUnlockRead: bool = all {
+    match tab.unlock { | URead(_) => true | UPrompt(_) => true | _ => false },
+    transaction(unlockRead(tab, db)),
+  }
+  action doUnlockHold: bool = all {
+    match tab.unlock { | UUnwrap(_) => true | _ => false },
+    take(EvLocal, unlockHold(tab, db, match tab.unlock { | UUnwrap(u) => genuine(u.asked) | _ => false })),
+  }
+  action doDelete(id: int): bool = transaction(delete(tab, db, id))
+  action doWipe: bool = all { mayTransact(tab), take(EvWipe, wipe(tab, db)) }
+  action doLock: bool = all { not(tab.closed), take(EvLock, only(lock(tab), db)) }
+  action doClose: bool = all { not(tab.closed), take(EvClose, only(close(tab), db)) }
+  // The app opens a new `Vault`, which trusts whatever storage holds by then.
+  action doReopen: bool = all {
+    tab.closed,
+    db.header != HUnopenable,
+    db' = db,
+    tab' = open(tab.requireProtection, db),
+    ghost' = { ...freshGhost(db), faults: ghost.faults },
+    proven' = false,
   }
 
-  action initProtectedUnlocked = all {
-    dbHeader' = HProt(H1),
-    dbKey' = KeyValid({ wp: 1, ver: 1, count: 1 }),
-    closed' = false,
-    held' = SomeProt(H1),
-    observed' = SomeProt(H1),
-    protOp' = ProtIdle,
-    unlockOp' = UnlockIdle,
-    delOp' = DelIdle,
-    advSteps' = 0,
-    nextNewWp' = 3,
-    nextKeyVer' = 2,
-    ghost' = freshGhost(true),
+  // ---- The storage writer ----
+  // Sealed to the header in storage, whose public key it can read, or to another one.
+  def keyRecords: Set[KeyRec] = Set(
+    { kind: Sealed, to: headerId(db.header) },
+    { kind: Sealed, to: ATTACKER },
+    { kind: Passkey, to: 0 },
+    { kind: Unreadable, to: 0 }
+  )
+  action writeHeader(header: Header): bool = all {
+    db' = { ...db, header: header },
+    tab' = tab,
+    ghost' = ghost,
+    proven' = proven,
+  }
+  action writeKey(id: int, key: KeyRec): bool = all {
+    db' = { ...db, keys: db.keys.put(id, key) },
+    tab' = tab,
+    ghost' = ghost,
+    proven' = proven,
+  }
+  action removeKey(id: int): bool = all {
+    db' = { ...db, keys: db.keys.keys().exclude(Set(id)).mapBy(k => db.keys.get(k)) },
+    tab' = tab,
+    ghost' = ghost,
+    proven' = proven,
   }
 
-  action init = any {
-    initUnprotected,
-    initProtectedUnlocked,
-  }
-
-  // =========================================================================
-  // Local Vault Operations
-  // =========================================================================
-
-  // ---- `Vault.state()` -> `readHeaderInto()` -> `unlock.see(header)` ----
-  action opState: bool = all {
-    not(closed),
-    if (isStorageHeaderCorrupt(dbHeader, dbKey)) {
-      val newHeld = NoProt
-      val newObs = observed
-      all {
-        held' = newHeld,
-        observed' = newObs,
-        unlockOp' = invalidateUnlockHeader(recordUnlockHeaderFault(unlockOp)),
-        ghost' = recordHeaderFaultGhost(ghost, newHeld, observed, newObs),
-        dbHeader' = dbHeader, dbKey' = dbKey, closed' = closed,
-        protOp' = protOp, delOp' = delOp, advSteps' = advSteps, nextNewWp' = nextNewWp, nextKeyVer' = nextKeyVer,
-      }
-    } else if (isHeaderTamper(observed, dbHeader)) {
-      val newHeld = NoProt
-      val newObs = observed
-      all {
-        held' = newHeld,
-        observed' = newObs,
-        unlockOp' = invalidateUnlockHeader(recordUnlockHeaderFault(unlockOp)),
-        ghost' = recordHeaderFaultGhost(ghost, newHeld, observed, newObs),
-        dbHeader' = dbHeader, dbKey' = dbKey, closed' = closed,
-        protOp' = protOp, delOp' = delOp, advSteps' = advSteps, nextNewWp' = nextNewWp, nextKeyVer' = nextKeyVer,
-      }
-    } else {
-      val nextObs = nextObservedOnSee(observed, dbHeader)
-      val nextHeld = nextHeldOnSee(held, dbHeader)
-      val changed = seeChangesEpoch(observed, dbHeader)
-      all {
-        held' = nextHeld,
-        observed' = nextObs,
-        unlockOp' = maybeInvalidateUnlockHeader(unlockOp, changed),
-        ghost' = { ...ghost, latchedH1: nextLatchedH1(ghost.latchedH1, dbHeader) },
-        dbHeader' = dbHeader, dbKey' = dbKey, closed' = closed,
-        protOp' = protOp, delOp' = delOp, advSteps' = advSteps, nextNewWp' = nextNewWp, nextKeyVer' = nextKeyVer,
-      }
-    }
-  }
-
-  // ---- `Scope.generate('ed25519')` (`assertHeaderConsistent` inside readwrite tx) ----
-  action opGenerate: bool = all {
-    not(closed),
-    if (isStorageHeaderCorrupt(dbHeader, dbKey) or isHeaderTamper(observed, dbHeader)) {
-      val newHeld = NoProt
-      val newObs = observed
-      all {
-        held' = newHeld,
-        observed' = newObs,
-        unlockOp' = invalidateUnlockHeader(recordUnlockHeaderFault(unlockOp)),
-        ghost' = recordHeaderFaultGhost(ghost, newHeld, observed, newObs),
-        dbHeader' = dbHeader, dbKey' = dbKey, closed' = closed,
-        protOp' = protOp, delOp' = delOp, advSteps' = advSteps, nextNewWp' = nextNewWp, nextKeyVer' = nextKeyVer,
-      }
-    } else {
-      val targetHeader = match dbHeader {
-        | HEmpty => HUnprot(10 + nextKeyVer)
-        | _ => dbHeader
-      }
-      val wp = match targetHeader {
-        | HUnprot(w) => w
-        | HProt(p) => p.wp
-        | _ => 10 + nextKeyVer
-      }
-      val canInsert = match dbKey {
-        | KeyValid(k) => k.count < 2
-        | _ => true
-      }
-      val nextKey = match dbKey {
-        | KeyAbsent => KeyValid({ wp: wp, ver: nextKeyVer, count: 1 })
-        | KeyValid(k) => KeyValid({ wp: wp, ver: nextKeyVer, count: k.count + 1 })
-        | KeyCorrupt => KeyCorrupt
-      }
-      val isPartialSwappedWp = match dbHeader {
-        | HProt(p) => (p.wp == WP_ATTACKER and (p.cred == H1.cred or p.tag == H1.tag))
-        | _ => false
-      }
-      val fault = isStorageHeaderCorrupt(dbHeader, dbKey) or isHeaderTamper(observed, dbHeader)
-      val nextObs = nextObservedOnSee(observed, targetHeader)
-      val nextHeld = nextHeldOnSee(held, targetHeader)
-      val changed = seeChangesEpoch(observed, targetHeader)
-      all {
-        nextKeyVer <= 3,
-        canInsert,
-        dbHeader' = targetHeader,
-        dbKey' = nextKey,
-        nextKeyVer' = nextKeyVer + 1,
-        held' = nextHeld,
-        observed' = nextObs,
-        unlockOp' = maybeInvalidateUnlockHeader(unlockOp, changed),
-        ghost' = {
-          ...ghost,
-          latchedH1: nextLatchedH1(ghost.latchedH1, targetHeader),
-          tamperBypassed: ghost.tamperBypassed or fault,
-          sealedToAttackerWp:
-            ghost.sealedToAttackerWp
-              or (ghost.latchedH1 and isPartialSwappedWp)
-              or isHeaderTamper(observed, dbHeader),
-        },
-        closed' = closed, protOp' = protOp, delOp' = delOp, advSteps' = advSteps, nextNewWp' = nextNewWp,
-      }
-    }
-  }
-
-  // ---- `Scope.delete(k0)` split into tx start & `assertHeaderConsistent` + delete ----
-  action opDeleteStart: bool = all {
-    not(closed),
-    delOp == DelIdle,
-    delOp' = DelInTx,
-    dbHeader' = dbHeader, dbKey' = dbKey, closed' = closed, held' = held,
-    observed' = observed, protOp' = protOp, unlockOp' = unlockOp, advSteps' = advSteps,
-    nextNewWp' = nextNewWp, nextKeyVer' = nextKeyVer, ghost' = ghost,
-  }
-
-  action opDeleteFinish: bool = all {
-    delOp == DelInTx,
-    if (closed) {
-      // `assertHeaderConsistent()` throws `closedError()` and aborts tx BEFORE deleting `dbKey`.
-      all {
-        delOp' = DelIdle,
-        dbHeader' = dbHeader, dbKey' = dbKey, closed' = closed, held' = held,
-        observed' = observed, protOp' = protOp, unlockOp' = unlockOp, advSteps' = advSteps,
-        nextNewWp' = nextNewWp, nextKeyVer' = nextKeyVer, ghost' = ghost,
-      }
-    } else if (isStorageHeaderCorrupt(dbHeader, dbKey) or isHeaderTamper(observed, dbHeader)) {
-      val newHeld = NoProt
-      val newObs = observed
-      all {
-        delOp' = DelIdle,
-        held' = newHeld,
-        observed' = newObs,
-        unlockOp' = invalidateUnlockHeader(recordUnlockHeaderFault(unlockOp)),
-        ghost' = recordHeaderFaultGhost(ghost, newHeld, observed, newObs),
-        dbHeader' = dbHeader, dbKey' = dbKey, closed' = closed,
-        protOp' = protOp, advSteps' = advSteps, nextNewWp' = nextNewWp, nextKeyVer' = nextKeyVer,
-      }
-    } else {
-      val fault = isStorageHeaderCorrupt(dbHeader, dbKey) or isHeaderTamper(observed, dbHeader)
-      val nextObs = nextObservedOnSee(observed, dbHeader)
-      val nextHeld = nextHeldOnSee(held, dbHeader)
-      val changed = seeChangesEpoch(observed, dbHeader)
-      if (dbKey == KeyCorrupt) {
-        // Key record is corrupted while header is intact:
-        // Leave `dbKey` untouched and do NOT invoke `onCorruptedHeader()`.
-        val lockedSpuriously = (held != NoProt and nextHeld == NoProt and nextObs == observed)
-        all {
-          delOp' = DelIdle,
-          dbKey' = dbKey,
-          held' = nextHeld,
-          observed' = nextObs,
-          unlockOp' = maybeInvalidateUnlockHeader(unlockOp, changed),
-          ghost' = {
-            ...ghost,
-            latchedH1: nextLatchedH1(ghost.latchedH1, dbHeader),
-            keyCorruptLockedVault: ghost.keyCorruptLockedVault or lockedSpuriously,
-          },
-          dbHeader' = dbHeader, closed' = closed, protOp' = protOp, advSteps' = advSteps,
-          nextNewWp' = nextNewWp, nextKeyVer' = nextKeyVer,
-        }
-      } else {
-        // Deleting one key removes only that single record (leaves the second key intact when count == 2).
-        val nextKeyOnDelete = match dbKey {
-          | KeyValid(k) => if (k.count > 1) KeyValid({ ...k, count: k.count - 1 }) else KeyAbsent
-          | _ => KeyAbsent
-        }
-        all {
-          delOp' = DelIdle,
-          dbKey' = nextKeyOnDelete,
-          held' = nextHeld,
-          observed' = nextObs,
-          unlockOp' = maybeInvalidateUnlockHeader(unlockOp, changed),
-          ghost' = {
-            ...ghost,
-            latchedH1: nextLatchedH1(ghost.latchedH1, dbHeader),
-            tamperBypassed: ghost.tamperBypassed or fault,
-            tamperedDeleteAfterClose: ghost.tamperedDeleteAfterClose or closed,
-          },
-          dbHeader' = dbHeader, closed' = closed, protOp' = protOp, advSteps' = advSteps,
-          nextNewWp' = nextNewWp, nextKeyVer' = nextKeyVer,
-        }
-      }
-    }
-  }
-
-  // ---- `Vault.protect()` Step 1 & Step 2 ----
-  action opProtectRead: bool = all {
-    not(closed),
-    protOp == ProtIdle,
-    nextNewWp <= 4,
-    if (isStorageHeaderCorrupt(dbHeader, dbKey) or isHeaderTamper(observed, dbHeader)) {
-      val newHeld = NoProt
-      val newObs = observed
-      all {
-        held' = newHeld,
-        observed' = newObs,
-        unlockOp' = invalidateUnlockHeader(recordUnlockHeaderFault(unlockOp)),
-        protOp' = ProtIdle,
-        ghost' = recordHeaderFaultGhost(ghost, newHeld, observed, newObs),
-        dbHeader' = dbHeader, dbKey' = dbKey, closed' = closed,
-        delOp' = delOp, advSteps' = advSteps, nextNewWp' = nextNewWp, nextKeyVer' = nextKeyVer,
-      }
-    } else {
-      val nextObs = nextObservedOnSee(observed, dbHeader)
-      val nextHeld = nextHeldOnSee(held, dbHeader)
-      val changed = seeChangesEpoch(observed, dbHeader)
-      val canProceed = match dbHeader {
-        | HEmpty => true
-        | HUnprot(_) => dbKey != KeyCorrupt
-        | _ => false
-      }
-      all {
-        held' = nextHeld,
-        observed' = nextObs,
-        unlockOp' = maybeInvalidateUnlockHeader(unlockOp, changed),
-        protOp' = if (canProceed) ProtSnap({ snapHdr: dbHeader, snapKey: dbKey, lockValid: true }) else ProtIdle,
-        ghost' = { ...ghost, latchedH1: nextLatchedH1(ghost.latchedH1, dbHeader) },
-        dbHeader' = dbHeader, dbKey' = dbKey, closed' = closed, delOp' = delOp,
-        advSteps' = advSteps, nextNewWp' = nextNewWp, nextKeyVer' = nextKeyVer,
-      }
-    }
-  }
-
-  action opProtectCommit: bool =
-    match protOp {
-      | ProtIdle => all {
-        false,
-        dbHeader' = dbHeader, dbKey' = dbKey, closed' = closed, held' = held,
-        observed' = observed, protOp' = protOp, unlockOp' = unlockOp, delOp' = delOp,
-        advSteps' = advSteps, nextNewWp' = nextNewWp, nextKeyVer' = nextKeyVer, ghost' = ghost,
-      }
-      | ProtSnap(snap) =>
-        if (closed) {
-          all {
-            protOp' = ProtIdle,
-            dbHeader' = dbHeader, dbKey' = dbKey, closed' = closed, held' = held,
-            observed' = observed, unlockOp' = unlockOp, delOp' = delOp, advSteps' = advSteps,
-            nextNewWp' = nextNewWp, nextKeyVer' = nextKeyVer, ghost' = ghost,
-          }
-        } else if (isStorageHeaderCorrupt(dbHeader, dbKey) or isHeaderTamper(observed, dbHeader)) {
-          val newHeld = NoProt
-          val newObs = observed
-          all {
-            protOp' = ProtIdle,
-            held' = newHeld,
-            observed' = newObs,
-            unlockOp' = invalidateUnlockHeader(recordUnlockHeaderFault(unlockOp)),
-            ghost' = recordHeaderFaultGhost(ghost, newHeld, observed, newObs),
-            dbHeader' = dbHeader, dbKey' = dbKey, closed' = closed,
-            delOp' = delOp, advSteps' = advSteps, nextNewWp' = nextNewWp, nextKeyVer' = nextKeyVer,
-          }
-        } else if (dbHeader == snap.snapHdr and dbKey == snap.snapKey) {
-          // Exact match of both header and key snapshot (`sameHeader && sameSnapshot` in `src/protect.ts`).
-          val fault = isStorageHeaderCorrupt(dbHeader, dbKey) or isHeaderTamper(observed, dbHeader)
-          val newProt = { wp: nextNewWp, cred: nextNewWp, tag: nextNewWp }
-          val newKey = match snap.snapKey {
-            | KeyValid(k) => KeyValid({ ...k, wp: nextNewWp })
-            | _ => snap.snapKey
-          }
-          val newHeld = if (snap.lockValid) SomeProt(newProt) else NoProt
-          all {
-            dbHeader' = HProt(newProt),
-            dbKey' = newKey,
-            held' = newHeld,
-            observed' = SomeProt(newProt),
-            unlockOp' = invalidateUnlockHeader(recordUnlockHeaderChanged(unlockOp, true)),
-            protOp' = ProtIdle,
-            nextNewWp' = nextNewWp + 1,
-            nextKeyVer' = nextKeyVer,
-            ghost' = {
-              ...ghost,
-              latchedH1: false,
-              tamperBypassed: ghost.tamperBypassed or fault,
-            },
-            closed' = closed, delOp' = delOp, advSteps' = advSteps,
-          }
-        } else {
-          // Storage header or key snapshot changed:
-          // `src/protect.ts:127-133` calls `unlock.see(outcome.header)` ONLY for `status === 'protected'`
-          // (`HProt(_)`); on ordinary `'changed'` conflicts it leaves `observed`, `held`, and
-          // `#headerEpoch` untouched and returns `undefined` for the retry loop.
-          match dbHeader {
-            | HProt(_) => {
-              val nextObs = nextObservedOnSee(observed, dbHeader)
-              val nextHeld = nextHeldOnSee(held, dbHeader)
-              val changed = seeChangesEpoch(observed, dbHeader)
-              all {
-                protOp' = ProtIdle,
-                held' = nextHeld,
-                observed' = nextObs,
-                unlockOp' = maybeInvalidateUnlockHeader(unlockOp, changed),
-                ghost' = { ...ghost, latchedH1: nextLatchedH1(ghost.latchedH1, dbHeader) },
-                dbHeader' = dbHeader, dbKey' = dbKey, closed' = closed, delOp' = delOp,
-                advSteps' = advSteps, nextNewWp' = nextNewWp, nextKeyVer' = nextKeyVer,
-              }
-            }
-            | _ => all {
-              protOp' = ProtIdle,
-              held' = held,
-              observed' = observed,
-              unlockOp' = unlockOp,
-              ghost' = ghost,
-              dbHeader' = dbHeader, dbKey' = dbKey, closed' = closed, delOp' = delOp,
-              advSteps' = advSteps, nextNewWp' = nextNewWp, nextKeyVer' = nextKeyVer,
-            }
-          }
-        }
-    }
-
-  // ---- `Vault.unlock()` Step 1 & Step 2 ----
-  action opUnlockStart: bool = all {
-    not(closed),
-    unlockOp == UnlockIdle,
-    observed != NoProt,
-    unlockOp' = UnlockPrompting({
-      askedCred: obsCred(observed),
-      lockValid: true,
-      headerValid: true,
-      sawHeaderFault: false,
-      onlyKeyCorrupted: true,
-    }),
-    dbHeader' = dbHeader, dbKey' = dbKey, closed' = closed, held' = held,
-    observed' = observed, protOp' = protOp, delOp' = delOp, advSteps' = advSteps,
-    nextNewWp' = nextNewWp, nextKeyVer' = nextKeyVer, ghost' = ghost,
-  }
-
-  action opUnlockFinish: bool =
-    match unlockOp {
-      | UnlockIdle => all {
-        false,
-        dbHeader' = dbHeader, dbKey' = dbKey, closed' = closed, held' = held,
-        observed' = observed, protOp' = protOp, unlockOp' = unlockOp, delOp' = delOp,
-        advSteps' = advSteps, nextNewWp' = nextNewWp, nextKeyVer' = nextKeyVer, ghost' = ghost,
-      }
-      | UnlockPrompting(u) =>
-        if (closed) {
-          all {
-            unlockOp' = UnlockIdle,
-            dbHeader' = dbHeader, dbKey' = dbKey, closed' = closed, held' = held,
-            observed' = observed, protOp' = protOp, delOp' = delOp, advSteps' = advSteps,
-            nextNewWp' = nextNewWp, nextKeyVer' = nextKeyVer, ghost' = ghost,
-          }
-        } else if (isStorageHeaderCorrupt(dbHeader, dbKey) or isHeaderTamper(observed, dbHeader)) {
-          val newHeld = NoProt
-          val newObs = observed
-          all {
-            unlockOp' = UnlockIdle,
-            held' = newHeld,
-            observed' = newObs,
-            ghost' = recordHeaderFaultGhost(ghost, newHeld, observed, newObs),
-            dbHeader' = dbHeader, dbKey' = dbKey, closed' = closed,
-            protOp' = protOp, delOp' = delOp, advSteps' = advSteps, nextNewWp' = nextNewWp, nextKeyVer' = nextKeyVer,
-          }
-        } else {
-          val nextObs = nextObservedOnSee(observed, dbHeader)
-          val nextHeldBase = nextHeldOnSee(held, dbHeader)
-          val changed = seeChangesEpoch(observed, dbHeader)
-          val headerStillValid = u.headerValid and not(changed)
-          val canHold = match dbHeader {
-            | HProt(p) => p.cred == u.askedCred and headerStillValid and u.lockValid
-            | _ => false
-          }
-          val finalHeld = match dbHeader {
-            | HProt(p) => if (canHold) SomeProt(p) else nextHeldBase
-            | _ => nextHeldBase
-          }
-          val spuriousAbort = match dbHeader {
-            | HProt(p) => (p.cred == u.askedCred and dbKey == KeyCorrupt and u.onlyKeyCorrupted and not(headerStillValid))
-            | _ => false
-          }
-          val survivedFault = canHold and u.sawHeaderFault
-          all {
-            unlockOp' = UnlockIdle,
-            held' = finalHeld,
-            observed' = nextObs,
-            ghost' = {
-              ...ghost,
-              latchedH1: nextLatchedH1(ghost.latchedH1, dbHeader),
-              keyCorruptAbortedUnlock: ghost.keyCorruptAbortedUnlock or spuriousAbort,
-              unlockSurvivedHeaderFault: ghost.unlockSurvivedHeaderFault or survivedFault,
-            },
-            dbHeader' = dbHeader, dbKey' = dbKey, closed' = closed,
-            protOp' = protOp, delOp' = delOp, advSteps' = advSteps, nextNewWp' = nextNewWp, nextKeyVer' = nextKeyVer,
-          }
-        }
-    }
-
-  // ---- `Vault.lock()`, `Vault.wipe()`, `Vault.close()` ----
-  action opLock: bool = all {
-    not(closed),
-    held != NoProt or protOp != ProtIdle or unlockOp != UnlockIdle,
-    held' = NoProt,
-    protOp' = invalidateProtLock(protOp),
-    unlockOp' = invalidateUnlockLock(unlockOp),
-    dbHeader' = dbHeader, dbKey' = dbKey, closed' = closed, observed' = observed,
-    delOp' = delOp, advSteps' = advSteps, nextNewWp' = nextNewWp, nextKeyVer' = nextKeyVer, ghost' = ghost,
-  }
-
-  action opWipe: bool = all {
-    not(closed),
-    dbHeader' = HEmpty,
-    dbKey' = KeyAbsent,
-    held' = NoProt,
-    observed' = NoProt,
-    unlockOp' = maybeInvalidateUnlockHeader(unlockOp, observed != NoProt),
-    ghost' = { ...ghost, latchedH1: false },
-    closed' = closed, protOp' = protOp, delOp' = delOp, advSteps' = advSteps,
-    nextNewWp' = nextNewWp, nextKeyVer' = nextKeyVer,
-  }
-
-  action opClose: bool = all {
-    not(closed),
-    closed' = true,
-    held' = NoProt,
-    observed' = NoProt,
-    protOp' = invalidateProtLock(protOp),
-    unlockOp' = invalidateUnlockHeader(invalidateUnlockLock(unlockOp)),
-    ghost' = { ...ghost, latchedH1: false },
-    dbHeader' = dbHeader, dbKey' = dbKey, delOp' = delOp, advSteps' = advSteps,
-    nextNewWp' = nextNewWp, nextKeyVer' = nextKeyVer,
-  }
-
-  // =========================================================================
-  // Adversarial Storage Writer Actions (bounded by `MAX_ADV_STEPS`)
-  // =========================================================================
-
-  action advMutate(nextHdr: Header, nextKey: KeyRec): bool = all {
-    advSteps < MAX_ADV_STEPS,
-    nextHdr != dbHeader or nextKey != dbKey,
-    dbHeader' = nextHdr,
-    dbKey' = nextKey,
-    advSteps' = advSteps + 1,
-    closed' = closed, held' = held, observed' = observed,
-    protOp' = protOp, unlockOp' = unlockOp, delOp' = delOp, nextNewWp' = nextNewWp, nextKeyVer' = nextKeyVer, ghost' = ghost,
-  }
-
-  action advTamperDowngrade: bool =
-    match dbHeader {
-      | HProt(p) => advMutate(HUnprot(p.wp), dbKey)
-      | _ => all {
-        false,
-        dbHeader' = dbHeader, dbKey' = dbKey, closed' = closed, held' = held,
-        observed' = observed, protOp' = protOp, unlockOp' = unlockOp, delOp' = delOp,
-        advSteps' = advSteps, nextNewWp' = nextNewWp, nextKeyVer' = nextKeyVer, ghost' = ghost,
-      }
-    }
-
-  action advTamperSwapWp: bool =
-    match dbHeader {
-      | HProt(p) => advMutate(HProt({ ...p, wp: WP_ATTACKER }), dbKey)
-      | _ => all {
-        false,
-        dbHeader' = dbHeader, dbKey' = dbKey, closed' = closed, held' = held,
-        observed' = observed, protOp' = protOp, unlockOp' = unlockOp, delOp' = delOp,
-        advSteps' = advSteps, nextNewWp' = nextNewWp, nextKeyVer' = nextKeyVer, ghost' = ghost,
-      }
-    }
-
-  action advTamperEditProt: bool =
-    match dbHeader {
-      | HProt(p) => advMutate(HProt({ wp: p.wp, cred: WP_ATTACKER, tag: WP_ATTACKER }), dbKey)
-      | _ => all {
-        false,
-        dbHeader' = dbHeader, dbKey' = dbKey, closed' = closed, held' = held,
-        observed' = observed, protOp' = protOp, unlockOp' = unlockOp, delOp' = delOp,
-        advSteps' = advSteps, nextNewWp' = nextNewWp, nextKeyVer' = nextKeyVer, ghost' = ghost,
-      }
-    }
-
-  action advInjectProtSameWp0: bool = all {
-    dbHeader == HUnprot(0),
-    advMutate(HProt({ wp: 0, cred: WP_ATTACKER, tag: WP_ATTACKER }), dbKey),
-  }
-
-  action advCorruptHeader: bool = advMutate(HCorrupt, dbKey)
-
-  action advCorruptKeyOnly: bool = all {
-    dbKey != KeyCorrupt,
-    advMutate(dbHeader, KeyCorrupt),
-  }
-
-  action advRemoteReprotect: bool = advMutate(HProt({ wp: 2, cred: 2, tag: 2 }), KeyValid({ wp: 2, ver: 1, count: 1 }))
-  action advRemoteWipe: bool = advMutate(HEmpty, KeyAbsent)
-  action advRestoreH1: bool = advMutate(HProt(H1), KeyValid({ wp: 1, ver: 1, count: 1 }))
-
-  action stutter: bool = all {
-    dbHeader' = dbHeader, dbKey' = dbKey, closed' = closed, held' = held,
-    observed' = observed, protOp' = protOp, unlockOp' = unlockOp, delOp' = delOp,
-    advSteps' = advSteps, nextNewWp' = nextNewWp, nextKeyVer' = nextKeyVer, ghost' = ghost,
-  }
-
+  // Each choice sits next to the action that uses it, to keep them from multiplying.
   action step: bool = any {
-    opState,
-    opGenerate,
-    opDeleteStart,
-    opDeleteFinish,
-    opProtectRead,
-    opProtectCommit,
-    opUnlockStart,
-    opUnlockFinish,
-    opLock,
-    opWipe,
-    opClose,
-    advTamperDowngrade,
-    advTamperSwapWp,
-    advTamperEditProt,
-    advInjectProtSameWp0,
-    advCorruptHeader,
-    advCorruptKeyOnly,
-    advRemoteReprotect,
-    advRemoteWipe,
-    advRestoreH1,
-    stutter,
+    doState,
+    { nondet id = KEY_IDS.oneOf() nondet header = sealHeaderIds.oneOf() doSeal(id, header) },
+    doCommitKey,
+    { nondet live = Set(true, false).oneOf() doProtectRead(live) },
+    { nondet header = HEADER_IDS.oneOf() doProtectCommit(header) },
+    doAdopt,
+    doUnlockStart,
+    doUnlockRead,
+    doUnlockHold,
+    { nondet id = KEY_IDS.oneOf() doDelete(id) },
+    doWipe,
+    doLock,
+    doClose,
+    doReopen,
+    { nondet header = HEADERS.oneOf() writeHeader(header) },
+    { nondet id = KEY_IDS.oneOf() nondet key = keyRecords.oneOf() writeKey(id, key) },
+    { nondet id = KEY_IDS.oneOf() removeKey(id) },
   }
 
   // =========================================================================
-  // Formal Security Invariants
+  // Security invariants
   // =========================================================================
 
-  invariant invTamperLatchNeverBypassed =
-    not(ghost.tamperBypassed)
+  // Nothing is sealed to, written next to, or deleted beside any header but the pinned one, the pin
+  // never moves, `lock()` always sticks, and `requireProtection` never stores a key unprotected.
+  // Once unlocked, and also after `lock()`, keys go only to a vault the user's own passkey made.
+  invariant invTabIsSound = tabIsSound(tab, ghost)
 
-  invariant invNoKeySealedToAttackerWp =
-    not(ghost.sealedToAttackerWp)
-
-  invariant invKeyCorruptNeverLocksOrAbortsUnlock =
-    not(ghost.keyCorruptLockedVault) and not(ghost.keyCorruptAbortedUnlock)
-
-  invariant invHeaderCorruptWipesHeldAndKeepsLatch =
-    not(ghost.corruptHeaderLeftHeld) and not(ghost.corruptHeaderDroppedLatch)
-
-  invariant invNoTamperedDeleteAfterClose =
-    not(ghost.tamperedDeleteAfterClose)
-
-  // Any header corruption or tamper during an in-flight unlock() permanently invalidates that
-  // unlock even if the original header is restored before prompt completion (ABA defense).
-  invariant invCorruptDuringUnlockBlocksHold =
-    not(ghost.unlockSurvivedHeaderFault)
-
-  invariant invClosedTabHoldsNoState =
-    closed implies (held == NoProt and observed == NoProt)
-
-  invariant invHeldMatchesObserved =
-    held != NoProt implies held == observed
+  // Even if the header pinned by `open()` was planted.
+  invariant invUnlockedVaultIsGenuine = match tab.held {
+    | NoProt => true
+    | SomeProt(p) => genuine(p)
+  }
 
   // =========================================================================
-  // Reachability Observations & Regression Scenario Tests
+  // Reachability
   // =========================================================================
 
-  // Witness that an in-flight unlock actually observes a header fault and becomes invalidated.
-  observation obsUnlockInvalidatedByHeaderFault =
-    match unlockOp {
-      | UnlockIdle => false
-      | UnlockPrompting(u) => u.sawHeaderFault and not(u.headerValid)
+  observation obsUnlockedWithSealedKey =
+    match tab.held {
+      | SomeProt(p) => db.header == HProt(p) and db.keys.keys().exists(id => db.keys.get(id).to == p.wp)
+      | NoProt => false
     }
 
-  run singleKeyCorruptionPreservesUnlockTest =
-    initProtectedUnlocked
-      .then(advCorruptKeyOnly)
-      .then(opDeleteStart)
-      .then(opDeleteFinish)
-      .expect(held == SomeProt(H1) and dbKey == KeyCorrupt)
-      .then(opLock)
-      .then(opUnlockStart)
-      .then(opDeleteStart)
-      .then(opDeleteFinish)
-      .then(opUnlockFinish)
-      .expect(held == SomeProt(H1))
+  observation obsUnlockAskingForReplacedHeader =
+    match tab.unlock {
+      | UPrompt(p) => genuine(p) and isProt(db.header) and db.header != HProt(p)
+      | _ => false
+    }
 
-  run protectCommitCatchesAbaDowngradeTest =
-    initUnprotected
-      .then(opProtectRead)
-      .then(advInjectProtSameWp0)
-      .then(opState)
-      .then(advTamperDowngrade)
-      .then(opProtectCommit)
-      .expect(
-        dbHeader == HUnprot(0)
-        and observed == SomeProt({ wp: 0, cred: WP_ATTACKER, tag: WP_ATTACKER })
-        and held == NoProt
-        and protOp == ProtIdle
-      )
+  observation obsRequireProtectionSeals =
+    tab.requireProtection and match tab.write { | WStore(w) => w.hdr == db.header | _ => false }
 
-  run swappedWpLatchSurvivesMalformedHeaderTest =
-    initProtectedUnlocked
-      .then(advTamperSwapWp)
-      .then(opGenerate)
-      .expect(held == NoProt and dbKey == KeyValid({ wp: 1, ver: 1, count: 1 }) and not(ghost.sealedToAttackerWp))
-      .then(advCorruptHeader)
-      .then(opState)
-      .expect(observed == SomeProt(H1))
-      .then(advMutate(HProt({ wp: WP_ATTACKER, cred: 1, tag: 1 }), KeyValid({ wp: 1, ver: 1, count: 1 })))
-      .then(opGenerate)
-      .expect(not(ghost.sealedToAttackerWp) and dbKey == KeyValid({ wp: 1, ver: 1, count: 1 }))
+  // The documented limit: a fresh object pins whatever it finds, and only `unlock()` tells.
+  observation obsPlantedHeaderPinned = match tab.pinned {
+    | SomeProt(p) => not(genuine(p))
+    | NoProt => false
+  }
+}
 
-  run closeMidDeleteAbortsOnTamperedVaultTest =
-    initProtectedUnlocked
-      .then(advTamperEditProt)
-      .then(opDeleteStart)
-      .then(opClose)
-      .then(opDeleteFinish)
-      .expect(dbKey == KeyValid({ wp: 1, ver: 1, count: 1 }) and delOp == DelIdle and not(ghost.tamperedDeleteAfterClose))
+// Exhaustively checked: `quint verify --backend=tlc spec/adversary.qnt`.
+module adversary {
+  import protocol.* from "./protocol"
+  import storage_writer(HEADER_IDS = Set(1, 2), KEY_IDS = Set(1)).*
 
-  // Regression tests for Codex's exact edge cases (non-saturating epochs, snapKey check, keys-without-header):
-  run repeatedCorruptReadsStillInvalidateUnlockTest =
-    initProtectedUnlocked
-      .then(advCorruptHeader)
-      .then(opState)
-      .then(opState)
-      .then(opUnlockStart)
-      .then(opState)               // header corruption mid-unlock MUST invalidate without saturating
-      .then(advRestoreH1)
-      .then(opUnlockFinish)
-      .expect(held == NoProt and not(ghost.unlockSurvivedHeaderFault))
+  action start(requireProtection: bool): bool = all {
+    db' = emptyDb,
+    tab' = open(requireProtection, emptyDb),
+    ghost' = freshGhost(emptyDb),
+    proven' = false,
+  }
 
-  run staleKeySnapshotAbortsProtectCommitTest =
-    initUnprotected
-      .then(opProtectRead)
-      .then(advCorruptKeyOnly)
-      .then(opProtectCommit)       // MUST NOT commit over corrupted key snapshot
-      .expect(dbHeader == HUnprot(0) and dbKey == KeyCorrupt and held == NoProt and protOp == ProtIdle)
+  // Protects an empty vault with header 1 and stores key 1 in it.
+  run protectedWithKey =
+    start(false)
+      .then(doProtectRead(true)).then(doProtectCommit(1)).then(doAdopt)
+      .then(doSeal(1, 2)).then(doCommitKey)
+      .expect(tab.held == SomeProt({ wp: 1, rest: 1 }) and db.keys.get(1) == { kind: Sealed, to: 1 })
 
-  run concurrentGenerateAbortsProtectCommitTest =
-    initUnprotected
-      .then(opProtectRead)
-      .then(opGenerate)            // inserts a second valid key (`count == 2`, `ver == 2`)
-      .then(opProtectCommit)       // MUST abort stale snapshot rather than committing with un-resealed key
-      .expect(dbHeader == HUnprot(0) and dbKey == KeyValid({ wp: 0, ver: 2, count: 2 }) and protOp == ProtIdle)
+  run swappedHeaderIsNeverWrittenToTest =
+    protectedWithKey
+      .then(writeHeader(HProt({ wp: ATTACKER, rest: ATTACKER })))
+      .then(doSeal(2, 2))
+      .expect(tab.write == WIdle and tab.held == NoProt and tab.pinned == SomeProt({ wp: 1, rest: 1 }))
+      .then(doDelete(1)).expect(db.keys.keys() == Set(1))
+      .then(doWipe).expect(db.header == HProt({ wp: ATTACKER, rest: ATTACKER }))
 
-  run deleteThenGenerateReplacementAbortsProtectCommitTest =
-    initUnprotected
-      .then(opProtectRead)
-      .then(opDeleteStart)
-      .then(opDeleteFinish)
-      .expect(dbKey == KeyAbsent)
-      .then(opGenerate)            // replacement key under same wp=0 gets ver=2 != snap ver=1
-      .then(opProtectCommit)       // MUST abort rather than overwriting replacement key
-      .expect(dbHeader == HUnprot(0) and dbKey == KeyValid({ wp: 0, ver: 2, count: 1 }) and protOp == ProtIdle)
-      .then(opGenerate)            // now 2 valid keys (`ver == 3, count == 2`)
-      .then(opDeleteStart)
-      .then(opDeleteFinish)        // deleting 1 of 2 keys MUST leave 1 surviving key, not KeyAbsent
-      .expect(dbKey == KeyValid({ wp: 0, ver: 3, count: 1 }))
+  run swapBetweenSealAndCommitTest =
+    protectedWithKey
+      .then(doSeal(2, 2))
+      .then(writeHeader(HProt({ wp: ATTACKER, rest: 1 })))
+      .then(doCommitKey)
+      .expect(db.keys.keys() == Set(1) and tab.write == WIdle)
 
-  run protectChangedConflictPreservesObservedAndUnlockTest =
-    initUnprotected
-      .then(opProtectRead)         // snapshot HUnprot(0)
-      .then(advRemoteReprotect)    // remote tab protects with HProt({2,2,2})
-      .then(opState)               // local tab observes HProt({2,2,2})
-      .then(opUnlockStart)         // starts unlock against observed cred=2
-      .then(advRemoteWipe)         // remote tab wipes to HEmpty
-      .then(opProtectCommit)       // `'changed'` conflict on HEmpty does NOT call unlock.see()
-      .expect(
-        protOp == ProtIdle
-        and observed == SomeProt({ wp: 2, cred: 2, tag: 2 })
-        and match unlockOp {
-          | UnlockPrompting(u) => u.headerValid
-          | _ => false
-        }
-      )
+  run evictedVaultIsNotStartedOverTest =
+    protectedWithKey
+      .then(removeKey(1)).then(writeHeader(HEmpty))
+      .then(doSeal(2, 2)).expect(tab.write == WIdle and db == emptyDb)
+      .then(doClose).then(doReopen).then(doSeal(2, 2)).then(doCommitKey)
+      .expect(db.header == HUnprot(2)) // without `requireProtection` a new object does start over
 
-  run reinitFromEmptyGetsDistinctWpTest =
-    initUnprotected
-      .then(advRemoteWipe)         // HEmpty
-      .then(opGenerate)            // fresh unprotected wrapping key HUnprot(12)
-      .then(opDeleteStart)
-      .then(opDeleteFinish)        // HUnprot(12), KeyAbsent
-      .then(opProtectRead)         // snapshots HUnprot(12), KeyAbsent
-      .then(advRemoteWipe)         // HEmpty
-      .then(opGenerate)            // fresh unprotected wrapping key HUnprot(13) != HUnprot(12)
-      .then(opDeleteStart)
-      .then(opDeleteFinish)        // HUnprot(13), KeyAbsent
-      .then(opProtectCommit)       // MUST abort stale snapshot rather than committing
-      .expect(dbHeader == HUnprot(13) and dbKey == KeyAbsent and protOp == ProtIdle)
+  run requireProtectionRefusesAfterEvictionTest =
+    start(true)
+      .then(doProtectRead(true)).then(doProtectCommit(1)).then(doAdopt)
+      .then(writeHeader(HEmpty)).then(doClose).then(doReopen).then(doSeal(1, 2))
+      .expect(tab.write == WIdle and db == emptyDb)
 
-  run keysWithoutHeaderTriggersHeaderCorruptionTest =
-    initProtectedUnlocked
-      .then(advRemoteWipe)
-      .then(advCorruptKeyOnly)
-      .then(opState)               // HEmpty + KeyCorrupt is header corruption -> wipes held, keeps latch!
-      .expect(held == NoProt and observed == SomeProt(H1))
+  run restoredHeaderStaysLockedTest =
+    protectedWithKey
+      .then(doLock).then(doUnlockStart).then(doUnlockRead)
+      .then(writeHeader(HMalformed)).then(doState)
+      .then(writeHeader(HProt({ wp: 1, rest: 1 })))
+      .then(doUnlockHold).then(doState)
+      .expect(tab.held == NoProt and tab.pinned == SomeProt({ wp: 1, rest: 1 }))
+
+  run swapEndsUnlockInFlightTest =
+    protectedWithKey
+      .then(doLock).then(doUnlockStart)
+      .then(writeHeader(HProt({ wp: ATTACKER, rest: ATTACKER })))
+      .then(doUnlockRead).expect(tab.unlock == UIdle)
+      .then(writeHeader(HProt({ wp: 1, rest: 1 }))).expect(tab.held == NoProt)
+
+  run lockEndsUnlockOfUnlockedVaultTest =
+    protectedWithKey
+      .then(doUnlockStart).then(doLock).then(doUnlockRead)
+      .expect(tab.unlock == UIdle and tab.held == NoProt)
+
+  run keyOfAnotherVaultStopsProtectTest =
+    start(false)
+      .then(doSeal(1, 1)).then(doCommitKey)
+      .then(writeHeader(HUnprot(ATTACKER)))
+      .then(doProtectRead(true)).expect(tab.write == WIdle)
+
+  run plantedHeaderNeverUnlocksTest =
+    protectedWithKey
+      .then(writeHeader(HProt({ wp: ATTACKER, rest: 1 })))
+      .then(doClose).then(doReopen)
+      .then(doUnlockStart).then(doUnlockRead).then(doUnlockHold)
+      .expect(tab.held == NoProt)
+
+  // `unlock()` still unwrapping when the same object wipes and protects again must not bring the
+  // old header back as the pinned one.
+  run staleUnlockAfterOwnWipeAndProtectTest =
+    protectedWithKey
+      .then(doLock).then(doUnlockStart).then(doUnlockRead)
+      .then(doWipe)
+      .then(doProtectRead(true)).then(doProtectCommit(2)).then(doAdopt)
+      .then(doUnlockHold)
+      .expect(tab.pinned == SomeProt({ wp: 2, rest: 2 }) and tab.held == tab.pinned)
+
+  run unreadableKeyBlocksOnlyProtectTest =
+    start(false)
+      .then(doSeal(1, 1)).then(doCommitKey)
+      .then(writeKey(2, { kind: Unreadable, to: 0 }))
+      .then(doProtectRead(true)).expect(tab.write == WIdle)
+      .then(doDelete(2))
+      .then(doProtectRead(true)).then(doProtectCommit(2)).then(doAdopt)
+      .expect(db.header == HProt({ wp: 2, rest: 2 }) and db.keys.keys() == Set(1))
+}
+
+// Larger bounds for random simulation: `quint run --main=adversary_sim spec/adversary.qnt`.
+module adversary_sim {
+  import storage_writer(HEADER_IDS = Set(1, 2, 3), KEY_IDS = Set(1, 2, 3)).*
 }
