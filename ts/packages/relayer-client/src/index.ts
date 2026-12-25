@@ -1,22 +1,23 @@
-/// Onboard a libID web wallet through the relayer: one relayed transaction
-/// creates the wallet, links the identity with the genesis key as admin, binds
-/// the identity privately, claims the handle's escrow into the wallet and
-/// repays the relayer from it. Sign a new key in to an existing wallet the same
-/// way, repaid from the wallet's ETH, and relay a limited session's batches.
+/// Connect a libID web wallet through the relayer with one login: one relayed
+/// transaction finds or creates the identity's wallet, adds the new key's
+/// session, links the handle and claims what waits for it, and repays the
+/// relayer. And relay a limited session's batches.
 /// Wire format: the README of libid-org/relayer, "HTTP API".
 
 import {
+  ADD_SESSION_DOMAIN,
   AUTHORIZED_MODE,
   authorizedData,
   belowQuorumHash,
   bindOperation,
+  bindWalletOperation,
   type Call,
   calls,
   DIRECT_NONCE_KEY,
   encodeOperationList,
   executeDigest,
   handleEscrowAbi,
-  LINK_IDENTITY_DOMAIN,
+  identityRegistryAbi,
   type SessionPolicy,
   walletFactoryAbi,
   walletRegistryAbi,
@@ -25,7 +26,11 @@ import {
   webWalletAbi,
 } from '@libid/contracts'
 import {
+  AbiDecodingDataSizeTooSmallError,
+  AbiDecodingZeroDataError,
   type Address,
+  BaseError,
+  decodeErrorResult,
   encodeAbiParameters,
   encodeFunctionData,
   erc20Abi,
@@ -52,7 +57,6 @@ import {
   ZeroRefundLeaf,
 } from './agent.js'
 import {
-  ClaimTooSmall,
   escrowHoldings,
   type Holding,
   quoteSwap,
@@ -103,10 +107,10 @@ export type Quote = {
   validUntil: number
 }
 
-/// What `onboard`, `signIn` and `relaySession` accept from a quote before they
-/// sign its refund.
+/// What `connect` and `relaySession` accept from a quote before they sign its
+/// refund.
 export type QuoteBounds = {
-  /// The most the batch may refund the relayer, in wei, its link or login fee,
+  /// The most the batch may refund the relayer, in wei, its login fee,
   /// surcharge and debt included. Unset, only the other bounds hold.
   maxRefund?: bigint
   /// The most `maxFeePerGas` may be, as a multiple of the latest base fee plus
@@ -167,22 +171,38 @@ export class OnboardingUnsponsored extends RelayerError {
   }
 }
 
-/// The genesis key, wherever it lives: `key` is its session key (an ECDSA
+/// The registry refuses the batch: the identity's wallet on this chain is
+/// `wallet`, another one. Or, before anything is signed, `wallet` is no factory
+/// wallet, which the relayer sends for alone.
+export class IdentityElsewhere extends Error {
+  override readonly name = 'IdentityElsewhere'
+  constructor(readonly wallet: Address) {
+    super(`the identity's wallet is ${wallet}`)
+  }
+}
+
+/// The new key, wherever it lives: `key` is its session key (an ECDSA
 /// key's 20-byte address), `sign` returns its 65-byte signature of `digest`.
 export type Signer = { key: Hex; sign(digest: Hex): Promise<Hex> }
 
-/// What the ceremony's proof commits under `OPERATIONS_DOMAIN`: bind the
-/// identity to `wallet`, and link it there with `key` under `policy`.
-export function onboardingTransactionData(p: {
+/// What the login commits under `OPERATIONS_DOMAIN`: a session of `key` under
+/// `policy`, and the handle's link. Neither names a wallet: both go to the one
+/// `registry`, `RelayerConfig.registry`, gives the identity that logs in.
+/// With `wallet` both name it: a lost wallet's successor, see `Connect.salt`.
+export function connectTransactionData(p: {
   chainId: number | bigint
-  wallet: Address
+  registry: Address
   key: Hex
   policy: SessionPolicy
+  wallet?: Address
 }): Hex {
-  const link = walletTransactionData(p.chainId, p.wallet, p.wallet, p.key, p.policy)
+  const wallet = p.wallet ?? zeroAddress
   return encodeOperationList([
-    bindOperation(p.wallet),
-    { domain: LINK_IDENTITY_DOMAIN, data: link },
+    {
+      domain: ADD_SESSION_DOMAIN,
+      data: walletTransactionData(p.chainId, wallet, wallet, p.key, p.policy),
+    },
+    p.wallet ? bindOperation(p.wallet) : bindWalletOperation(p.registry),
   ])
 }
 
@@ -211,18 +231,60 @@ export function encodeExecutions(executions: readonly Execution[]): Hex {
   return encodeAbiParameters(EXECUTIONS, [executions])
 }
 
-export type Onboarding = {
+/// The wallet a login of the identity goes to: the one it is linked to, else
+/// the one `connect` creates for it.
+export function walletFor(
+  client: PublicClient,
+  registry: Address,
+  platformId: Hex,
+  idNode: Hex,
+): Promise<Address> {
+  return client.readContract({
+    address: registry,
+    abi: walletRegistryAbi,
+    functionName: 'walletFor',
+    args: [platformId, idNode],
+  })
+}
+
+/// The wallet the identity has on each of `networks`, one entry per network
+/// that has one: `connect` on another would create a second wallet, where a
+/// link from this one is wanted. Rejects when any network cannot be read.
+export async function walletsOf(
+  networks: readonly { client: PublicClient; registry: Address }[],
+  platformId: Hex,
+  idNode: Hex,
+): Promise<{ chainId: number; wallet: Address }[]> {
+  const found = networks.map(async ({ client, registry }) => {
+    const [chainId, wallet, factory] = await Promise.all([
+      client.getChainId(),
+      walletFor(client, registry, platformId, idNode),
+      client.readContract({ address: registry, abi: walletRegistryAbi, functionName: 'factory' }),
+    ])
+    // `walletFor` also names the wallet a first login would create, which anyone may deploy.
+    const first = await walletAddress(client, factory, platformId, idNode)
+    const read = { address: wallet, abi: webWalletAbi, functionName: 'hadSession' } as const
+    const has = !isAddressEqual(wallet, first) || (await answered(client.readContract(read)))
+    return has ? [{ chainId, wallet }] : []
+  })
+  return (await Promise.all(found)).flat()
+}
+
+export type Connect = {
   relayerUrl: string
   client: PublicClient
   proof: { platformId: Hex; verifierVersion: number; payload: Hex }
+  /// The ceremony result's `identity.idNode` and `identity.handleNode`.
   idNode: Hex
+  handleNode: Hex
+  /// The salt of the wallet the login names, to leave a lost one. Unset, the
+  /// login names none.
   salt?: bigint
   signer: Signer
   policy: SessionPolicy
   identityRegistry: Address
   escrow: Address
-  handleNode: Hex
-  /// A second key the batch adds under `policy`, for the genesis identity,
+  /// A second key the batch adds under `policy`, for the same identity,
   /// active from the next second.
   session?: { key: Hex; policy: SessionPolicy }
   /// Approved tokens by chain id; `SWAP_ROUTES` by default.
@@ -232,41 +294,44 @@ export type Onboarding = {
   bounds?: QuoteBounds
 }
 
-/// Link, add `session` when set, bind privately, claim `tokens` into the
-/// wallet, swap when `swap` is set, then repay `refund` to the relayer.
-export function onboardingBatch(
+/// The login at the head, so that its key signs the batch, `session` when set,
+/// the handle's private link when `bind` is set, the claim of `tokens` into the
+/// wallet, the swap when `swap` is set, then `refund` to the relayer.
+export function connectBatch(
   o: Pick<
-    Onboarding,
+    Connect,
     'proof' | 'idNode' | 'policy' | 'identityRegistry' | 'escrow' | 'handleNode' | 'session'
   >,
-  b: { wallet: Address; fee: bigint; relayer: Address; tokens: readonly Address[] },
+  b: {
+    wallet: Address
+    fee: bigint
+    relayer: Address
+    bind: boolean
+    tokens: readonly Address[]
+  },
   refund: bigint,
   deadline: number,
   swap?: SwapPlan,
 ): Execution[] {
   const { platformId, verifierVersion, payload } = o.proof
   const { wallet } = b
-  const swaps = swap ? swapCalls(swap, wallet, deadline) : []
-  const identity = identityOf(platformId, o.idNode)
-  const session = o.session
-    ? [calls.webWallet.addSession(wallet, identity, o.session.key, o.session.policy)]
-    : []
-  return [
-    calls.webWallet.linkIdentity(wallet, b.fee, platformId, verifierVersion, payload, o.policy),
-    ...session,
-    calls.identityRegistry.bindPrivately(
-      o.identityRegistry,
-      0n,
-      platformId,
-      verifierVersion,
-      payload,
-      0n,
-      zeroAddress,
-    ),
-    calls.handleEscrow.claim(o.escrow, o.handleNode, b.tokens, wallet),
-    ...swaps,
-    { to: b.relayer, value: refund, data: '0x' as Hex },
-  ].map(execution)
+  const { webWallet, identityRegistry, handleEscrow } = calls
+  const batch = [
+    webWallet.addSessionByLogin(wallet, b.fee, platformId, verifierVersion, payload, o.policy),
+  ]
+  if (o.session) {
+    const identity = identityOf(platformId, o.idNode)
+    batch.push(webWallet.addSession(wallet, identity, o.session.key, o.session.policy))
+  }
+  if (b.bind) {
+    const proof = [platformId, verifierVersion, payload] as const
+    batch.push(identityRegistry.bindPrivately(o.identityRegistry, 0n, ...proof, 0n, zeroAddress))
+  }
+  if (b.tokens.length > 0) {
+    batch.push(handleEscrow.claim(o.escrow, o.handleNode, b.tokens, wallet))
+  }
+  if (swap) batch.push(...swapCalls(swap, wallet, deadline))
+  return [...batch, { to: b.relayer, value: refund, data: '0x' as Hex }].map(execution)
 }
 
 /// The wallet's id of a linked identity: `identityOf` of `WalletStorage.sol`.
@@ -285,14 +350,23 @@ export async function relayerConfig(relayerUrl: string): Promise<RelayerConfig> 
   return (await relayerHttp(relayerUrl)('GET', '/v1/config')) as RelayerConfig
 }
 
-/// A relayed onboarding: the request, the wallet, the quote it was signed
-/// under, and what the refund is made of.
-export type Onboarded = {
+/// Where payments to the handle go once a connect lands: `linked`, to this
+/// wallet; `elsewhere`, to the address the identity is linked to, left as it
+/// is; `unlinked`, to the escrow, as this network's IdentityRegistry takes no
+/// link that names no wallet.
+export type HandleLink = 'linked' | 'elsewhere' | 'unlinked'
+
+/// A relayed connect: the request, the wallet, the quote it was signed under,
+/// and what the refund is made of.
+export type Connected = {
   id: Hex
   wallet: Address
-  /// The genesis session key, admin once the onboarding lands.
+  /// Whether the batch creates the wallet.
+  created: boolean
+  handle: HandleLink
+  /// The new session key.
   key: Hex
-  /// `Onboarding.session`'s key.
+  /// `Connect.session`'s key.
   session?: Hex
   quote: Quote
   /// The batch's deadline, in Unix seconds: until then it may still land.
@@ -301,7 +375,7 @@ export type Onboarded = {
   native: Address
   /// The tokens the batch claims into the wallet.
   tokens: Address[]
-  linkFee: bigint
+  loginFee: bigint
   gasRefund: bigint
   surcharge: bigint
   debt: bigint
@@ -309,38 +383,49 @@ export type Onboarded = {
   swapped: { token: Address; amountIn: bigint; ethOutMin: bigint }[]
 }
 
-/// Quote, sign and relay the onboarding. Returns the request's id, the wallet,
-/// and the quote it was signed under; `waitFor` follows it on chain. Throws
-/// `ClaimTooSmall` when the holdings cannot repay the relayer, and
-/// `QuoteOutOfBounds`, before signing, for a quote outside `bounds`.
-export async function onboard(o: Onboarding): Promise<Onboarded> {
+/// Finds the identity's wallet, or creates it, and quotes, signs and relays the
+/// batch that connects the key to it; `waitFor` follows it on chain. Throws
+/// `IdentityElsewhere`, before quoting, when that is no factory wallet;
+/// `BalanceTooLow` when the wallet's ETH and what it claims cannot repay the
+/// relayer; and `QuoteOutOfBounds`, before signing, for a quote outside `bounds`.
+export async function connect(o: Connect): Promise<Connected> {
   const http = relayerHttp(o.relayerUrl)
   const { config, chainId } = await sameChain(o)
   const { platformId, verifierVersion, payload } = o.proof
   const salt = o.salt ?? 0n
-  const [wallet, [, version], fee, block, coin] = await Promise.all([
+  const [entry, own, fee, coin] = await Promise.all([
+    walletFor(o.client, config.registry, platformId, o.idNode),
     walletAddress(o.client, config.factory, platformId, o.idNode, salt),
-    o.client.readContract({
-      address: config.factory,
-      abi: walletFactoryAbi,
-      functionName: 'latest',
-    }),
     o.client.readContract({
       address: config.registry,
       abi: walletRegistryAbi,
       functionName: 'quoteFor',
       args: [platformId, verifierVersion, payload],
     }),
-    o.client.getBlock(),
     o.client.readContract({ address: o.escrow, abi: handleEscrowAbi, functionName: 'NATIVE' }),
+  ])
+  const wallet = o.salt === undefined ? entry : own
+  if (!isAddressEqual(wallet, own) && !(await isFactoryWallet(o.client, config.factory, wallet))) {
+    throw new IdentityElsewhere(wallet)
+  }
+  const created = !(await hasCode(o.client, wallet))
+  const [{ block, at, domain, nonce, held }, { handle, bind }] = await Promise.all([
+    created
+      ? newWalletState(o.client, chainId, wallet, config.factory)
+      : walletState(o.client, chainId, wallet),
+    handleLink(o, config.registry, wallet, entry),
   ])
   const routes = (o.routes ?? SWAP_ROUTES)[chainId] ?? []
   // From the chain: an indexer misses the deposits it has not indexed.
   const candidates = [coin, ...routes.map((r) => r.token)]
-  const holdings = await escrowHoldings(o.client, o.escrow, candidates)(o.handleNode, chainId)
+  const holdings =
+    handle === 'linked'
+      ? await escrowHoldings(o.client, o.escrow, candidates)(o.handleNode, chainId)
+      : []
   const heldOf = (token: Address) =>
     holdings.find((h) => isAddressEqual(h.token, token) && h.amount > 0n)?.amount ?? 0n
-  const eth = heldOf(coin)
+  const coins = heldOf(coin)
+  const eth = held + coins
   // Every approved token held is claimed; the one worth the most ETH to the
   // quoter pays the swap, valued only once one is needed.
   const approved = routes
@@ -355,12 +440,9 @@ export async function onboard(o: Onboarding): Promise<Onboarded> {
     return worth.sort((x, y) => (y.worth > x.worth ? 1 : -1))[0]
   }
   let valued: ReturnType<typeof value> | undefined
-  const claimed = [...(eth > 0n ? [coin] : []), ...approved.map((r) => r.route.token)]
-  if (claimed.length === 0) throw new ClaimTooSmall(0n, fee)
-  const b = { wallet, fee, relayer: config.relayer, tokens: claimed }
+  const claimed = [...(coins > 0n ? [coin] : []), ...approved.map((r) => r.route.token)]
+  const b = { wallet, fee, relayer: config.relayer, bind, tokens: claimed }
 
-  const at = Number(block.timestamp)
-  // A wallet not yet created signs at nonce 0 under the domain salt of epoch 0.
   const authorize = async (
     refund: bigint,
     callGas: readonly number[] | undefined,
@@ -368,36 +450,37 @@ export async function onboard(o: Onboarding): Promise<Onboarded> {
     signer: Signer,
     swap?: SwapPlan,
   ) => {
-    const batch = onboardingBatch(o, b, refund, deadline, swap)
-    const message = { value: fee, at, nonce: 0n, deadline, callGas }
-    const domain = { chainId, wallet, version, salt: walletSalt(zeroHash, 0) }
+    const batch = connectBatch(o, b, refund, deadline, swap)
+    const message = { value: fee, at, nonce, deadline, callGas }
     return authorized(batch, message, domain, o.signer.key, signer)
   }
-  const create = { platformId, idNode: o.idNode, salt: salt.toString() }
+  const create = created ? { platformId, idNode: o.idNode, salt: salt.toString() } : undefined
   const quoteDraft = await quoter(
     { ...o, http, chainId, block, fee, feePercent: config.feePercent, body: { wallet, create } },
-    (data) => ({
-      to: config.factory,
-      data: encodeFunctionData({
-        abi: walletFactoryAbi,
-        functionName: 'createAndExecute',
-        args: [platformId, o.idNode, salt, AUTHORIZED_MODE, data],
-      }),
-    }),
+    created
+      ? (data) => ({
+          to: config.factory,
+          data: encodeFunctionData({
+            abi: walletFactoryAbi,
+            functionName: 'createAndExecute',
+            args: [platformId, o.idNode, salt, AUTHORIZED_MODE, data],
+          }),
+        })
+      : executeOn(wallet),
   )
   // The draft: well-formed, at zero floors, signed by a throwaway key under the real
   // key bytes.
   const quoted = async (swap?: SwapPlan) =>
     quoteDraft(await authorize(0n, undefined, at + DRAFT_SECONDS, throwaway(), swap))
-  // The swap of the best token that returns at least what the claimed ETH lacks.
+  // The swap of the best token that returns at least what the wallet's ETH lacks.
   const planned = async (refund: bigint): Promise<SwapPlan | undefined> => {
     const minOut = shortfall(refund, eth)
     if (minOut === 0n) return undefined
     valued ??= value()
     const best = await valued
-    if (!best) throw new ClaimTooSmall(eth, refund)
+    if (!best) throw new BalanceTooLow(eth, refund)
     const quotedIn = await quoteSwap(o.client, best.route, { out: minOut })
-    if (quotedIn > best.held) throw new ClaimTooSmall(eth + best.worth, refund)
+    if (quotedIn > best.held) throw new BalanceTooLow(eth + best.worth, refund)
     // The slippage bound, at most all it holds; `minOut` still bounds the price.
     let amountIn = withSlippage(quotedIn, o.slippageBps ?? 100)
     if (amountIn > best.held) amountIn = best.held
@@ -422,13 +505,15 @@ export async function onboard(o: Onboarding): Promise<Onboarded> {
     return {
       id,
       wallet,
+      created,
+      handle,
       key: o.signer.key,
       session: o.session?.key,
       quote,
       deadline,
       native: coin,
       tokens: claimed,
-      linkFee: fee,
+      loginFee: fee,
       gasRefund: quote.minRefund,
       surcharge: quote.surcharge,
       debt: quote.debt,
@@ -439,51 +524,64 @@ export async function onboard(o: Onboarding): Promise<Onboarded> {
   })
 }
 
-/// What a login's proof commits under `ADD_SESSION_DOMAIN`, not an operation
-/// list: add `key` to `wallet` under `policy`, sent by the wallet's own batch.
-export function signInTransactionData(p: {
-  chainId: number | bigint
-  wallet: Address
-  key: Hex
-  policy: SessionPolicy
-}): Hex {
-  return walletTransactionData(p.chainId, p.wallet, p.wallet, p.key, p.policy)
+/// Where the identity's handle goes, and whether the batch links it to `wallet`.
+/// An identity linked to another address stays there, unless that is `entry`,
+/// the lost wallet that `wallet` replaces.
+async function handleLink(
+  o: Connect,
+  registry: Address,
+  wallet: Address,
+  entry: Address,
+): Promise<{ handle: HandleLink; bind: boolean }> {
+  const read = { address: o.identityRegistry, abi: identityRegistryAbi } as const
+  const [[idHolder], [handleHolder], linksFor] = await Promise.all([
+    o.client.readContract({ ...read, functionName: 'idBinding', args: [o.idNode] }),
+    o.client.readContract({ ...read, functionName: 'handleBinding', args: [o.handleNode] }),
+    // A login that names its wallet carries the entry every IdentityRegistry takes.
+    o.salt === undefined
+      ? answered(o.client.readContract({ ...read, functionName: 'walletRegistry' }))
+      : registry,
+  ])
+  if ([idHolder, handleHolder].every((h) => isAddressEqual(h, wallet))) {
+    return { handle: 'linked', bind: false }
+  }
+  if (![zeroAddress, wallet, entry].some((h) => isAddressEqual(h, idHolder))) {
+    return { handle: 'elsewhere', bind: false }
+  }
+  const bind = linksFor !== undefined && isAddressEqual(linksFor, registry)
+  return { handle: bind ? 'linked' : 'unlinked', bind }
 }
 
-export type SignIn = {
-  relayerUrl: string
-  client: PublicClient
-  wallet: Address
-  proof: { platformId: Hex; verifierVersion: number; payload: Hex }
-  /// The new key, the batch's only signer.
-  signer: Signer
-  policy: SessionPolicy
-  bounds?: QuoteBounds
+/// Whether `factory` puts a wallet with `wallet`'s genesis identity at `wallet`.
+async function isFactoryWallet(client: PublicClient, factory: Address, wallet: Address) {
+  const read = { address: wallet, abi: webWalletAbi, functionName: 'genesisIdentity' } as const
+  const genesis = await answered(client.readContract(read))
+  return (
+    genesis !== undefined &&
+    isAddressEqual(await walletAddress(client, factory, ...genesis), wallet)
+  )
 }
 
-/// The wallet's login of the new key at the head, so the key signs the batch,
-/// then `refund` to the relayer.
-export function signInBatch(
-  o: Pick<SignIn, 'proof' | 'policy'>,
-  b: { wallet: Address; fee: bigint; relayer: Address },
-  refund: bigint,
-): Execution[] {
-  const { platformId, verifierVersion, payload } = o.proof
-  return [
-    calls.webWallet.addSessionByLogin(
-      b.wallet,
-      b.fee,
-      platformId,
-      verifierVersion,
-      payload,
-      o.policy,
-    ),
-    { to: b.relayer, value: refund, data: '0x' as Hex },
-  ].map(execution)
+/// `read`'s answer; undefined when the contract reverts or has no such function.
+/// Throws when the node cannot say.
+async function answered<T>(read: Promise<T>): Promise<T | undefined> {
+  try {
+    return await read
+  } catch (e) {
+    // A node reports a revert as code 3, or by its message alone.
+    const refused = (c: unknown) =>
+      c instanceof AbiDecodingZeroDataError ||
+      c instanceof AbiDecodingDataSizeTooSmallError ||
+      (c as { code?: number }).code === 3
+    if (e instanceof BaseError && (e.walk(refused) || e.details.includes('revert'))) {
+      return undefined
+    }
+    throw e
+  }
 }
 
-/// The wallet's ETH cannot pay the batch's value and repay the relayer: `held`
-/// and `required` in wei.
+/// The wallet's ETH, with what a connect claims, cannot pay the batch's value
+/// and repay the relayer: `held` and `required` in wei.
 export class BalanceTooLow extends Error {
   override readonly name = 'BalanceTooLow'
   constructor(
@@ -503,7 +601,7 @@ export class DebtTooLarge extends Error {
     readonly cap: bigint,
   ) {
     super(
-      `the identity owes ${debt} wei, the session may repay ${cap}: a sign-in carrying the debt in its refund must repay it`,
+      `the identity owes ${debt} wei, the session may repay ${cap}: a connect carrying the debt in its refund must repay it`,
     )
   }
 }
@@ -517,78 +615,6 @@ export class RefundCallsUnsettled extends Error {
   ) {
     super(`drafted ${drafted} refund calls, the quote needs ${needed}`)
   }
-}
-
-/// A relayed sign-in: the request, the quote it was signed under, and the
-/// refund's parts, `loginFee` and `gasRefund`.
-export type SignedIn = {
-  id: Hex
-  wallet: Address
-  /// The new session key.
-  key: Hex
-  quote: Quote
-  /// The batch's deadline, in Unix seconds: until then it may still land.
-  deadline: number
-  loginFee: bigint
-  gasRefund: bigint
-  surcharge: bigint
-  debt: bigint
-}
-
-/// Quote, sign with the new key alone and relay the sign-in; `waitFor` with
-/// `signedIn` follows it. Its refund carries the identity's debt, so it repays
-/// one. Throws `BalanceTooLow`, before relaying, when the
-/// wallet's ETH is under the refund, and `QuoteOutOfBounds`, before signing, for
-/// a quote outside `bounds`.
-export async function signIn(o: SignIn): Promise<SignedIn> {
-  const http = relayerHttp(o.relayerUrl)
-  const { config, chainId } = await sameChain(o)
-  const { wallet } = o
-  const { platformId, verifierVersion, payload } = o.proof
-  const [fee, { block, at, domain, nonce, held }] = await Promise.all([
-    o.client.readContract({
-      address: config.registry,
-      abi: walletRegistryAbi,
-      functionName: 'quoteFor',
-      args: [platformId, verifierVersion, payload],
-    }),
-    walletState(o.client, chainId, wallet),
-  ])
-  const b = { wallet, fee, relayer: config.relayer }
-  const authorize = (
-    refund: bigint,
-    callGas: readonly number[] | undefined,
-    deadline: number,
-    signer: Signer,
-  ) => {
-    const message = { value: fee, at, nonce, deadline, callGas }
-    return authorized(signInBatch(o, b, refund), message, domain, o.signer.key, signer)
-  }
-  const { feePercent } = config
-  const quoteDraft = await quoter(
-    { ...o, http, chainId, block, fee, feePercent, body: { wallet } },
-    executeOn(wallet),
-  )
-  const quoted = async () =>
-    quoteDraft(await authorize(0n, undefined, at + DRAFT_SECONDS, throwaway()))
-  return relayed(quoted, async (quote) => {
-    const refund = refundOf(fee, quote)
-    if (held < refund) throw new BalanceTooLow(held, refund)
-    const deadline = deadlineOf(config, quote)
-    const data = await authorize(refund, quote.callGas, deadline, o.signer)
-    const id = await postRelay(http, { wallet, data, gasLimit: quote.gasLimit })
-    return {
-      id,
-      wallet,
-      key: o.signer.key,
-      quote,
-      deadline,
-      loginFee: fee,
-      gasRefund: quote.minRefund,
-      surcharge: quote.surcharge,
-      debt: quote.debt,
-    }
-  })
 }
 
 /// What `agentPolicy` granted a limited session.
@@ -739,6 +765,27 @@ async function walletState(client: PublicClient, chainId: number, wallet: Addres
   return { block, at: Number(block.timestamp), domain, nonce, held }
 }
 
+/// `walletState` of a wallet `factory` has yet to create: its latest release,
+/// at nonce 0, under the domain salt of epoch 0.
+async function newWalletState(
+  client: PublicClient,
+  chainId: number,
+  wallet: Address,
+  factory: Address,
+): ReturnType<typeof walletState> {
+  const [block, [, version], held] = await Promise.all([
+    client.getBlock(),
+    client.readContract({ address: factory, abi: walletFactoryAbi, functionName: 'latest' }),
+    client.getBalance({ address: wallet }),
+  ])
+  const domain = { chainId, wallet, version, salt: walletSalt(zeroHash, 0) }
+  return { block, at: Number(block.timestamp), domain, nonce: 0n, held }
+}
+
+async function hasCode(client: PublicClient, address: Address, blockNumber?: bigint) {
+  return ((await client.getCode({ address, blockNumber })) ?? '0x') !== '0x'
+}
+
 /// A repay's quote with no debt left to repay.
 class Settled extends Error {}
 
@@ -854,8 +901,7 @@ type WaitOptions = {
   intervalMs?: number
   timeoutMs?: number
   client?: PublicClient
-  onboarded?: Pick<Onboarded, 'wallet' | 'key' | 'session' | 'native' | 'tokens' | 'deadline'>
-  signedIn?: Pick<SignedIn, 'wallet' | 'key' | 'deadline'>
+  connected?: Pick<Connected, 'wallet' | 'key' | 'session' | 'native' | 'tokens' | 'deadline'>
 }
 
 /// `GET /v1/relay/{id}` every `intervalMs` until the request settles, through
@@ -863,22 +909,20 @@ type WaitOptions = {
 /// past it, an unanswered request is aborted and it throws. A failure and a
 /// cancellation throw; so does an inclusion that reverted, unless the chain
 /// shows it landed anyway, as below for a dropped request. With `client` and
-/// an onboarding, also what the new wallet holds of its claimed tokens at the
-/// inclusion block: what it received, net of the swap and the refund.
+/// `connected`, also the wallet's `holdings` of its claimed tokens at the
+/// inclusion block, net of the swap and the refund.
 /// A request the relayer dropped, past its receipt's lag, is `UnknownRequest`:
-/// with `client` and an onboarding the chain answers instead, settled once the
-/// wallet has code and the genesis key is its admin session, at the latest
-/// block, with no hashes; otherwise it throws `RequestDropped` at once.
+/// with `client` and `connected` the chain answers instead, settled once the
+/// wallet has code and the key its session, at the latest block, with no
+/// hashes; otherwise it throws `RequestDropped` at once.
 /// A cancelled batch may still land, sent by anyone, until its deadline: with
-/// `client` and an onboarding the chain answers once a block is past it;
-/// otherwise `Cancelled` throws at once, its `args.deadline` the onboarding's.
-/// With `signedIn` in place of an onboarding, the chain settles it once the new
-/// key has a login's session, and `received` is empty.
+/// `client` and `connected` the chain answers once a block is past it;
+/// otherwise `Cancelled` throws at once, its `args.deadline` the batch's.
 export async function waitFor(
   relayerUrl: string,
   id: Hex,
   options: WaitOptions = {},
-): Promise<{ txHashes: Hex[]; blockNumber: number; received: Holding[] }> {
+): Promise<{ txHashes: Hex[]; blockNumber: number; holdings: Holding[] }> {
   const timeoutMs = options.timeoutMs ?? 120_000
   const stop = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -901,25 +945,19 @@ export async function waitFor(
 async function settle(
   relayerUrl: string,
   id: Hex,
-  { intervalMs = 500, timeoutMs = 120_000, client, onboarded, signedIn }: WaitOptions,
+  { intervalMs = 500, timeoutMs = 120_000, client, connected }: WaitOptions,
   signal: AbortSignal,
-): Promise<{ txHashes: Hex[]; blockNumber: number; received: Holding[] }> {
+): Promise<{ txHashes: Hex[]; blockNumber: number; holdings: Holding[] }> {
   const http = relayerHttp(relayerUrl, signal)
-  const landing = onboarded ?? signedIn
   const landed = async (): Promise<RelayStatus | undefined> => {
-    if (!client || !landing) return undefined
-    const extra: Settles[] = onboarded?.session
-      ? [[onboarded.session, (s) => s.identity !== zeroHash]]
-      : []
-    const sessions: Settles[] = onboarded
-      ? [[onboarded.key, (s) => s.admin], ...extra]
-      : [[landing.key, (s) => s.byProof]]
-    const at = await landedAt(client, landing.wallet, sessions)
+    if (!client || !connected) return undefined
+    const { wallet, key, session } = connected
+    const at = await landedAt(client, wallet, session ? [key, session] : [key])
     return at === undefined ? undefined : { status: 'included', txHashes: [], blockNumber: at }
   }
   const pause = () => new Promise((r) => setTimeout(r, intervalMs))
   const reach = async (block: bigint, end: number) => {
-    while (client && landing && (await client.getBlockNumber()) < block) {
+    while (client && connected && (await client.getBlockNumber()) < block) {
       if (Date.now() >= end) throw timedOut(id, timeoutMs)
       await pause()
     }
@@ -929,7 +967,7 @@ async function settle(
       async (e): Promise<RelayStatus | undefined> => {
         if (transient(e)) return undefined
         const unknown = e instanceof RelayerError && e.name === 'UnknownRequest'
-        if (!unknown || !client || !landing) throw e
+        if (!unknown || !client || !connected) throw e
         const settled = await landed()
         if (!settled) throw dropped(id)
         return settled
@@ -940,7 +978,7 @@ async function settle(
       continue
     }
     if (s.status === 'cancelled') {
-      const deadline = landing?.deadline
+      const deadline = connected?.deadline
       const cancelled = () =>
         new RelayerError(200, 'Cancelled', 'the relayer cancelled it', { deadline })
       if (!client || deadline === undefined) throw cancelled()
@@ -969,10 +1007,10 @@ async function settle(
   // The balances are read at the batch's block, which the client's chain must reach first.
   async function included(s: RelayStatus, end: number) {
     const blockNumber = s.blockNumber as number
-    if (client && onboarded) await reach(BigInt(blockNumber), end)
-    const received =
-      client && onboarded ? await balances(client, onboarded, BigInt(blockNumber)) : []
-    return { txHashes: s.txHashes, blockNumber, received }
+    if (client && connected) await reach(BigInt(blockNumber), end)
+    const holdings =
+      client && connected ? await balances(client, connected, BigInt(blockNumber)) : []
+    return { txHashes: s.txHashes, blockNumber, holdings }
   }
 }
 
@@ -1006,29 +1044,24 @@ async function postRelay(http: ReturnType<typeof relayerHttp>, body: object): Pr
   }
 }
 
-type Session = { identity: Hex; admin: boolean; byProof: boolean }
-/// A key, and when its session counts as landed.
-type Settles = [Hex, (session: Session) => boolean]
-
-/// The latest block once `wallet` has code and each key's session settles.
+/// The latest block once `wallet` has code and each of `keys` a session.
 async function landedAt(
   client: PublicClient,
   wallet: Address,
-  sessions: Settles[],
+  keys: readonly Hex[],
 ): Promise<number | undefined> {
   const blockNumber = await client.getBlockNumber()
-  const code = await client.getCode({ address: wallet, blockNumber })
-  if (!code || code === '0x') return undefined
+  if (!(await hasCode(client, wallet, blockNumber))) return undefined
   const read = { address: wallet, abi: webWalletAbi, functionName: 'sessionOf' } as const
   const of = (key: Hex) => client.readContract({ ...read, args: [key], blockNumber })
-  const settled = await Promise.all(sessions.map(async ([key, settles]) => settles(await of(key))))
-  return settled.every(Boolean) ? Number(blockNumber) : undefined
+  const sessions = await Promise.all(keys.map(of))
+  return sessions.every((s) => s.identity !== zeroHash) ? Number(blockNumber) : undefined
 }
 
 /// `wallet`'s balance of ETH (`native`) and of each of `tokens` at `blockNumber`.
 function balances(
   client: PublicClient,
-  { wallet, native, tokens }: Pick<Onboarded, 'wallet' | 'native' | 'tokens'>,
+  { wallet, native, tokens }: Pick<Connected, 'wallet' | 'native' | 'tokens'>,
   blockNumber: bigint,
 ): Promise<Holding[]> {
   const of = (token: Address) =>
@@ -1053,13 +1086,13 @@ type RelayStatus = {
   error?: unknown
 }
 
-/// A request the relayer no longer holds, its wallet not onboarded.
+/// A request the relayer no longer holds, its key not connected.
 function dropped(id: Hex): RelayerError {
   const why = 'it failed and a later request of the identity replaced it, or it was dropped'
   return new RelayerError(
     404,
     'RequestDropped',
-    `request ${id} is gone and the wallet is not onboarded: ${why}`,
+    `request ${id} is gone and the key is not connected: ${why}`,
   )
 }
 
@@ -1140,7 +1173,7 @@ function checkQuote(quote: Quote, limits: QuoteLimits, market: bigint, l1: bigin
   over('l1FeeBound', quote.l1FeeBound, l1Fee)
   const ceiling = surchargeCap(quote.minRefund, feePercentOf(feePercent, bounds.feePercent))
   over('surcharge', quote.surcharge, ceiling)
-  // A session's debt may be a lost onboarding's, over the grant's gas.
+  // A session's debt may be a lost connect's, over the grant's gas.
   const batchGas = allowance === undefined ? maxGasLimit : BigInt(MAX_GAS_LIMIT)
   over('debt', quote.debt, batchGas * maxFeePerGas + l1Fee)
   if (allowance !== undefined && quote.debt > 0n) {
@@ -1164,12 +1197,26 @@ function parseQuote(q: unknown): Quote {
   }
 }
 
-/// A refusal body's `{name, message, args?}` as a `RelayerError`.
-export function refusal(status: number, error: unknown): RelayerError {
+/// A refusal body's `{name, message, args?}` as an error. A revert carries its
+/// data: the WalletRegistry's `IdentityElsewhere` is one of ours.
+export function refusal(status: number, error: unknown): RelayerError | IdentityElsewhere {
   const e = (error ?? {}) as { name?: string; message?: string; args?: Record<string, unknown> }
   const message = e.message ?? `HTTP ${status}`
   if (e.name === 'OnboardingUnsponsored') return new OnboardingUnsponsored(status, message, e.args)
+  const wallet = elsewhereOf(e.args?.data)
+  if (wallet) return new IdentityElsewhere(wallet)
   return new RelayerError(status, e.name ?? 'Unknown', message, e.args)
+}
+
+/// The wallet revert `data` names as the identity's; undefined when it has none.
+function elsewhereOf(data: unknown): Address | undefined {
+  try {
+    const e = decodeErrorResult({ abi: walletRegistryAbi, data: data as Hex })
+    const named = e.errorName === 'IdentityElsewhere' && !isAddressEqual(e.args[0], zeroAddress)
+    return named ? e.args[0] : undefined
+  } catch {
+    return undefined
+  }
 }
 
 /// JSON over `fetch`; a non-2xx answer throws its `RelayerError`.

@@ -1,5 +1,5 @@
 /// What a handle's escrow holds, and how an approved token pays the part of the
-/// refund its claimed ETH does not: Uniswap v3's SwapRouter02 sells a signed
+/// refund the wallet's ETH does not: Uniswap v3's SwapRouter02 sells a signed
 /// token amount, the whole allowance, for at least that much WETH and unwraps
 /// all of it to the wallet.
 
@@ -118,17 +118,6 @@ export function parseHoldings(
   return body.amounts
     .filter((a) => a.chainId === chainId)
     .map((a) => ({ token: getAddress(a.token), amount: BigInt(a.amount) }))
-}
-
-/// The claim cannot repay the relayer: `held` and `required` in wei.
-export class ClaimTooSmall extends Error {
-  override readonly name = 'ClaimTooSmall'
-  constructor(
-    readonly held: bigint,
-    readonly required: bigint,
-  ) {
-    super(`the claim is worth ${held} wei, the refund needs ${required}`)
-  }
 }
 
 /// The ETH the refund needs beyond `eth`.

@@ -1,7 +1,7 @@
 {
   "name": "@libid/relayer-client",
   "version": "0.1.0",
-  "description": "Onboard a libID web wallet through the relayer in one transaction.",
+  "description": "Connect a user to their libID web wallet with one login, in one relayed transaction.",
   "license": "(MIT OR Apache-2.0)",
   "repository": {
     "type": "git",

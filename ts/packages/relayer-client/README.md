@@ -1,83 +1,123 @@
 # @libid/relayer-client
 
-Onboards a libID web wallet through the relayer in one transaction, signs
-a new key in to it the same way (see "Sign in"), and relays a limited
-session's batches (see "An agent's session"). The onboarding
-transaction creates the wallet, links the identity with a genesis key as
-admin, binds the identity privately in the `IdentityRegistry`, claims the
-handle's `HandleEscrow` funds into the wallet, swaps an approved token for ETH
-when the claimed ETH falls short, and repays the relayer in ETH. The wallet
-starts with no ETH; the user pays nothing up front.
+Connects a user to their libID web wallet with one login, in one relayed
+transaction, and relays a limited session's batches (see "An agent's
+session"). The transaction creates the wallet if the identity has none, adds a
+session of a new key, links the identity's handle to the wallet in the
+`IdentityRegistry`, claims the handle's `HandleEscrow` funds into the wallet,
+swaps an approved token for ETH when the wallet's ETH falls short, and repays
+the relayer in ETH.
 
 ## Use
 
-Two steps, because the ceremony's proof commits the wallet and the key.
+The login commits the new key and its policy, and no wallet: the page needs to
+know neither who signs in nor whether they have a wallet.
 
 ```ts
-import { idNode } from '@libid/contracts'
-import {
-  onboard,
-  onboardingTransactionData,
-  relayerConfig,
-  waitFor,
-  walletAddress,
-} from '@libid/relayer-client'
+import { connect, connectTransactionData, relayerConfig, waitFor } from '@libid/relayer-client'
 
-// 1. Before the ceremony: what the proof commits.
-const config = await relayerConfig(relayerUrl)
-const node = idNode('x', xUserId)
-const wallet = await walletAddress(client, config.factory, platformId, node)
-const transactionData = onboardingTransactionData({ chainId: config.chainId, wallet, key, policy })
+// 1. Before the ceremony: what the login commits.
+const { chainId, registry } = await relayerConfig(relayerUrl)
+const transactionData = connectTransactionData({ chainId, registry, key, policy })
 // ... run the ceremony with `transactionData` under OPERATIONS_DOMAIN ...
 
-// 2. After it: quote, sign, relay.
-const onboarded = await onboard({
+// 2. After it: `idNode` and `handleNode` are the ceremony result's `identity`.
+const connected = await connect({
   relayerUrl,
   client,
   proof: { platformId, verifierVersion, payload },
-  idNode: node,
+  idNode,
+  handleNode,
   signer: { key, sign: (digest) => kms.sign(digest) },
   policy,
   identityRegistry,
   escrow,
-  handleNode,
 })
-const { received } = await waitFor(relayerUrl, onboarded.id, { client, onboarded })
+const { holdings } = await waitFor(relayerUrl, connected.id, { client, connected })
 ```
 
-`client` is a viem `PublicClient` on the relayer's chain. The signer holds the
-genesis key: `key` is its session key, 20 bytes for ECDSA, and `sign` returns
-a 65-byte signature of the digest. The client never sees a private key.
+`client` is a viem `PublicClient` on the relayer's chain. `key` is the new
+session key, 20 bytes for ECDSA, and `sign` returns a 65-byte signature of the
+digest. The client never sees a private key. The new key alone signs the batch,
+which it may only under an admin policy on a wallet of threshold 1.
 
-The genesis key is a throwaway: generate it in memory, keep it until the
-onboarding is included (the proof commits it, and a failed relay needs it
-again), then drop it. It is never revoked; later access is by X login
-(`addSessionByLogin`), and at quorum 1 a login session acts fully.
+The wallet is the one the `WalletRegistry` gives the identity (`walletFor`):
 
-`session: {key, policy}` adds a second key in the same batch, right after
-the link: the wallet's `addSession` for the genesis identity, active from the
-next second. A server that holds both keys keeps the second, under a limited
-policy, and drops the genesis key once the onboarding lands. `onboard`
-returns its key as `session`; `waitFor` with the onboarding settles a
-dropped request only once that session exists too.
+| The identity                          | The wallet                              |
+| ------------------------------------- | --------------------------------------- |
+| is new                                | its first address, created by the batch |
+| has a wallet                          | that wallet                             |
+| is linked to another identity's wallet | that wallet                             |
 
-`handleNode` is an input: the ceremony's result names the handle
-(`handleNode('x', handle)` from `@libid/contracts`). Reading it from the
-proof would take each payload format's layout or a second `verify` call.
+`created` says which. When the registry names a contract that is no wallet of
+the factory's, `connect` throws `IdentityElsewhere { wallet }` before it
+quotes: the relayer sends for those wallets alone, and the login goes nowhere
+else. The registry refuses a proof that would give the identity a second
+wallet with the same error, from `connect`, `waitFor` or any relayed link.
 
-`onboard`:
+### The handle
 
-1. Reads the relayer's config, the link fee (`WalletRegistry.quoteFor`), the
-   factory's latest release, the chain's time, and what the escrow holds for
-   the handle of the chain's coin and each approved token
+`handle` says where payments to the handle go once the batch lands:
+
+- `linked`: to this wallet. The batch links it, unless it already is, and
+  claims what waits in the escrow.
+- `elsewhere`: the identity is linked to another address and stays there, and
+  the escrow is not claimed. The user still connects.
+- `unlinked`: this network's `IdentityRegistry` takes no link from a login that
+  names no wallet: it has no `walletRegistry()`, or another one. The user still
+  connects, and payments keep waiting in the escrow.
+
+### Repaying the relayer
+
+The refund comes from the wallet's own ETH, what the batch claims, and a swap
+of one approved token when those fall short; the user pays nothing up front.
+An identity with nothing waiting and no ETH at its wallet's address cannot
+repay: `connect` throws `BalanceTooLow {held, required}`, in wei, before
+relaying. ETH sent to `walletFor(client, registry, platformId, idNode)` counts,
+before the wallet exists too.
+
+### Other networks
+
+Each network has its own registry, so an identity linked to a wallet on one is
+new on another. Before a `connect` that would create a wallet, ask the others:
+
+```ts
+const elsewhere = await walletsOf(networks, platformId, idNode) // [{ chainId, wallet }]
+```
+
+`networks` is a `{ client, registry }` per network. It rejects when one cannot
+be read: unknown is not "none".
+
+### A second key
+
+`session: {key, policy}` adds a second key in the same batch, right after the
+login: the wallet's `addSession` for the same identity, active from the next
+second. A server that holds both keys keeps the second, under a limited policy,
+and drops the login's key once the batch lands. `connect` returns its key as
+`session`; `waitFor` settles a dropped request only once that session exists
+too.
+
+### Leaving a lost wallet
+
+`salt` picks the identity's wallet at another salt, for a wallet lost to
+someone else: the login then names that wallet, so pass its address
+(`walletAddress(client, factory, platformId, idNode, salt)`) to
+`connectTransactionData` as `wallet`. This is the one `connect` that moves a
+handle's link: from the wallet the registry gave the identity until then, and
+from no other address.
+
+### What `connect` does
+
+1. Reads the relayer's config, the wallet and its state, the login fee
+   (`WalletRegistry.quoteFor`), the handle's link, the chain's time, and what
+   the escrow holds for the handle of the chain's coin and each approved token
    (`HandleEscrow.escrowed`).
 2. Claims the escrow's ETH and every approved token held; the one the quoter
-   values highest pays the swap. With none of them, it throws `ClaimTooSmall`.
-   Tokens outside the table stay in the escrow.
+   values highest pays the swap. Tokens outside the table stay in the escrow.
 3. Drafts the batch at zero call gas floors and no refund, signed by a
-   throwaway key, and quotes it. When the claimed ETH is under the refund `R`
-   (the link fee plus the quote's `minRefund`, `surcharge` and `debt`), it
-   drafts the swap that covers the
+   throwaway key, and quotes it. When the wallet's ETH, with
+   what it claims, is under the refund `R` (the login fee plus the quote's
+   `minRefund`, `surcharge` and `debt`), it drafts the swap that covers the
    difference and quotes again, so a swap is priced only when it runs. A
    swap drafted stays in the batch, even when the second quote's `R` no
    longer needs it.
@@ -114,94 +154,47 @@ proof would take each payload format's layout or a second `verify` call.
    shortfall, plus `slippageBps` (100 by default) up to what the escrow holds,
    for at least the shortfall in ETH. It approves exactly that amount, which the swap spends whole, so no
    allowance is left. The surplus ETH stays in the wallet. When the token
-   amount the quoter asks for is over what the escrow holds, it throws `ClaimTooSmall {held, required}`,
-   both in wei.
+   amount the quoter asks for is over what the escrow holds, it throws `BalanceTooLow`.
 6. Relays it, posting the same body again, up to three times in all, after a
    network error or a `408` or `5xx` answer: a lost answer leaves no request
    without its id. On `GasLimitTooLow` it prices again from step 3, swap
    included, and signs once more.
 
-It returns the request `id`, the `wallet`, the genesis session `key`, the
-`quote`, the batch's `deadline` (Unix seconds), the claimed `tokens` (`native` is the chain's coin), and the refund's
-parts: `linkFee`, `gasRefund` (`minRefund`), `surcharge`, `debt` and
-`swapped` (`{token, amountIn, ethOutMin}`). With `client`
-and the onboarding, `waitFor` also returns `received`: what the new wallet
-holds of ETH and of each claimed token at the inclusion block, net of the
-swap and the refund. The relayer drops a paid request `receipt_lag_blocks`
-after its receipt: polled later, the id is `UnknownRequest`, and `waitFor`
-with `client` and the onboarding reads the chain instead, settled once the
-wallet has code and `key` is its admin session (at the latest block, with no
-`txHashes`). While it is not, `waitFor` throws `RequestDropped` at once: the
-request failed and a later one of the identity replaced it, or it was
-dropped. Relay again. `waitFor` polls through network errors and `408` or
+It returns the request `id`, the `wallet`, `created`, `handle`, the session
+`key`, the `quote`, the batch's `deadline` (Unix seconds), the claimed `tokens`
+(`native` is the chain's coin), and the refund's parts: `loginFee`, `gasRefund`
+(`minRefund`), `surcharge`, `debt` and `swapped` (`{token, amountIn,
+ethOutMin}`). With `client` and `connected`, `waitFor` also returns `holdings`:
+what the wallet holds of ETH and of each claimed token at the inclusion block,
+net of the swap and the refund. The relayer drops a paid request
+`receipt_lag_blocks` after its receipt: polled later, the id is
+`UnknownRequest`, and `waitFor` with `client` and `connected` reads the chain
+instead, settled once the wallet has code and `key` its session (at the latest
+block, with no `txHashes`). While it has not, `waitFor` throws `RequestDropped`
+at once: the request failed and a later one of the identity replaced it, or it
+was dropped. Relay again. `waitFor` polls through network errors and `408` or
 `5xx` answers until its timeout. A cancelled batch may still land, sent by
-anyone, until its deadline: with `client` and the onboarding, `waitFor`
-waits for a block past it, then settles from the chain as above or throws
-`Cancelled`; without them it throws `Cancelled` at once, with
-`args.deadline`.
+anyone, until its deadline: with `client` and `connected`, `waitFor` waits for
+a block past it, then settles from the chain as above or throws `Cancelled`;
+without them it throws `Cancelled` at once, with `args.deadline`.
 
 A refusal throws `RelayerError` with the HTTP `status` and the relayer's
 `name`, `message` and `args`; `IdentityBusy` carries the request in flight as
 `args.id`. `DeadlineTooFar` means the batch was signed to expire after
-`args.max`, which `onboard`'s deadline, `validUntil` plus the config's
-`queueWaitSeconds` and `inclusionWindowSeconds`, does not. A quote refused
-as `LinkSessionRefused` means the proof is not this wallet's genesis
-identity. `SignInMissing` means the batch is neither a sign-in nor a
-session-only batch of an existing wallet; `onboard`'s link of a new wallet is
-a sign-in. `OnboardingUnsponsored` (HTTP 400), its own subclass of
-`RelayerError`, means the relayer sponsors no onboarding on its network, as
-on Ethereum. An identity with a debt may still onboard: the quote's `debt` is
-part of `R`, so the onboarding repays it. `waitFor` throws on a reverted inclusion, a failure or a
-cancellation.
-
-Assumption: the claim page knows the X user id before the ceremony (from the
-Grok mention), so it can compute `idNode` and the wallet address that the
-proof must commit.
-
-## Sign in
-
-A new key signs in to an existing wallet in one relayed transaction, repaid
-from the wallet's own ETH.
-
-```ts
-// 1. Before the ceremony: what the login proof commits, under ADD_SESSION_DOMAIN.
-const transactionData = signInTransactionData({ chainId: config.chainId, wallet, key, policy })
-
-// 2. After it.
-const signedIn = await signIn({
-  relayerUrl,
-  client,
-  wallet,
-  proof: { platformId, verifierVersion, payload },
-  signer: { key, sign: (digest) => kms.sign(digest) },
-  policy,
-})
-await waitFor(relayerUrl, signedIn.id, { client, signedIn })
-```
-
-The batch is `signInBatch`: the wallet's `addSessionByLogin` of the new key at
-its head, then the refund, the login fee plus the quote's `minRefund`,
-`surcharge` and `debt`. A login at the head
-of the wallet's own batch is active in that block, so the new key alone signs
-the batch, under the wallet's `eip712Domain()` and nonce. Quorum counts the
-admin platforms among the signers, so the new key reaches it alone only under
-an admin policy on a wallet of threshold 1; a sign-in below quorum is not
-relayed. `signIn` checks the quote against `bounds` as `onboard` does, and
-throws `BalanceTooLow {held, required}`, in wei,
-before relaying when the wallet's ETH is under the refund. It posts again and
-quotes again as `onboard` does, and returns the request `id`, `key`, `quote`,
-`deadline`, `loginFee`, `gasRefund`, `surcharge` and `debt`. As the refund
-carries the identity's `debt`, a sign-in repays it; the relayer admits a
-sign-in of an identity with a debt when its refund covers it.
-Once the request is dropped, `waitFor`
-with `signedIn` settles when the key has a login's session.
-The relayer holds one request per identity: right after the wallet's
-onboarding or an earlier sign-in, `signIn` is `IdentityBusy` until that
-request's row is dropped, `receipt_lag_blocks` after its receipt.
+`args.max`, which `connect`'s deadline, `validUntil` plus the config's
+`queueWaitSeconds` and `inclusionWindowSeconds`, does not. `SignInMissing`
+means the batch is neither a login nor a session-only batch of an existing
+wallet. `OnboardingUnsponsored` (HTTP 400), its own subclass of `RelayerError`,
+means the relayer creates no wallet on its network, as on Ethereum. An identity
+with a debt may still connect: the quote's `debt` is part of `R`, so the batch
+repays it. `waitFor` throws on a reverted inclusion, a failure or a
+cancellation. The relayer holds one request per identity: right after an
+earlier one, `connect` is `IdentityBusy` until that request's row is dropped,
+`receipt_lag_blocks` after its receipt.
 
 ### Holdings
 
-`onboard` reads the escrow from the chain with
+`connect` reads the escrow from the chain with
 `escrowHoldings(client, escrow, tokens)`. `indexerHoldings(url)` reads the
 usernames-indexer's `GET /v1/escrow/node/{node}?chain=`, every page, for a
 page that lists what a handle holds; it lags the chain and misses the
@@ -247,7 +240,7 @@ run it.
 ## An agent's session
 
 `agentPolicy` is a limited policy for an agent that tips handles from the
-user's wallet, for `onboard`'s `session`, and the grant `relaySession` sends
+user's wallet, for `connect`'s `session`, and the grant `relaySession` sends
 its batches under:
 
 ```ts
@@ -261,7 +254,7 @@ const agent = agentPolicy({
   l1Fee: parseEther('0.00001'),
   tokens: [{ token: usdc, amount: 10_000_000n }],
 })
-await onboard({ ...onboarding, session: { key: agentKey, policy: agent.policy } })
+await connect({ ...login, session: { key: agentKey, policy: agent.policy } })
 
 // Later, each batch:
 const sent = await relaySession({
@@ -283,7 +276,7 @@ on each listed token, and the refund: a plain transfer to the relayer
     (maxGasLimit × maxFeePerGas + l1Fee) × (100 + feePercent) / 100
 
 `maxFeePerGas` and `l1Fee` are the agent's caps, in wei (`l1Fee` is 0 on
-Ethereum); `feeCapOf(baseFee + tip)` is the fee cap `onboard` holds a quote
+Ethereum); `feeCapOf(baseFee + tip)` is the fee cap `connect` holds a quote
 to by default; `maxGasLimit` and `feePercent` are the config's
 `sessionGasLimit`, at most 2^24, and `feePercent`, at most `FEE_PERCENT`, at
 grant time unless set. Its
@@ -314,7 +307,7 @@ sending key: a relayer that rotates it breaks every session's refund.
 `@libid/contracts`) with the session's key alone, proves each call under the
 scope (a call outside it throws), and relays `executions` followed by the
 refund calls, split at the leaf's `maxValue`, which pay the quote's
-`minRefund`, `surcharge` and `debt`. It checks the quote as `onboard` does,
+`minRefund`, `surcharge` and `debt`. It checks the quote as `connect` does,
 with the grant's `maxGasLimit`, `maxFeePerGas`, `l1Fee` and `feePercent` in
 place of those of the caller's `bounds`, so a later config cannot raise the
 surcharge. It refuses to sign a refund call over the leaf's `maxValue`, and
@@ -323,7 +316,7 @@ value `executions` send.
 
 When the identity owes the relayer for a batch that did not repay, the
 relayer takes only a batch that repays it: a session's repay batch, or a
-sign-in or onboarding whose refund covers the debt. It answers a quote or a
+connect whose refund covers the debt. It answers a quote or a
 relay of any other batch `DebtOwed {debt}` (HTTP 402). On that answer, or on a quote with a
 `debt`, `relaySession` relays refund calls alone instead, split at the leaf's
 `maxValue`, covering the debt and their own cost, and signs nothing for the
@@ -337,17 +330,16 @@ reads the wallet again and relays `executions` after all, with `repay: false`.
 If the identity owes again by then, it throws a `RelayerError` named
 `DebtOwed`.
 
-The debt is the identity's, from any of its batches: a lost onboarding or
-sign-in costs up to the relayer's `max_gas_limit` of gas, plus the value it
+The debt is the identity's, from any of its batches: a lost connect costs up to the relayer's `max_gas_limit` of gas, plus the value it
 fronted. `relaySession` refuses a debt over one batch's cost at
 `MAX_GAS_LIMIT` gas and the grant's fee and L1 bounds, as `QuoteOutOfBounds`,
-so a lost onboarding can still be repaid. The session pays the debt from its
+so a lost connect can still be repaid. The session pays the debt from its
 native allowance: it throws `DebtTooLarge {debt, cap}` when the debt plus the
 repay's own refund is over the native allowance a period, `cap` being that
 allowance less the repay's own refund. What is left of the allowance this period is the wallet's to
 enforce; the relayer simulates each batch before sending it and refuses one
-the wallet would revert. A debt too large for a session is repaid by signing
-in: `signIn`'s refund includes it. A grant whose refund leaf is 0
+the wallet would revert. A debt too large for a session is repaid by a
+`connect`, whose refund includes it. A grant whose refund leaf is 0
 wei throws `ZeroRefundLeaf`; `agentPolicy` refuses a `maxFeePerGas`,
 `maxGasLimit` or `sessionGasLimit` of 0.
 `waitFor(relayerUrl, sent.id)` follows either request; it has no chain
@@ -357,8 +349,10 @@ repay batch that fails ends the identity's sponsorship.
 ## Known limits
 
 - Once the relayer drops a request's row, `waitFor` reads the chain, which
-  cannot tell its request from another that onboarded the same wallet, and
-  reads `received` at the latest block, not the inclusion block.
+  cannot tell its request from another that added the same key, and reads
+  `holdings` at the latest block, not the inclusion block.
+- `connect` adds a session by login. It does not link a second identity to a
+  wallet.
 
 ## Install
 
