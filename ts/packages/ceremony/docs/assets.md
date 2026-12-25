@@ -127,7 +127,11 @@ requests remain untouched.
 Completed bodies use one shared immutable-asset cache namespace; there is no
 per-release cache deletion. Repeated URLs remain reusable across platforms and
 rebuilds. The proof worker keeps decompressed BN254 G1 points in IndexedDB under bb.js's
-`g1Data` key; Cache Storage keeps only the raw CRS files.
+`g1Data` key; Cache Storage keeps only the raw CRS files. What the prover takes from the
+browser's store is checked like a download: each CRS file against the SHA-256 in its URL,
+the decompressed points against `DECOMPRESSED_G1_SHA256` in
+[parameters.ts](../src/barretenberg/parameters.ts). A copy that does not match is dropped
+and loaded anew.
 
 Navigation destroys the Prefetch document, not the Worker's pending requests.
 If the Worker terminates, later requests reuse completed entries and fetch

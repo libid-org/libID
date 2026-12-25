@@ -3,12 +3,14 @@ import { bytesToHex } from '@noble/hashes/utils.js'
 import initACVM, { executeProgram } from '@noir-lang/acvm_js'
 import { Noir } from '@noir-lang/noir_js'
 import initAbi from '@noir-lang/noirc_abi'
-import { get, set } from 'idb-keyval'
+import { del, get, set } from 'idb-keyval'
+import { matchesPin, sha256Hex } from '../assets/download.js'
+import { AssetStorage } from '../assets/storage.js'
 import { errorMessage, toCeremonyError } from '../errors.js'
 import { now, type OperationEvent, operation } from '../events.js'
 import { loading } from '../response.js'
 import { MIN_PROOF_THREADS, workerThreads } from '../threads.js'
-import { FIELD_BYTES, PROVING_SETTINGS } from './parameters.js'
+import { DECOMPRESSED_G1_SHA256, FIELD_BYTES, PROVING_SETTINGS } from './parameters.js'
 import type { FromWorker, Preload, RawProof, ToWorker } from './protocol.js'
 
 type Circuit = ConstructorParameters<typeof Noir>[0]
@@ -36,26 +38,44 @@ const CACHE_GRACE_MS = 1000
 const DECOMPRESSED_G1 = 'g1Data'
 const DECOMPRESSED_POINT_BYTES = 64
 
-/** One SRS file of the profile, which the root worker answers from its store. */
+/**
+ * One SRS file of the profile, which the root worker answers from its store. A stored copy that
+ * does not match the pin in `url` is dropped and the file fetched anew.
+ */
 const download = (url: string) =>
   loading(url, async () => {
-    const response = await fetch(url, { credentials: 'same-origin', redirect: 'error' })
-    if (!response.ok) throw new Error('SRS request failed')
-    return new Uint8Array(await response.arrayBuffer())
+    const request = async (init?: RequestInit) => {
+      const response = await fetch(url, { credentials: 'same-origin', redirect: 'error', ...init })
+      if (!response.ok) throw new Error('SRS request failed')
+      const bytes = new Uint8Array(await response.arrayBuffer())
+      return (await matchesPin({ url }, bytes)) ? bytes : undefined
+    }
+    const kept = await request()
+    if (kept) return kept
+    await new AssetStorage(self.location.origin, []).drop({ url })
+    const fetched = await request({ cache: 'reload' })
+    if (!fetched) throw new Error('SRS file does not match its pin')
+    return fetched
   })
 
-/** Stored decompressed points, a larger set's prefix included; else the compressed download. */
+/**
+ * Stored decompressed points, a larger set's prefix included, if they match their pin; else the
+ * compressed download.
+ */
 async function g1Points(points: number, url: string): Promise<Uint8Array> {
   const size = points * DECOMPRESSED_POINT_BYTES
-  let stored: Uint8Array | undefined
+  let stored: Uint8Array<ArrayBuffer> | undefined
   try {
-    stored = await get<Uint8Array>(DECOMPRESSED_G1)
+    stored = await get(DECOMPRESSED_G1)
   } catch {
     // idb-keyval opens IndexedDB synchronously, so a missing or refused one can throw here too.
   }
-  // bb tells the two forms apart by length, so it takes exactly this many points.
-  if (stored && stored.length >= size)
-    return stored.length === size ? stored : stored.slice(0, size)
+  if (stored instanceof Uint8Array && stored.length >= size) {
+    // bb tells the two forms apart by length, so it takes exactly this many points.
+    const own = stored.length === size ? stored : stored.slice(0, size)
+    if ((await sha256Hex(own)) === DECOMPRESSED_G1_SHA256[points]) return own
+    await del(DECOMPRESSED_G1).catch(() => {})
+  }
   return download(url)
 }
 

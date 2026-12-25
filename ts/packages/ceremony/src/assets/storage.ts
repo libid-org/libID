@@ -121,6 +121,16 @@ export class AssetStorage {
     }
   }
 
+  /** Forget the stored copy of `spec`, so its next load fetches it. */
+  async drop(spec: AssetRequest): Promise<void> {
+    try {
+      const cache = await this.openCache()
+      await cache.delete(this.storageKey(spec))
+    } catch {
+      /* Without storage no copy serves the next load. */
+    }
+  }
+
   private async cachedPrefix(cache: Cache, spec: AssetRequest) {
     if (!isG1(spec)) return
     const other = this.prefixes.find((r) => r.bytes !== spec.bytes)

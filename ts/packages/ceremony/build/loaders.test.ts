@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { gunzipSync } from 'node:zlib'
+import { DECOMPRESSED_G1_SHA256, G1_POINT_BYTES } from '../src/barretenberg/parameters.ts'
 import type { DistributionMetadata } from './distribution.ts'
 import { builtArtifacts } from './testing.ts'
 
@@ -25,6 +27,33 @@ const select = (name: string) => {
   assert.ok(request, `Missing ${name}`)
   return request
 }
+
+test('the decompressed points of each published G1 file match their pin', async () => {
+  const { Barretenberg, BackendType }: typeof import('@aztec-foundation/bb.js') = await import(
+    pathToFileURL(require.resolve('@aztec-foundation/bb.js')).href
+  )
+  const published = new Set(
+    Object.values(metadata.requestsByProfile)
+      .flat()
+      .map(({ url }) => url),
+  )
+  const file = (url: string) => new Uint8Array(readFileSync(join(out, 'public', url)))
+  const g2Point = file(select('g2.dat').url)
+  const pins: Record<number, string> = {}
+  for (const url of published) {
+    if (!url.endsWith('/g1_compressed.dat')) continue
+    const g1 = file(url)
+    const numPoints = g1.length / G1_POINT_BYTES
+    const api = await Barretenberg.new({ backend: BackendType.Wasm, skipSrsInit: true })
+    try {
+      const { pointsBuf } = await api.srsInitSrs({ pointsBuf: g1, numPoints, g2Point })
+      pins[numPoints] = createHash('sha256').update(pointsBuf).digest('hex')
+    } finally {
+      await api.destroy()
+    }
+  }
+  assert.deepEqual(DECOMPRESSED_G1_SHA256, pins)
+})
 
 // These observing stubs never contact external hosts. They test the dependency loaders, not
 // proving: the engine's own SRS loading has its unit tests, and real proofs run in browsers.
