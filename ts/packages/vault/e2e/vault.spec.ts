@@ -236,6 +236,7 @@ test.describe('Cross-engine Vault E2E (Chromium, Firefox, WebKit)', () => {
           response: make(type, {
             authenticatorData,
             getAuthenticatorData: () => authenticatorData,
+            userHandle: null,
           }),
           getClientExtensionResults: () => ({
             prf: { enabled: true, results: { first: new Uint8Array(32).fill(7).buffer } },

@@ -78,12 +78,20 @@ export interface KeyFields<T extends string = string> {
 /** Stored key record in the `keys` object store, combining common fields with its key type's own fields. */
 export type KeyRecord<T extends string = string> = KeyFields<T> & Readonly<Fields>
 
-/** Request passed to `KeyType.generate`. */
-export interface NewKeyRequest {
-  readonly scope: string
-  readonly label?: string
+/** What a key type needs to prompt the user. */
+export interface PromptContext {
+  /** Relying party ID of the passkeys. */
+  readonly rpId: string
   /** Aborted by `Vault.close()`; cancels an open prompt. */
   readonly signal: AbortSignal
+}
+
+/** Request passed to `KeyType.generate`. */
+export interface NewKeyRequest extends PromptContext {
+  readonly scope: string
+  readonly label?: string
+  /** Only for a key type with `takesAppData`. */
+  readonly appData?: Bytes
 }
 
 /** Freshly generated key material ready to be serialized into its stored record part. */
@@ -128,7 +136,7 @@ export type KeyType<
     | {
         readonly canAdd: true
         /** Starts a prompt before any await to discover an existing external key in `scope`. */
-        add(scope: string, signal: AbortSignal): Promise<PresentedKey<Part>>
+        add(scope: string, context: PromptContext): Promise<PresentedKey<Part>>
       }
   )
 
@@ -138,6 +146,8 @@ export interface KeyTypeBase<
   Info extends object,
   SignOpts,
 > {
+  /** Whether a key can carry a few bytes of the app's own, given to `generate()`. */
+  readonly takesAppData: boolean
   /** Names of stored record fields owned by this key type beyond `KeyFields`. */
   readonly fields: readonly string[]
   /** Parses and validates this key type's stored record fields; throws `corrupted` on any defect. */
@@ -162,7 +172,7 @@ export interface KeyTypeBase<
     data: Bytes,
     load: () => Promise<StoredKey<Part>>,
     options: SignOpts,
-    signal: AbortSignal,
+    context: PromptContext,
     identity: Bytes | undefined,
   ): Promise<Sig>
   /** Re-seals the stored key during `protect()`; returns `undefined` when nothing in it is sealed. */

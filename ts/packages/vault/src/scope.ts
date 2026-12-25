@@ -1,10 +1,11 @@
 import { type Bytes, copyBytes, equalBytes, isUint8Array } from './bytes.js'
 import type { Changes } from './changes.js'
 import type { Connection } from './connection.js'
-import { FORMAT_VERSION } from './db.js'
 import { VaultError, webCryptoError } from './errors.js'
+import { MAX_APP_DATA_LENGTH } from './key-types/passkey.js'
 import {
   type AddableKeyTypeName,
+  type AppDataKeyTypeName,
   type InfoOf,
   isKeyTypeName,
   type KeyTypeName,
@@ -14,6 +15,7 @@ import {
 } from './key-types.js'
 import { corrupted, type Fields } from './readers.js'
 import {
+  createKeyRecord,
   createUnprotectedHeader,
   isLabel,
   keyId,
@@ -30,7 +32,7 @@ import {
   listKeyRecords,
   putHeader,
 } from './storage.js'
-import type { HeaderRecord, KeyFields, KeyRecord, NewKey, StoredKey } from './types.js'
+import type { KeyRecord, NewKey, PresentedKey, StoredKey } from './types.js'
 import type { Unlock } from './unlock.js'
 
 const ADD_FAILED = 'The browser failed to add the presented key'
@@ -84,10 +86,22 @@ export interface KeyList {
   readonly unreadable: UnreadableKey[]
 }
 
-export interface GenerateOptions {
+export interface AddOptions {
   /** Well-formed UTF-16 string of 1 to 256 code units; immutable after creation. */
   readonly label?: string
 }
+
+export type GenerateOptions<T extends KeyTypeName = KeyTypeName> = AddOptions &
+  (T extends AppDataKeyTypeName
+    ? {
+        /**
+         * 1 to 40 bytes the passkey carries for good, such as the address of the account it is for:
+         * `add()` returns them on a device that knows nothing else. Whoever provides the passkey can
+         * read them.
+         */
+        readonly appData?: Uint8Array
+      }
+    : unknown)
 
 /** Signature produced by `Scope.sign`, discriminated by key type. */
 export type Signature<T extends KeyTypeName = KeyTypeName> = {
@@ -128,17 +142,23 @@ export class Scope {
    */
   async generate<T extends KeyTypeName>(
     type: T,
-    options: GenerateOptions = {},
+    options?: GenerateOptions<T>,
   ): Promise<KeyInfo<T>> {
     if (!isKeyTypeName(type)) throw new TypeError(`Unknown key type: ${String(type)}`)
-    const label = readLabelOption(options)
+    const kind = keyType(type)
+    const { label, appData } = readKeyOptions(options, kind.takesAppData)
     const { signal } = this.#connection
     signal.throwIfAborted()
     const check = this.#unlock.checkMayStore()
     if (check) await check
-    const request = { scope: this.#name, signal, ...(label !== undefined && { label }) }
     const key = await this.#fromKeyType(
-      keyType(type).generate(request),
+      kind.generate({
+        scope: this.#name,
+        rpId: this.#unlock.rpId,
+        signal,
+        ...(label !== undefined && { label }),
+        ...(appData && { appData }),
+      }),
       'The browser failed to generate a key',
     )
     const { record } = await this.#store(type, label, key, false)
@@ -152,29 +172,21 @@ export class Scope {
    * already holds this key, verifies the stored public key against the presented assertion and
    * returns it without a second prompt.
    */
-  async add<T extends AddableKeyTypeName>(
-    type: T,
-    options: GenerateOptions = {},
-  ): Promise<KeyInfo<T>> {
+  async add<T extends AddableKeyTypeName>(type: T, options?: AddOptions): Promise<KeyInfo<T>> {
     if (!isKeyTypeName(type)) throw new TypeError(`Unknown key type: ${String(type)}`)
     const kind = keyType(type)
     if (!kind.canAdd) {
       throw new TypeError(`A key of type ${type} cannot be added, only generated`)
     }
-    const label = readLabelOption(options)
+    const { label } = readKeyOptions(options, false)
     const { signal } = this.#connection
     signal.throwIfAborted()
     const check = this.#unlock.checkMayStore()
     if (check) await check
-    const presented = await this.#fromKeyType(kind.add(this.#name, signal), ADD_FAILED)
-    const id = keyId(this.#name, type, presented.identity)
-    const stored = await this.#read(id)
-    if (stored) {
-      if (!presented.verifyStored(stored.record)) {
-        throw corrupted(`stored key ${id} does not match the presented credential`)
-      }
-      return keyInfo(stored.record) as KeyInfo<T>
-    }
+    const context = { rpId: this.#unlock.rpId, signal }
+    const presented = await this.#fromKeyType(kind.add(this.#name, context), ADD_FAILED)
+    const stored = await readPresented(this.#unlock, this.#name, type, presented)
+    if (stored) return keyInfo(stored) as KeyInfo<T>
     const key = await this.#fromKeyType(presented.complete(), ADD_FAILED)
     const { record, created } = await this.#store(type, label, key, true)
     if (created) this.#changes.notify()
@@ -237,7 +249,8 @@ export class Scope {
       }
       return stored
     }
-    const signature = await kind.sign(message, load, parsedOptions, signal, refIdentity)
+    const context = { rpId: this.#unlock.rpId, signal }
+    const signature = await kind.sign(message, load, parsedOptions, context, refIdentity)
     signal.throwIfAborted()
     return { ...signature, type } as Signature<K['type']>
   }
@@ -295,7 +308,9 @@ export class Scope {
         const before = await this.#unlock.header()
         this.#unlock.assertMayStore(before)
         const header = before ?? (await createUnprotectedHeader())
-        const record = await this.#sealRecord(type, label, header, key)
+        const seal =
+          header.kind === 'none' ? sealDirect(header.key) : sealHybrid(header.wrappingPublicKey)
+        const record = await createKeyRecord(type, this.#name, label, key, seal)
         return this.#unlock.transact('readwrite', async (tx, current) => {
           if (reuseExisting && current) {
             const existing = await getKeyRecord(tx, record.scope, record.id)
@@ -322,27 +337,6 @@ export class Scope {
     }
   }
 
-  async #sealRecord(
-    type: KeyTypeName,
-    label: string | undefined,
-    header: HeaderRecord,
-    key: NewKey,
-  ): Promise<KeyRecord<KeyTypeName>> {
-    const scope = this.#name
-    const fields: KeyFields<KeyTypeName> = {
-      v: FORMAT_VERSION,
-      scope,
-      id: keyId(scope, type, key.identity),
-      type,
-      publicKey: key.publicKey,
-      createdAt: Date.now(),
-      ...(label !== undefined && { label }),
-    }
-    const seal =
-      header.kind === 'none' ? sealDirect(header.key) : sealHybrid(header.wrappingPublicKey)
-    return { ...fields, ...(await key.part(fields, seal)) }
-  }
-
   /** Awaits a key type's work, passing on `TypeError`s and `close()`, and classifying the rest. */
   async #fromKeyType<T>(pending: Promise<T>, message: string): Promise<T> {
     try {
@@ -355,24 +349,52 @@ export class Scope {
   }
 }
 
-function readLabelOption(options: unknown): string | undefined {
+/** Reads the stored record of a key the user presented, or `undefined` if the scope has none. */
+export async function readPresented(
+  unlock: Unlock,
+  scope: string,
+  type: KeyTypeName,
+  presented: PresentedKey,
+): Promise<KeyRecord<KeyTypeName> | undefined> {
+  const id = keyId(scope, type, presented.identity)
+  const value = await unlock.transact('readonly', (tx) => getKeyRecord(tx, scope, id))
+  if (value === undefined) return undefined
+  const record = parseKeyRecord(value)
+  if (!presented.verifyStored(record)) {
+    throw corrupted(`stored key ${id} does not match the presented credential`)
+  }
+  return record
+}
+
+/** Validates what an app may set on a new key; `appData` is a copy. */
+export function readKeyOptions(
+  options: unknown = {},
+  takesAppData: boolean,
+): { readonly label?: string; readonly appData?: Bytes } {
   if (typeof options !== 'object' || options === null || Array.isArray(options)) {
     throw new TypeError('options must be an object')
   }
-  const obj = options as Record<string, unknown>
-  for (const key of Object.keys(obj)) {
-    if (key !== 'label') throw new TypeError(`Unknown option: ${key}`)
-  }
-  const { label } = obj
+  const { label, appData, ...others } = options as Record<string, unknown>
+  const [unknown] = Object.keys(others)
+  if (unknown !== undefined) throw new TypeError(`Unknown option: ${unknown}`)
   if (label !== undefined && !isLabel(label)) {
     throw new TypeError(
       `A label must be a well-formed string of 1 to ${MAX_LABEL_LENGTH} UTF-16 code units`,
     )
   }
-  return label
+  if (appData === undefined) return label === undefined ? {} : { label }
+  if (!takesAppData) throw new TypeError('appData is only for a new passkey')
+  if (
+    !isUint8Array(appData) ||
+    appData.byteLength < 1 ||
+    appData.byteLength > MAX_APP_DATA_LENGTH
+  ) {
+    throw new TypeError(`appData must be a Uint8Array of 1 to ${MAX_APP_DATA_LENGTH} bytes`)
+  }
+  return { ...(label !== undefined && { label }), appData: copyBytes(appData) }
 }
 
-function keyInfo(record: KeyRecord<KeyTypeName>): KeyInfo {
+export function keyInfo(record: KeyRecord<KeyTypeName>): KeyInfo {
   const { id, scope, type, publicKey, label } = record
   const extra = keyType(type).info(record)
   const createdAt = new Date(record.createdAt)

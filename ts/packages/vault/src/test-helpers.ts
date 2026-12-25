@@ -129,6 +129,7 @@ export function passkeyOf(header: unknown): PasskeyIdentity & WrappedPrivateKey 
 interface StoredCredential {
   readonly id: Bytes
   readonly userId: Bytes
+  readonly rpId: string
   readonly secretKey: Bytes
   readonly publicKeySpki: Bytes
   readonly prfKey: Bytes
@@ -144,8 +145,10 @@ export interface FakeAuthenticatorConfig {
   userVerified: boolean
   /** Simulate an environment missing `AuthenticatorAttestationResponse.prototype.getAuthenticatorData`. */
   omitAuthenticatorDataOnCreate?: boolean | undefined
-  /** Simulate Safari 27.2 omitting `getPublicKey()` when extensions are present. */
-  omitPublicKeyOnCreateWithExtensions: boolean
+  /** Changes the attested credential data that `create()` returns. */
+  attestedData?: ((data: Bytes) => Uint8Array) | undefined
+  /** Leaves out the user handle where a passkey was asked for by id, as an authenticator may. */
+  omitUserHandle?: boolean | undefined
   /** Override `PublicKeyCredential.getClientCapabilities()['extension:prf']`. */
   clientCapabilityPrf: boolean | undefined
   /** `PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()`; `undefined` lacks it. */
@@ -174,20 +177,12 @@ export interface FakeAuthenticatorConfig {
   onGet?: (() => void) | undefined
 }
 
+/** Lacks `getPublicKey()`, which Safari 27.2 may leave out and Vault does without. */
 class FakeAttestationResponse {
-  readonly #publicKeySpki: Bytes | null
   readonly #authenticatorData: Bytes
-  readonly #alg: number
 
-  constructor(
-    publicKeySpki: Bytes | null,
-    authenticatorData: Bytes,
-    alg = -7,
-    omitAuthenticatorData = false,
-  ) {
-    this.#publicKeySpki = publicKeySpki
+  constructor(authenticatorData: Bytes, omitAuthenticatorData: boolean) {
     this.#authenticatorData = authenticatorData
-    this.#alg = alg
     if (omitAuthenticatorData) {
       Object.defineProperty(this, 'getAuthenticatorData', { value: undefined, configurable: true })
     }
@@ -195,14 +190,6 @@ class FakeAttestationResponse {
 
   getAuthenticatorData(): ArrayBuffer {
     return copyBytes(this.#authenticatorData).buffer
-  }
-
-  getPublicKey(): ArrayBuffer | null {
-    return this.#publicKeySpki ? copyBytes(this.#publicKeySpki).buffer : null
-  }
-
-  getPublicKeyAlgorithm(): number {
-    return this.#alg
   }
 }
 
@@ -246,7 +233,9 @@ class FakePublicKeyCredential {
 
   static getClientCapabilities: (() => Promise<Record<string, boolean | undefined>>) | undefined
   static isUserVerifyingPlatformAuthenticatorAvailable: (() => Promise<boolean>) | undefined
-  static signalUnknownCredential: ((o: { credentialId: string }) => Promise<void>) | undefined
+  static signalUnknownCredential:
+    | ((o: { rpId: string; credentialId: string }) => Promise<void>)
+    | undefined
 }
 
 export class FakeWebAuthn {
@@ -254,7 +243,6 @@ export class FakeWebAuthn {
   readonly config: FakeAuthenticatorConfig = {
     prfMode: 'inline',
     userVerified: true,
-    omitPublicKeyOnCreateWithExtensions: false,
     clientCapabilityPrf: true,
     platformAuthenticator: true,
     origin: 'https://vault.example',
@@ -288,8 +276,9 @@ export class FakeWebAuthn {
     FakePublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable =
       platformAuthenticator === undefined ? undefined : async () => platformAuthenticator
 
-    FakePublicKeyCredential.signalUnknownCredential = async ({ credentialId }) => {
-      this.forgotten.push(credentialId)
+    FakePublicKeyCredential.signalUnknownCredential = async ({ rpId, credentialId }) => {
+      const known = this.credentials.find(({ id }) => toBase64Url(id) === credentialId)
+      if (!known || known.rpId === rpId) this.forgotten.push(credentialId)
     }
 
     Object.defineProperty(globalThis, 'PublicKeyCredential', {
@@ -343,6 +332,10 @@ export class FakeWebAuthn {
     this.#savedGlobals = {}
   }
 
+  get #hostname(): string {
+    return new URL(this.config.origin).hostname
+  }
+
   deleteCredential(id: Uint8Array): void {
     const idx = this.credentials.findIndex((c) => equalBytes(c.id, id))
     if (idx !== -1) this.credentials.splice(idx, 1)
@@ -382,6 +375,7 @@ export class FakeWebAuthn {
     const cred: StoredCredential = {
       id,
       userId,
+      rpId: pk.rp.id ?? this.#hostname,
       secretKey,
       publicKeySpki,
       prfKey,
@@ -391,8 +385,8 @@ export class FakeWebAuthn {
 
     const prfInput = extractPrfInput(pk.extensions)
     const extensions: Record<string, unknown> = {}
-    if (prfInput !== undefined) {
-      if (this.config.prfMode === 'inline') {
+    if (pk.extensions && 'prf' in pk.extensions) {
+      if (this.config.prfMode === 'inline' && prfInput !== undefined) {
         const first =
           this.config.prfResultOverride !== undefined
             ? this.config.prfResultOverride.value
@@ -401,22 +395,33 @@ export class FakeWebAuthn {
           enabled: true,
           results: { first },
         }
-      } else if (this.config.prfMode === 'two-step') {
+      } else if (this.config.prfMode !== 'unsupported') {
         extensions.prf = { enabled: true }
       } else {
         extensions.prf = { enabled: false }
       }
     }
 
-    const rpId = this.config.rpIdOverride ?? new URL(this.config.origin).hostname
+    const rpId = this.config.rpIdOverride ?? pk.rp.id ?? this.#hostname
     const rpIdHash = sha256(new TextEncoder().encode(rpId))
-    const flags = 0x01 | (this.config.userVerified ? 0x04 : 0x00)
-    const authenticatorData = concatBytes(rpIdHash, Uint8Array.of(flags), new Uint8Array(4))
-    const omitPk = this.config.omitPublicKeyOnCreateWithExtensions && pk.extensions !== undefined
+    const flags = 0x41 | (this.config.userVerified ? 0x04 : 0x00)
+    // AAGUID, credential id with its length, and COSE_Key { 1: 2, 3: -7, -1: 1, -2: x, -3: y }
+    const attested = concatBytes(
+      new Uint8Array(16),
+      Uint8Array.of(id.byteLength >> 8, id.byteLength & 0xff),
+      id,
+      Uint8Array.of(0xa5, 1, 2, 3, 0x26, 0x20, 1, 0x21, 0x58, 32),
+      uncompressed.subarray(1, 33),
+      Uint8Array.of(0x22, 0x58, 32),
+      uncompressed.subarray(33),
+    )
     const response = new FakeAttestationResponse(
-      omitPk ? null : publicKeySpki,
-      authenticatorData,
-      -7,
+      concatBytes(
+        rpIdHash,
+        Uint8Array.of(flags),
+        new Uint8Array(4),
+        this.config.attestedData?.(attested) ?? attested,
+      ),
       this.config.omitAuthenticatorDataOnCreate === true,
     )
     return Promise.resolve(
@@ -441,14 +446,15 @@ export class FakeWebAuthn {
     if (!pk) return Promise.reject(new TypeError('Missing publicKey options'))
 
     const allowIds = (pk.allowCredentials ?? []).map((item) => toBytes(item.id))
+    const usable = this.credentials.filter(({ rpId }) => rpId === (pk.rpId ?? this.#hostname))
     let selected: StoredCredential | undefined
     if (this.config.forceCredentialId) {
-      selected = this.credentials.find((c) => equalBytes(c.id, this.config.forceCredentialId!))
+      selected = usable.find((c) => equalBytes(c.id, this.config.forceCredentialId!))
       this.config.forceCredentialId = undefined
     } else if (allowIds.length > 0) {
-      selected = this.credentials.find((c) => allowIds.some((id) => equalBytes(c.id, id)))
+      selected = usable.find((c) => allowIds.some((id) => equalBytes(c.id, id)))
     } else {
-      selected = this.credentials[this.credentials.length - 1]
+      selected = usable.at(-1)
     }
     if (!selected) {
       return Promise.reject(new DOMException('No matching credential', 'NotAllowedError'))
@@ -464,7 +470,7 @@ export class FakeWebAuthn {
         ...this.config.clientData,
       }),
     )
-    const rpId = this.config.rpIdOverride ?? new URL(this.config.origin).hostname
+    const rpId = this.config.rpIdOverride ?? selected.rpId
     const rpIdHash = sha256(new TextEncoder().encode(rpId))
     const flags = 0x01 | (this.config.userVerified ? 0x04 : 0x00)
     const counter = new Uint8Array(4)
@@ -495,7 +501,8 @@ export class FakeWebAuthn {
       authenticatorData,
       clientDataJSON: copyBytes(clientDataJSON),
       signature,
-      userHandle: copyBytes(selected.userId),
+      userHandle:
+        this.config.omitUserHandle && allowIds.length > 0 ? null : copyBytes(selected.userId),
     })
     return Promise.resolve(
       new FakePublicKeyCredential(

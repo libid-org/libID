@@ -55,6 +55,7 @@ export type SealedKeyType<Sig extends object = SealedSignature, SignOpts = undef
   SignOpts
 > & {
   readonly canAdd: false
+  readonly takesAppData: false
 }
 
 /** Wraps a `SealedScheme` into a full pluggable `KeyType` with sealing, AAD, and post-sign verification. */
@@ -63,6 +64,7 @@ export function sealedKeyType<Sig extends object = SealedSignature, SignOpts = u
 ): SealedKeyType<Sig, SignOpts> {
   return {
     canAdd: false,
+    takesAppData: false,
     fields: ['sealed'],
     parse: (record) => ({ sealed: parseSealed(record.sealed, scheme.ciphertextLength) }),
     isPublicKey: (bytes) => scheme.isPublicKey(bytes),

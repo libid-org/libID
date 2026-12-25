@@ -1,6 +1,8 @@
+import { equalBytes } from './bytes.js'
 import { request, type Store } from './db.js'
+import type { KeyTypeName } from './key-types.js'
 import { corrupted } from './readers.js'
-import { parseHeader } from './records.js'
+import { parseHeader, parseKeyRecord } from './records.js'
 import type { HeaderRecord, KeyRecord } from './types.js'
 
 // Record-level IndexedDB helpers executed inside a transaction (no async crypto).
@@ -53,6 +55,23 @@ export function putHeader(tx: IDBTransaction, header: HeaderRecord): void {
 
 export function addKeyRecord(tx: IDBTransaction, record: KeyRecord): void {
   tx.objectStore(KEYS_STORE).add(record)
+}
+
+/** Adds the record of a passkey, or keeps the one its scope already has, and returns what is stored. */
+export async function keepOrAddKeyRecord(
+  tx: IDBTransaction,
+  record: KeyRecord<KeyTypeName>,
+): Promise<KeyRecord<KeyTypeName>> {
+  const value = await getKeyRecord(tx, record.scope, record.id)
+  if (value === undefined) {
+    addKeyRecord(tx, record)
+    return record
+  }
+  const stored = parseKeyRecord(value)
+  if (!equalBytes(stored.publicKey, record.publicKey)) {
+    throw corrupted(`stored key ${record.id} does not match the passkey`)
+  }
+  return stored
 }
 
 export function putKeyRecord(tx: IDBTransaction, record: KeyRecord): void {

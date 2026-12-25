@@ -397,6 +397,77 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
     )
   })
 
+  test('signs and unlocks with one passkey, also on another origin of its relying party', async ({
+    page,
+  }) => {
+    // Two origins, each with a database of its own, stand for two devices
+    const rpId = 'wallet.localhost'
+    const { cdp, authenticatorId } = await addVirtualAuthenticator(page)
+    const open = async (host: string) => {
+      await page.goto(`http://${host}:4591/`)
+      await page.waitForFunction(() => (window as unknown as { __ready?: boolean }).__ready)
+      await page.evaluate(async (id) => {
+        const w = window as unknown as Record<string, unknown>
+        const { Vault } = w.__vault as typeof import('../src/index.js')
+        w.__v = await Vault.open({ requireProtection: true, rpId: id })
+      }, rpId)
+    }
+    const run = async <T>(
+      action: (v: import('../src/index.js').Vault) => Promise<T>,
+    ): Promise<T> => {
+      await page.evaluate(`window.__gestureAction = () => (${String(action)})(window.__v)`)
+      return clickWithGesture<T>(page)
+    }
+    /** Whether the only key in the vault signs, as a contract would verify it, and what it is. */
+    const signs = () =>
+      run(async (v) => {
+        const verify = (window as unknown as { __verify: typeof import('./verify-entry.js') })
+          .__verify
+        const scope = v.scope('passkeys')
+        const [key] = (await scope.list()).keys
+        if (key?.type !== 'passkey') throw new Error('No passkey is stored')
+        const digest = verify.sha256(new Uint8Array([1, 2, 3]))
+        const assertion = await scope.sign(key, digest, { prehashed: true })
+        const clientDataHash = verify.sha256(assertion.clientDataJSON)
+        const signed = new Uint8Array([...assertion.authenticatorData, ...clientDataHash])
+        const valid = verify.p256.verify(assertion.signature, signed, key.publicKey.subarray(26), {
+          prehash: true,
+          lowS: false,
+          format: 'der',
+        })
+        return { valid, id: key.id, publicKey: [...key.publicKey], appData: [...key.appData!] }
+      })
+
+    await open('a.wallet.localhost')
+    await run((v) =>
+      v.protect({
+        type: 'passkey',
+        key: { scope: 'passkeys', label: '@alice', appData: new Uint8Array(40).fill(7) },
+      }),
+    )
+    const original = await signs()
+    expect(original).toMatchObject({ valid: true, appData: Array(40).fill(7) })
+
+    await open('b.wallet.localhost')
+    await run((v) => v.protect({ type: 'passkey', key: { scope: 'passkeys', existing: true } }))
+    expect(await signs()).toEqual(original)
+    const states = await run(async (v) => {
+      const key = await v.scope('device').generate('ed25519')
+      v.lock()
+      const locked = await v.state()
+      await v.unlock()
+      const { bytes } = await v.scope('device').sign(key, new Uint8Array([1]))
+      const methods = (await v.unlockMethods()).length
+      await v.wipe()
+      return { locked, bytes: bytes.length, methods }
+    })
+    expect(states).toEqual({ locked: 'locked', bytes: 64, methods: 1 })
+
+    // The passkey is still there for whoever else accepts it
+    const { credentials } = await cdp.send('WebAuthn.getCredentials', { authenticatorId })
+    expect(credentials.map((credential) => credential.rpId)).toEqual([rpId])
+  })
+
   test('falls back to a password on an authenticator without PRF, which leaves the vault unchanged', async ({
     page,
   }) => {
