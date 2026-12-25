@@ -260,6 +260,49 @@ const evidence = {
   },
 } satisfies Record<Exclude<BrowserPlatform['evidence'], 'live'>, Evidence>
 
+test('x asks for a second code when the first ran out unsent, and proves with it [TEST-CCDP-07] @proof', async ({
+  bridge,
+  page,
+  context,
+  request,
+  assetControl,
+  authorize,
+  launch,
+}) => {
+  test.setTimeout(480000)
+  const states: string[] = []
+  const verify = await evidence.tlsn.arrange('x', false, {
+    bridge,
+    context,
+    request,
+    assetControl,
+    // The first window's code differs, so the proof shows which one was sent.
+    authorize: (platform) =>
+      authorize(platform, (params) => {
+        states.push(params.get('state')!)
+        return { code: states.length === 1 ? 'dead-code' : 'fixture-code' }
+      }),
+  })
+  // The first return is 40 s old by the clock of the Callback that received it.
+  await context.addInitScript(() => {
+    if (location.pathname !== '/auth/callback' || location.search.includes('v1.renew.')) return
+    const real = Date.now
+    Date.now = () => real() - 40_000
+  })
+  const popup = await launch('?platform=x')
+  const button = popup.getByRole('button', { name: 'Continue with X' })
+  await expect(button).toBeVisible({ timeout: 240000 })
+  const opened = context.waitForEvent('page')
+  await button.click()
+  const second = await opened
+  await page.waitForFunction(() => window.result, undefined, { timeout: 420000 })
+  expect(await page.evaluate(() => window.result?.status)).toBe('accepted')
+  expect(states).toHaveLength(2)
+  expect(states[1]).toMatch(/^v1\.renew\./)
+  await expect.poll(() => second.isClosed()).toBe(true)
+  await verify(page)
+})
+
 for (const platform of platformIds) {
   const kind = browserPlatforms[platform].evidence
 
