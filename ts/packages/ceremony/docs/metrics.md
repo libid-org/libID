@@ -129,17 +129,23 @@ When a platform answers a notarized token or identity request with anything but 
 - `status`: the HTTP status the platform sent.
 - `error`: its OAuth `error` code, when it sent one.
 - `prover-ms`: how long the Prover document had run, a lower bound on how long the
-  authorization code waited.
+  authorization code waited; not of a renewed code, which is younger than the page.
 - `reason`: `authorization-expired` when the token request's refusal is the platform's own
   answer to an expired code (its status, `error` and, where declared, description, as
   measured and declared in its `provider.ts`) and `prover-ms` is at least the code's
-  measured lifetime. Never from timing alone. Its failure text then says the sign-in
-  expired while the connection set up the proof, and the Client's `CeremonyError` carries
-  `reason: 'authorization-expired'`.
+  measured lifetime. Never from timing alone, and never for a renewed code. Its failure
+  text then says the sign-in expired while the connection set up the proof, and the
+  Client's `CeremonyError` carries `reason: 'authorization-expired'`.
 
 The failure text keeps the platform's status line and body, with the code, code
 verifier, client credential and bearer the request carried removed. It is display
 text and stays out of telemetry; the event's attributes are what to export.
+
+### Renewed authorizations
+
+`authorization-renewal` `started` says that the Prover dropped a code that ran out unsent
+and asks the person to confirm again. `finished` says that the new code arrived. An
+Application that bounds the token setup or the proof leaves the time between them out.
 
 The failure text also keeps what the other platform answers say: an authorization
 return's `error` and `error_description`, the HTTP status of a public fetch (Google's

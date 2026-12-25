@@ -31,6 +31,16 @@ export interface PlatformCeremonyVersion {
     authorizationDigest: Uint8Array
     codeChallenge: string | null
   }): string
+  /** Present where a code can run out before it is sent and Prover may ask for another. */
+  renewal?: {
+    codeLifetimeSeconds: number
+    buildAuthorizationUrl(input: {
+      clientId: string
+      redirectUri: string
+      state: string
+      codeChallenge: string
+    }): string
+  }
   /** Core proving operations the version admits; independent of UI weights. */
   events: readonly CoreEvent[]
   progressWeights: Readonly<Record<string, number>>

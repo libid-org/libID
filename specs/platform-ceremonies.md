@@ -1509,8 +1509,10 @@ that can be checked in the open does not belong in a proof.
   notarized token session before X's 30-second authorization-code deadline.
   The deadline ends when X has received the complete token request; receiving
   or notarizing the response, running the identity session, proving, and proof
-  delivery are outside it. The Canonical Runtime MUST abandon the ceremony if it
-  cannot complete that request direction in time.
+  delivery are outside it. If it cannot complete that request direction in time,
+  the Canonical Runtime MUST abandon the ceremony, unless it has sent no byte of
+  the request and renews the authorization ([CCDP](ccdp.md#proveidentity)). The
+  new code has a deadline of its own.
 
 ## 6. GitHub ceremony
 
@@ -2190,7 +2192,9 @@ Platform Verifier, Google Key List, Notary Service, Consumer.
   The complete request direction of X's first notarized session reaches X
   before the authorization-code deadline in the success case; delaying its
   completion past the deadline abandons the ceremony, while delaying only the
-  response or later proof work does not trigger that deadline.
+  response or later proof work does not trigger that deadline. A code that ran
+  out before any byte was sent is never sent; the one request carries the code
+  of the renewed authorization and is otherwise unchanged.
 - TEST-PLAT-12 (exercises REQ-PLAT-34, REQ-PLAT-35A, REQ-PLAT-35B, REQ-PLAT-35C, REQ-PLAT-61):
   Scope other than `read:user` rejects locally. The complete token request
   reveals the public credential and client ID, while the circuit adds neither

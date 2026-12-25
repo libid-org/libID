@@ -185,7 +185,7 @@ async function buildDistribution({
   tree.put(documentFontPath, documentFontBytes, 'asset')
   tree.put(documentFontLicensePath, documentFontLicense, 'asset')
   for (const [path, record] of data.local) tree.put(path, record.bytes, record.headers)
-  const [prover, callback, openerCause] = await Promise.all([
+  const [prover, callback, openerCause, renewal] = await Promise.all([
     bundle('src/ccdp/documents/prover.ts', data, {
       invoke: 'startProver',
       fragment: true,
@@ -197,6 +197,11 @@ async function buildDistribution({
     bundle('src/ccdp/documents/openerCause.ts', data, {
       selfContained: true,
       invoke: 'startOpenerCause',
+    }),
+    bundle('src/ccdp/documents/renewal.ts', data, {
+      selfContained: true,
+      invoke: 'startRenewal',
+      fragment: true,
     }),
   ])
   // Every prover the Prover can load is its own emitted chunk; the published set comes from them.
@@ -226,6 +231,7 @@ async function buildDistribution({
   tree.put(VERSIONS_PATH, JSON.stringify(versions), 'versions')
   tree.document(route('prover'), entryCode, 'prover', [chunk])
   tree.document(route('prover/fallback'), entryCode, 'proverFallback', [chunk])
+  tree.document(route('prover/renewal'), singleEntry(renewal.output, 'Renewal'), 'renewal')
   const callbackCode = inlineScript(singleEntry(callback.output, 'Callback'))
   tree.put(
     CALLBACK_PATH,

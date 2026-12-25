@@ -17,6 +17,7 @@ import {
   text,
   utf8,
 } from '../../testing/index.js'
+import type { CodeRenewal } from '../context.js'
 import { ceremonyFor, platforms } from '../index.js'
 import { parseOAuthReturn } from '../oauthReturn.js'
 import {
@@ -28,6 +29,7 @@ import {
   pauseDownloads,
   prepare,
   releaseDownloads,
+  runtimeSignal,
 } from './mocks.js'
 import {
   fieldsOf,
@@ -723,6 +725,101 @@ describe.each(notarizedPlatforms)('%s notarized prover', async (platformId) => {
       },
     )
 
+    describe('a code that ran out before the token session was ready', () => {
+      const renewed = 'second-code'
+      const staleRun = (renew: () => Promise<string>) => {
+        const calls: { setupStarted: number; signal: AbortSignal }[] = []
+        const staged = stageNotarized(platformId, 'accepted', {
+          change: {
+            renewal: {
+              needed: () => true,
+              renew: (options) => {
+                calls.push(options)
+                return renew()
+              },
+            },
+          },
+        })
+        return { staged, calls }
+      }
+
+      it('is never sent: the one token request carries the new code and nothing else changes', async () => {
+        const { staged, calls } = staleRun(async () => renewed)
+        await expect((await proverOf(platformId)).prove(staged.context)).resolves.toMatchObject({
+          identity,
+        })
+        expect(calls).toHaveLength(1)
+        expect(staged.notarized.log.filter((entry) => entry === 'token send')).toHaveLength(1)
+        const { request } = staged.context
+        const form = fixture.tokenRequest.form({
+          clientId: request.clientId,
+          code: renewed,
+          redirectUri: request.redirectUri,
+          codeVerifier: request.codeVerifier!,
+          clientCredential: request.clientCredential,
+        })
+        const sent = text(staged.notarized.transcripts[0].sent)
+        expect(sent).toContain(new URLSearchParams(form).toString())
+        expect(sent).not.toContain(`code=${returnSamples(platformId).accepted.credential}`)
+      })
+
+      it('sends nothing while the person has not confirmed, and lets the downloads go on', async () => {
+        const answer = Promise.withResolvers<string>()
+        const { staged, calls } = staleRun(() => answer.promise)
+        const pending = (await proverOf(platformId)).prove(staged.context)
+        await vi.waitFor(() => expect(calls).toHaveLength(1))
+        await new Promise((resolve) => setTimeout(resolve))
+        expect(staged.notarized.log).toEqual([])
+        expect(releaseDownloads).toHaveBeenCalled()
+        answer.resolve(renewed)
+        await pending
+      })
+
+      it('says so when a session is lost meanwhile, and sends nothing', async () => {
+        const lost = new AbortController()
+        runtimeSignal.mockReturnValueOnce(lost.signal)
+        const { staged, calls } = staleRun(
+          () =>
+            new Promise((_, reject) =>
+              calls[0].signal.addEventListener('abort', () => reject(calls[0].signal.reason)),
+            ),
+        )
+        const pending = (await proverOf(platformId)).prove(staged.context)
+        const checked = expect(pending).rejects.toMatchObject({
+          event: 'token-fetch',
+          message:
+            'The connection closed before you confirmed. Please start again. Notary WebSocket closed',
+        })
+        await vi.waitFor(() => expect(calls).toHaveLength(1))
+        lost.abort(new CeremonyError('token-fetch', 'Notary WebSocket closed'))
+        await checked
+        expect(staged.notarized.log).toEqual([])
+      })
+
+      it('ends the run unsent when the new code does not come', async () => {
+        const { staged } = staleRun(async () => {
+          throw new Error('X did not confirm in time.')
+        })
+        await expect((await proverOf(platformId)).prove(staged.context)).rejects.toMatchObject({
+          event: 'authorization-renewal',
+          message: 'X did not confirm in time.',
+        })
+        expect(staged.notarized.log).toEqual([])
+      })
+    })
+
+    it('sends the first code, asking nobody, while it is young enough', async () => {
+      const renew = vi.fn()
+      const staged = stageNotarized(platformId, 'accepted', {
+        change: { renewal: { needed: () => false, renew } },
+      })
+      await (await proverOf(platformId)).prove(staged.context)
+      expect(renew).not.toHaveBeenCalled()
+      expect(text(staged.notarized.transcripts[0].sent)).toContain(
+        returnSamples(platformId).accepted.credential,
+      )
+    })
+
     it.each(['accepted', 'failed'])(
       tagged(
         'overlaps identity work with token openings and settles only on every output: %s [LIBID-PROVER-007] [LIBID-PROVER-013] [LIBID-PROVER-014] [TEST-PLAT-13] [LIBID-OAUTH-015]',
@@ -977,13 +1074,14 @@ describe.each(notarizedPlatforms)('%s notarized prover', async (platformId) => {
       async function refusedAt(
         outcome: 'token-refused' | 'token-refused-other',
         proverMs?: number,
+        change?: { renewal: CodeRenewal },
       ) {
         const clock =
           proverMs === undefined
             ? undefined
             : vi.spyOn(performance, 'now').mockReturnValue(proverMs)
         try {
-          const staged = stageNotarized(platformId, outcome)
+          const staged = stageNotarized(platformId, outcome, { change })
           const failure = await (await proverOf(platformId)).prove(staged.context).catch((e) => e)
           return { failure, events: staged.events }
         } finally {
@@ -1029,6 +1127,21 @@ describe.each(notarizedPlatforms)('%s notarized prover', async (platformId) => {
           )
         },
       )
+
+      it('does not call a renewed code expired, however old the page is', async () => {
+        const proverMs = expiredCode.lifetimeSeconds * 1000 + 60_000
+        const { failure, events } = await refusedAt('token-refused', proverMs, {
+          renewal: { needed: () => true, renew: async () => 'second-code' },
+        })
+        expect(failure).toMatchObject({ event: 'token-fetch', message: platformSaid })
+        expect(events).toContainEqual(
+          refusalEvent({
+            status: Number(answer.statusLine.slice(0, 3)),
+            error: JSON.parse(answer.body).error,
+            'prover-ms': proverMs,
+          }),
+        )
+      })
 
       it(tagged('never calls another answer expired, however late', tags), async () => {
         const proverMs = expiredCode.lifetimeSeconds * 1000 + 1500

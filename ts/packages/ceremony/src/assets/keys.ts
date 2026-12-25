@@ -19,7 +19,8 @@ export const CCDP_VERSION = 1
 export const ROUTE_SCOPE = `/ccdp/v${CCDP_VERSION}/`
 
 /** A CCDP document route of this version. */
-export const route = (name: 'prefetch' | 'prover' | 'prover/fallback') => `${ROUTE_SCOPE}${name}`
+export const route = (name: 'prefetch' | 'prover' | 'prover/fallback' | 'prover/renewal') =>
+  `${ROUTE_SCOPE}${name}`
 
 /** Why a Callback had no opener to hand its return to: none at all, or one that never answered. */
 export const OPENER_CAUSES = ['no-opener', 'opener-timeout'] as const
