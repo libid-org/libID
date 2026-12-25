@@ -158,15 +158,20 @@ describe('CCDP v1 [LIBID-MOD-016] [LIBID-OAUTH-022] [TEST-CCDP-05]', () => {
   })
   it('preserves private return components with one outer encoding [LIBID-OAUTH-026] [TEST-CCDP-03] [LIBID-OAUTH-011]', () => {
     const input = { query: `?code=a%2Bb&state=v1.${id}`, fragment: '' }
-    expect(readProver(String(proverFragment(id, 'https://app.test', input)))).toEqual({
+    expect(
+      readProver(String(proverFragment(id, 'https://app.test', input, 1_798_174_800_000))),
+    ).toEqual({
       ceremonyId: id,
       applicationOrigin: 'https://app.test',
       oauthReturn: input,
+      returnedAt: 1_798_174_800_000,
     })
     expect(readPrefetch(String(prefetchFragment(id, 'x', 1))).platformId).toBe('x')
     for (const extra of [`&ceremonyId=${id}`, '&other=1'])
       expect(() =>
-        readProver(String(proverFragment(id, 'https://app.test', input)) + extra),
+        readProver(
+          String(proverFragment(id, 'https://app.test', input, 1_798_174_800_000)) + extra,
+        ),
       ).toThrow()
     expect(() =>
       readProver(

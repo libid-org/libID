@@ -15,6 +15,7 @@ import {
 } from './navigation.js'
 
 const id = CEREMONY_ID
+const BEGAN = 1_798_174_800_000
 
 it('reads Prefetch input with or without its hash, bounded and exact [CSP-006]', () => {
   const fragment = String(prefetchFragment(id, 'google', 1))
@@ -39,9 +40,11 @@ it('reads Prefetch input with or without its hash, bounded and exact [CSP-006]',
 })
 
 it('reads a Prover fragment of 65536 characters, `#` included, and refuses one more [CSP-006] [TEST-CCDP-03]', () => {
-  const base = String(proverFragment(id, 'https://app.test', { query: '?code=', fragment: '' }))
+  const base = String(
+    proverFragment(id, 'https://app.test', { query: '?code=', fragment: '' }, BEGAN),
+  )
   const of = (length: number) =>
-    `#${proverFragment(id, 'https://app.test', { query: `?code=${'x'.repeat(length - 1 - base.length)}`, fragment: '' })}`
+    `#${proverFragment(id, 'https://app.test', { query: `?code=${'x'.repeat(length - 1 - base.length)}`, fragment: '' }, BEGAN)}`
   const at = of(MAX_NAVIGATION_FRAGMENT_CHARS)
   expect(at).toHaveLength(MAX_NAVIGATION_FRAGMENT_CHARS)
   expect(readProver(at).ceremonyId).toBe(id)
@@ -61,15 +64,21 @@ it('reads the OAuth state it writes and any later CCDP version [LIBID-ASSET-015]
 it.each(['https://app.test', 'http://localhost:4681', 'http://127.0.0.1:4681'])(
   'preserves the exact Application origin %s in the private fragment [TEST-CCDP-03]',
   (applicationOrigin) => {
-    const fragment = proverFragment(id, applicationOrigin, {
-      query: '?code=a%2Bb',
-      fragment: '#state=x',
-    })
+    const fragment = proverFragment(
+      id,
+      applicationOrigin,
+      {
+        query: '?code=a%2Bb',
+        fragment: '#state=x',
+      },
+      BEGAN,
+    )
     expect([...fragment.keys()]).toEqual([
       'ceremonyId',
       'applicationOrigin',
       'oauthQuery',
       'oauthFragment',
+      'returnedAt',
     ])
     expect(readProver(String(fragment)).applicationOrigin).toBe(applicationOrigin)
     fragment.append('applicationOrigin', applicationOrigin)
@@ -80,7 +89,8 @@ it.each(['https://app.test', 'http://localhost:4681', 'http://127.0.0.1:4681'])(
 )
 
 const returnedAt = (...values: string[]) => {
-  const fragment = proverFragment(id, 'https://app.test', { query: '?code=a', fragment: '' })
+  const fragment = proverFragment(id, 'https://app.test', { query: '?code=a', fragment: '' }, BEGAN)
+  fragment.delete('returnedAt')
   for (const value of values) fragment.append('returnedAt', value)
   return String(fragment)
 }
@@ -136,7 +146,7 @@ it.each([
   'rejects invalid Application origin %s before accepting Prover [TEST-CCDP-04]',
   (applicationOrigin) => {
     expect(() =>
-      readProver(String(proverFragment(id, applicationOrigin, { query: '', fragment: '' }))),
+      readProver(String(proverFragment(id, applicationOrigin, { query: '', fragment: '' }, BEGAN))),
     ).toThrow()
   },
 )
