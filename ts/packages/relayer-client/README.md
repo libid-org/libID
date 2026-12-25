@@ -83,7 +83,10 @@ EIP-7702 account that is one no more. `releasable({ client, registry, factory,
 platformId, idNode })` returns that address when a login may release it, and
 `undefined` otherwise: do not offer a release then. An EIP-7702 account that
 still links the identity is a wallet in use, and keeps its sessions if
-released. The account's own code says so, and a hostile one can lie. The release is a login of its own, alone in its proof, under
+released. Its own code says so, and a hostile one can lie: offer the release
+also when a removal by login there left `walletFor` unchanged.
+
+The release is a login of its own, alone in its proof, under
 `RELEASE_IDENTITY_DOMAIN` with `walletTransactionData(chainId, entry,
 submitter, '0x', policy)` of `@libid/contracts`. The page sends it to
 `WalletRegistry.release` from `submitter`: the relayer does not.
@@ -166,6 +169,10 @@ account is tied to on another network, whose registry has the same address,
 can take the handle there. `connect` checks its own network alone, so have the
 user confirm a wallet `walletsOf` finds elsewhere too.
 
+The check can be raced: a phished link login, not used yet, may enter after it
+and before the batch. The batch then reverts with its payload public, and the
+stranger's wallet can take a handle that was linked nowhere.
+
 ### A second key
 
 `session: {key, policy}` adds a second key in the same batch, right after the
@@ -190,8 +197,8 @@ const replacement = await replacementWallet({ client, factory, platformId, idNod
 The login takes the handle's link along from the lost wallet, the one the
 registry gives the identity until then. A link to any other address stays, and
 `handle` is `elsewhere`. No other `connect` moves a link. When the registry
-names a wallet that another account opened, or no wallet, `connect` throws
-`IdentityElsewhere`.
+names a wallet that another account opened, or a contract that is no wallet,
+`connect` throws `IdentityElsewhere`.
 
 With `salt`, `replacementWallet` returns the wallet there, whoever holds its
 keys. Use it only to go back to a wallet the user knows: `salt: 0n` for their

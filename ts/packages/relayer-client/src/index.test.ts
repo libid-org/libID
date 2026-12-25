@@ -15,6 +15,7 @@ import {
 } from '@libid/contracts'
 import {
   type Address,
+  BaseError,
   concat,
   createPublicClient,
   custom,
@@ -1115,6 +1116,8 @@ describe('connect, a returning user', () => {
       watched(secondIdentity(OTHER_ID)),
       watched(secondIdentity(OTHER_ID), { wallet: a(12) }),
       watched(secondIdentity(ID, 7n)),
+      // Before a second login is asked for on its behalf.
+      watched({ ...secondIdentity(OTHER_ID), threshold: 2 }),
       // The page expects another wallet than the identity's own.
       watched({}, { wallet: a(12) }),
     ]) {
@@ -1140,11 +1143,14 @@ describe('connect, a returning user', () => {
       await expect(connect(o)).rejects.toMatchObject(elsewhere)
       expect(sent).toEqual({})
     }
-    // A node that cannot answer says nothing of the wallet.
+    // A node that cannot answer says nothing of the wallet, whether or not it says why.
     relayer({})
     const genesisIdentity = () => failedRead({ code: -32603, message: 'header not found' })
     const down = reading(login(ETHER), { ...secondIdentity(OTHER_ID), genesisIdentity })
     await expect(connect(down)).rejects.toThrow('header not found')
+    const mute = { genesisIdentity: () => failedRead({ code: -32603 } as never) }
+    const silent = await connect(reading(down, mute)).catch((e) => e)
+    expect(silent).toBeInstanceOf(BaseError)
   })
 
   test("a failed read of the login's fee does not quote the payload", async () => {
@@ -1519,6 +1525,19 @@ describe('connect to the next salt, leaving a lost wallet', () => {
     const o = reading({ ...ethOnly, replacement: next }, reads)
     await expect(connect(o)).rejects.toMatchObject({ name: 'IdentityElsewhere', wallet: OTHER })
     expect(sent).toEqual({})
+  })
+
+  test('is refused where it is not the wallet of the account that logged in', async () => {
+    const sent = relayer({})
+    const quoteFor = vi.fn()
+    for (const wrong of [
+      { ...next, wallet: OTHER },
+      { ...next, salt: 2n },
+    ]) {
+      const o = reading({ ...ethOnly, replacement: wrong }, { ...lost(LOST), quoteFor })
+      await expect(connect(o)).rejects.toThrow(`${wrong.wallet} is not the account's wallet`)
+    }
+    expect([sent, quoteFor.mock.calls]).toEqual([{}, []])
   })
 
   test('takes the further logins of the wallet it goes back to, each with its own link', async () => {

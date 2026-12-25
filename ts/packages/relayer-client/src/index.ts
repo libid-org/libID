@@ -537,6 +537,13 @@ export async function connect(o: Connect): Promise<Connected> {
     o.client.readContract({ address: o.escrow, abi: handleEscrowAbi, functionName: 'NATIVE' }),
   ])
   const { salt, wallet } = o.replacement ?? { salt: 0n, wallet: entries[0] }
+  if (o.replacement) {
+    // The login lets that address take the handle, so it is never the page's word alone.
+    const own = await walletAddress(o.client, config.factory, platformId, o.idNode, salt)
+    if (!isAddressEqual(own, wallet)) {
+      throw new Error(`the replacement ${wallet} is not the account's wallet at salt ${salt}`)
+    }
+  }
   if (entries.slice(1).some((e) => !isAddressEqual(e, wallet))) {
     const goes = (l: Login, n: number) => ({
       platformId: l.proof.platformId,
@@ -550,6 +557,8 @@ export async function connect(o: Connect): Promise<Connected> {
     ? identity
     : await genesisOf(o.client, config.factory, entries[0])
   if (!genesis || (o.replacement && genesis !== identity)) throw new IdentityElsewhere(entries[0])
+  const expected = o.wallet ? [o.wallet] : o.replacement ? [wallet] : firsts
+  if (!expected.some((e) => isAddressEqual(e, wallet))) throw new WalletUnconfirmed(wallet)
   const created = !(await hasCode(o.client, wallet))
   const { block, at, domain, nonce, held } = created
     ? await newWalletState(o.client, chainId, wallet, config.factory)
@@ -557,8 +566,6 @@ export async function connect(o: Connect): Promise<Connected> {
   const lands = deadlineOf(config, { validUntil: at + config.quoteValiditySeconds })
   landUnexpired(given, lands)
   if (!created) await reachesThreshold(o.client, wallet, given, lands - at)
-  const expected = o.wallet ? [o.wallet] : o.replacement ? [wallet] : firsts
-  if (!expected.some((e) => isAddressEqual(e, wallet))) throw new WalletUnconfirmed(wallet)
   // The first to see a payload is the node that answers this.
   const fees = await Promise.all(given.map((l) => feeOf(o.client, config.registry, l)))
   const routes = (o.routes ?? SWAP_ROUTES)[chainId] ?? []
@@ -767,7 +774,7 @@ async function answered<T>(read: Promise<T>): Promise<T | undefined> {
     const failed = e.walk((c) => c instanceof CallExecutionError)
     // A node reports a revert as code 3, or by its message alone.
     const reverted = e.walk((c) => (c as { code?: number }).code === 3)
-    if (!failed || reverted || e.details.includes('revert')) return undefined
+    if (!failed || reverted || e.details?.includes('revert')) return undefined
     throw e
   }
 }
