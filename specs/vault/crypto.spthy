@@ -27,7 +27,7 @@
  *   - Active `Unlock_Oracle` (`unwrapWrappingKey()` checking the seed against `wp_mlkem`)
  *   - Active protected-session `Sign_Oracle` (`!UnlockedSession` -> `unseal()` Dual-PRF HKDF combiner
  *     + full key metadata AAD + post-sign verify; unprotected-mode signing shares the same code path
- *     in `src/key-types/sealed.ts`, with wrapping secrets residing in the browser profile per DESIGN.md §1.2)
+ *     in `src/key-types/sealed.ts`, with wrapping secrets residing in the browser profile per vault.md §1.2)
  *   - Compromise oracles scoped per epoch/rotation: unprotected epoch leak, quantum P-256 break +
  *     `KEK_p256` leak, ML-KEM-768 break + `KEK_mlkem` leak, per-key ephemeral leaks, and PRF secret leak.
  *

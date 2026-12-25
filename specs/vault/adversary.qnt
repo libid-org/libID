@@ -230,7 +230,7 @@ module storage_writer {
     holds(db, tab.held) and methodsOf(db.header).forall(m => m.opens != tab.held)
 }
 
-// Exhaustively checked: `quint verify --backend=tlc spec/adversary.qnt`.
+// Exhaustively checked: `quint verify --backend=tlc adversary.qnt`.
 module adversary {
   import protocol.* from "./protocol"
   import storage_writer(HEADER_IDS = Set(1, 2), KEY_IDS = Set(1), SLOTS = Set(1)).*
@@ -371,19 +371,19 @@ module adversary {
 }
 
 // Adding and removing unlock methods touches no key, so this checks it without.
-// Exhaustively checked: `quint verify --backend=tlc --main=adversary_methods spec/adversary.qnt`.
+// Exhaustively checked: `quint verify --backend=tlc --main=adversary_methods adversary.qnt`.
 module adversary_methods {
   import storage_writer(HEADER_IDS = Set(1, 2), KEY_IDS = Set(), SLOTS = Set(1, 2)).*
 }
 
 // A passkey added as a key and an unlock method at once, whatever the writer does meanwhile. One
 // header id keeps this small.
-// Exhaustively checked: `quint verify --backend=tlc --main=adversary_passkey_method spec/adversary.qnt`.
+// Exhaustively checked: `quint verify --backend=tlc --main=adversary_passkey_method adversary.qnt`.
 module adversary_passkey_method {
   import storage_writer(HEADER_IDS = Set(1), KEY_IDS = Set(1), SLOTS = Set(1, 2)).*
 }
 
-// Larger bounds for random simulation: `quint run --main=adversary_sim spec/adversary.qnt`.
+// Larger bounds for random simulation: `quint run --main=adversary_sim adversary.qnt`.
 module adversary_sim {
   import storage_writer(HEADER_IDS = Set(1, 2, 3), KEY_IDS = Set(1, 2, 3), SLOTS = Set(1, 2)).*
 }

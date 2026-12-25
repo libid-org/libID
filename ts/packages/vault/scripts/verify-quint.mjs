@@ -12,12 +12,11 @@ import { spawnSync } from 'node:child_process'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const specDir = dirname(fileURLToPath(import.meta.url))
-const pkgDir = resolve(specDir, '..')
+const pkgDir = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
 const SPECS = [
   {
-    file: 'spec/connection.qnt',
+    file: '../../../specs/vault/connection.qnt',
     main: 'connection',
     observations: [
       'obsCoalescedReconnect',
@@ -27,7 +26,7 @@ const SPECS = [
     ],
   },
   {
-    file: 'spec/adversary.qnt',
+    file: '../../../specs/vault/adversary.qnt',
     main: 'adversary',
     observations: [
       'obsUnlockedWithSealedKey',
@@ -39,7 +38,7 @@ const SPECS = [
     unreachable: ['obsAddingUnlockMethodToReplacedHeader'],
   },
   {
-    file: 'spec/adversary.qnt',
+    file: '../../../specs/vault/adversary.qnt',
     main: 'adversary_methods',
     observations: [
       'obsUnlockAskingForReplacedHeader',
@@ -51,7 +50,7 @@ const SPECS = [
     unreachable: ['obsUnlockedWithSealedKey', 'obsRequireProtectionSeals'],
   },
   {
-    file: 'spec/adversary.qnt',
+    file: '../../../specs/vault/adversary.qnt',
     main: 'adversary_passkey_method',
     observations: [
       'obsUnlockedWithSealedKey',
@@ -63,7 +62,7 @@ const SPECS = [
     ],
   },
   {
-    file: 'spec/vault.qnt',
+    file: '../../../specs/vault/vault.qnt',
     main: 'vault',
     observations: [
       'obsBothTabsUnlocked',
@@ -73,14 +72,14 @@ const SPECS = [
     unreachable: ['obsSeveralUnlockMethods'],
   },
   {
-    file: 'spec/vault.qnt',
+    file: '../../../specs/vault/vault.qnt',
     main: 'vault_methods',
     observations: ['obsBothTabsUnlocked', 'obsTabLeftOnReplacedVault', 'obsSeveralUnlockMethods'],
     // It has no keys.
     unreachable: ['obsBothKindsUnderProtection'],
   },
   {
-    file: 'spec/vault.qnt',
+    file: '../../../specs/vault/vault.qnt',
     main: 'vault_passkey_method',
     observations: ['obsBothTabsUnlocked', 'obsSeveralUnlockMethods'],
     // It has no generated keys, and no second vault.

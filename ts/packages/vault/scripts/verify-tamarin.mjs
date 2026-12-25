@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Runs Tamarin Prover on `@libid/vault`'s symbolic cryptographic & stateful protocol model
- * (`spec/crypto.spthy`) and on that of its passwords (`spec/password.spthy`), and strictly verifies
+ * (`specs/vault/crypto.spthy`) and on that of its passwords (`password.spthy`), and strictly verifies
  * that:
  *   1. Zero well-formedness, derivation-check, or subterm-convergence warnings occur (`--quit-on-warning`).
  *   2. Every expected lemma (14 crypto theorems + 9 reachability witnesses + 6 linear lifecycle
@@ -12,10 +12,9 @@
  * `TAMARIN_IMAGE` (default: the one pinned below) via `podman` or `docker`.
  */
 import { spawnSync } from 'node:child_process'
-import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const specDir = dirname(fileURLToPath(import.meta.url))
+const specDir = fileURLToPath(new URL('../../../../specs/vault', import.meta.url))
 const PINNED_IMAGE =
   'docker.io/protocolresearch/tamarin@sha256:03a96e6710c4644c2628e46b80c9716e58427bbe6fccd4a207af8cba9859d403'
 const DEFAULT_IMAGE = process.env.TAMARIN_IMAGE ?? PINNED_IMAGE

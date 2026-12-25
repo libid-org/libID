@@ -257,7 +257,7 @@ module two_tabs {
     isProt(db.header) and TABS.exists(t => tabs.get(t).pinned != 0 and not(holds(db, tabs.get(t).pinned)))
 }
 
-// Exhaustively checked: `quint verify --backend=tlc spec/vault.qnt`.
+// Exhaustively checked: `quint verify --backend=tlc vault.qnt`.
 module vault {
   import protocol.* from "./protocol"
   // The external passkey is a second key, so two different keys do race each other.
@@ -345,13 +345,13 @@ module vault {
 
 // A passkey added as a key and an unlock method at once, next to other methods. One header id keeps
 // this small, at the price of never leaving a tab on a vault that was replaced, as the other two do.
-// Exhaustively checked: `quint verify --backend=tlc --main=vault_passkey_method spec/vault.qnt`.
+// Exhaustively checked: `quint verify --backend=tlc --main=vault_passkey_method vault.qnt`.
 module vault_passkey_method {
   import two_tabs(HEADER_IDS = Set(1), KEY_IDS = Set(), PASSKEYS = Set(100), SLOTS = Set(1, 2)).*
 }
 
 // Unlock methods race each other, and wipes, whatever keys there are, so this checks them without.
-// Exhaustively checked: `quint verify --backend=tlc --main=vault_methods spec/vault.qnt`.
+// Exhaustively checked: `quint verify --backend=tlc --main=vault_methods vault.qnt`.
 module vault_methods {
   import protocol.* from "./protocol"
   import two_tabs(HEADER_IDS = Set(1, 2), KEY_IDS = Set(), PASSKEYS = Set(), SLOTS = Set(1, 2)).*
@@ -394,7 +394,7 @@ module vault_methods {
       .expect(expectedMethods == Set(method(2, 1)) and tabs.get(0).adding == 0)
 }
 
-// Larger bounds for random simulation: `quint run --main=vault_sim spec/vault.qnt`.
+// Larger bounds for random simulation: `quint run --main=vault_sim vault.qnt`.
 module vault_sim {
   import two_tabs(HEADER_IDS = Set(1, 2, 3, 4, 5, 6), KEY_IDS = Set(1, 2, 3), PASSKEYS = Set(100), SLOTS = Set(1, 2, 3)).*
 }

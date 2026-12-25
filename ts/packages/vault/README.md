@@ -2,6 +2,8 @@
 
 Browser-native private-key vault over IndexedDB with passkey or password protection, post-quantum keys and sealing, and strict ACID guarantees.
 
+**Specification:** [Vault](https://lib.id/specs/vault/): threat model, storage format, cryptography, versioning, lifecycle, and concurrency. The [design notes](https://github.com/libid-org/libID/blob/main/ts/packages/vault/docs/design.md) cover tests, formal models, rejected alternatives, and known limits.
+
 - **No plaintext keys at rest:** private keys (`ed25519`, `secp256k1`, `ml-dsa-65`) are encrypted under a non-extractable browser key, or, once protected, sealed to a hybrid **ECDH P-256 + FIPS 203 ML-KEM-768 → HKDF-SHA-256 → AES-256-GCM** key pair only the user's passkey or password opens.
 - **No signature without protection:** keys can be generated silently right away, but a stored key signs only once `vault.protect()` has sealed all of them to a passkey (WebAuthn PRF) or a password (Argon2id). It commits the new header and every key in one `durability: 'strict'` transaction. `Vault.open({ requireProtection: true })` stores no key before that either.
 - **Several ways to unlock:** add and remove passkeys, on this device or on a phone or security key, and one password, without touching the keys.
@@ -10,8 +12,6 @@ Browser-native private-key vault over IndexedDB with passkey or password protect
 - **Cheap to add, gated to use:** generating sealed keys never prompts or unlocks, even while a protected vault is locked.
 - **Pluggable key types:** `ed25519` (RFC 8032), `secp256k1` (SHA-256 or prehashed 32-byte digest with `recovery` for EVM `ecrecover`), `ml-dsa-65` (FIPS 204 post-quantum), and `passkey` (WebAuthn ES256 over a message or, for on-chain verifiers, a prehashed 32-byte digest, with UV verification and fresh-device 2-assertion recovery).
 - **Fail-closed & multi-tab safe:** strict record validation, single-transaction ACID mutations, optimistic retry convergence, and `BroadcastChannel` change notifications.
-
-See `DESIGN.md` in the `@libid/vault` package directory in this repository for the threat model, cryptographic construction, state machine, concurrency model, and trade-offs.
 
 ## Usage
 
@@ -77,9 +77,11 @@ A key generated before `protect()` was readable to whoever copied the browser pr
 
 Vault takes any password that is not empty: how strong it has to be is up to the app, and matters, as whoever copies the browser profile can try passwords offline.
 
-When a call throws a `VaultError` with `code === 'incompatible'`, a newer version of Vault wrote what is stored, for example in a tab opened after an update. Nothing is lost: have the user reload.
+Whatever goes wrong in storage, WebCrypto or a passkey prompt is a `VaultError` with a `code`, and `retryable` is `true` only for `unavailable`. A closed vault or a wrong argument throws `InvalidStateError` or `TypeError` instead, before storage or a prompt is touched.
 
-When `code === 'replaced'`, another tab wiped the vault or something tampered with it. Close it, tell the user, and call `Vault.open()` again. In a newly opened protected vault, unlock before generating keys that matter: only `unlock()` proves it is the user's own.
+When the `code` is `'incompatible'`, a newer version of Vault wrote what is stored, for example in a tab opened after an update. Nothing is lost: have the user reload.
+
+When it is `'replaced'`, another tab wiped the vault or something tampered with it. Close it, tell the user, and call `Vault.open()` again. In a newly opened protected vault, unlock before generating keys that matter: only `unlock()` proves it is the user's own.
 
 ## Requirements & Develop
 
@@ -94,7 +96,7 @@ pnpm typecheck:e2e    # strict TypeScript check on e2e/ and demo/
 pnpm test             # Vitest unit tests (crypto, corruption, mocked WebAuthn, concurrency)
 pnpm test:coverage    # unit tests with V8 coverage
 pnpm test:e2e         # Playwright E2E across Chromium, Firefox, and WebKit
-pnpm spec:typecheck   # Quint type & effect check on spec/*.qnt
+pnpm spec:typecheck   # Quint type & effect check of the models in specs/vault
 pnpm spec:test        # executable Quint scenario tests
 pnpm spec:run         # high-speed Quint Rust simulator (30k randomized traces)
 pnpm spec:verify      # exhaustive TLC model checking + observation search (requires Java 21 or newer)

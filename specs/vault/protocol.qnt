@@ -1,5 +1,5 @@
 // The tab protocol of `@libid/vault`, as pure functions over one tab and one database
-// (`src/unlock.ts`, `src/scope.ts`, `src/protect.ts`, `src/vault.ts`).
+// (`unlock.ts`, `scope.ts`, `protect.ts`, `vault.ts` in `ts/packages/vault/src`).
 //
 // Checked in two environments that import this file, so both check the same protocol:
 //   - `vault.qnt`     : two honest tabs racing each other
