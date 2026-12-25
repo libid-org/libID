@@ -254,8 +254,10 @@ test('static artifact has complete bodies, immutable policies, exact subsets and
   for (const list of [google, github, telegram]) assert.ok(!list.some((r) => r.later))
   assert.ok(!metadata.allowedRequests.some((r) => 'later' in r))
   // The Worker compares each stored copy with the SHA-256 of the file as published.
-  for (const { url, sha256 } of metadata.allowedRequests)
-    assert.equal(sha256, hash(readFileSync(join(out, 'public', url))), url)
+  assert.deepEqual(
+    metadata.allowedRequests.map(({ url, sha256 }) => [url, sha256]),
+    metadata.allowedRequests.map(({ url }) => [url, hash(readFileSync(join(out, 'public', url)))]),
+  )
   for (const extension of ['br', 'gz'])
     assert.ok(existsSync(join(out, 'public', `${wasm.url}.${extension}`)))
   assert.ok(x.some((r) => r.url.endsWith('/tlsn_wasm.js')))
