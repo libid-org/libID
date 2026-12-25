@@ -8,9 +8,13 @@ const property = '__libidCeremonyFragment'
 /** Say on the pre-rendered page that it cannot continue, with no bundled code to rely on. */
 const unableToContinue = `const root=document.getElementById('libid-root');if(root){(root.querySelector?.('p')??root).textContent=${JSON.stringify(messages.returnToApplication(messages.unableToContinue))};root.querySelector?.('progress')?.remove()}`
 
-/** Clear the document URL, refuse any query, other path or oversized fragment, keep the fragment. */
+/**
+ * Clear the document URL, refuse any query, other path or oversized caller fragment, keep the
+ * captured fragment. A single `@libid/popup` continuity envelope (`#!libid-popup-claim=<64hex>`)
+ * is excluded from the caller fragment bound and unwrapped by `currentWindow` before CCDP parsing.
+ */
 export const captureFragment = (path: string) =>
-  `(()=>{const query=location.search,fragment=location.hash,path=location.pathname;history.replaceState(null,'',path);if(query||path!==${JSON.stringify(path)}||fragment.length>${MAX_NAVIGATION_FRAGMENT_CHARS}){${unableToContinue}return}Object.defineProperty(window,'${property}',{value:fragment,configurable:true})})()`
+  `(()=>{const query=location.search,fragment=location.hash,path=location.pathname;history.replaceState(null,'',path);const payload=fragment.replace(/^#!libid-popup-claim=[0-9a-f]{64}(?:&|$)/,'#');if(query||path!==${JSON.stringify(path)}||payload.length>${MAX_NAVIGATION_FRAGMENT_CHARS}){${unableToContinue}return}Object.defineProperty(window,'${property}',{value:fragment,configurable:true})})()`
 
 /**
  * Load the entry's chunk. If that fails, nothing bundled is left to run: drop the fragment, then

@@ -182,11 +182,12 @@ exactly that same-origin scope and no other. In both modes the registration
 may not exist yet when the hop begins; the keep waits up to the keeper reply
 deadline for it to activate, including through the interval an engine exposes
 it without a worker.
-`PopupConnection.accept` composes over that object. When an active registration is
-available, it privately constructs a keeper and attempts `claim` for the
-connection ID before selecting a new carrier. A matching entry restores its
-native port; no entry leaves the fresh endpoint to use its available opener or
-signaling resources normally.
+`PopupConnection.accept` composes over that object. When the arrival fragment
+carried a per-hop continuity capability and an active registration is
+available, it privately constructs a keeper and attempts `claim` with both the
+connection ID and that capability before selecting a new carrier. A matching
+entry restores its native port; no capability or no matching entry leaves the
+fresh endpoint to use its available opener or signaling resources normally.
 
 `accept` may also take `isolationFallbackUrl`, which requires cross-origin
 isolation of the accepting document. After selecting its carrier and before

@@ -20,9 +20,10 @@ export async function startPrefetch(fragment: string): Promise<void> {
   const controller = new AbortController()
   let connection: PopupConnection<Message> | undefined
   try {
-    const input = readPrefetch(fragment)
+    const popup = currentWindow(fragment, { scope: '/' })
+    const input = readPrefetch(popup.fragment)
     const profile = profileKey(input.platformId, input.platformCeremonyVersion)
-    connection = accept(currentWindow(fragment, { scope: '/' }), {
+    connection = accept(popup, {
       connectionId: input.ceremonyId,
       allowedApplicationOrigins: '*',
     })

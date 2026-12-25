@@ -1,10 +1,10 @@
 // The popup lifecycle object. `open` captures the application's retained
 // handle (or its absence, for the native-anchor path); `current` captures the
 // popup document, its opener, and the matching Service Worker registration.
-// Everything but `opened` is package-internal and reached through
-// PopupConnection so continuity and control rules always apply.
+// Everything but `opened` and `fragment` is package-internal and reached
+// through PopupConnection so continuity and control rules always apply.
 
-import { KEEPER_REPLY_TIMEOUT_MS } from './keeper.js'
+import { KEEPER_REPLY_TIMEOUT_MS, unwrapClaimFragment } from './keeper.js'
 
 export interface CurrentOptions {
   /**
@@ -228,6 +228,14 @@ export class PopupWindow {
   get opened(): boolean {
     return false
   }
+
+  /**
+   * The caller's captured URL fragment without its leading `#` or any
+   * internal transport continuity envelope (`REQ-POPUP-CONT-08`).
+   */
+  get fragment(): string {
+    return ''
+  }
 }
 
 /**
@@ -349,11 +357,16 @@ export class CurrentWindow implements PopupWindow {
     readonly registrations: (url?: string) => Promise<readonly ServiceWorkerRegistration[]>,
     fragment = '',
   ) {
-    this.fragment = fragment.startsWith('#') ? fragment.slice(1) : fragment
+    const unwrapped = unwrapClaimFragment(fragment)
+    this.fragment = unwrapped.fragment
+    this.claimToken = unwrapped.claimToken
   }
 
-  /** The captured fragment without its `#`, until `accept` takes it. */
+  /** The captured caller fragment without its `#` or internal transport envelope, until `accept` takes it. */
   fragment: string
+
+  /** Per-hop continuity capability unwrapped from the arrival fragment, until `accept` takes it. */
+  claimToken: string | null
 
   get opened(): boolean {
     return true
@@ -388,8 +401,9 @@ export class CurrentWindow implements PopupWindow {
  * Adopts the current popup document; creates nothing. `fragment` is the
  * document's URL fragment as the host captured it, for a bootstrap that
  * clears the URL before importing the package; it defaults to the current
- * `location.hash`. The package treats it as opaque and keeps a snapshot
- * only while an isolation fallback may still need it.
+ * `location.hash`. Any internal transport continuity envelope is stripped
+ * immediately so `window.fragment` exposes only the caller's opaque fragment,
+ * which the package keeps only while an isolation fallback may still need it.
  * `scope` pins continuity to one registration, which need not exist yet.
  */
 export function currentWindow(fragment?: string, options: CurrentOptions = {}): PopupWindow {

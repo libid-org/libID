@@ -20,6 +20,73 @@ export const KEEP = 'libid-popup-keep'
 export const CLAIM = 'libid-popup-claim'
 
 /**
+ * Reserved fragment prefix carrying a per-hop 256-bit continuity capability
+ * across a same-origin replacement (`!libid-popup-claim=<64hex>[&<caller>]`).
+ * `URLSearchParams` always percent-encodes `!` as `%21`, so caller parameters
+ * never collide with this prefix.
+ */
+export const CLAIM_FRAGMENT_PREFIX = '!libid-popup-claim='
+export const CLAIM_TOKEN_CHARS = 64
+
+const CLAIM_TOKEN = /^[0-9a-f]{64}$/
+const CLAIM_ENVELOPE = /^!libid-popup-claim=([0-9a-f]{64})(?:&(.*))?$/s
+
+/** Exact canonical 64-character lowercase hex per-hop continuity capability. */
+export function isClaimToken(value: unknown): value is string {
+  return typeof value === 'string' && CLAIM_TOKEN.test(value)
+}
+
+/** Generates a fresh 256-bit cryptographically random continuity capability. */
+export function createClaimToken(): string {
+  const bytes = new Uint8Array(32)
+  crypto.getRandomValues(bytes)
+  let token = ''
+  for (const byte of bytes) token += byte.toString(16).padStart(2, '0')
+  return token
+}
+
+/** Constant-time equality over fixed-format capability strings. */
+export function constantTimeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false
+  let diff = 0
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i)
+  return diff === 0
+}
+
+/** Wraps an opaque caller fragment (with or without leading `#`) with a per-hop claim token. */
+export function wrapClaimFragment(fragment: string, claimToken: string): string {
+  const raw = fragment.startsWith('#') ? fragment.slice(1) : fragment
+  return raw === ''
+    ? `${CLAIM_FRAGMENT_PREFIX}${claimToken}`
+    : `${CLAIM_FRAGMENT_PREFIX}${claimToken}&${raw}`
+}
+
+/**
+ * Attaches a per-hop claim token to `url`'s fragment without re-serializing
+ * the opaque caller fragment (`REQ-POPUP-CONT-08`).
+ */
+export function attachClaimToken(url: string, claimToken: string): string {
+  const hashIndex = url.indexOf('#')
+  const base = hashIndex === -1 ? url : url.slice(0, hashIndex)
+  const raw = hashIndex === -1 ? '' : url.slice(hashIndex + 1)
+  return `${base}#${wrapClaimFragment(raw, claimToken)}`
+}
+
+/**
+ * Unwraps at most one outermost continuity envelope from a captured fragment,
+ * recovering the exact caller fragment bytes and optional per-hop claim token.
+ */
+export function unwrapClaimFragment(fragment: string): {
+  fragment: string
+  claimToken: string | null
+} {
+  const raw = fragment.startsWith('#') ? fragment.slice(1) : fragment
+  const match = CLAIM_ENVELOPE.exec(raw)
+  if (!match) return { fragment: raw, claimToken: null }
+  return { fragment: match[2] ?? '', claimToken: match[1] }
+}
+
+/**
  * A backlog holds the values a started port dispatched to the source after
  * it chose to leave. The worker holds it with the port, unread; it is
  * spelled only when nonempty.
@@ -27,6 +94,7 @@ export const CLAIM = 'libid-popup-claim'
 export type KeeperRequest = {
   connectionVersion: typeof CONNECTION_VERSION
   connectionId: string
+  claimToken: string
 } & ({ type: typeof KEEP; peerOrigin: string; backlog?: unknown[] } | { type: typeof CLAIM })
 
 const isBacklog = (value: unknown): value is unknown[] => Array.isArray(value) && value.length > 0
@@ -37,14 +105,15 @@ export function decodeKeeperRequest(value: unknown): KeeperRequest | null {
     !hasExactKeys(
       value,
       value.type !== KEEP
-        ? ['type', 'connectionVersion', 'connectionId']
+        ? ['type', 'connectionVersion', 'connectionId', 'claimToken']
         : 'backlog' in value
-          ? ['type', 'connectionVersion', 'connectionId', 'peerOrigin', 'backlog']
-          : ['type', 'connectionVersion', 'connectionId', 'peerOrigin'],
+          ? ['type', 'connectionVersion', 'connectionId', 'claimToken', 'peerOrigin', 'backlog']
+          : ['type', 'connectionVersion', 'connectionId', 'claimToken', 'peerOrigin'],
     ) ||
     (value.type !== KEEP && value.type !== CLAIM) ||
     value.connectionVersion !== CONNECTION_VERSION ||
     !isConnectionId(value.connectionId) ||
+    !isClaimToken(value.claimToken) ||
     (value.type === KEEP &&
       (typeof value.peerOrigin !== 'string' ||
         !isAllowedOrigin(value.peerOrigin, '*') ||
@@ -143,6 +212,7 @@ export class PortKeeper {
     connectionId: string,
     port: MessagePort,
     peerOrigin: string,
+    claimToken: string,
     backlog: unknown[] = [],
     signal?: AbortSignal,
   ): Promise<void> {
@@ -151,6 +221,7 @@ export class PortKeeper {
         type: KEEP,
         connectionVersion: CONNECTION_VERSION,
         connectionId,
+        claimToken,
         peerOrigin,
         ...(backlog.length > 0 && { backlog }),
       },
@@ -164,16 +235,17 @@ export class PortKeeper {
   }
 
   /**
-   * The preserved port, or null when the worker holds no entry. A worker
-   * that does not answer is treated as holding nothing, so an unrelated
-   * worker on the origin never blocks a fresh handshake; a malformed
-   * answer is a failure.
+   * The preserved port, or null when the worker holds no matching entry. A
+   * worker that does not answer is treated as holding nothing, so an unrelated
+   * worker on the origin never blocks a fresh handshake; a malformed answer is
+   * a failure.
    */
   async claim(
     connectionId: string,
+    claimToken: string,
   ): Promise<{ port: MessagePort; peerOrigin: string; backlog: unknown[] } | null> {
     const reply = await this.exchange(
-      { type: CLAIM, connectionVersion: CONNECTION_VERSION, connectionId },
+      { type: CLAIM, connectionVersion: CONNECTION_VERSION, connectionId, claimToken },
       [],
       'claim-failed',
     )

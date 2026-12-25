@@ -7,7 +7,13 @@
 // present. A duplicate keep tells both applications their document departed;
 // an expired port closes silently, so a later document can still re-establish.
 
-import { CARRIER_CLAIM_TIMEOUT_MS, decodeKeeperRequest, depart, KEEP } from './keeper.js'
+import {
+  CARRIER_CLAIM_TIMEOUT_MS,
+  constantTimeEqual,
+  decodeKeeperRequest,
+  depart,
+  KEEP,
+} from './keeper.js'
 
 /** How often the worker checks that the document keeping a port is still present. */
 export const PRESENCE_CHECK_MS = 1_000
@@ -15,6 +21,7 @@ export const PRESENCE_CHECK_MS = 1_000
 interface Held {
   port: MessagePort
   peerOrigin: string
+  claimToken: string
   backlog: unknown[] | undefined
   release: () => void
 }
@@ -89,6 +96,7 @@ export function installPortKeeperOn(scope: ServiceWorkerGlobalScope): void {
       held.set(connectionId, {
         port,
         peerOrigin: request.peerOrigin,
+        claimToken: request.claimToken,
         backlog: request.backlog,
         release: () => {
           clearTimeout(timer)
@@ -106,7 +114,7 @@ export function installPortKeeperOn(scope: ServiceWorkerGlobalScope): void {
       return
     }
     const [reply] = event.ports
-    if (!existing) {
+    if (!existing || !constantTimeEqual(existing.claimToken, request.claimToken)) {
       reply.postMessage({ port: false })
       reply.close()
       return

@@ -175,7 +175,7 @@ for (const secure of [true, false]) {
     if (path === '/after')
       return send(
         html(
-          `<script type="module">import {PopupConnection,PopupWindow} from '/popup.js';const id=new URLSearchParams(location.hash.slice(1)).get('id');history.replaceState(null,'',location.pathname);const c=PopupConnection.accept(PopupWindow.current('',{scope:'/'}),{connectionId:id,allowedApplicationOrigins:['${app}']});await c.ready;c.send({type:'after'});</script>`,
+          `<script type="module">import {PopupConnection,PopupWindow} from '/popup.js';const captured=location.hash;history.replaceState(null,'',location.pathname);const popup=PopupWindow.current(captured,{scope:'/'});const id=new URLSearchParams(popup.fragment).get('id');const c=PopupConnection.accept(popup,{connectionId:id,allowedApplicationOrigins:['${app}']});await c.ready;c.send({type:'after'});</script>`,
         ),
         isolated,
       )

@@ -247,22 +247,35 @@ declare function installPortKeeper(): void
 declare class PortKeeper {
   constructor(worker: Pick<ServiceWorker, 'postMessage'>)
 
-  keep(connectionId: string, port: MessagePort, peerOrigin: string, backlog?: unknown[]): Promise<void>
+  keep(
+    connectionId: string,
+    port: MessagePort,
+    peerOrigin: string,
+    claimToken: string,
+    backlog?: unknown[],
+  ): Promise<void>
   claim(
     connectionId: string,
+    claimToken: string,
   ): Promise<{ port: MessagePort; peerOrigin: string; backlog: unknown[] } | null>
 }
 ```
 
 The constructor fixes the active worker for both operations; the connection
-version is the package constant. `keep` resolves only after the worker owns the exact port, after
-which connection may replace the source document. `claim` atomically returns
-and removes the unchanged port with its backlog, or returns `null` when no entry exists. A
-worker that does not answer within the reply deadline is treated as holding
-nothing, so an unrelated worker on the origin never blocks a fresh handshake;
-a malformed answer is a failure. `null`
-authenticates and selects nothing; popup construction continues with its
-available browser resources. A returned port is the selected carrier endpoint.
+version is the package constant. Each `keep` generates a fresh 256-bit
+random `claimToken`, carried to the same-origin replacement in its transient
+URL fragment envelope (`!libid-popup-claim=<64hex>[&<caller>]`) and stripped by
+`PopupWindow.current()` before exposing the caller's fragment. `keep` resolves
+only after the worker owns the exact port, after which connection replaces the
+source document with the wrapped URL. `claim` atomically returns and removes
+the unchanged port with its backlog only when both `connectionId` and
+`claimToken` match (using constant-time comparison), or returns `null` when no
+matching entry exists without disturbing any entry held under another
+`claimToken`. A worker that does not answer within the reply deadline is
+treated as holding nothing, so an unrelated worker on the origin never blocks a
+fresh handshake; a malformed answer is a failure. `null` authenticates and
+selects nothing; popup construction continues with its available browser
+resources. A returned port is the selected carrier endpoint.
 
 The two acknowledged calls are necessary because the worker must own the port
 before the source document destroys itself and the destination document does

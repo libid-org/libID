@@ -68,6 +68,32 @@ test('keeps a fragment of exactly the bound, `#` included [CSP-006] [TEST-CCDP-0
   assert.equal(capture(`${PATH}${hash}`).window.__libidCeremonyFragment, hash)
 })
 
+test('accounts for a single @libid/popup continuity envelope separately from the caller fragment bound [CSP-006]', () => {
+  const token = 'a'.repeat(64)
+  const at = `#!libid-popup-claim=${token}&${'x'.repeat(MAX_NAVIGATION_FRAGMENT_CHARS - 1)}`
+  assert.equal(capture(`${PATH}${at}`).window.__libidCeremonyFragment, at)
+
+  const emptyCaller = `#!libid-popup-claim=${token}`
+  assert.equal(capture(`${PATH}${emptyCaller}`).window.__libidCeremonyFragment, emptyCaller)
+
+  const refusal = messages.returnToApplication(messages.unableToContinue)
+  for (const bad of [
+    // Caller payload 1 character over bound after stripping envelope.
+    `${PATH}#!libid-popup-claim=${token}&${'x'.repeat(MAX_NAVIGATION_FRAGMENT_CHARS)}`,
+    // Malformed / short / uppercase token does not earn envelope overhead.
+    `${PATH}#!libid-popup-claim=deadbeef&${'x'.repeat(MAX_NAVIGATION_FRAGMENT_CHARS - 1)}`,
+    `${PATH}#!libid-popup-claim=${'A'.repeat(64)}&${'x'.repeat(MAX_NAVIGATION_FRAGMENT_CHARS - 1)}`,
+    // Nested second envelope counts against the caller payload bound.
+    `${PATH}#!libid-popup-claim=${token}&!libid-popup-claim=${token}&${'x'.repeat(MAX_NAVIGATION_FRAGMENT_CHARS - 1)}`,
+  ]) {
+    const { cleared, labelText, progressRemoved, window } = capture(bad)
+    assert.equal(cleared.length, 1, bad)
+    assert.equal(labelText, refusal, bad)
+    assert.equal(progressRemoved, true, bad)
+    assert.ok(!Object.hasOwn(window, '__libidCeremonyFragment'), bad)
+  }
+})
+
 test('refuses a query, another path or an oversized fragment, still clearing the URL [CSP-006] [CSP-014]', () => {
   const refusal = messages.returnToApplication(messages.unableToContinue)
   for (const url of [
