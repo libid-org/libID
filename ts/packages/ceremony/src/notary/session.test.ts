@@ -67,10 +67,19 @@ it.each(['https://notary.lib.id', 'https://testnet.notary.lib.id', 'https://loca
     ports()[0].postMessage({ type: 'error' })
     await expect(pending).rejects.toThrow('Notarization failed')
     expect(workers).toHaveLength(1)
-    expect(prepares()).toEqual([expect.objectContaining({ type: 'prepare', notaryAddress })])
+    expect(prepares()).toEqual([
+      expect.objectContaining({ type: 'prepare', notaryAddress, connectNext: false }),
+    ])
     expect(workers[0].terminate).toHaveBeenCalledOnce()
   },
 )
+
+it("asks the worker to open the next session's socket only when told to [LIBID-PROVER-018]", () => {
+  const notary = new NotaryRuntime('https://notary.test', new AbortController().signal)
+  void notary.prepare(target, undefined, { connectNext: true })
+  void notary.prepare(target)
+  expect(prepares().map(({ connectNext }) => connectNext)).toEqual([true, false])
+})
 
 it('rejects invalid origins, targets and pre-aborted work before creating a worker', async () => {
   for (const address of ['http://notary.test', 'https://notary.test/', 'https://notary.test/path'])

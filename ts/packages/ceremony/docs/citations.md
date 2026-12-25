@@ -146,7 +146,7 @@ with `pnpm exec vitest run src/testing/traceability.test.ts -u`.
 | LIBID-PROVER-015 | [e2e/runtime.spec.ts](../e2e/runtime.spec.ts), [src/barretenberg/engine.worker.test.ts](../src/barretenberg/engine.worker.test.ts) |
 | LIBID-PROVER-016 | [e2e/assets.spec.ts](../e2e/assets.spec.ts), [src/assets/cache.test.ts](../src/assets/cache.test.ts) |
 | LIBID-PROVER-017 | [src/notary/session.test.ts](../src/notary/session.test.ts) |
-| LIBID-PROVER-018 | [src/notary/session.test.ts](../src/notary/session.test.ts), [src/notary/session.worker.test.ts](../src/notary/session.worker.test.ts) |
+| LIBID-PROVER-018 | [e2e/runtime.spec.ts](../e2e/runtime.spec.ts), [src/notary/session.test.ts](../src/notary/session.test.ts), [src/notary/session.worker.test.ts](../src/notary/session.worker.test.ts), [src/notary/turns.test.ts](../src/notary/turns.test.ts) |
 | LIBID-PROVER-019 | [e2e/runtime.spec.ts](../e2e/runtime.spec.ts) |
 | LIBID-PROVER-021 | [src/ccdp/client/ceremony.test.ts](../src/ccdp/client/ceremony.test.ts), [src/notary/decode.test.ts](../src/notary/decode.test.ts), [src/platforms/conformance/stages.ts](../src/platforms/conformance/stages.ts) |
 | REQ-COMMON-39B | [src/platforms/conformance/notarized.test.ts](../src/platforms/conformance/notarized.test.ts) |

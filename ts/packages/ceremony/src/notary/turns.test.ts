@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   DATA,
   muxFrame as frame,
@@ -24,6 +24,21 @@ describe('FrameReader', () => {
     expect(reader.frames(bytes.subarray(9, 16))).toEqual([{ tag: DATA, length: 5 }])
     expect(reader.frames(bytes.subarray(16, 25))).toEqual([])
     expect(reader.frames(bytes.subarray(25))).toEqual([{ tag: WINDOW_UPDATE, length: 262_144 }])
+  })
+
+  it("reports each Data payload's first byte, also when it comes in a later chunk", () => {
+    const reader = new FrameReader()
+    const first: number[] = []
+    const opened = (byte: number) => first.push(byte)
+    const data = frame(DATA, 3)
+    data.set([22, 1, 2], 14)
+    // The mux writes a header and its payload separately.
+    reader.frames(data.subarray(0, 14), opened)
+    expect(first).toEqual([])
+    reader.frames(data.subarray(14, 15), opened)
+    reader.frames(data.subarray(15), opened)
+    reader.frames(new Uint8Array([...frame(PING, 23), ...frame(DATA, 1).fill(23, 14)]), opened)
+    expect(first).toEqual([22, 23])
   })
 
   it('reads several frames from one chunk', () => {
@@ -99,6 +114,27 @@ describe('SetupTurns', () => {
       'notary-turn-ms': 45,
     })
     expect(turns.attributes()).toEqual(attributes)
+  })
+
+  it('resolves request at the first TLS application-data record written after setup [LIBID-PROVER-018]', async () => {
+    const turns = new SetupTurns()
+    const resolved = vi.fn()
+    void turns.request.then(resolved)
+    const record = (type: number) => frame(DATA, 6).fill(type, 14, 15)
+    // A setup payload may open with any byte.
+    turns.sent(record(23), 0)
+    turns.received(frame(DATA, 8), 40)
+    turns.attributes()
+    // The TLS 1.2 handshake's two flights, each header written before its payload.
+    for (const type of [22, 22]) {
+      const handshake = record(type)
+      turns.sent(handshake.subarray(0, 14), 50)
+      turns.sent(handshake.subarray(14), 50)
+    }
+    await Promise.resolve()
+    expect(resolved).not.toHaveBeenCalled()
+    turns.sent(record(23), 900)
+    await expect.poll(() => resolved).toHaveBeenCalledOnce()
   })
 
   it('measures nothing without an answered turn', () => {
