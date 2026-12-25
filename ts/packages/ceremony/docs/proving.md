@@ -88,7 +88,7 @@ proof workers connect only to the CCDP origin.
 points, which these ZK-Honk/Keccak proofs never read. The engine starts bb.js
 without its SRS and repeats the BN254 half of that setup, including bb.js's
 IndexedDB copy of decompressed G1 points; the loader probe fails when bb.js
-changes it.
+changes it. The engine takes that copy only when it matches its pin.
 
 Exact source, range and pin declarations live beside the dependency pin, the one
 request table. [parameters.ts](../src/barretenberg/parameters.ts)

@@ -21,12 +21,14 @@ export type PartialBody = {
   cached?: boolean
 }
 
-/** Reconstructed bytes must match the build pin for the complete decoded file. */
-export async function matchesPin(spec: AssetRequest, bytes: Uint8Array<ArrayBuffer>) {
+export async function sha256Hex(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
-  const hex = Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('')
-  return hex === crsPin(spec)
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('')
 }
+
+/** Reconstructed bytes must match the build pin for the complete decoded file. */
+export const matchesPin = async (spec: AssetRequest, bytes: Uint8Array<ArrayBuffer>) =>
+  (await sha256Hex(bytes)) === crsPin(spec)
 
 /** A retrieval the network drops is tried this many more times, the nth after n seconds. */
 export const NETWORK_RETRIES = 2
