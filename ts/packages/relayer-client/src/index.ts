@@ -190,15 +190,44 @@ export class RegistryWithoutFactory extends Error {
   }
 }
 
-/// `wallet` takes signatures of `threshold` platforms, so the new key alone
-/// cannot sign its batch: another sign-in or key of the wallet must sign too.
+/// `wallet` takes logins of `threshold` platforms, and these give `counted`:
+/// `needed` more, of other platforms linked to it, come in `Connect.more`, in a
+/// call before `until`, in Unix seconds, for these logins to land unexpired.
 export class MoreSignersNeeded extends Error {
   override readonly name = 'MoreSignersNeeded'
+  readonly needed: number
   constructor(
     readonly wallet: Address,
     readonly threshold: number,
+    readonly counted: Hex[],
+    readonly until?: number,
   ) {
-    super(`the wallet ${wallet} takes ${threshold} platforms' signatures, a connect gives one`)
+    super(
+      `the wallet ${wallet} takes logins of ${threshold} platforms, these give ${counted.length}: ` +
+        'logins of one platform count once',
+    )
+    this.needed = threshold - counted.length
+  }
+}
+
+/// The logins go to different wallets, each to its own of `logins`: an account
+/// linked to no wallet goes to the one it would start.
+export class DifferentWallets extends Error {
+  override readonly name = 'DifferentWallets'
+  constructor(readonly logins: { platformId: Hex; wallet: Address }[]) {
+    super(`the logins go to different wallets: ${logins.map((l) => l.wallet).join(', ')}`)
+  }
+}
+
+/// A login expires at `expiresAt`, in Unix seconds, before its batch must have
+/// landed: the account logs in again.
+export class LoginExpired extends Error {
+  override readonly name = 'LoginExpired'
+  constructor(
+    readonly platformId: Hex,
+    readonly expiresAt: number,
+  ) {
+    super(`a login of ${platformId} expires at ${expiresAt}, before its batch must have landed`)
   }
 }
 
@@ -210,7 +239,7 @@ export type Signer = { key: Hex; sign(digest: Hex): Promise<Hex> }
 /// `policy`, and the handle's link. Neither names a wallet: both go to the one
 /// `registry`, `RelayerConfig.registry`, gives the identity that logs in.
 /// A `replacement` is named by the session, and by the link when it moves one.
-/// The policy must be admin: the key signs the wallet's batch alone.
+/// The policy must be admin: only such keys sign a connect.
 export function connectTransactionData(p: {
   chainId: number | bigint
   registry: Address
@@ -320,17 +349,27 @@ export async function replacementWallet(o: {
   return { salt: o.salt, wallet, moves: isAddressEqual(holder, entry) }
 }
 
-export type Connect = {
-  relayerUrl: string
-  client: PublicClient
+/// One account's login, and the new key it commits.
+export type Login = {
   proof: { platformId: Hex; verifierVersion: number; payload: Hex }
+  /// The ceremony result's `oauthProof.expiresAt`, in Unix seconds. Unset, an
+  /// expired login is the relayer's refusal.
+  expiresAt?: number
   /// The ceremony result's `identity.idNode` and `identity.handleNode`.
   idNode: Hex
   handleNode: Hex
-  /// The one the login names.
-  replacement?: Replacement
   signer: Signer
   policy: SessionPolicy
+}
+
+export type Connect = Login & {
+  relayerUrl: string
+  client: PublicClient
+  /// Logins of further platforms, for a wallet that takes more than one, each
+  /// with a key of its own.
+  more?: readonly Login[]
+  /// The one the login names.
+  replacement?: Replacement
   identityRegistry: Address
   escrow: Address
   /// A second key the batch adds under `policy`, for the same identity,
@@ -343,41 +382,46 @@ export type Connect = {
   bounds?: QuoteBounds
 }
 
-/// The login at the head, so that its key signs the batch, `session` when set,
-/// the handle's private link when `bind` is set, the claim of `tokens` into the
-/// wallet, the swap when `swap` is set, then `refund` to the relayer.
-export function connectBatch(
-  o: Pick<
-    Connect,
-    'proof' | 'idNode' | 'policy' | 'identityRegistry' | 'escrow' | 'handleNode' | 'session'
-  >,
-  b: {
-    wallet: Address
-    fee: bigint
-    relayer: Address
-    bind: boolean
-    tokens: readonly Address[]
-  },
+/// A login, its fee, and what the batch does for its handle: `bind` links it,
+/// and `holdings` are claimed for it.
+type PlannedLogin = Login & {
+  fee: bigint
+  handle: HandleLink
+  bind: boolean
+  holdings: Holding[]
+}
+
+/// The logins at the head, so that their keys sign the batch, `session` when
+/// set, the link of the one handle to be linked, the claim for each handle into
+/// the wallet, the swap when `swap` is set, then `refund` to the relayer.
+/// The proof verifier takes the proof it verified last again for free, so the
+/// login whose handle is linked goes last.
+function connectBatch(
+  o: Pick<Connect, 'proof' | 'idNode' | 'identityRegistry' | 'escrow' | 'session'>,
+  b: { wallet: Address; relayer: Address; logins: readonly PlannedLogin[] },
   refund: bigint,
   deadline: number,
   swap?: SwapPlan,
 ): Execution[] {
-  const { platformId, verifierVersion, payload } = o.proof
   const { wallet } = b
   const { webWallet, identityRegistry, handleEscrow } = calls
-  const batch = [
-    webWallet.addSessionByLogin(wallet, b.fee, platformId, verifierVersion, payload, o.policy),
-  ]
+  const proofOf = ({ proof: p }: Login) => [p.platformId, p.verifierVersion, p.payload] as const
+  const linked = b.logins.filter((l) => l.bind)
+  const batch = [...b.logins.filter((l) => !l.bind), ...linked].map((l) =>
+    webWallet.addSessionByLogin(wallet, l.fee, ...proofOf(l), l.policy),
+  )
   if (o.session) {
-    const identity = identityOf(platformId, o.idNode)
+    const identity = identityOf(o.proof.platformId, o.idNode)
     batch.push(webWallet.addSession(wallet, identity, o.session.key, o.session.policy))
   }
-  if (b.bind) {
-    const proof = [platformId, verifierVersion, payload] as const
-    batch.push(identityRegistry.bindPrivately(o.identityRegistry, 0n, ...proof, 0n, zeroAddress))
+  for (const l of linked) {
+    batch.push(
+      identityRegistry.bindPrivately(o.identityRegistry, 0n, ...proofOf(l), 0n, zeroAddress),
+    )
   }
-  if (b.tokens.length > 0) {
-    batch.push(handleEscrow.claim(o.escrow, o.handleNode, b.tokens, wallet))
+  for (const { handleNode, holdings } of b.logins) {
+    const tokens = holdings.map((h) => h.token)
+    if (tokens.length > 0) batch.push(handleEscrow.claim(o.escrow, handleNode, tokens, wallet))
   }
   if (swap) batch.push(...swapCalls(swap, wallet, deadline))
   return [...batch, { to: b.relayer, value: refund, data: '0x' as Hex }].map(execution)
@@ -402,7 +446,7 @@ export async function relayerConfig(relayerUrl: string): Promise<RelayerConfig> 
 /// Where payments to the handle go once a connect lands: `linked`, to this
 /// wallet; `elsewhere`, to the address the identity is linked to, left as it
 /// is; `unlinked`, to the escrow, as this network's IdentityRegistry takes no
-/// link that names no wallet.
+/// link that names no wallet, or the batch links another login's handle.
 export type HandleLink = 'linked' | 'elsewhere' | 'unlinked'
 
 /// A relayed connect: the request, the wallet, the quote it was signed under,
@@ -417,6 +461,8 @@ export type Connected = {
   key: Hex
   /// `Connect.session`'s key.
   session?: Hex
+  /// `Connect.more`'s keys, and where payments to each handle go.
+  more: { key: Hex; handle: HandleLink }[]
   quote: Quote
   /// The batch's deadline, in Unix seconds: until then it may still land.
   deadline: number
@@ -424,6 +470,7 @@ export type Connected = {
   native: Address
   /// The tokens the batch claims into the wallet.
   tokens: Address[]
+  /// Every login's fee.
   loginFee: bigint
   gasRefund: bigint
   surcharge: bigint
@@ -433,48 +480,78 @@ export type Connected = {
 }
 
 /// Finds the identity's wallet, or creates it, and quotes, signs and relays the
-/// batch that connects the key to it; `waitFor` follows it on chain. Throws
-/// `IdentityElsewhere`, before quoting, when that is no factory wallet, and
-/// `MoreSignersNeeded` when the key alone cannot sign for it;
+/// batch that connects the key to it; `waitFor` follows it on chain. Before
+/// quoting it throws `DifferentWallets` for logins that do not share a wallet,
+/// `IdentityElsewhere` for one that is no factory wallet, `LoginExpired`, and
+/// `MoreSignersNeeded` when the logins' keys cannot sign for it. It throws
 /// `BalanceTooLow` when the wallet's ETH and what it claims cannot repay the
 /// relayer; and `QuoteOutOfBounds`, before signing, for a quote outside `bounds`.
 export async function connect(o: Connect): Promise<Connected> {
   const http = relayerHttp(o.relayerUrl)
   const { config, chainId } = await sameChain(o)
-  const { platformId, verifierVersion, payload } = o.proof
+  const given: Login[] = [o, ...(o.more ?? [])]
+  const { platformId } = o.proof
   const salt = o.replacement?.salt ?? 0n
-  const [entry, own, fee, coin] = await Promise.all([
-    walletFor(o.client, config.registry, platformId, o.idNode),
+  const [entries, own, fees, coin] = await Promise.all([
+    Promise.all(
+      given.map((l) => walletFor(o.client, config.registry, l.proof.platformId, l.idNode)),
+    ),
     walletAddress(o.client, config.factory, platformId, o.idNode, salt),
-    o.client.readContract({
-      address: config.registry,
-      abi: walletRegistryAbi,
-      functionName: 'quoteFor',
-      args: [platformId, verifierVersion, payload],
-    }),
+    Promise.all(
+      given.map(({ proof: p }) =>
+        o.client.readContract({
+          address: config.registry,
+          abi: walletRegistryAbi,
+          functionName: 'quoteFor',
+          args: [p.platformId, p.verifierVersion, p.payload],
+        }),
+      ),
+    ),
     o.client.readContract({ address: o.escrow, abi: handleEscrowAbi, functionName: 'NATIVE' }),
   ])
-  const wallet = o.replacement ? own : entry
+  const wallet = o.replacement ? own : entries[0]
+  if (entries.slice(1).some((e) => !isAddressEqual(e, wallet))) {
+    const goes = (l: Login, n: number) => ({
+      platformId: l.proof.platformId,
+      wallet: n === 0 ? wallet : entries[n],
+    })
+    throw new DifferentWallets(given.map(goes))
+  }
   if (!isAddressEqual(wallet, own) && !(await isFactoryWallet(o.client, config.factory, wallet))) {
     throw new IdentityElsewhere(wallet)
   }
   const created = !(await hasCode(o.client, wallet))
-  if (!created) await signsAlone(o.client, wallet)
-  const [{ block, at, domain, nonce, held }, { handle, bind }] = await Promise.all([
-    created
-      ? newWalletState(o.client, chainId, wallet, config.factory)
-      : walletState(o.client, chainId, wallet),
-    handleLink(o, config.registry, wallet, entry),
-  ])
+  const { block, at, domain, nonce, held } = created
+    ? await newWalletState(o.client, chainId, wallet, config.factory)
+    : await walletState(o.client, chainId, wallet)
+  const lands = deadlineOf(config, { validUntil: at + config.quoteValiditySeconds })
+  landUnexpired(given, lands)
+  if (!created) await reachesThreshold(o.client, wallet, given, lands - at)
   const routes = (o.routes ?? SWAP_ROUTES)[chainId] ?? []
   // From the chain: an indexer misses the deposits it has not indexed.
   const candidates = [coin, ...routes.map((r) => r.token)]
-  const holdings =
-    handle === 'linked'
-      ? await escrowHoldings(o.client, o.escrow, candidates)(o.handleNode, chainId)
-      : []
+  const links = await Promise.all(
+    given.map((l) => handleLink(o, l, config.registry, wallet, entries[0])),
+  )
+  // One link a batch: a second one would verify its login's proof again.
+  const linking = links.findIndex((l) => l.bind)
+  const logins = await Promise.all(
+    given.map(async (l, n): Promise<PlannedLogin> => {
+      const bind = n === linking
+      const handle = links[n].bind && !bind ? 'unlinked' : links[n].handle
+      const holdings =
+        handle === 'linked'
+          ? await escrowHoldings(o.client, o.escrow, candidates)(l.handleNode, chainId)
+          : []
+      return { ...l, fee: fees[n], handle, bind, holdings: holdings.filter((h) => h.amount > 0n) }
+    }),
+  )
+  const fee = fees.reduce((sum, f) => sum + f)
   const heldOf = (token: Address) =>
-    holdings.find((h) => isAddressEqual(h.token, token) && h.amount > 0n)?.amount ?? 0n
+    logins
+      .flatMap((l) => l.holdings)
+      .filter((h) => isAddressEqual(h.token, token))
+      .reduce((sum, h) => sum + h.amount, 0n)
   const coins = heldOf(coin)
   const eth = held + coins
   // Every approved token held is claimed; the one worth the most ETH to the
@@ -492,19 +569,20 @@ export async function connect(o: Connect): Promise<Connected> {
   }
   let valued: ReturnType<typeof value> | undefined
   const claimed = [...(coins > 0n ? [coin] : []), ...approved.map((r) => r.route.token)]
-  const b = { wallet, fee, relayer: config.relayer, bind, tokens: claimed }
+  const b = { wallet, relayer: config.relayer, logins }
 
   const authorize = async (
     refund: bigint,
     callGas: readonly number[] | undefined,
     deadline: number,
-    signer: Signer,
+    signers: readonly Signer[],
     swap?: SwapPlan,
   ) => {
     const batch = connectBatch(o, b, refund, deadline, swap)
     const message = { value: fee, at, nonce, deadline, callGas }
-    return authorized(batch, message, domain, o.signer.key, signer)
+    return authorized(batch, message, domain, signers)
   }
+  const signers = given.map((l) => l.signer)
   const create = created ? { platformId, idNode: o.idNode, salt: salt.toString() } : undefined
   const quoteDraft = await quoter(
     { ...o, http, chainId, block, fee, feePercent: config.feePercent, body: { wallet, create } },
@@ -519,10 +597,10 @@ export async function connect(o: Connect): Promise<Connected> {
         })
       : executeOn(wallet),
   )
-  // The draft: well-formed, at zero floors, signed by a throwaway key under the real
+  // The draft: well-formed, at zero floors, signed by throwaway keys under the real
   // key bytes.
   const quoted = async (swap?: SwapPlan) =>
-    quoteDraft(await authorize(0n, undefined, at + DRAFT_SECONDS, throwaway(), swap))
+    quoteDraft(await authorize(0n, undefined, at + DRAFT_SECONDS, signers.map(throwaway), swap))
   // The swap of the best token that returns at least what the wallet's ETH lacks.
   const planned = async (refund: bigint): Promise<SwapPlan | undefined> => {
     const minOut = shortfall(refund, eth)
@@ -551,15 +629,17 @@ export async function connect(o: Connect): Promise<Connected> {
   }
   return relayed(priced, async ({ quote, swap }) => {
     const deadline = deadlineOf(config, quote)
-    const data = await authorize(refundOf(fee, quote), quote.callGas, deadline, o.signer, swap)
+    landUnexpired(given, deadline)
+    const data = await authorize(refundOf(fee, quote), quote.callGas, deadline, signers, swap)
     const id = await postRelay(http, { wallet, create, data, gasLimit: quote.gasLimit })
     return {
       id,
       wallet,
       created,
-      handle,
+      handle: logins[0].handle,
       key: o.signer.key,
       session: o.session?.key,
+      more: logins.slice(1).map((l) => ({ key: l.signer.key, handle: l.handle })),
       quote,
       deadline,
       native: coin,
@@ -575,18 +655,39 @@ export async function connect(o: Connect): Promise<Connected> {
   })
 }
 
-/// Throws `MoreSignersNeeded` unless one platform's key may sign `wallet`'s batch.
-async function signsAlone(client: PublicClient, wallet: Address) {
+/// Throws `LoginExpired` for a login that ends by `deadline`.
+function landUnexpired(logins: readonly Login[], deadline: number) {
+  for (const { expiresAt, proof } of logins) {
+    if (expiresAt !== undefined && expiresAt <= deadline) {
+      throw new LoginExpired(proof.platformId, expiresAt)
+    }
+  }
+}
+
+/// Throws `MoreSignersNeeded` unless the keys of `logins` may sign `wallet`'s
+/// batch: keys of as many platforms as its threshold. A batch lands within
+/// `landing` seconds of the call.
+async function reachesThreshold(
+  client: PublicClient,
+  wallet: Address,
+  logins: readonly Login[],
+  landing: number,
+) {
   const read = { address: wallet, abi: webWalletAbi, functionName: 'threshold' } as const
   const threshold = await client.readContract(read)
-  if (threshold > 1) throw new MoreSignersNeeded(wallet, threshold)
+  const counted = [...new Set(logins.map((l) => l.proof.platformId))]
+  if (counted.length >= threshold) return
+  const expiries = logins.flatMap((l) => l.expiresAt ?? [])
+  const until = expiries.length > 0 ? Math.min(...expiries) - landing : undefined
+  throw new MoreSignersNeeded(wallet, threshold, counted, until)
 }
 
 /// Where the identity's handle goes, and whether the batch links it to `wallet`.
 /// An identity linked to another address stays there, unless that is `entry`,
 /// the lost wallet, and the login moves the link to its replacement.
 async function handleLink(
-  o: Connect,
+  o: Pick<Connect, 'client' | 'identityRegistry' | 'replacement'>,
+  l: Login,
   registry: Address,
   wallet: Address,
   entry: Address,
@@ -594,8 +695,8 @@ async function handleLink(
   const read = { address: o.identityRegistry, abi: identityRegistryAbi } as const
   const moves = o.replacement?.moves ?? false
   const [[idHolder], [handleHolder], linksFor] = await Promise.all([
-    o.client.readContract({ ...read, functionName: 'idBinding', args: [o.idNode] }),
-    o.client.readContract({ ...read, functionName: 'handleBinding', args: [o.handleNode] }),
+    o.client.readContract({ ...read, functionName: 'idBinding', args: [l.idNode] }),
+    o.client.readContract({ ...read, functionName: 'handleBinding', args: [l.handleNode] }),
     // The entry that moves a link names its wallet: every IdentityRegistry takes it.
     moves ? registry : answered(o.client.readContract({ ...read, functionName: 'walletRegistry' })),
   ])
@@ -741,7 +842,7 @@ export async function relaySession(o: SessionBatch): Promise<SessionRelayed> {
       }
     }
     const message = { value: 0n, at, nonce, deadline, callGas }
-    return authorized(batch, message, domain, o.signer.key, signer, session.scope)
+    return authorized(batch, message, domain, [signer], session.scope)
   }
   const bounds = { ...o.bounds, ...session.bounds }
   const { block } = state
@@ -761,7 +862,7 @@ export async function relaySession(o: SessionBatch): Promise<SessionRelayed> {
     let n = 1
     for (let round = 1; ; round++) {
       const batch = [...head, ...refunds(leaf, 0n, n)]
-      const draft = await authorize(batch, undefined, state.at + DRAFT_SECONDS, throwaway())
+      const draft = await authorize(batch, undefined, state.at + DRAFT_SECONDS, throwaway(o.signer))
       const quote = await quoteDraft(draft, screen)
       const needed = refundCalls(leaf, refundOf(0n, quote))
       if (needed <= n) return { quote, n }
@@ -804,7 +905,7 @@ const DRAFT_SECONDS = 3600
 
 /// The latest a batch signed under `quote` may land: the quote's validity, then
 /// the queue's wait and the inclusion window.
-function deadlineOf(config: RelayerConfig, quote: Quote): number {
+function deadlineOf(config: RelayerConfig, quote: Pick<Quote, 'validUntil'>): number {
   return quote.validUntil + config.queueWaitSeconds + config.inclusionWindowSeconds
 }
 
@@ -928,15 +1029,14 @@ async function sameChain(o: { relayerUrl: string; client: PublicClient }) {
   return { config, chainId }
 }
 
-/// `execute(AUTHORIZED_MODE, data)`'s data for `batch`, `signer` signing as
-/// `key`; without `callGas`, at a zero floor per call. With `below`, signed
-/// below quorum, each call proved by that scope.
+/// `execute(AUTHORIZED_MODE, data)`'s data for `batch`, signed by `signers`;
+/// without `callGas`, at a zero floor per call. With `below`, signed below
+/// quorum by the first, each call proved by that scope.
 async function authorized(
   batch: Execution[],
   m: { value: bigint; at: number; nonce: bigint; deadline: number; callGas?: readonly number[] },
   d: { chainId: number; wallet: Address; version: bigint; salt: Hex },
-  key: Hex,
-  signer: Signer,
+  signers: readonly Signer[],
   below?: SessionGrant['scope'],
 ): Promise<Hex> {
   if (m.callGas && m.callGas.length !== batch.length) {
@@ -948,8 +1048,10 @@ async function authorized(
     callGas: m.callGas ? m.callGas.map(BigInt) : batch.map(() => 0n),
   }
   const digest = executeDigest(message, d.chainId, d.wallet, d.version, d.salt)
-  const hash = below ? belowQuorumHash(digest, m.at, key) : digest
-  const signatures = [{ key, signature: await signer.sign(hash) }]
+  const hash = below ? belowQuorumHash(digest, m.at, signers[0].key) : digest
+  const signatures = await Promise.all(
+    signers.map(async (s) => ({ key: s.key, signature: await s.sign(hash) })),
+  )
   const calls = below ? below.calls(batch) : []
   return authorizedData(message, { signatures, calls, domainProof: [], paymasterProof: [] })
 }
@@ -958,7 +1060,8 @@ type WaitOptions = {
   intervalMs?: number
   timeoutMs?: number
   client?: PublicClient
-  connected?: Pick<Connected, 'wallet' | 'key' | 'session' | 'native' | 'tokens' | 'deadline'>
+  connected?: Pick<Connected, 'wallet' | 'key' | 'session' | 'native' | 'tokens' | 'deadline'> &
+    Partial<Pick<Connected, 'more'>>
 }
 
 /// `GET /v1/relay/{id}` every `intervalMs` until the request settles, through
@@ -970,7 +1073,7 @@ type WaitOptions = {
 /// inclusion block, net of the swap and the refund.
 /// A request the relayer dropped, past its receipt's lag, is `UnknownRequest`:
 /// with `client` and `connected` the chain answers instead, settled once the
-/// wallet has code and the key its session, at the latest block, with no
+/// wallet has code and each key its session, at the latest block, with no
 /// hashes; otherwise it throws `RequestDropped` at once.
 /// A cancelled batch may still land, sent by anyone, until its deadline: with
 /// `client` and `connected` the chain answers once a block is past it;
@@ -1008,8 +1111,9 @@ async function settle(
   const http = relayerHttp(relayerUrl, signal)
   const landed = async (): Promise<RelayStatus | undefined> => {
     if (!client || !connected) return undefined
-    const { wallet, key, session } = connected
-    const at = await landedAt(client, wallet, session ? [key, session] : [key])
+    const { wallet, key, session, more = [] } = connected
+    const keys = [key, ...(session ? [session] : []), ...more.map((l) => l.key)]
+    const at = await landedAt(client, wallet, keys)
     return at === undefined ? undefined : { status: 'included', txHashes: [], blockNumber: at }
   }
   const pause = () => new Promise((r) => setTimeout(r, intervalMs))
@@ -1153,9 +1257,9 @@ function dropped(id: Hex): RelayerError {
   )
 }
 
-function throwaway(): Signer {
+function throwaway({ key }: Signer): Signer {
   const account = privateKeyToAccount(generatePrivateKey())
-  return { key: account.address, sign: (hash) => account.sign({ hash }) }
+  return { key, sign: (hash) => account.sign({ hash }) }
 }
 
 /// OP Stack's `GasPriceOracle` predeploy.

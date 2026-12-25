@@ -40,11 +40,8 @@ const { holdings } = await waitFor(relayerUrl, connected.id, { client, connected
 session key, 20 bytes for ECDSA, and `sign` returns a 65-byte signature of the
 digest. The client never sees a private key.
 
-The new key alone signs the batch, so its policy is admin, which
-`connectTransactionData` checks before anyone logs in. A returning user's
-wallet may take more signatures: `connect` then throws `MoreSignersNeeded
-{ wallet, threshold }` before it quotes, and another sign-in or key of that
-wallet must sign too, which this package does not do.
+The new key signs the batch, so its policy is admin, which
+`connectTransactionData` checks before anyone logs in.
 
 The wallet is the one the `WalletRegistry` gives the identity (`walletFor`):
 
@@ -63,6 +60,41 @@ wallet with the same error, from `connect`, `waitFor` or any relayed link.
 `RegistryWithoutFactory { registry }` is a network's setup, not the user's: the
 `WalletRegistry`'s owner runs `setFactory` before the first `connect` there.
 
+### A wallet that takes several logins
+
+A wallet's `threshold` is how many platforms must sign for it. One login is
+enough until the user raises it; above that `connect` throws
+`MoreSignersNeeded { wallet, threshold, needed, counted, until }` before it
+quotes. The page then asks for a login of another platform linked to that
+wallet, with a new key of its own, and calls again with both:
+
+```ts
+const first = { proof, expiresAt, idNode, handleNode, signer, policy }
+try {
+  return await connect({ ...network, ...first })
+} catch (e) {
+  if (!(e instanceof MoreSignersNeeded)) throw e
+  // e.needed more, of platforms not in e.counted.
+  const more = [await logIn(anotherPlatform)]
+  return await connect({ ...network, ...first, more })
+}
+```
+
+Every login goes in one batch, which every new key signs. A further login
+commits its own `connectTransactionData`, of its own key and policy.
+
+- Logins of one platform count once.
+- `DifferentWallets { logins }`: they do not share a wallet. An account linked
+  to no wallet is one of them, with the address it would start.
+- `LoginExpired { platformId, expiresAt }`: a login ends before the batch must
+  have landed. `expiresAt` is the ceremony result's `oauthProof.expiresAt`,
+  about an hour after the login; without it an expired login is the relayer's
+  refusal, `ProofExpired`. A second call made before `until` still has time to
+  land.
+
+`more` in the result has each further key and where its handle goes.
+`loginFee` is the sum of the logins' fees.
+
 ### The handle
 
 `handle` says where payments to the handle go once the batch lands:
@@ -73,7 +105,9 @@ wallet with the same error, from `connect`, `waitFor` or any relayed link.
   the escrow is not claimed. The user still connects.
 - `unlinked`: this network's `IdentityRegistry` takes no link from a login that
   names no wallet: it has no `walletRegistry()`, or another one. The user still
-  connects, and payments keep waiting in the escrow.
+  connects, and payments keep waiting in the escrow. A batch of several logins
+  links one handle, as each further link verifies its login's proof again: the
+  others are `unlinked` until the next `connect`.
 
 ### Repaying the relayer
 
@@ -132,7 +166,7 @@ link to any other address stays, and `handle` is `elsewhere`. No other
 2. Claims the escrow's ETH and every approved token held; the one the quoter
    values highest pays the swap. Tokens outside the table stay in the escrow.
 3. Drafts the batch at zero call gas floors and no refund, signed by a
-   throwaway key, and quotes it. When the wallet's ETH, with
+   throwaway key for each login, and quotes it. When the wallet's ETH, with
    what it claims, is under the refund `R` (the login fee plus the quote's
    `minRefund`, `surcharge` and `debt`), it drafts the swap that covers the
    difference and quotes again, so a swap is priced only when it runs. A
@@ -178,7 +212,7 @@ link to any other address stays, and `handle` is `elsewhere`. No other
    included, and signs once more.
 
 It returns the request `id`, the `wallet`, `created`, `handle`, the session
-`key`, the `quote`, the batch's `deadline` (Unix seconds), the claimed `tokens`
+`key`, `more`, the `quote`, the batch's `deadline` (Unix seconds), the claimed `tokens`
 (`native` is the chain's coin), and the refund's parts: `loginFee`, `gasRefund`
 (`minRefund`), `surcharge`, `debt` and `swapped` (`{token, amountIn,
 ethOutMin}`). With `client` and `connected`, `waitFor` also returns `holdings`:
@@ -186,7 +220,7 @@ what the wallet holds of ETH and of each claimed token at the inclusion block,
 net of the swap and the refund. The relayer drops a paid request
 `receipt_lag_blocks` after its receipt: polled later, the id is
 `UnknownRequest`, and `waitFor` with `client` and `connected` reads the chain
-instead, settled once the wallet has code and `key` its session (at the latest
+instead, settled once the wallet has code and each new key its session (at the latest
 block, with no `txHashes`). While it has not, `waitFor` throws `RequestDropped`
 at once: the request failed and a later one of the identity replaced it, or it
 was dropped. Relay again. `waitFor` polls through network errors and `408` or

@@ -15,6 +15,7 @@ import {
 } from '@libid/contracts'
 import {
   type Address,
+  concat,
   createPublicClient,
   custom,
   decodeAbiParameters,
@@ -42,8 +43,11 @@ import {
   type Connect,
   connect,
   connectTransactionData,
+  DifferentWallets,
   type Holding,
   IdentityElsewhere,
+  type Login,
+  LoginExpired,
   MIN_FEE_CAP,
   MoreSignersNeeded,
   OnboardingUnsponsored,
@@ -936,7 +940,7 @@ describe('waitFor', () => {
     }
   })
 
-  test('once dropped, a request with an extra session settles once that session exists', async () => {
+  test('once dropped, a request with further keys settles once each has its session', async () => {
     const extra = privateKeyToAccount(generatePrivateKey()).address
     const chain = (identity: Hex) =>
       ({
@@ -946,17 +950,20 @@ describe('waitFor', () => {
           key === extra ? { identity } : { identity: ID },
         getBalance: async () => ETHER,
       }) as unknown as PublicClient
-    const settled = (identity: Hex) => {
-      relayer({ [path]: [UNKNOWN_REQUEST] })
-      const options = {
-        timeoutMs: 50,
-        client: chain(identity),
-        connected: { ...connected, session: extra },
+    const further = [{ session: extra }, { more: [{ key: extra, handle: 'linked' as const }] }]
+    for (const keys of further) {
+      const settled = (identity: Hex) => {
+        relayer({ [path]: [UNKNOWN_REQUEST] })
+        const options = {
+          timeoutMs: 50,
+          client: chain(identity),
+          connected: { ...connected, ...keys },
+        }
+        return waitFor('http://relayer.test', ID, options)
       }
-      return waitFor('http://relayer.test', ID, options)
+      await expect(settled(ID)).resolves.toMatchObject({ blockNumber: 42 })
+      await expect(settled(zeroHash)).rejects.toMatchObject({ name: 'RequestDropped' })
     }
-    await expect(settled(ID)).resolves.toMatchObject({ blockNumber: 42 })
-    await expect(settled(zeroHash)).rejects.toMatchObject({ name: 'RequestDropped' })
   })
 
   test('without a client, UnknownRequest throws', async () => {
@@ -1056,14 +1063,6 @@ describe('connect, a returning user', () => {
     await expect(connect(down)).rejects.toThrow('header not found')
   })
 
-  test('refuses a wallet of a higher threshold, which the new key alone cannot sign for', async () => {
-    const sent = relayer({})
-    const refused = await connect(reading(login(ETHER), { threshold: 2 })).catch((e) => e)
-    expect(refused).toBeInstanceOf(MoreSignersNeeded)
-    expect(refused).toMatchObject({ wallet: WALLET, threshold: 2 })
-    expect(sent).toEqual({})
-  })
-
   test("repays the identity's debt in its refund", async () => {
     const sent = relayer({
       '/v1/quote': [[200, { ...quote(1), debt: '50' }]],
@@ -1085,6 +1084,169 @@ describe('connect, a returning user', () => {
       required: FEE + 2000n,
     })
     expect(sent['/v1/relay']).toHaveLength(1)
+  })
+})
+
+describe('connect with several logins', () => {
+  const [k1, k2, k3] = [0, 1, 2].map(() => privateKeyToAccount(generatePrivateKey()))
+  const [X, GITHUB, TELEGRAM] = ['aa', 'bb', 'cc'].map((b) => `0x${b.repeat(32)}` as Hex)
+  const node = (platformId: Hex, of: 'id' | 'handle') => keccak256(concat([platformId, toHex(of)]))
+  const HOUR = NOW + 3600
+  const login = (platformId: Hex, k: typeof k1, expiresAt?: number): Login => ({
+    proof: { platformId, verifierVersion: 1, payload: `${platformId}01` },
+    expiresAt,
+    idNode: node(platformId, 'id'),
+    handleNode: node(platformId, 'handle'),
+    signer: { key: k.address, sign: (hash) => k.sign({ hash }) },
+    policy: ethOnly.policy,
+  })
+  const [x, github] = [login(X, k1, HOUR), login(GITHUB, k2, HOUR + 60)]
+  /// A connect of `first` and `more` to `WALLET` at threshold 2, every handle linked to it.
+  const at2 = (first: Login, more: Login[], reads = {}, held: Holding[] = []): Connect =>
+    reading(
+      { ...ethOnly, client: holding(held, existingWallet(ETHER)), ...first, more },
+      { threshold: 2, ...reads },
+    )
+  const relayed = async (o: Connect) => {
+    const sent = relayer({ '/v1/quote': [[200, quote(1)]], '/v1/relay': [[202, { id: '0xab' }]] })
+    const done = await connect(o)
+    return { done, sent, signed: signedByExisting(sent['/v1/relay'][0]) }
+  }
+  const refused = async (o: Connect) => {
+    const sent = relayer({})
+    const e = await connect(o).catch((e) => e)
+    expect(sent).toEqual({})
+    return e
+  }
+  const loginOf = (platformId: Hex) => {
+    const { proof, policy } = login(platformId, k1)
+    const { data } = calls.webWallet.addSessionByLogin(
+      WALLET,
+      FEE,
+      platformId,
+      1,
+      proof.payload,
+      policy,
+    )
+    return { target: WALLET, value: FEE, callData: data }
+  }
+
+  test('one login below the threshold says how many platforms are missing, and until when', async () => {
+    const e = await refused(at2(x, []))
+    expect(e).toBeInstanceOf(MoreSignersNeeded)
+    expect(e).toMatchObject({
+      wallet: WALLET,
+      threshold: 2,
+      needed: 1,
+      counted: [X],
+      until: HOUR - 75,
+    })
+    const unknown = await refused(at2(login(X, k1), []))
+    expect(unknown).toMatchObject({ needed: 1, until: undefined })
+  })
+
+  test('two platforms at the head of one batch, which both new keys sign', async () => {
+    const { done, sent, signed } = await relayed(at2(x, [github]))
+    expect(signed.executions.slice(0, 2)).toEqual([loginOf(X), loginOf(GITHUB)])
+    expect(signed.executions.slice(2)).toEqual([
+      { target: RELAYER, value: 2n * FEE + 1000n, callData: '0x' },
+    ])
+    expect(signed.value).toBe(2n * FEE)
+    const keys = [k1.address, k2.address]
+    expect(signed.signatures.map((s) => s.key)).toEqual(keys.map((k) => k.toLowerCase()))
+    for (const [n, { signature }] of signed.signatures.entries()) {
+      expect(await recoverAddress({ hash: signed.digest, signature })).toBe(keys[n])
+    }
+    expect(done).toMatchObject({ key: k1.address, handle: 'linked', loginFee: 2n * FEE })
+    expect(done.more).toEqual([{ key: k2.address, handle: 'linked' }])
+    // The draft is signed by neither key, and carries both.
+    const draft = signedByExisting(sent['/v1/quote'][0])
+    expect(draft.signatures.map((s) => s.key)).toEqual(keys.map((k) => k.toLowerCase()))
+    for (const [n, { signature }] of draft.signatures.entries()) {
+      expect(await recoverAddress({ hash: draft.digest, signature })).not.toBe(keys[n])
+    }
+  })
+
+  test('calls each signer as the object it is', async () => {
+    class Kms {
+      readonly key = k1.address
+      sign(hash: Hex) {
+        return k1.sign({ hash: this.key === k1.address ? hash : zeroHash })
+      }
+    }
+    await expect(relayed(at2({ ...x, signer: new Kms() }, [github]))).resolves.toBeDefined()
+  })
+
+  test('two logins of one platform count once', async () => {
+    const e = await refused(at2(x, [login(X, k2, HOUR + 60)]))
+    expect(e).toBeInstanceOf(MoreSignersNeeded)
+    expect(e).toMatchObject({ needed: 1, counted: [X], until: HOUR - 75 })
+    expect(e.message).toContain('one platform count once')
+  })
+
+  test('logins of different wallets are refused, an account linked to none among them', async () => {
+    const own = a(12)
+    const walletFor = (_: Hex, idNode: Hex) => (idNode === github.idNode ? own : WALLET)
+    const e = await refused(at2(x, [github], { walletFor }))
+    expect(e).toBeInstanceOf(DifferentWallets)
+    expect(e.logins).toEqual([
+      { platformId: X, wallet: WALLET },
+      { platformId: GITHUB, wallet: own },
+    ])
+  })
+
+  test('a login that would expire before the batch must land is named', async () => {
+    // The quote's 10 s, the queue's 60 and the inclusion window's 5.
+    const e = await refused(at2(login(X, k1, NOW + 75), [github]))
+    expect(e).toBeInstanceOf(LoginExpired)
+    expect(e).toMatchObject({ platformId: X, expiresAt: NOW + 75 })
+    const { done } = await relayed(at2(login(X, k1, NOW + 76), [github]))
+    expect(done.id).toBe('0xab')
+    expect(await refused(at2(login(X, k1, NOW), []))).toBeInstanceOf(LoginExpired)
+    // Quoted a second later than read: the signed deadline decides.
+    const later = { ...quote(1), validUntil: NOW + 11 }
+    const sent = relayer({ '/v1/quote': [[200, later]] })
+    const late = await connect(at2(login(X, k1, NOW + 76), [github])).catch((e) => e)
+    expect(late).toBeInstanceOf(LoginExpired)
+    expect(sent['/v1/relay']).toBeUndefined()
+  })
+
+  test('one handle is linked a batch, by the last login, whose proof is verified for free', async () => {
+    const free = (idNode: Hex) =>
+      idNode === node(TELEGRAM, 'id') ? [WALLET, 1n] : [zeroAddress, 0n]
+    const reads = { idBinding: free }
+    const { done, signed } = await relayed(
+      at2(x, [github, login(TELEGRAM, k3)], reads, [{ token: NATIVE, amount: 5n }]),
+    )
+    const { payload } = x.proof
+    const bind = calls.identityRegistry.bindPrivately(a(5), 0n, X, 1, payload, 0n, zeroAddress)
+    const claim = (l: Login) => calls.handleEscrow.claim(a(6), l.handleNode, [NATIVE], WALLET)
+    expect(signed.executions.slice(0, -1)).toEqual([
+      loginOf(GITHUB),
+      loginOf(TELEGRAM),
+      loginOf(X),
+      ...[bind, claim(x), claim(login(TELEGRAM, k3))].map((c) => ({
+        target: c.to,
+        value: 0n,
+        callData: c.data,
+      })),
+    ])
+    expect(signed.value).toBe(3n * FEE)
+    expect(done).toMatchObject({ handle: 'linked', tokens: [NATIVE], loginFee: 3n * FEE })
+    expect(done.more.map((l) => l.handle)).toEqual(['unlinked', 'linked'])
+  })
+
+  test('what waits for either handle repays the relayer', async () => {
+    const held = { [x.handleNode]: 400n, [github.handleNode]: 700n }
+    const escrowed = (handleNode: Hex, token: Address) => (token === NATIVE ? held[handleNode] : 0n)
+    const poor = { ...ethOnly, client: existingWallet(0n), ...x, more: [github] }
+    const { signed } = await relayed(reading(poor, { threshold: 2, escrowed }))
+    const claim = (handleNode: Hex) => ({
+      target: a(6),
+      value: 0n,
+      callData: calls.handleEscrow.claim(a(6), handleNode, [NATIVE], WALLET).data,
+    })
+    expect(signed.executions.slice(2, -1)).toEqual([claim(x.handleNode), claim(github.handleNode)])
   })
 })
 
