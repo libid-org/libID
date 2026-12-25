@@ -10,6 +10,7 @@ export type ResponseProfile =
   | 'asset'
   | 'versions'
   | 'openerCause'
+  | 'warm'
 
 import { createHash } from 'node:crypto'
 import * as shared from '../src/assets/headers.ts'
@@ -59,6 +60,13 @@ export function responseHeaders(
   profile: ResponseProfile,
   { inline = [] }: { inline?: string[] } = {},
 ): Record<string, string> {
+  // The warm page: a document any Application may frame, with nothing to run, load or send.
+  if (profile === 'warm')
+    return {
+      ...shared.documentHeaders,
+      'Content-Security-Policy': shared.csp.frameable,
+      'Cross-Origin-Resource-Policy': 'same-origin',
+    }
   const html = documents.includes(profile)
   const immutable = profile === 'asset' || profile === 'worker' || isolatedWorkers.includes(profile)
   const headers: Record<string, string> = {

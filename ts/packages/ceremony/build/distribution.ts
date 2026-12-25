@@ -11,6 +11,7 @@ import {
   requestKey,
   route,
   VERSIONS_PATH,
+  WARM_PATH,
 } from '../src/assets/keys.ts'
 import { messages, popupErrorMessages } from '../src/ccdp/uiMessages.ts'
 import type { AssetManifest } from './assetPlugin.ts'
@@ -229,6 +230,12 @@ async function buildDistribution({
   const chunk = `/${primary.imports[0]}`
   const entryCode = importEntry(chunk)
   tree.put(VERSIONS_PATH, JSON.stringify(versions), 'versions')
+  // Framed by the Application: a title and nothing else, outside page() and its styles.
+  tree.put(
+    WARM_PATH,
+    `<!doctype html><html lang="en"><meta charset="utf-8"><title>${messages.brand}</title>`,
+    'warm',
+  )
   tree.document(route('prover'), entryCode, 'prover', [chunk])
   tree.document(route('prover/fallback'), entryCode, 'proverFallback', [chunk])
   const callbackCode = inlineScript(singleEntry(callback.output, 'Callback'))
