@@ -12,8 +12,8 @@
         <div>
           <h1>@libid/vault</h1>
           <p class="subtitle">
-            Browser key vault with passkey protection and post-quantum sealing (ECDH P-256 +
-            ML-KEM-768 + AES-256-GCM)
+            Browser key vault with passkey or password protection and post-quantum sealing (ECDH P-256
+            + ML-KEM-768 + AES-256-GCM)
           </p>
         </div>
         <dl class="status-grid">
@@ -22,8 +22,12 @@
             <dd id="vault-state" class="badge">…</dd>
           </div>
           <div>
-            <dt>Passkey Protection</dt>
+            <dt>Passkey on this device</dt>
             <dd id="protection-support" class="badge">…</dd>
+          </div>
+          <div>
+            <dt>Unlocks with</dt>
+            <dd id="unlock-methods" class="badge">…</dd>
           </div>
         </dl>
       </header>
@@ -35,8 +39,16 @@
             <span>Scope</span>
             <input id="scope-input" type="text" value="https://app.example" autocomplete="off" />
           </label>
+          <label class="field">
+            <span>Password (empty: use a passkey)</span>
+            <input id="password" type="password" autocomplete="off" />
+          </label>
+          <label class="checkbox-field">
+            <input id="external" type="checkbox" />
+            <span>New passkey on a phone or security key</span>
+          </label>
           <div class="actions">
-            <button id="btn-protect" type="button">Enable Protection</button>
+            <button id="btn-protect" type="button">Protect</button>
             <button id="btn-unlock" type="button">Unlock</button>
             <button id="btn-lock" type="button">Lock</button>
             <button id="btn-wipe" type="button" class="danger">Wipe Vault</button>

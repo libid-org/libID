@@ -4,10 +4,19 @@ import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { keccak_256 } from '@noble/hashes/sha3.js'
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js'
-import { type KeyInfo, type KeyTypeName, Vault, VaultError } from '../src/index.js'
+import {
+  type KeyInfo,
+  type KeyTypeName,
+  type UnlockMethod,
+  Vault,
+  VaultError,
+} from '../src/index.js'
 
 const elState = document.getElementById('vault-state')!
 const elSupport = document.getElementById('protection-support')!
+const elMethods = document.getElementById('unlock-methods')!
+const elPassword = document.getElementById('password') as HTMLInputElement
+const elExternal = document.getElementById('external') as HTMLInputElement
 const elScope = document.getElementById('scope-input') as HTMLInputElement
 const elKeyType = document.getElementById('key-type') as HTMLSelectElement
 const elKeyLabel = document.getElementById('key-label') as HTMLInputElement
@@ -41,7 +50,14 @@ function describeError(error: unknown): string {
 }
 
 const vault = await Vault.open({ name: 'libid-vault-demo' })
-elSupport.textContent = (await Vault.canProtect()) ? 'supported' : 'unsupported'
+elSupport.textContent = (await Vault.hasDevicePasskey()) ? 'available' : 'unavailable'
+
+function chosenMethod(): UnlockMethod {
+  const password = elPassword.value
+  if (password === '') return { type: 'passkey', external: elExternal.checked }
+  elPassword.value = ''
+  return { type: 'password', password }
+}
 
 function currentScope() {
   return vault.scope(elScope.value.trim() || 'https://app.example')
@@ -53,9 +69,14 @@ async function refresh(): Promise<void> {
   const token = ++refreshToken
   try {
     const scope = currentScope()
-    const [state, { keys, unreadable }] = await Promise.all([vault.state(), scope.list()])
+    const [state, methods, { keys, unreadable }] = await Promise.all([
+      vault.state(),
+      vault.unlockMethods(),
+      scope.list(),
+    ])
     if (token !== refreshToken) return
     elState.textContent = state
+    elMethods.textContent = methods.map(({ type }) => type).join(', ') || 'nothing yet'
     renderKeys(keys)
     for (const { id, error } of unreadable) log(`Unreadable key ${id}: ${describeError(error)}`)
   } catch (error) {
@@ -242,15 +263,15 @@ document.getElementById('btn-add-passkey')!.addEventListener('click', () => {
 })
 
 document.getElementById('btn-protect')!.addEventListener('click', () => {
-  const pending = vault.protect()
+  const pending = vault.protect(chosenMethod())
   void pending.then(
-    () => log('Vault upgraded to passkey PRF protection (unlocked in this tab).'),
+    () => log('Vault protected (unlocked in this tab).'),
     (error) => log(describeError(error)),
   )
 })
 
 document.getElementById('btn-unlock')!.addEventListener('click', () => {
-  const pending = vault.unlock()
+  const pending = vault.unlock(chosenMethod())
   void pending.then(
     async () => {
       log('Vault unlocked in this tab.')

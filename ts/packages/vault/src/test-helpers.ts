@@ -3,8 +3,10 @@ import { hmac } from '@noble/hashes/hmac.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { IDBDatabase, IDBFactory, IDBKeyRange } from 'fake-indexeddb'
 import { type Bytes, concatBytes, copyBytes, equalBytes, toBase64Url } from './bytes.js'
+import { Vault } from './index.js'
 import { p256PointToSpki } from './p256-spki.js'
 import { HEADER_KEY, KEYS_STORE, META_STORE } from './storage.js'
+import type { PasskeyIdentity, ProtectedHeader, WrappedPrivateKey } from './types.js'
 
 /** Installs a fresh isolated `fake-indexeddb` global per test. */
 export function installFakeIndexedDb(): void {
@@ -97,6 +99,31 @@ export function putRawKey(dbName: string, value: unknown): Promise<void> {
   })
 }
 
+/** Opens a vault and protects it with a throwaway fake authenticator. */
+export async function openProtected(name: string): Promise<Vault> {
+  const vault = await Vault.open({ name })
+  const webauthn = new FakeWebAuthn()
+  webauthn.install()
+  try {
+    await vault.protect()
+  } finally {
+    webauthn.uninstall()
+  }
+  return vault
+}
+
+/** Header of a vault created for this call. */
+export async function protectedHeader(): Promise<ProtectedHeader> {
+  const name = uniqueDbName('another')
+  ;(await openProtected(name)).close()
+  return (await readRawHeader(name)) as ProtectedHeader
+}
+
+/** The passkey `protect()` set up by default. */
+export function passkeyOf(header: unknown): PasskeyIdentity & WrappedPrivateKey {
+  return (header as { methods: (PasskeyIdentity & WrappedPrivateKey)[] }).methods[0]!
+}
+
 // ── Simulated WebAuthn Authenticator (real P-256 ES256 + HMAC-SHA-256 PRF) ──
 
 interface StoredCredential {
@@ -121,6 +148,8 @@ export interface FakeAuthenticatorConfig {
   omitPublicKeyOnCreateWithExtensions: boolean
   /** Override `PublicKeyCredential.getClientCapabilities()['extension:prf']`. */
   clientCapabilityPrf: boolean | undefined
+  /** `PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()`; `undefined` lacks it. */
+  platformAuthenticator: boolean | undefined
   /** If set, the next `create()` rejects with this error. */
   nextCreateError?: Error | undefined
   /** If set, the next `create()` throws this error synchronously instead of returning a Promise. */
@@ -216,6 +245,7 @@ class FakePublicKeyCredential {
   }
 
   static getClientCapabilities: (() => Promise<Record<string, boolean | undefined>>) | undefined
+  static isUserVerifyingPlatformAuthenticatorAvailable: (() => Promise<boolean>) | undefined
   static signalUnknownCredential: ((o: { credentialId: string }) => Promise<void>) | undefined
 }
 
@@ -226,10 +256,13 @@ export class FakeWebAuthn {
     userVerified: true,
     omitPublicKeyOnCreateWithExtensions: false,
     clientCapabilityPrf: true,
+    platformAuthenticator: true,
     origin: 'https://vault.example',
   }
   /** Base64url ids reported through `PublicKeyCredential.signalUnknownCredential()`. */
   readonly forgotten: string[] = []
+  /** `authenticatorAttachment` asked for by each `create()`. */
+  readonly attachments: (string | undefined)[] = []
   createCalls = 0
   getCalls = 0
 
@@ -250,6 +283,10 @@ export class FakeWebAuthn {
     FakePublicKeyCredential.getClientCapabilities = async () => ({
       'extension:prf': this.config.clientCapabilityPrf,
     })
+
+    const { platformAuthenticator } = this.config
+    FakePublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable =
+      platformAuthenticator === undefined ? undefined : async () => platformAuthenticator
 
     FakePublicKeyCredential.signalUnknownCredential = async ({ credentialId }) => {
       this.forgotten.push(credentialId)
@@ -326,6 +363,7 @@ export class FakeWebAuthn {
     }
     const pk = options.publicKey
     if (!pk) return Promise.reject(new TypeError('Missing publicKey options'))
+    this.attachments.push(pk.authenticatorSelection?.authenticatorAttachment)
     const userId = toBytes(pk.user.id)
     // Discoverable credentials overwrite an existing credential with the exact same user.id.
     const existingIdx = this.credentials.findIndex((c) => equalBytes(c.userId, userId))

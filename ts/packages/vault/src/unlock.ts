@@ -1,11 +1,23 @@
-import { equalBytes, wipeBytes } from './bytes.js'
+import { type Bytes, equalBytes, toBase64Url, wipeBytes } from './bytes.js'
 import type { Connection } from './connection.js'
 import { VaultError, type VaultErrorCode } from './errors.js'
-import { presentUnlockPasskey, UNLOCK_KIND, unwrapWrappingKey } from './protection.js'
-import { sameHeader } from './records.js'
+import {
+  PROTECTED_KIND,
+  presentUnlockPasskey,
+  stretchPassword,
+  unwrapWrappingKey,
+} from './protection.js'
+import { passkeyIds, sameVault } from './records.js'
 import { type Open, openDirect, openHybrid, type WrappingPrivateKey } from './seal.js'
-import { clearAll, readHeader } from './storage.js'
-import type { HeaderRecord, ProtectedHeader } from './types.js'
+import { clearAll, putHeader, readHeader } from './storage.js'
+import type {
+  HeaderRecord,
+  ProtectedHeader,
+  StoredUnlockMethod,
+  UnlockIdentity,
+  UnprotectedHeader,
+} from './types.js'
+import type { UnlockRequest } from './unlock-method.js'
 
 const LOCKING_CODES: ReadonlySet<VaultErrorCode> = new Set([
   'corrupted',
@@ -13,12 +25,26 @@ const LOCKING_CODES: ReadonlySet<VaultErrorCode> = new Set([
   'replaced',
 ])
 
+/** An unlock method the user presented, with the secret that opens it. */
+export interface PresentedMethod {
+  readonly vault: ProtectedHeader
+  readonly method: StoredUnlockMethod
+  readonly secret: CryptoKey
+}
+
+interface Presented {
+  /** Whether a stored method is the presented one. */
+  readonly is: (method: StoredUnlockMethod) => boolean
+  readonly secret: CryptoKey | undefined
+}
+
 /**
  * What one `Vault` object knows about the header, shared by all of its `Scope`s.
  *
- * The first protected header seen is pinned: from then on every read and write checks, inside its
- * own transaction, that storage still holds exactly that header, and throws `replaced` otherwise.
- * An unlocked private key belongs to the pinned header and lives only in memory.
+ * The first protected vault seen is pinned by its wrapping public key: from then on every read and
+ * write checks, inside its own transaction, that storage still holds that vault, and throws
+ * `replaced` otherwise. Its unlock methods may change and are kept as last seen. An unlocked private
+ * key belongs to the pinned vault and lives only in memory.
  */
 export class Unlock {
   readonly #connection: Connection
@@ -28,6 +54,8 @@ export class Unlock {
   /** Aborted by `lock()`: work started before it must not leave the vault unlocked. */
   #session = new AbortController()
   #unlocking: Promise<void> | undefined
+  /** Unlock passkeys this object created, or that opened the vault. */
+  readonly #ownPasskeys = new Set<string>()
 
   constructor(connection: Connection, requireProtection = false) {
     this.#connection = connection
@@ -75,14 +103,18 @@ export class Unlock {
    * the pinned one. Returns the erased header if it was unlocked.
    */
   async wipe(): Promise<ProtectedHeader | undefined> {
-    const erased = this.#privateKey && this.#pinned
+    let erased = this.#privateKey && this.#pinned
     await this.#lockOnFailure('readwrite', async (tx) => {
       const header = await readHeader(tx).catch((error: unknown) => {
         if (error instanceof VaultError && !error.retryable) return undefined
         throw error
       })
-      if (header) this.#pin(header)
-      else this.lock()
+      if (header) {
+        this.#pin(header)
+        erased &&= this.#pinned
+      } else {
+        this.lock()
+      }
       clearAll(tx)
     })
     this.reset()
@@ -105,20 +137,20 @@ export class Unlock {
     }
   }
 
-  /** Pins the first protected header; from then on throws `replaced` for any other. */
+  /** Pins the first protected vault; from then on throws `replaced` for any other. */
   #pin(header: HeaderRecord | undefined): void {
-    if (this.#pinned && !sameHeader(this.#pinned, header)) {
+    if (this.#pinned && !sameVault(this.#pinned, header)) {
       throw new VaultError(
         'replaced',
         'The protected vault opened here is no longer in storage; reopen the vault to continue',
       )
     }
-    if (header?.kind === UNLOCK_KIND) this.#pinned ??= header
+    if (header?.kind === PROTECTED_KIND) this.#pinned = header
   }
 
   /** Throws `unprotected` if `requireProtection` forbids storing a key under `header`. */
   assertMayStore(header: HeaderRecord | undefined): void {
-    if (this.#requireProtection && header?.kind !== UNLOCK_KIND) {
+    if (this.#requireProtection && header?.kind !== PROTECTED_KIND) {
       throw new VaultError('unprotected', 'The vault must be protected before it stores keys')
     }
   }
@@ -132,13 +164,27 @@ export class Unlock {
     return this.header().then((header) => this.assertMayStore(header))
   }
 
-  /** Opens records read together with `header`; throws `locked` while the vault is locked. */
+  /**
+   * Opens records read together with `header`, to sign with them. Throws `locked` while the vault is
+   * locked, and `unprotected` before it is protected.
+   */
   openFor(header: HeaderRecord): Open {
     return async (sealed, aad) => {
       this.#connection.signal.throwIfAborted()
-      if (header.kind === 'none') return openDirect(header.key)(sealed, aad)
+      if (header.kind === 'none') {
+        throw new VaultError('unprotected', 'The vault must be protected before it signs')
+      }
       if (!this.#privateKey) throw new VaultError('locked', 'The vault is locked')
       return openHybrid(this.#privateKey, header.wrappingPublicKey)(sealed, aad)
+    }
+  }
+
+  /** Opens records of an unprotected vault, for `protect()` to re-seal them. */
+  openUnprotected({ key }: UnprotectedHeader): Open {
+    const open = openDirect(key)
+    return async (sealed, aad) => {
+      this.#connection.signal.throwIfAborted()
+      return open(sealed, aad)
     }
   }
 
@@ -148,20 +194,21 @@ export class Unlock {
     this.#hold(privateKey, session)
   }
 
-  /** Every change of the pinned header ends the session, so a live session's key belongs to it. */
+  /** Every change of the pinned vault ends the session, so a live session's key belongs to it. */
   #hold(privateKey: WrappingPrivateKey, session: AbortSignal): void {
-    if (session.aborted) wipeBytes(privateKey.mlKemSecretKey)
+    if (session.aborted || this.#privateKey) wipeBytes(privateKey.mlKemSecretKey)
     else this.#privateKey = privateKey
   }
 
   /**
-   * Unlocks with at most one passkey prompt, started before any await when a header is pinned.
+   * Unlocks with at most one passkey prompt, started before any await when a vault is pinned.
    * Already unlocked, it only checks the header; concurrent calls share one prompt.
    */
-  unlock(): Promise<void> {
-    if (this.#unlocking) return this.#unlocking
+  unlock(request: UnlockRequest): Promise<void> {
+    const prompts = request.type === 'passkey'
+    if (prompts && this.#unlocking) return this.#unlocking
     const { session } = this
-    const unlocking = this.#unlock(session)
+    const unlocking = this.#unlock(request, session)
       .catch((error: unknown) => {
         session.throwIfAborted()
         throw error
@@ -169,40 +216,126 @@ export class Unlock {
       .finally(() => {
         if (this.#unlocking === unlocking) this.#unlocking = undefined
       })
-    this.#unlocking = unlocking
+    if (prompts) this.#unlocking = unlocking
     return unlocking
   }
 
-  async #unlock(session: AbortSignal): Promise<void> {
+  async #unlock(request: UnlockRequest, session: AbortSignal): Promise<void> {
     if (this.#privateKey || !this.#pinned) await this.header(session)
     session.throwIfAborted()
     // Also when a `protect()` finished during that read.
     if (this.#privateKey) return
-    const pinned = this.#pinned
-    if (!pinned) {
-      throw new VaultError('not-found', 'The vault has no unlock passkey to unlock')
-    }
-    const presented = await presentUnlockPasskey(pinned.credentialId, session).catch(
-      async (error: unknown) => {
-        session.throwIfAborted()
-        // A passkey of a vault wiped elsewhere may be gone: say `replaced` rather than `cancelled`.
-        if (error instanceof VaultError && error.code === 'cancelled') {
-          await this.header(session)
-        }
-        throw error
-      },
-    )
-    await this.header(session)
+    this.#hold(await this.open(await this.present(request, session)), session)
     session.throwIfAborted()
-    if (!equalBytes(pinned.credentialId, presented.credentialId)) {
-      throw new VaultError('not-found', 'The presented passkey is not the vault unlock passkey')
+  }
+
+  /** Unwraps the private key with a method the user presented. */
+  async open({ vault, method, secret }: PresentedMethod): Promise<WrappingPrivateKey> {
+    const privateKey = await unwrapWrappingKey(secret, vault, method)
+    this.own(method)
+    return privateKey
+  }
+
+  /** Records that a passkey is there to unlock the vault. */
+  own(identity: UnlockIdentity): void {
+    if (identity.type === 'passkey') this.#ownPasskeys.add(toBase64Url(identity.credentialId))
+  }
+
+  /**
+   * Whether a passkey is known to be there to unlock the vault. Storage alone does not tell: an
+   * edited header can name any passkey of the user's.
+   */
+  owns(credentialId: Bytes): boolean {
+    return this.#ownPasskeys.has(toBase64Url(credentialId))
+  }
+
+  /**
+   * Asks for a passkey, or stretches the password, and finds the unlock method it belongs to.
+   * Starts a passkey prompt before any await when the pinned header has a passkey.
+   */
+  async present(request: UnlockRequest, signal: AbortSignal): Promise<PresentedMethod> {
+    // Without a passkey to ask for at once, go by the current header: it may have one by now.
+    const known = passkeyIds(this.#pinned?.methods ?? [])
+    if (request.type === 'password' || known.length === 0) await this.header(signal)
+    signal.throwIfAborted()
+    const pinned = this.#pinned
+    if (!pinned) throw notProtected()
+    const presented =
+      request.type === 'password'
+        ? await presentPassword(pinned, request.password)
+        : await this.#presentPasskey(pinned, signal)
+    await this.header(signal)
+    signal.throwIfAborted()
+    // Another context may have changed the methods meanwhile.
+    const vault = this.#pinned
+    if (!vault) throw notProtected()
+    const method = vault.methods.find(presented.is)
+    if (!method) {
+      throw notUnlockedBy(request.type)
     }
-    if (presented.secret === undefined) {
+    if (!presented.secret) {
       throw new VaultError('unsupported', 'The authenticator returned no PRF result')
     }
-    const privateKey = await unwrapWrappingKey(presented.secret, pinned)
-    this.#hold(privateKey, session)
-    session.throwIfAborted()
+    return { vault, method, secret: presented.secret }
+  }
+
+  async #presentPasskey(pinned: ProtectedHeader, signal: AbortSignal): Promise<Presented> {
+    const ids = passkeyIds(pinned.methods)
+    if (ids.length === 0) throw noSuchMethod('passkey')
+    try {
+      const { credentialId, secret } = await presentUnlockPasskey(ids, signal)
+      return {
+        is: (method) => method.type === 'passkey' && equalBytes(method.credentialId, credentialId),
+        secret,
+      }
+    } catch (error) {
+      signal.throwIfAborted()
+      // A passkey of a vault wiped elsewhere may be gone: say `replaced` rather than `cancelled`.
+      // Otherwise this makes the next prompt offer passkeys added elsewhere.
+      if (error instanceof VaultError && error.code === 'cancelled') await this.header(signal)
+      throw error
+    }
+  }
+
+  /** Commits `method`, which opens `vault`. A new password replaces the one before. */
+  async addMethod(vault: ProtectedHeader, method: StoredUnlockMethod): Promise<void> {
+    await this.#changeMethods((current) => {
+      // This object may have wiped the vault and protected another one meanwhile.
+      if (!sameVault(vault, current)) throw notUnlockedBy(method.type)
+      const kept =
+        method.type === 'password'
+          ? current.methods.filter(({ type }) => type !== 'password')
+          : current.methods
+      return [...kept, method]
+    })
+  }
+
+  /** Removes the unlock method `is` picks, and returns it. */
+  async removeMethod(is: (method: StoredUnlockMethod) => boolean): Promise<StoredUnlockMethod> {
+    let removed: StoredUnlockMethod | undefined
+    await this.#changeMethods(({ methods }) => {
+      if (!this.#privateKey) throw new VaultError('locked', 'The vault is locked')
+      removed = methods.find(is)
+      if (!removed) throw new VaultError('not-found', 'The vault has no such unlock method')
+      if (methods.length === 1) {
+        throw new VaultError('last-method', 'The only unlock method cannot be removed')
+      }
+      return methods.filter((method) => method !== removed)
+    })
+    return removed!
+  }
+
+  async #changeMethods(
+    change: (current: ProtectedHeader) => readonly StoredUnlockMethod[],
+  ): Promise<void> {
+    const changed = await this.transact('readwrite', async (tx, header) => {
+      if (header?.kind !== PROTECTED_KIND) throw notProtected()
+      const next = { ...header, methods: change(header) }
+      putHeader(tx, next)
+      return next
+    })
+    // Unless this object wiped the vault right after the commit.
+    if (sameVault(this.#pinned, changed)) this.#pinned = changed
   }
 
   /** Zeroes the private key, closes an open unlock prompt, and rejects unlocks in flight with `reason`. */
@@ -220,4 +353,25 @@ export class Unlock {
     this.lock(reason)
     this.#pinned = undefined
   }
+}
+
+async function presentPassword({ methods }: ProtectedHeader, password: Bytes): Promise<Presented> {
+  const method = methods.find(({ type }) => type === 'password')
+  if (method?.type !== 'password') throw noSuchMethod('password')
+  return {
+    is: ({ salt }) => equalBytes(salt, method.salt),
+    secret: await stretchPassword(password, method),
+  }
+}
+
+function notUnlockedBy(type: StoredUnlockMethod['type']): VaultError {
+  return new VaultError('not-found', `The presented ${type} does not unlock the vault`)
+}
+
+function noSuchMethod(type: StoredUnlockMethod['type']): VaultError {
+  return new VaultError('not-found', `The vault has no ${type} to unlock with`)
+}
+
+function notProtected(): VaultError {
+  return new VaultError('unprotected', 'The vault is not protected')
 }

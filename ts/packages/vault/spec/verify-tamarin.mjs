@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 /**
  * Runs Tamarin Prover on `@libid/vault`'s symbolic cryptographic & stateful protocol model
- * (`spec/crypto.spthy`) and strictly verifies that:
+ * (`spec/crypto.spthy`) and on that of its passwords (`spec/password.spthy`), and strictly verifies
+ * that:
  *   1. Zero well-formedness, derivation-check, or subterm-convergence warnings occur (`--quit-on-warning`).
- *   2. Every expected lemma (14 crypto theorems + 8 reachability witnesses + 6 linear lifecycle
- *      theorems = 28 lemmas) is present, uniquely matched with its expected quantifier kind, and `verified`.
+ *   2. Every expected lemma (14 crypto theorems + 9 reachability witnesses + 6 linear lifecycle
+ *      theorems = 29 lemmas, and 7 on passwords) is present, uniquely matched with its expected quantifier kind, and `verified`.
  *   3. No unexpected, unparsed, falsified, or incomplete lemmas appear.
  *
  * Uses local `tamarin-prover` on PATH when installed; otherwise falls back to
@@ -17,7 +18,7 @@ import { fileURLToPath } from 'node:url'
 const specDir = dirname(fileURLToPath(import.meta.url))
 const DEFAULT_IMAGE = process.env.TAMARIN_IMAGE ?? 'docker.io/protocolresearch/tamarin:latest'
 
-const EXPECTED_LEMMAS = [
+const CRYPTO_LEMMAS = [
   // Cryptographic security theorems (`all-traces`, ordered for `[reuse]`)
   { name: 'unprot_key_identifies_vault_epoch', kind: 'all-traces' },
   { name: 'secrecy_prf_secret', kind: 'all-traces' },
@@ -35,6 +36,7 @@ const EXPECTED_LEMMAS = [
   { name: 'key_metadata_aad_integrity', kind: 'all-traces' },
   // Non-vacuity reachability witnesses (`exists-trace`)
   { name: 'reach_unlock_header', kind: 'exists-trace' },
+  { name: 'reach_unlock_added_method', kind: 'exists-trace' },
   { name: 'reach_resealed_key_sign_no_label', kind: 'exists-trace' },
   { name: 'reach_post_upgrade_key_sign_tagged_label', kind: 'exists-trace' },
   { name: 'reach_classical_compromise', kind: 'exists-trace' },
@@ -49,6 +51,16 @@ const EXPECTED_LEMMAS = [
   { name: 'no_double_protect_without_wipe', kind: 'all-traces' },
   { name: 'no_keygen_under_wiped_rotation', kind: 'all-traces' },
   { name: 'no_reseal_after_protect_commit', kind: 'all-traces' },
+]
+
+const PASSWORD_LEMMAS = [
+  { name: 'secrecy_password', kind: 'all-traces' },
+  { name: 'secrecy_browser_key', kind: 'all-traces' },
+  { name: 'password_needs_browser_key_too', kind: 'all-traces' },
+  { name: 'unlocked_vault_is_the_users', kind: 'all-traces' },
+  { name: 'reach_unlock', kind: 'exists-trace' },
+  { name: 'reach_both_leaks_open_the_vault', kind: 'exists-trace' },
+  { name: 'reach_known_password_plants_vault', kind: 'exists-trace' },
 ]
 
 // `--quit-on-warning` fails immediately on any well-formedness, derivation, or soundness warning.
@@ -112,91 +124,100 @@ function resolveRunner() {
 }
 
 const runTamarin = resolveRunner()
-const res = runTamarin('crypto.spthy')
-const stdoutText = res.stdout ?? ''
-const output = `${stdoutText}\n${res.stderr ?? ''}`
+verify('crypto.spthy', CRYPTO_LEMMAS)
+verify('password.spthy', PASSWORD_LEMMAS)
 
-if (res.status !== 0) {
-  process.stderr.write(output)
-  console.error(`[FAIL] crypto.spthy exited with status ${res.status ?? 1}`)
-  process.exit(res.status ?? 1)
-}
+function verify(file, expectedLemmas) {
+  const res = runTamarin(file)
+  const stdoutText = res.stdout ?? ''
+  const output = `${stdoutText}\n${res.stderr ?? ''}`
 
-if (
-  /WARNING:\s+(?:the following wellformedness checks failed|\d+\s+wellformedness check)/i.test(
-    output,
+  if (res.status !== 0) {
+    process.stderr.write(output)
+    console.error(`[FAIL] ${file} exited with status ${res.status ?? 1}`)
+    process.exit(res.status ?? 1)
+  }
+
+  if (
+    /WARNING:\s+(?:the following wellformedness checks failed|\d+\s+wellformedness check)/i.test(
+      output,
+    )
+  ) {
+    process.stderr.write(output)
+    console.error(`[FAIL] ${file} reported Tamarin well-formedness warnings`)
+    process.exit(1)
+  }
+
+  const seen = readSummary(file, stdoutText, output)
+
+  for (const [name, info] of seen) {
+    if (info.status !== 'verified') {
+      process.stderr.write(output)
+      console.error(`[FAIL] ${file} lemma '${name}' (${info.kind}): ${info.status}`)
+      process.exit(1)
+    }
+  }
+
+  for (const expected of expectedLemmas) {
+    const actual = seen.get(expected.name)
+    if (!actual) {
+      process.stderr.write(output)
+      console.error(`[FAIL] ${file} missing expected lemma '${expected.name}'`)
+      process.exit(1)
+    }
+    if (actual.kind !== expected.kind) {
+      console.error(
+        `[FAIL] ${file} lemma '${expected.name}' has kind '${actual.kind}', expected '${expected.kind}'`,
+      )
+      process.exit(1)
+    }
+  }
+
+  if (seen.size !== expectedLemmas.length) {
+    console.error(`[FAIL] ${file} verified ${seen.size} lemmas, expected ${expectedLemmas.length}`)
+    process.exit(1)
+  }
+
+  const witnessCount = expectedLemmas.filter((l) => l.kind === 'exists-trace').length
+  const theoremCount = expectedLemmas.filter((l) => l.kind === 'all-traces').length
+  console.log(
+    `[ok] ${file}: ${seen.size}/${expectedLemmas.length} Tamarin lemmas verified (${witnessCount} reachability witnesses + ${theoremCount} security theorems).`,
   )
-) {
-  process.stderr.write(output)
-  console.error('[FAIL] crypto.spthy reported Tamarin well-formedness warnings')
-  process.exit(1)
 }
 
-const summaryParts = stdoutText.split('summary of summaries:')
-if (summaryParts.length !== 2) {
-  process.stderr.write(output)
-  console.error(
-    `[FAIL] crypto.spthy expected exactly one Tamarin summary section (found ${summaryParts.length - 1})`,
-  )
-  process.exit(1)
-}
-
-const summaryTail = summaryParts[1] ?? ''
-const summaryLines = summaryTail.split(/\r?\n/)
-const lemmaRe =
-  /^([A-Za-z0-9_]+)\s+\((all-traces|exists-trace)\):\s+(verified|falsified - (?:found trace|no trace found)|analysis incomplete)\s+\(\d+\s+steps?\)$/
-const seen = new Map()
-for (const rawLine of summaryLines) {
-  const line = rawLine.trim()
-  if (line === '') continue
-  if (/^=+$/.test(line)) break
-  if (line.startsWith('analyzed:') || line.startsWith('processing time:')) continue
-  const match = line.match(lemmaRe)
-  if (!match) {
+/** Lemmas by name, from Tamarin's summary. */
+function readSummary(file, stdoutText, output) {
+  const summaryParts = stdoutText.split('summary of summaries:')
+  if (summaryParts.length !== 2) {
     process.stderr.write(output)
-    console.error(`[FAIL] crypto.spthy unparsed summary entry: ${line}`)
-    process.exit(1)
-  }
-  const [, name, kind, status] = match
-  if (seen.has(name)) {
-    console.error(`[FAIL] crypto.spthy reported duplicate lemma '${name}'`)
-    process.exit(1)
-  }
-  seen.set(name, { kind, status })
-}
-
-for (const [name, info] of seen) {
-  if (info.status !== 'verified') {
-    process.stderr.write(output)
-    console.error(`[FAIL] crypto.spthy lemma '${name}' (${info.kind}): ${info.status}`)
-    process.exit(1)
-  }
-}
-
-for (const expected of EXPECTED_LEMMAS) {
-  const actual = seen.get(expected.name)
-  if (!actual) {
-    process.stderr.write(output)
-    console.error(`[FAIL] crypto.spthy missing expected lemma '${expected.name}'`)
-    process.exit(1)
-  }
-  if (actual.kind !== expected.kind) {
     console.error(
-      `[FAIL] crypto.spthy lemma '${expected.name}' has kind '${actual.kind}', expected '${expected.kind}'`,
+      `[FAIL] ${file} expected exactly one Tamarin summary section (found ${summaryParts.length - 1})`,
     )
     process.exit(1)
   }
-}
 
-if (seen.size !== EXPECTED_LEMMAS.length) {
-  console.error(
-    `[FAIL] crypto.spthy verified ${seen.size} lemmas, expected ${EXPECTED_LEMMAS.length}`,
-  )
-  process.exit(1)
+  const summaryTail = summaryParts[1] ?? ''
+  const summaryLines = summaryTail.split(/\r?\n/)
+  const lemmaRe =
+    /^([A-Za-z0-9_]+)\s+\((all-traces|exists-trace)\):\s+(verified|falsified - (?:found trace|no trace found)|analysis incomplete)\s+\(\d+\s+steps?\)$/
+  const seen = new Map()
+  for (const rawLine of summaryLines) {
+    const line = rawLine.trim()
+    if (line === '') continue
+    if (/^=+$/.test(line)) break
+    if (line.startsWith('analyzed:') || line.startsWith('processing time:')) continue
+    const match = line.match(lemmaRe)
+    if (!match) {
+      process.stderr.write(output)
+      console.error(`[FAIL] ${file} unparsed summary entry: ${line}`)
+      process.exit(1)
+    }
+    const [, name, kind, status] = match
+    if (seen.has(name)) {
+      console.error(`[FAIL] ${file} reported duplicate lemma '${name}'`)
+      process.exit(1)
+    }
+    seen.set(name, { kind, status })
+  }
+  return seen
 }
-
-const witnessCount = EXPECTED_LEMMAS.filter((l) => l.kind === 'exists-trace').length
-const theoremCount = EXPECTED_LEMMAS.filter((l) => l.kind === 'all-traces').length
-console.log(
-  `[ok] crypto.spthy: ${seen.size}/${EXPECTED_LEMMAS.length} Tamarin lemmas verified (${witnessCount} reachability witnesses + ${theoremCount} security theorems).`,
-)

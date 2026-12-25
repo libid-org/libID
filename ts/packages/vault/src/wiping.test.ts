@@ -100,6 +100,35 @@ describe('Zeroing of secrets', () => {
     vault.close()
   })
 
+  it('zeroes a password and what it is stretched to', { timeout: 30_000 }, async () => {
+    const vault = await Vault.open({ name: uniqueDbName('wipe-password') })
+    const method = { type: 'password', password: 'correct horse' } as const
+    const STRETCHED = 32
+    const secrets = ['correct horse'.length, STRETCHED, STRETCHED]
+    expect(await sizesWipedBy(() => vault.protect(method))).toEqual(
+      expect.arrayContaining([...secrets, ML_KEM_SEED]),
+    )
+    vault.lock()
+    // The seed twice: before and after the new method is set up
+    const adding = await sizesWipedBy(() =>
+      vault.addUnlockMethod(method, { type: 'password', password: 'next' }),
+    )
+    expect(adding.filter((size) => size === STRETCHED)).toHaveLength(4)
+    expect(adding.filter((size) => size === ML_KEM_SEED)).toHaveLength(2)
+    expect(adding).toEqual(expect.arrayContaining(['correct horse'.length, 'next'.length]))
+    expect(adding.filter((size) => size === ML_KEM_SECRET_KEY)).toHaveLength(1)
+    const wrong = await sizesWipedBy(() =>
+      expect(vault.unlock(method)).rejects.toMatchObject({ code: 'wrong-password' }),
+    )
+    expect(wrong).toEqual([STRETCHED, STRETCHED, 'correct horse'.length])
+    const malformed = { type: 'pin' } as unknown as { type: 'passkey' }
+    const refused = await sizesWipedBy(() =>
+      expect(vault.addUnlockMethod(method, malformed)).rejects.toThrow(TypeError),
+    )
+    expect(refused).toEqual(['correct horse'.length])
+    vault.close()
+  })
+
   it('zeroes decrypted private keys after sign() and protect()', async () => {
     const vault = await Vault.open({ name: uniqueDbName('wipe-decrypted') })
     const scope = vault.scope('app')
@@ -112,10 +141,11 @@ describe('Zeroing of secrets', () => {
       return plaintext
     })
     const keys = [await scope.generate('secp256k1'), await scope.generate('ml-dsa-65')] as const
+    // Both keys and the ML-KEM seed
+    await vault.protect()
     await scope.sign(keys[0], new Uint8Array(1))
     await scope.sign(keys[1], new Uint8Array(1))
-    await vault.protect()
-    expect(decrypted.map((bytes) => bytes.every((byte) => byte === 0))).toEqual(Array(4).fill(true))
+    expect(decrypted.map((bytes) => bytes.every((byte) => byte === 0))).toEqual(Array(5).fill(true))
     spy.mockRestore()
     vault.close()
   })
@@ -191,9 +221,9 @@ describe('Zeroing of secrets', () => {
     }
     expect(await sizesWipedBy(() => scope.generate('secp256k1'))).toEqual([SCALAR_SEED, 32])
     expect(await sizesWipedBy(() => scope.generate('ml-dsa-65'))).toEqual([ML_DSA_SECRET_KEY, 32])
-    expect(await signed('secp256k1')).toContain(32)
-    expect(await signed('ml-dsa-65')).toEqual(expect.arrayContaining([32, ML_DSA_SECRET_KEY]))
     await vault.protect()
+    expect(await signed('secp256k1')).toEqual([PQ_SECRET, PQ_SECRET, 32])
+    expect(await signed('ml-dsa-65')).toEqual(expect.arrayContaining([32, ML_DSA_SECRET_KEY]))
     let key = await scope.generate('ed25519')
     // ed25519 private keys never leave WebCrypto, so what is wiped here is the shared secret
     const sealing = await sizesWipedBy(async () => {

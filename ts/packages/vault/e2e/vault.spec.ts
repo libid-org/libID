@@ -25,6 +25,8 @@ test.describe('Cross-engine Vault E2E (Chromium, Firefox, WebKit)', () => {
       const edKey = await scope.generate('ed25519', { label: 'Ed25519' })
       const secpKey = await scope.generate('secp256k1', { label: 'EVM Session' })
       const pqKey = await scope.generate('ml-dsa-65', { label: 'PQ Root' })
+      const state = await vault.state()
+      await vault.protect({ type: 'password', password: 'correct horse' })
 
       const msg = new TextEncoder().encode('cross-browser libid vault test')
 
@@ -68,7 +70,6 @@ test.describe('Cross-engine Vault E2E (Chromium, Firefox, WebKit)', () => {
         verify.ml_dsa65.verify(pqCtxSig.bytes, msg, pqKey.publicKey, { context: ctx }) &&
         !verify.ml_dsa65.verify(pqCtxSig.bytes, msg, pqKey.publicKey)
 
-      const state = await vault.state()
       const listedCount = (await scope.list()).keys.length
 
       await vault.wipe()
@@ -114,7 +115,8 @@ test.describe('Cross-engine Vault E2E (Chromium, Firefox, WebKit)', () => {
       const vault = await Vault.open({ name })
       const scope = vault.scope('app')
       const key = await scope.generate('ml-dsa-65', { label: 'Original' })
-      const msg = new TextEncoder().encode('tamper')
+      // Every record is opened to be re-sealed
+      const protect = () => vault.protect({ type: 'password', password: 'x' })
 
       const withStore = <T>(
         storeName: 'meta' | 'keys',
@@ -161,11 +163,11 @@ test.describe('Cross-engine Vault E2E (Chromium, Firefox, WebKit)', () => {
       const badCt = structuredClone(rawKey) as { sealed: { ciphertext: Uint8Array } }
       badCt.sealed.ciphertext[10] = (badCt.sealed.ciphertext[10] ?? 0) ^ 0x55
       await withStore('keys', 'readwrite', (s) => void s.put(badCt))
-      const ciphertextTamper = await catchCode(scope.sign(key, msg))
+      const ciphertextTamper = await catchCode(protect())
 
       // 2. Spoof label (AAD mismatch)
       await withStore('keys', 'readwrite', (s) => void s.put({ ...rawKey, label: 'Evil' }))
-      const labelTamper = await catchCode(scope.sign(key, msg))
+      const labelTamper = await catchCode(protect())
       await withStore('keys', 'readwrite', (s) => void s.put(rawKey))
 
       // 3. Replace the browser-held header key with an EXTRACTABLE CryptoKey -> rejected!
@@ -297,6 +299,70 @@ test.describe('Cross-engine Vault E2E (Chromium, Firefox, WebKit)', () => {
     })
   })
 
+  test('protects with a password, and unlocks with it after a reload', async ({ page }) => {
+    await openHarness(page)
+    const dbName = `e2e-password-${Date.now()}-${Math.random().toString(36).slice(2)}`
+
+    const before = await page.evaluate(async (name) => {
+      const { Vault } = (window as unknown as { __vault: typeof import('../src/index.js') }).__vault
+      const vault = await Vault.open({ name })
+      const scope = vault.scope('app')
+      const key = await scope.generate('ed25519')
+      const refused = await scope.sign(key, new Uint8Array([1])).then(
+        () => 'signed',
+        (error: { code?: string }) => error.code,
+      )
+      // The page keeps drawing while the password is stretched
+      let frames = 0
+      const frame = () => {
+        frames += 1
+        drawing = requestAnimationFrame(frame)
+      }
+      let drawing = requestAnimationFrame(frame)
+      await vault.protect({ type: 'password', password: 'caf\u00e9' })
+      cancelAnimationFrame(drawing)
+      await scope.sign(key, new Uint8Array([1]))
+      return { refused, drew: frames > 1 }
+    }, dbName)
+    expect(before).toEqual({ refused: 'unprotected', drew: true })
+
+    await page.reload()
+    await page.waitForFunction(() => (window as unknown as { __ready?: boolean }).__ready === true)
+    const after = await page.evaluate(async (name) => {
+      const { Vault } = (window as unknown as { __vault: typeof import('../src/index.js') }).__vault
+      const vault = await Vault.open({ name })
+      const scope = vault.scope('app')
+      const code = (work: Promise<unknown>) =>
+        work.then(
+          () => 'ok',
+          (error: { code?: string }) => error.code,
+        )
+      const { keys } = await scope.list()
+      const state = await vault.state()
+      const wrong = await code(vault.unlock({ type: 'password', password: 'cafe' }))
+      await vault.unlock({ type: 'password', password: 'cafe\u0301' })
+      const signed = await code(scope.sign(keys[0]!, new Uint8Array([1])))
+      await vault.addUnlockMethod(
+        { type: 'password', password: 'caf\u00e9' },
+        { type: 'password', password: 'next' },
+      )
+      vault.lock()
+      const old = await code(vault.unlock({ type: 'password', password: 'caf\u00e9' }))
+      const next = await code(vault.unlock({ type: 'password', password: 'next' }))
+      const methods = (await vault.unlockMethods()).map(({ type }) => type)
+      vault.close()
+      return { state, wrong, signed, old, next, methods }
+    }, dbName)
+    expect(after).toEqual({
+      state: 'locked',
+      wrong: 'wrong-password',
+      signed: 'ok',
+      old: 'wrong-password',
+      next: 'ok',
+      methods: ['password'],
+    })
+  })
+
   test('rejects calls still queued behind another connection once closed, and wipes their keys', async ({
     page,
   }) => {
@@ -405,15 +471,11 @@ test.describe('Cross-engine Vault E2E (Chromium, Firefox, WebKit)', () => {
     // Wait deterministically for both local and cross-tab BroadcastChannel notifications before inspecting.
     await page2.waitForFunction(() => (window as unknown as { __changes: number }).__changes >= 2)
 
-    // Both tabs see BOTH keys and both keys sign cleanly in the opposite tab
+    // Tab 2 sees BOTH keys
     const tab2Summary = await page2.evaluate(async () => {
       const v = (window as unknown as { __v2: import('../src/index.js').Vault }).__v2
       const scope = v.scope('shared')
       const { keys } = await scope.list()
-      const msg = new TextEncoder().encode('cross-tab sign')
-      for (const k of keys) {
-        await scope.sign(k, msg)
-      }
       return {
         ids: keys.map((k) => k.id).sort(),
         changes: (window as unknown as { __changes: number }).__changes,
@@ -423,15 +485,21 @@ test.describe('Cross-engine Vault E2E (Chromium, Firefox, WebKit)', () => {
     expect(tab2Summary.ids).toEqual([k1, k2].sort())
     expect(tab2Summary.changes).toBeGreaterThanOrEqual(2)
 
-    // Wipe in tab 1 -> tab 2 receives change notification and sees empty state
+    // Both keys sign cleanly in tab 1 once it protects them. Its wipe then reaches tab 2, which sees
+    // empty state
     const changesBeforeWipe = tab2Summary.changes
     await page1.evaluate(async () => {
       const v = (window as unknown as { __v1: import('../src/index.js').Vault }).__v1
+      const scope = v.scope('shared')
+      await v.protect({ type: 'password', password: 'x' })
+      for (const key of (await scope.list()).keys) {
+        await scope.sign(key, new TextEncoder().encode('cross-tab sign'))
+      }
       await v.wipe()
       v.close()
     })
     await page2.waitForFunction(
-      (prev) => (window as unknown as { __changes: number }).__changes > prev,
+      (prev) => (window as unknown as { __changes: number }).__changes >= prev + 2,
       changesBeforeWipe,
     )
     const afterWipe = await page2.evaluate(async () => {
