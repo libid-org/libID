@@ -74,8 +74,10 @@ EIP-7702 account that is one no more. `releasable({ client, registry, factory,
 platformId, idNode })` returns that address when a login may release it, and
 `undefined` otherwise: do not offer a release then. An EIP-7702 account that
 still links the identity is a wallet in use, and keeps its sessions if
-released. The page sends `WalletRegistry.release` itself, from the submitter
-that login names: the relayer does not.
+released. The release is a login of its own, alone in its proof, under
+`RELEASE_IDENTITY_DOMAIN` with `walletTransactionData(chainId, entry,
+submitter, '0x', policy)` of `@libid/contracts`. The page sends it to
+`WalletRegistry.release` from `submitter`: the relayer does not.
 
 `RegistryWithoutFactory { registry }` is a network's setup, not the user's: the
 `WalletRegistry`'s owner runs `setFactory` before the first `connect` there.
