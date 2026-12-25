@@ -1,34 +1,37 @@
 import { beginTransaction, openDatabase, runTransaction, type Store } from './db.js'
 import { VaultError } from './errors.js'
 
+const STORES: readonly Store[] = ['meta', 'keys']
+
 /** Shared IndexedDB connection owned by one Vault instance and all of its Scopes. */
 export class Connection {
   readonly #name: string
-  readonly #onCorrupted: (() => void) | undefined
+  readonly #closing = new AbortController()
   #db: Promise<IDBDatabase> | undefined
-  #closed = false
-  #closeWaiters = new Set<() => void>()
 
-  constructor(name: string, onCorrupted?: () => void) {
+  constructor(name: string) {
     this.#name = name
-    this.#onCorrupted = onCorrupted
+  }
+
+  /** Aborted by `close()`, with the `InvalidStateError` every later call rejects with. */
+  get signal(): AbortSignal {
+    return this.#closing.signal
   }
 
   get closed(): boolean {
-    return this.#closed
+    return this.signal.aborted
   }
 
   async open(): Promise<void> {
     await this.#acquire()
   }
 
+  /** Rejects waiting callers, aborts transactions that have not committed, and closes the database. */
   close(): void {
-    if (this.#closed) return
-    this.#closed = true
+    if (this.closed) return
     const pending = this.#db
     this.#db = undefined
-    for (const notify of this.#closeWaiters) notify()
-    this.#closeWaiters.clear()
+    this.#closing.abort(new DOMException('The vault is closed', 'InvalidStateError'))
     pending?.then(
       (db) => db.close(),
       () => {},
@@ -36,62 +39,63 @@ export class Connection {
   }
 
   /**
-   * Acquires the live connection right before opening a transaction so calls racing with
-   * `close()` fail immediately with `InvalidStateError` and calls after `versionchange` or
-   * a browser-forced connection close reopen cleanly without leaking handles.
+   * Runs `body` in one transaction over both stores. Calls racing with `close()` either reject
+   * with `InvalidStateError`, having written nothing, or resolve because they had written.
+   * Calls after `versionchange` or a browser-forced close reopen without leaking handles.
    */
   async transact<T>(
-    stores: readonly Store[],
     mode: IDBTransactionMode,
     body: (tx: IDBTransaction) => Promise<T>,
   ): Promise<T> {
+    let abort: (() => void) | undefined
     try {
       const first = await this.#acquire()
-      if (this.#closed) throw closedError()
+      this.signal.throwIfAborted()
       let tx: IDBTransaction
       try {
-        tx = beginTransaction(first.db, stores, mode)
+        tx = beginTransaction(first.db, STORES, mode)
       } catch (error) {
-        if (!this.#closed && isClosingConnectionError(error)) {
-          // Only clear `#db` if it is still the same dead slot so concurrent callers coalesce onto ONE replacement.
-          if (this.#db === first.slot) {
-            this.#db = undefined
-          }
-          try {
-            first.db.close()
-          } catch {
-            // Already closing/closed.
-          }
-          const retry = await this.#acquire()
-          if (this.#closed) throw closedError()
-          tx = beginTransaction(retry.db, stores, mode)
-        } else {
-          throw error
-        }
+        if (!isClosingConnectionError(error)) throw error
+        // Only clear `#db` if it is still the same dead slot so concurrent callers coalesce onto ONE replacement.
+        if (this.#db === first.slot) this.#db = undefined
+        first.db.close()
+        const retry = await this.#acquire()
+        this.signal.throwIfAborted()
+        tx = beginTransaction(retry.db, STORES, mode)
       }
-      const result = await runTransaction(tx, body)
-      if (mode === 'readonly' && this.#closed) throw closedError()
+      const aborted = new Promise<never>((_, reject) => {
+        abort = () => {
+          try {
+            tx.abort()
+          } catch {
+            return // Already committed or aborted.
+          }
+          // Not left to the `abort` event: for a transaction still queued behind another, Firefox
+          // fires it only once that one ends, and WebKit never does after the database closes.
+          reject(this.signal.reason)
+        }
+        this.signal.addEventListener('abort', abort)
+      })
+      const result = await Promise.race([runTransaction(tx, body), aborted])
+      if (mode === 'readonly') this.signal.throwIfAborted()
       return result
     } catch (error) {
-      if (this.#closed && isClosingConnectionError(error)) {
-        throw closedError()
-      }
-      if (error instanceof VaultError && error.code === 'corrupted') {
-        this.#onCorrupted?.()
-      }
+      this.signal.throwIfAborted()
       throw error
+    } finally {
+      if (abort) this.signal.removeEventListener('abort', abort)
     }
   }
 
   #acquire(): Promise<{ readonly slot: Promise<IDBDatabase>; readonly db: IDBDatabase }> {
-    if (this.#closed) return Promise.reject(closedError())
+    if (this.closed) return Promise.reject(this.signal.reason)
     if (!this.#db) {
       const pending = openDatabase(
         this.#name,
         () => {
           if (this.#db === pending) this.#db = undefined
         },
-        () => this.#closed,
+        () => this.closed,
       )
       this.#db = pending
       pending.catch(() => {
@@ -101,28 +105,13 @@ export class Connection {
     const slot = this.#db
     // Reject callers immediately if `close()` runs while `indexedDB.open()` is blocked.
     return new Promise((resolve, reject) => {
-      const onClose = () => reject(closedError())
-      this.#closeWaiters.add(onClose)
-      slot.then(
-        (db) => {
-          this.#closeWaiters.delete(onClose)
-          if (this.#closed) {
-            reject(closedError())
-          } else {
-            resolve({ slot, db })
-          }
-        },
-        (error) => {
-          this.#closeWaiters.delete(onClose)
-          reject(error)
-        },
-      )
+      const onClose = () => reject(this.signal.reason)
+      this.signal.addEventListener('abort', onClose)
+      slot
+        .then((db) => resolve({ slot, db }), reject)
+        .finally(() => this.signal.removeEventListener('abort', onClose))
     })
   }
-}
-
-export function closedError(): DOMException {
-  return new DOMException('The vault is closed', 'InvalidStateError')
 }
 
 function isClosingConnectionError(error: unknown): boolean {

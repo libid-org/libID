@@ -1,7 +1,7 @@
 import { p256 } from '@noble/curves/nist.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { concatBytes, equalBytes } from './bytes.js'
+import { concatBytes, equalBytes, toBase64Url } from './bytes.js'
 import { Vault } from './index.js'
 import { publicKeyCandidates, sharedPublicKey } from './key-types/passkey.js'
 import { P256_SPKI_PREFIX, p256PointToSpki } from './p256-spki.js'
@@ -10,6 +10,7 @@ import {
   installFakeIndexedDb,
   putRawKey,
   readRawKey,
+  toHex,
   uniqueDbName,
 } from './test-helpers.js'
 import { secondPrompt } from './webauthn.js'
@@ -41,7 +42,7 @@ describe('Passkey keys: multi-passkey, UV verification, and fresh-device recover
 
     expect(webauthn.credentials).toHaveLength(3)
     expect(new Set([pk1.id, pk2.id, pk3.id]).size).toBe(3)
-    expect(await scope.list()).toHaveLength(3)
+    expect((await scope.list()).keys).toHaveLength(3)
 
     // Sign with pk2 (prompt starts before first await)
     const data = new TextEncoder().encode('authorize transfer')
@@ -51,7 +52,9 @@ describe('Passkey keys: multi-passkey, UV verification, and fresh-device recover
     const assertion = await sigPromise
 
     expect(assertion.type).toBe('passkey')
-    // Independent verification without Vault
+    // Independent verification without Vault: of this message, by this key
+    const { challenge } = JSON.parse(new TextDecoder().decode(assertion.clientDataJSON))
+    expect(challenge).toBe(toBase64Url(sha256(data)))
     const signed = concatBytes(assertion.authenticatorData, sha256(assertion.clientDataJSON))
     const rawPoint = pk2.publicKey.subarray(P256_SPKI_PREFIX.byteLength)
     expect(
@@ -73,7 +76,7 @@ describe('Passkey keys: multi-passkey, UV verification, and fresh-device recover
     // Fresh device with a completely empty IndexedDB
     const device2 = await Vault.open({ name: uniqueDbName('device-2') })
     const scope2 = device2.scope(scopeName)
-    expect(await scope2.list()).toEqual([])
+    expect((await scope2.list()).keys).toEqual([])
 
     const getsBefore = webauthn.getCalls
     const addPromise = scope2.add('passkey', { label: 'Recovered' })
@@ -124,7 +127,7 @@ describe('Passkey keys: multi-passkey, UV verification, and fresh-device recover
     expect(b.id).toBe(original.id)
     expect(equalBytes(a.publicKey, original.publicKey)).toBe(true)
     expect(equalBytes(b.publicKey, original.publicKey)).toBe(true)
-    expect(await tab1.scope(scopeName).list()).toHaveLength(1)
+    expect((await tab1.scope(scopeName).list()).keys).toHaveLength(1)
 
     tab1.close()
     tab2.close()
@@ -204,11 +207,16 @@ describe('Passkey keys: multi-passkey, UV verification, and fresh-device recover
     })
     webauthn.config.userVerified = true
 
-    // Wrong origin in clientDataJSON -> corrupted
-    const savedOrigin = webauthn.config.origin
-    webauthn.config.origin = 'https://evil.example'
-    await expect(scope.sign(pk, new Uint8Array([1]))).rejects.toMatchObject({ code: 'corrupted' })
-    webauthn.config.origin = savedOrigin
+    // Wrong origin, type, or challenge in clientDataJSON -> corrupted
+    for (const clientData of [
+      { origin: 'https://evil.example' },
+      { type: 'webauthn.create' },
+      { challenge: 'AAAA' },
+    ]) {
+      webauthn.config.clientData = clientData
+      await expect(scope.sign(pk, new Uint8Array([1]))).rejects.toMatchObject({ code: 'corrupted' })
+    }
+    webauthn.config.clientData = undefined
 
     // Tampered stored publicKey for passkey is caught by add('passkey') instead of silently returning it
     const raw = (await readRawKey(dbName, 'app', pk.id)) as Record<string, unknown>
@@ -217,14 +225,69 @@ describe('Passkey keys: multi-passkey, UV verification, and fresh-device recover
     await putRawKey(dbName, { ...raw, publicKey: decoySpki })
     webauthn.config.forceCredentialId = pk.credentialId
     await expect(scope.add('passkey')).rejects.toMatchObject({ code: 'corrupted' })
+    // Nor does sign() return a signature that this public key does not verify
+    await expect(scope.sign(pk, new Uint8Array([1]))).rejects.toMatchObject({ code: 'corrupted' })
+    // Nor does add() accept such a record that appears during its second prompt
+    await scope.delete(pk)
+    const { get } = navigator.credentials
+    let prompts = 0
+    navigator.credentials.get = async (options) => {
+      const credential = await get(options)
+      if (++prompts === 2) await putRawKey(dbName, { ...raw, publicKey: decoySpki })
+      return credential
+    }
+    webauthn.config.forceCredentialId = pk.credentialId
+    await expect(scope.add('passkey')).rejects.toMatchObject({ code: 'corrupted' })
+    expect(prompts).toBe(2)
+    navigator.credentials.get = get
     await putRawKey(dbName, raw)
 
     // Deleted/lost passkey at provider -> stays listed, sign fails with cancelled
     webauthn.deleteCredential(pk.credentialId)
-    expect(await scope.list()).toHaveLength(2)
+    expect((await scope.list()).keys).toHaveLength(2)
     await expect(scope.sign(pk, new Uint8Array([1]))).rejects.toMatchObject({
       code: 'cancelled',
       retryable: false,
+    })
+    vault.close()
+  })
+
+  it('requires user verification and a fresh challenge in every prompt, and names passkeys by label', async () => {
+    const vault = await Vault.open({ name: uniqueDbName('prompt-options') })
+    const scope = vault.scope('app')
+    const create = vi.spyOn(navigator.credentials, 'create')
+    const get = vi.spyOn(navigator.credentials, 'get')
+    webauthn.config.prfMode = 'two-step'
+    await vault.protect()
+    vault.lock()
+    await vault.unlock()
+    const key = await scope.generate('passkey', { label: 'Laptop' })
+    await scope.sign(key, new Uint8Array([1]))
+    await scope.delete(key)
+    await scope.add('passkey')
+
+    const creations = create.mock.calls.map(([options]) => options!.publicKey!)
+    const requests = get.mock.calls.map(([options]) => options!.publicKey!)
+    expect([creations.length, requests.length]).toEqual([2, 5])
+    expect(creations[1]!.user.name).toBe('Laptop')
+    // How `add()` recognizes this scope's passkeys. Authenticators keep it, so it can never change.
+    const userId = new Uint8Array(creations[1]!.user.id as ArrayBuffer)
+    expect(toHex(userId.subarray(0, 16))).toBe('d0bbc217a994f0d401ecbefe56086501')
+    for (const { authenticatorSelection } of creations) {
+      expect(authenticatorSelection?.userVerification).toBe('required')
+    }
+    for (const { userVerification } of requests) expect(userVerification).toBe('required')
+    const challenges = [...creations, ...requests].map(({ challenge }) => String(challenge))
+    expect(new Set(challenges).size).toBe(7)
+    vault.close()
+  })
+
+  it('refuses to generate a passkey whose credential id is taken', async () => {
+    const vault = await Vault.open({ name: uniqueDbName('id-taken') })
+    webauthn.config.rawIdOverride = new Uint8Array(16).fill(3)
+    await vault.scope('app').generate('passkey')
+    await expect(vault.scope('app').generate('passkey')).rejects.toMatchObject({
+      code: 'unavailable',
     })
     vault.close()
   })
@@ -256,7 +319,7 @@ describe('Passkey keys: multi-passkey, UV verification, and fresh-device recover
     try {
       // 1. Focus arrives within window -> starts prompt and resolves
       const expected = { id: 'ok' } as unknown as Credential
-      const pending = secondPrompt(() => Promise.resolve(expected))
+      const pending = secondPrompt(() => Promise.resolve(expected), new AbortController().signal)
       focused = true
       for (const fn of listeners) fn()
       expect(await pending).toBe(expected)
@@ -265,7 +328,7 @@ describe('Passkey keys: multi-passkey, UV verification, and fresh-device recover
       // 2. Focus never returns -> rejects with retryable unavailable after FOCUS_WAIT_MS
       vi.useFakeTimers()
       focused = false
-      const timedOut = secondPrompt(() => Promise.resolve(expected))
+      const timedOut = secondPrompt(() => Promise.resolve(expected), new AbortController().signal)
       const assertion = expect(timedOut).rejects.toMatchObject({
         code: 'unavailable',
         retryable: true,

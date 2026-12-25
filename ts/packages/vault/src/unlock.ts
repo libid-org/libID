@@ -1,361 +1,223 @@
-import { type Bytes, copyBytes, equalBytes, wipeBytes } from './bytes.js'
-import { type Connection, closedError } from './connection.js'
-import { VaultError } from './errors.js'
-import {
-  equalUnlockProtection,
-  type PresentedUnlock,
-  presentUnlockPasskey,
-  UNLOCK_KIND,
-  type UnlockProtection,
-  unwrapWrappingKey,
-} from './protection.js'
-import { corrupted } from './readers.js'
-import {
-  equalWrappingPublicKey,
-  openSealed,
-  unwrapUnprotectedMlKemSeed,
-  type WrappingPrivateKey,
-  type WrappingPrivateKeyLease,
-  type WrappingPublicKey,
-} from './seal.js'
-import { KEYS_STORE, META_STORE, readHeader } from './storage.js'
-import type { HeaderRecord } from './types.js'
+import { equalBytes, wipeBytes } from './bytes.js'
+import type { Connection } from './connection.js'
+import { VaultError, type VaultErrorCode } from './errors.js'
+import { presentUnlockPasskey, UNLOCK_KIND, unwrapWrappingKey } from './protection.js'
+import { sameHeader } from './records.js'
+import { type Open, openDirect, openHybrid, type WrappingPrivateKey } from './seal.js'
+import { clearAll, readHeader } from './storage.js'
+import type { HeaderRecord, ProtectedHeader } from './types.js'
 
-interface ObservedProtectedHeader {
-  readonly wrappingPublicKey: WrappingPublicKey
-  readonly protection: UnlockProtection
-}
-
-interface HeldUnlock {
-  readonly wrappingPublicKey: WrappingPublicKey
-  readonly protection: UnlockProtection
-  readonly privateKey: WrappingPrivateKey
-}
+const LOCKING_CODES: ReadonlySet<VaultErrorCode> = new Set([
+  'corrupted',
+  'incompatible',
+  'replaced',
+])
 
 /**
- * Per-context in-memory unlock state shared by a `Vault` instance and all of its `Scope`s.
- * Never persisted or broadcast; zeroes the held ML-KEM seed on `lock()`, `close()`, or header change.
+ * What one `Vault` object knows about the header, shared by all of its `Scope`s.
+ *
+ * The first protected header seen is pinned: from then on every read and write checks, inside its
+ * own transaction, that storage still holds exactly that header, and throws `replaced` otherwise.
+ * An unlocked private key belongs to the pinned header and lives only in memory.
  */
 export class Unlock {
-  #held: HeldUnlock | undefined
-  #observedProtected: ObservedProtectedHeader | undefined
-  #lockEpoch = 0
-  #headerEpoch = 0
-  #closed = false
+  readonly #connection: Connection
+  readonly #requireProtection: boolean
+  #pinned: ProtectedHeader | undefined
+  #privateKey: WrappingPrivateKey | undefined
+  /** Aborted by `lock()`: work started before it must not leave the vault unlocked. */
+  #session = new AbortController()
+  #unlocking: Promise<void> | undefined
 
-  /** Unlock credential id observed in this context's last protected header read or write. */
-  get credentialId(): Bytes | undefined {
-    return this.#observedProtected?.protection.credentialId
+  constructor(connection: Connection, requireProtection = false) {
+    this.#connection = connection
+    this.#requireProtection = requireProtection
   }
 
-  /** Monotonic counter incremented ONLY on explicit `lock()` and `close()`. */
-  get lockEpoch(): number {
-    return this.#lockEpoch
+  /** Signal of the current session, to pass to `adopt()` once the key is ready. */
+  get session(): AbortSignal {
+    return this.#session.signal
   }
 
-  /** Monotonic counter incremented whenever observed protected-header state changes or tamper fires. */
-  get headerEpoch(): number {
-    return this.#headerEpoch
+  get pinned(): ProtectedHeader | undefined {
+    return this.#pinned
   }
 
-  /**
-   * Stores unwrapped private material for a protected header in this context only.
-   * - When `expectedHeaderEpoch` is provided (from `unlockVault()`), rejects stale completions
-   *   after a concurrent `wipe()` / `protect()` / tamper without touching newer `#held` or
-   *   `#observedProtected`, and on a stale `lockEpoch` wipes only the obsolete secret without
-   *   disturbing a newer successful unlock.
-   * - When `expectedHeaderEpoch` is omitted (from `protectVault()`), always records the newly
-   *   committed protected header even if `lock()` raced during `protect()`.
-   */
-  hold(
-    header: HeaderRecord & { readonly protection: UnlockProtection },
-    privateKey: WrappingPrivateKey,
-    expectedLockEpoch: number,
-    expectedHeaderEpoch?: number,
-  ): void {
-    if (this.#closed) {
-      wipeBytes(privateKey.mlKemSeed)
-      throw closedError()
-    }
-    if (expectedHeaderEpoch !== undefined) {
-      if (this.#headerEpoch !== expectedHeaderEpoch) {
-        wipeBytes(privateKey.mlKemSeed)
-        throw new VaultError('not-found', 'The vault changed while unlocking')
-      }
-      if (this.#lockEpoch !== expectedLockEpoch) {
-        // Stale unlock lost a race to `lock()` (and possibly a newer `unlock()`): drop only this result.
-        wipeBytes(privateKey.mlKemSeed)
-        return
-      }
-      this.#wipeHeld()
-      this.#held = {
-        wrappingPublicKey: header.wrappingPublicKey,
-        protection: header.protection,
-        privateKey,
-      }
-      return
-    }
-
-    // `protectVault()` just committed a brand-new protected header.
-    this.#observedProtected = {
-      wrappingPublicKey: header.wrappingPublicKey,
-      protection: header.protection,
-    }
-    this.#headerEpoch += 1
-    if (this.#lockEpoch !== expectedLockEpoch) {
-      wipeBytes(privateKey.mlKemSeed)
-      this.#wipeHeld()
-      return
-    }
-    this.#wipeHeld()
-    this.#held = {
-      wrappingPublicKey: header.wrappingPublicKey,
-      protection: header.protection,
-      privateKey,
-    }
-  }
-
-  /** Locks this context, invalidates in-flight unlocks/protects, and zeroes any in-memory secret material. */
-  lock(): void {
-    this.#lockEpoch += 1
-    this.#wipeHeld()
-  }
-
-  /** Permanently marks this unlock state closed and zeroes all in-memory secret material. */
-  close(): void {
-    this.#closed = true
-    this.#lockEpoch += 1
-    this.#headerEpoch += 1
-    this.#wipeHeld()
-    this.#observedProtected = undefined
+  get unlocked(): boolean {
+    return this.#privateKey !== undefined
   }
 
   /**
-   * Synchronous tamper check verifying that `header` has not undergone partial modification
-   * relative to a protected header previously observed by this context. Safe inside an open
-   * IndexedDB `readwrite` transaction before mutating storage; wipes held secrets before throwing.
+   * Runs `body` in one transaction that first reads and checks the header, so nothing is read or
+   * written under a header other than the pinned one. Once `session` has ended it pins nothing, as
+   * that would bind this object to a vault it has not opened.
    */
-  assertHeaderConsistent(header: HeaderRecord | undefined): void {
-    if (this.#closed) throw closedError()
-    const fault = this.#headerTamperFault(header)
-    if (fault !== undefined) {
-      this.#wipeHeld()
-      this.#headerEpoch += 1
-      throw corrupted(fault)
-    }
+  transact<T>(
+    mode: IDBTransactionMode,
+    body: (tx: IDBTransaction, header: HeaderRecord | undefined) => Promise<T>,
+    session?: AbortSignal,
+  ): Promise<T> {
+    return this.#lockOnFailure(mode, async (tx) => {
+      const header = await readHeader(tx)
+      this.#connection.signal.throwIfAborted()
+      if (!session?.aborted) this.#pin(header)
+      return body(tx, header)
+    })
+  }
+
+  /** Reads and checks the header in a transaction of its own. */
+  header(session?: AbortSignal): Promise<HeaderRecord | undefined> {
+    return this.transact('readonly', async (_tx, header) => header, session)
   }
 
   /**
-   * Reconciles in-memory state against the latest `header` read from IndexedDB.
-   * - Remembers the full protected header across both locked and unlocked states.
-   * - Catches partial tampering in any direction (`wrappingPublicKey` swapped while protection
-   *   fields remain unchanged, `protection` altered or downgraded to `'none'` while
-   *   `wrappingPublicKey` stays unchanged), wipes held secrets, keeps the observed fingerprint
-   *   latched so subsequent calls keep failing closed, and throws `corrupted`.
-   * - Drops and zeroes held secrets if another context wiped or legitimately re-protected the vault.
+   * Erases everything, whatever state it is in, but throws `replaced` for a valid vault other than
+   * the pinned one. Returns the erased header if it was unlocked.
    */
-  see(header: HeaderRecord | undefined): void {
-    if (this.#closed) throw closedError()
-    this.assertHeaderConsistent(header)
-
-    const prev = this.#observedProtected
-    if (header?.protection.kind === UNLOCK_KIND) {
-      const sameProtected =
-        prev !== undefined &&
-        equalWrappingPublicKey(prev.wrappingPublicKey, header.wrappingPublicKey) &&
-        equalUnlockProtection(prev.protection, header.protection)
-      if (!sameProtected) {
-        this.#observedProtected = {
-          wrappingPublicKey: header.wrappingPublicKey,
-          protection: header.protection,
-        }
-        this.#headerEpoch += 1
-      }
-    } else if (prev !== undefined) {
-      this.#observedProtected = undefined
-      this.#headerEpoch += 1
-    }
-
-    if (this.#heldFor(header) === undefined) {
-      this.#wipeHeld()
-    }
+  async wipe(): Promise<ProtectedHeader | undefined> {
+    const erased = this.#privateKey && this.#pinned
+    await this.#lockOnFailure('readwrite', async (tx) => {
+      const header = await readHeader(tx).catch((error: unknown) => {
+        if (error instanceof VaultError && !error.retryable) return undefined
+        throw error
+      })
+      if (header) this.#pin(header)
+      else this.lock()
+      clearAll(tx)
+    })
+    this.reset()
+    return erased
   }
 
   /**
-   * Called when `readHeader()` itself rejects with `corrupted` (e.g. an unparseable header in
-   * storage): wipes held unlock material and invalidates in-flight unlocks while preserving the
-   * `#observedProtected` tamper fingerprint. Transient `unavailable` errors never call this.
+   * Locks when storage, down to the database itself, turns out not to hold the vault the private
+   * key opens. A transient `unavailable` says nothing about that.
    */
-  onCorruptedHeader(): void {
-    if (this.#closed) return
-    this.#wipeHeld()
-    this.#headerEpoch += 1
+  async #lockOnFailure<T>(
+    mode: IDBTransactionMode,
+    body: (tx: IDBTransaction) => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await this.#connection.transact(mode, body)
+    } catch (error) {
+      if (error instanceof VaultError && LOCKING_CODES.has(error.code)) this.lock(error)
+      throw error
+    }
   }
 
-  isUnlocked(header: HeaderRecord | undefined): boolean {
-    return this.#heldFor(header) !== undefined
-  }
-
-  /**
-   * Acquires a short-lived lease over the wrapping private material for `header`.
-   * - Unprotected mode: transiently decrypts the ML-KEM seed under the non-extractable AES key and wipes it on `release()`.
-   * - Protected mode: returns a copy of this context's unlocked material (wiped on `release()`), or throws `locked`.
-   */
-  async wrappingPrivateKey(header: HeaderRecord): Promise<WrappingPrivateKeyLease> {
-    if (this.#closed) throw closedError()
-    if (header.protection.kind === 'none') {
-      const { p256PrivateKey, mlKemWrapKey, mlKemIv, wrappedMlKemSeed } = header.protection
-      const mlKemSeed = await openSealed(
-        () =>
-          unwrapUnprotectedMlKemSeed(
-            header.v,
-            header.wrappingPublicKey,
-            mlKemWrapKey,
-            mlKemIv,
-            wrappedMlKemSeed,
-          ),
-        'header.protection.wrappedMlKemSeed does not decrypt',
+  /** Pins the first protected header; from then on throws `replaced` for any other. */
+  #pin(header: HeaderRecord | undefined): void {
+    if (this.#pinned && !sameHeader(this.#pinned, header)) {
+      throw new VaultError(
+        'replaced',
+        'The protected vault opened here is no longer in storage; reopen the vault to continue',
       )
-      return {
-        p256PrivateKey,
-        mlKemSeed,
-        release: () => wipeBytes(mlKemSeed),
-      }
     }
+    if (header?.kind === UNLOCK_KIND) this.#pinned ??= header
+  }
 
-    const held = this.#heldFor(header)
-    if (held === undefined) throw new VaultError('locked', 'The vault is locked')
-    const snapshot = copyBytes(held.privateKey.mlKemSeed)
-    return {
-      p256PrivateKey: held.privateKey.p256PrivateKey,
-      mlKemSeed: snapshot,
-      release: () => wipeBytes(snapshot),
+  /** Throws `unprotected` if `requireProtection` forbids storing a key under `header`. */
+  assertMayStore(header: HeaderRecord | undefined): void {
+    if (this.#requireProtection && header?.kind !== UNLOCK_KIND) {
+      throw new VaultError('unprotected', 'The vault must be protected before it stores keys')
     }
   }
 
-  #headerTamperFault(header: HeaderRecord | undefined): string | undefined {
-    const prev = this.#observedProtected
-    if (prev === undefined || header === undefined) return undefined
-    const samePk = equalWrappingPublicKey(prev.wrappingPublicKey, header.wrappingPublicKey)
-    if (header.protection.kind !== UNLOCK_KIND) {
-      if (samePk) {
-        return 'header.protection was downgraded while wrappingPublicKey remained unchanged'
-      }
-      return undefined
-    }
-    if (samePk) {
-      if (!equalUnlockProtection(prev.protection, header.protection)) {
-        return 'header.protection was modified while wrappingPublicKey remained unchanged'
-      }
-      return undefined
-    }
-    if (
-      equalBytes(prev.protection.credentialId, header.protection.credentialId) ||
-      equalBytes(prev.protection.salt, header.protection.salt) ||
-      equalBytes(prev.protection.wrappedP256PrivateKey, header.protection.wrappedP256PrivateKey) ||
-      equalBytes(prev.protection.wrappedMlKemSeed, header.protection.wrappedMlKemSeed)
-    ) {
-      return 'header.wrappingPublicKey was modified while protection remained unchanged'
-    }
-    return undefined
+  /**
+   * `assertMayStore()` ahead of any prompt. Returns `undefined` when no read is needed, so the
+   * caller can keep its user gesture by not awaiting.
+   */
+  checkMayStore(): Promise<void> | undefined {
+    if (!this.#requireProtection || this.#pinned) return undefined
+    return this.header().then((header) => this.assertMayStore(header))
   }
 
-  #heldFor(header: HeaderRecord | undefined): HeldUnlock | undefined {
-    const held = this.#held
-    return held !== undefined &&
-      header !== undefined &&
-      header.protection.kind === UNLOCK_KIND &&
-      equalWrappingPublicKey(held.wrappingPublicKey, header.wrappingPublicKey) &&
-      equalUnlockProtection(held.protection, header.protection)
-      ? held
-      : undefined
-  }
-
-  #wipeHeld(): void {
-    if (this.#held !== undefined) {
-      wipeBytes(this.#held.privateKey.mlKemSeed)
-      this.#held = undefined
+  /** Opens records read together with `header`; throws `locked` while the vault is locked. */
+  openFor(header: HeaderRecord): Open {
+    return async (sealed, aad) => {
+      this.#connection.signal.throwIfAborted()
+      if (header.kind === 'none') return openDirect(header.key)(sealed, aad)
+      if (!this.#privateKey) throw new VaultError('locked', 'The vault is locked')
+      return openHybrid(this.#privateKey, header.wrappingPublicKey)(sealed, aad)
     }
   }
-}
 
-/**
- * Reads `meta/header` and reconciles `unlock` state without erasing prior tamper fingerprints on
- * read errors. Corrupted storage errors invalidate held unlock state via `Connection`'s callback.
- */
-export async function readHeaderInto(
-  connection: Connection,
-  unlock: Unlock,
-): Promise<HeaderRecord | undefined> {
-  const header = await connection.transact([META_STORE, KEYS_STORE], 'readonly', readHeader)
-  unlock.see(header)
-  return header
-}
+  /** Pins the header `protect()` just committed, and unlocks it unless `session` was locked meanwhile. */
+  adopt(header: ProtectedHeader, privateKey: WrappingPrivateKey, session: AbortSignal): void {
+    this.#pinned ??= header
+    this.#hold(privateKey, session)
+  }
 
-/**
- * Unlocks this context with at most one passkey prompt started synchronously before any await
- * when the unlock credential id is cached. If another tab protected the vault since this instance
- * last read storage, refreshes the header once before prompting instead of failing with `not-found`.
- */
-export async function unlockVault(connection: Connection, unlock: Unlock): Promise<void> {
-  const startLockEpoch = unlock.lockEpoch
-  let asked = unlock.credentialId
-  if (asked === undefined) {
-    const fresh = await readHeaderInto(connection, unlock)
-    if (connection.closed) throw closedError()
-    if (!fresh || fresh.protection.kind !== UNLOCK_KIND) {
+  /** Every change of the pinned header ends the session, so a live session's key belongs to it. */
+  #hold(privateKey: WrappingPrivateKey, session: AbortSignal): void {
+    if (session.aborted) wipeBytes(privateKey.mlKemSecretKey)
+    else this.#privateKey = privateKey
+  }
+
+  /**
+   * Unlocks with at most one passkey prompt, started before any await when a header is pinned.
+   * Already unlocked, it only checks the header; concurrent calls share one prompt.
+   */
+  unlock(): Promise<void> {
+    if (this.#unlocking) return this.#unlocking
+    const { session } = this
+    const unlocking = this.#unlock(session)
+      .catch((error: unknown) => {
+        session.throwIfAborted()
+        throw error
+      })
+      .finally(() => {
+        if (this.#unlocking === unlocking) this.#unlocking = undefined
+      })
+    this.#unlocking = unlocking
+    return unlocking
+  }
+
+  async #unlock(session: AbortSignal): Promise<void> {
+    if (this.#privateKey || !this.#pinned) await this.header(session)
+    session.throwIfAborted()
+    // Also when a `protect()` finished during that read.
+    if (this.#privateKey) return
+    const pinned = this.#pinned
+    if (!pinned) {
       throw new VaultError('not-found', 'The vault has no unlock passkey to unlock')
     }
-    asked = fresh.protection.credentialId
-  }
-  const headerEpoch = unlock.headerEpoch
-  const pending = presentUnlockPasskey(asked)
-  let presented: PresentedUnlock
-  try {
-    presented = await pending
-  } catch (error) {
-    if (error instanceof VaultError && error.code === 'cancelled') {
-      await failIfReplaced(connection, unlock, asked, error)
-    }
-    throw error
-  }
-  const header = await readHeaderInto(connection, unlock)
-  if (connection.closed) throw closedError()
-  if (!header) {
-    throw new VaultError('not-found', 'The vault is empty and has no unlock passkey')
-  }
-  if (header.protection.kind !== UNLOCK_KIND) {
-    throw new VaultError('not-found', 'The vault is unprotected and has no unlock passkey')
-  }
-  if (!equalBytes(header.protection.credentialId, presented.credentialId)) {
-    throw new VaultError('not-found', 'The presented passkey is not the vault unlock passkey')
-  }
-  if (presented.secret === undefined) {
-    throw new VaultError('unsupported', 'The authenticator returned no PRF result')
-  }
-  const protectedHeader = { ...header, protection: header.protection }
-  const privateKey = await unwrapWrappingKey(presented.secret, protectedHeader)
-  if (connection.closed) {
-    wipeBytes(privateKey.mlKemSeed)
-    throw closedError()
-  }
-  unlock.hold(protectedHeader, privateKey, startLockEpoch, headerEpoch)
-}
-
-async function failIfReplaced(
-  connection: Connection,
-  unlock: Unlock,
-  asked: Bytes,
-  cause: VaultError,
-): Promise<void> {
-  await readHeaderInto(connection, unlock)
-  if (connection.closed) throw closedError()
-  const current = unlock.credentialId
-  if (current === undefined || !equalBytes(current, asked)) {
-    throw new VaultError(
-      'not-found',
-      'The unlock passkey named by the vault changed before the prompt completed',
-      { cause },
+    const presented = await presentUnlockPasskey(pinned.credentialId, session).catch(
+      async (error: unknown) => {
+        session.throwIfAborted()
+        // A passkey of a vault wiped elsewhere may be gone: say `replaced` rather than `cancelled`.
+        if (error instanceof VaultError && error.code === 'cancelled') {
+          await this.header(session)
+        }
+        throw error
+      },
     )
+    await this.header(session)
+    session.throwIfAborted()
+    if (!equalBytes(pinned.credentialId, presented.credentialId)) {
+      throw new VaultError('not-found', 'The presented passkey is not the vault unlock passkey')
+    }
+    if (presented.secret === undefined) {
+      throw new VaultError('unsupported', 'The authenticator returned no PRF result')
+    }
+    const privateKey = await unwrapWrappingKey(presented.secret, pinned)
+    this.#hold(privateKey, session)
+    session.throwIfAborted()
+  }
+
+  /** Zeroes the private key, closes an open unlock prompt, and rejects unlocks in flight with `reason`. */
+  lock(reason: unknown = new VaultError('cancelled', 'The vault was locked meanwhile')): void {
+    if (this.#privateKey) wipeBytes(this.#privateKey.mlKemSecretKey)
+    this.#privateKey = undefined
+    this.#unlocking = undefined
+    const session = this.#session
+    this.#session = new AbortController()
+    session.abort(reason)
+  }
+
+  /** Forgets the pinned header, once this object itself wiped the vault, and on close. */
+  reset(reason?: unknown): void {
+    this.lock(reason)
+    this.#pinned = undefined
   }
 }

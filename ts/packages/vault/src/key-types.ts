@@ -27,7 +27,7 @@ export type SignatureOf<T extends KeyTypeName> = Awaited<ReturnType<(typeof keyT
 export type InfoOf<T extends KeyTypeName> = ReturnType<(typeof keyTypes)[T]['info']>
 
 /** Key-type-specific optional signing options (or `undefined` if none are accepted). */
-export type SignOptionsOf<T extends KeyTypeName> = Parameters<(typeof keyTypes)[T]['sign']>[3]
+export type SignOptionsOf<T extends KeyTypeName> = Parameters<(typeof keyTypes)[T]['sign']>[2]
 
 /** Looks up a registered key type erased to the generic `KeyType` contract. */
 export function keyType(name: KeyTypeName): KeyType<object, object, object, unknown> {

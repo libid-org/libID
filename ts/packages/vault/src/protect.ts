@@ -1,259 +1,115 @@
-import { equalBytes, isBytes, wipeBytes } from './bytes.js'
-import { type Connection, closedError } from './connection.js'
+import { wipeBytes } from './bytes.js'
 import { FORMAT_VERSION } from './db.js'
 import { VaultError, webCryptoError } from './errors.js'
-import { type KeyTypeName, keyType } from './key-types.js'
-import { protectWrappingKey, type UnlockProtection, type UnlockSecret } from './protection.js'
-import { corrupted } from './readers.js'
-import { parseKeyRecord } from './records.js'
+import { keyType } from './key-types.js'
+import { createProtectedHeader, UNLOCK_KIND, type UnlockSecret } from './protection.js'
+import { parseKeyRecord, sameHeader } from './records.js'
 import { MAX_ATTEMPTS, untilUnchanged } from './retry.js'
 import {
-  createSealBatchContext,
-  createUnsealBatchContext,
-  equalWrappingPublicKey,
+  type GeneratedWrappingKeyPair,
   generateWrappingKeyPair,
+  sealHybrid,
   type WrappingPrivateKey,
-  type WrappingPublicKey,
 } from './seal.js'
 import {
-  KEYS_STORE,
-  listAllKeyRecords,
-  META_STORE,
+  listKeyRecords,
+  listRecordKeys,
   putHeader,
   putKeyRecord,
-  readHeader,
+  type StoredRecords,
 } from './storage.js'
-import type { HeaderRecord, KeyRecord, ResealBatch } from './types.js'
+import type { HeaderRecord, KeyRecord, ProtectedHeader } from './types.js'
 import type { Unlock } from './unlock.js'
 
-type ProtectedHeaderRecord = HeaderRecord & { readonly protection: UnlockProtection }
-
-// Bounded concurrency for batch re-sealing avoids unbounded WebCrypto / buffer spikes on large vaults.
-const RESEAL_BATCH_SIZE = 8
-
 /**
- * Atomically upgrades an empty or unprotected vault to passkey protection.
- * Generates a fresh hybrid wrapping key pair (P-256 + ML-KEM-768), re-seals every sealed key
- * outside any transaction, and commits the new header plus all re-sealed keys in one ACID transaction.
+ * Atomically upgrades an empty or unprotected vault to passkey protection: re-seals every key to a
+ * fresh hybrid key pair outside any transaction, then commits the header and all keys in one.
  */
 export async function protectVault(
-  connection: Connection,
   unlock: Unlock,
   secret: UnlockSecret,
-  startLockEpoch: number,
+  session: AbortSignal,
 ): Promise<void> {
-  const written = await untilUnchanged(MAX_ATTEMPTS, () => tryProtect(connection, unlock, secret))
-  if (!written) {
-    if (connection.closed) throw closedError()
+  const done = await untilUnchanged(MAX_ATTEMPTS, () => tryProtect(unlock, secret))
+  if (!done) {
     throw new VaultError('unavailable', 'The vault kept changing while enabling protection')
   }
-  if (connection.closed) {
-    wipeBytes(written.privateKey.mlKemSeed)
-    return
-  }
-  unlock.hold(written.header, written.privateKey, startLockEpoch)
+  unlock.adopt(done.header, done.privateKey, session)
 }
 
 async function tryProtect(
-  connection: Connection,
   unlock: Unlock,
   secret: UnlockSecret,
-): Promise<{ header: ProtectedHeaderRecord; privateKey: WrappingPrivateKey } | undefined> {
-  const read = await connection.transact([META_STORE, KEYS_STORE], 'readonly', async (tx) => {
-    const header = await readHeader(tx)
-    const records = await listAllKeyRecords(tx)
-    return { header, ...records }
+): Promise<{ header: ProtectedHeader; privateKey: WrappingPrivateKey } | undefined> {
+  const before = await unlock.transact('readonly', async (tx, header) => {
+    if (header?.kind === UNLOCK_KIND) throw protectedError()
+    return { header, ...(await listKeyRecords(tx)) }
   })
-  unlock.see(read.header)
-  if (read.header && read.header.protection.kind !== 'none') throw protectedError()
-  const records = read.values.map(parseKeyRecord)
 
-  let wrapping: Awaited<ReturnType<typeof generateWrappingKeyPair>>
+  const pair = await generatePair()
+  let created: { header: ProtectedHeader; privateKey: WrappingPrivateKey }
+  let resealed: KeyRecord[]
   try {
-    wrapping = await generateWrappingKeyPair(true)
-  } catch (cause) {
-    throw webCryptoError('WebCrypto failed to generate wrapping keys', cause)
-  }
-  let protectedKey: { protection: UnlockProtection; privateKey: WrappingPrivateKey }
-  let resealed: KeyRecord<KeyTypeName>[]
-  try {
-    resealed = await resealAll(records, read.header, unlock, wrapping.publicKey)
-    protectedKey = await protectWrappingKey(
-      secret,
-      FORMAT_VERSION,
-      wrapping.publicKey,
-      wrapping.p256PrivateKey,
-      wrapping.mlKemSeed,
-    )
+    resealed = before.header ? await resealAll(before, before.header, unlock, pair) : []
+    created = await createProtectedHeader(secret, FORMAT_VERSION, pair)
   } finally {
-    wrapping.erase()
+    wipeBytes(pair.mlKemSeed)
   }
 
-  const header: ProtectedHeaderRecord = {
-    v: FORMAT_VERSION,
-    wrappingPublicKey: wrapping.publicKey,
-    protection: protectedKey.protection,
-  }
-
-  let outcome:
-    | { readonly status: 'written' }
-    | { readonly status: 'protected'; readonly header: HeaderRecord }
-    | { readonly status: 'changed' }
+  let committed = false
   try {
-    outcome = await connection.transact([META_STORE, KEYS_STORE], 'readwrite', async (tx) => {
-      const current = await readHeader(tx)
-      // Fail closed if this context already latched a protected header inconsistent with `current`.
-      unlock.assertHeaderConsistent(current)
-      if (current && current.protection.kind !== 'none') {
-        return { status: 'protected' as const, header: current }
-      }
-      const currentRecords = await listAllKeyRecords(tx)
-      if (!sameHeader(current, read.header) || !sameSnapshot(currentRecords, read)) {
-        if (connection.closed) throw closedError()
-        return { status: 'changed' as const }
-      }
-      if (connection.closed) throw closedError()
-      putHeader(tx, header)
+    committed = await unlock.transact('readwrite', async (tx, header) => {
+      if (header?.kind === UNLOCK_KIND) throw protectedError()
+      // Vault never changes a record and derives its id from the key, so the same ids are the same
+      // keys. What another writer edits meanwhile, it could as well edit right after.
+      if (!sameHeader(header, before.header)) return false
+      if (!sameKeys(await listRecordKeys(tx), before.keys)) return false
+      putHeader(tx, created.header)
       for (const record of resealed) putKeyRecord(tx, record)
-      return { status: 'written' as const }
+      return true
     })
-  } catch (error) {
-    wipeBytes(protectedKey.privateKey.mlKemSeed)
-    throw error
+  } finally {
+    if (!committed) wipeBytes(created.privateKey.mlKemSecretKey)
   }
-
-  if (outcome.status === 'written') {
-    return { header, privateKey: protectedKey.privateKey }
-  }
-  wipeBytes(protectedKey.privateKey.mlKemSeed)
-  if (connection.closed) throw closedError()
-  if (outcome.status === 'protected') {
-    unlock.see(outcome.header)
-    throw protectedError()
-  }
-  return undefined
+  return committed ? created : undefined
 }
 
 async function resealAll(
-  records: KeyRecord<KeyTypeName>[],
-  header: HeaderRecord | undefined,
+  { keys, values }: StoredRecords,
+  header: HeaderRecord,
   unlock: Unlock,
-  wrappingPublicKey: WrappingPublicKey,
-): Promise<KeyRecord<KeyTypeName>[]> {
-  if (!header) return []
-  // Pre-expand the old decapsulation key once (also verifying 0-key unprotected headers fail closed on corruption).
-  const lease = await unlock.wrappingPrivateKey(header)
-  let unsealCtx: ReturnType<typeof createUnsealBatchContext> | undefined
-  let sealCtx: Awaited<ReturnType<typeof createSealBatchContext>> | undefined
-  try {
+  pair: GeneratedWrappingKeyPair,
+): Promise<KeyRecord[]> {
+  const open = unlock.openFor(header)
+  const seal = sealHybrid(pair.publicKey)
+  const resealed: KeyRecord[] = []
+  for (const [i, value] of values.entries()) {
     try {
-      unsealCtx = createUnsealBatchContext(lease, header.wrappingPublicKey)
-    } catch (cause) {
-      throw corrupted('header.protection does not match header.wrappingPublicKey', cause)
+      const record = parseKeyRecord(value)
+      const part = await keyType(record.type).reseal({ record, open }, seal)
+      if (part) resealed.push({ ...record, ...part })
+    } catch (error) {
+      if (!(error instanceof VaultError)) throw error
+      // The record may be in any scope, so say which one it is.
+      const message = `Key ${JSON.stringify(keys[i])} cannot be protected: ${error.message}`
+      throw new VaultError(error.code, message, { cause: error })
     }
-    if (records.length === 0) return []
-    sealCtx = await createSealBatchContext(wrappingPublicKey)
-    const batch: ResealBatch = { unseal: unsealCtx, seal: sealCtx }
-    const out: KeyRecord<KeyTypeName>[] = []
-    for (let i = 0; i < records.length; i += RESEAL_BATCH_SIZE) {
-      const slice = records.slice(i, i + RESEAL_BATCH_SIZE)
-      // Wait for every task in the batch to settle before `finally` zeroes shared batch keys.
-      const settled = await Promise.allSettled(
-        slice.map(async (record) => {
-          const stored = {
-            record,
-            header,
-            wrappingPrivateKey: () => unlock.wrappingPrivateKey(header),
-          }
-          const part = await keyType(record.type).reseal(stored, wrappingPublicKey, batch)
-          return part === undefined ? undefined : { ...record, ...part }
-        }),
-      )
-      let firstError: unknown
-      let nonRetryableError: VaultError | undefined
-      for (const result of settled) {
-        if (result.status === 'rejected') {
-          if (firstError === undefined) firstError = result.reason
-          if (
-            nonRetryableError === undefined &&
-            result.reason instanceof VaultError &&
-            !result.reason.retryable
-          ) {
-            nonRetryableError = result.reason
-          }
-        } else if (result.value !== undefined) {
-          out.push(result.value)
-        }
-      }
-      if (nonRetryableError !== undefined) throw nonRetryableError
-      if (firstError !== undefined) throw firstError
-    }
-    return out
+  }
+  return resealed
+}
+
+async function generatePair(): Promise<GeneratedWrappingKeyPair> {
+  try {
+    return await generateWrappingKeyPair()
   } catch (cause) {
-    throw webCryptoError('Failed to re-seal vault keys', cause)
-  } finally {
-    sealCtx?.release()
-    unsealCtx?.release()
-    lease.release()
+    throw webCryptoError('WebCrypto failed to generate wrapping keys', cause)
   }
 }
 
-function sameHeader(a: HeaderRecord | undefined, b: HeaderRecord | undefined): boolean {
-  if (a === undefined || b === undefined) return a === b
-  if (
-    a.v !== b.v ||
-    a.protection.kind !== b.protection.kind ||
-    !equalWrappingPublicKey(a.wrappingPublicKey, b.wrappingPublicKey)
-  ) {
-    return false
-  }
-  if (a.protection.kind === 'none' && b.protection.kind === 'none') {
-    return (
-      equalBytes(a.protection.mlKemIv, b.protection.mlKemIv) &&
-      equalBytes(a.protection.wrappedMlKemSeed, b.protection.wrappedMlKemSeed)
-    )
-  }
-  return true
+function sameKeys(a: readonly IDBValidKey[], b: readonly IDBValidKey[]): boolean {
+  return a.length === b.length && a.every((key, i) => indexedDB.cmp(key, b[i]) === 0)
 }
 
-function sameSnapshot(
-  current: { readonly keys: IDBValidKey[]; readonly values: unknown[] },
-  previous: { readonly keys: IDBValidKey[]; readonly values: unknown[] },
-): boolean {
-  if (current.keys.length !== previous.keys.length) return false
-  for (let i = 0; i < current.keys.length; i++) {
-    if (indexedDB.cmp(current.keys[i], previous.keys[i]) !== 0) return false
-    if (!sameStoredValue(current.values[i], previous.values[i])) return false
-  }
-  return true
-}
-
-function sameStoredValue(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) return true
-  if (isBytes(a) && isBytes(b)) return equalBytes(a, b)
-  if (
-    typeof a !== 'object' ||
-    a === null ||
-    typeof b !== 'object' ||
-    b === null ||
-    Array.isArray(a) ||
-    Array.isArray(b) ||
-    ArrayBuffer.isView(a) ||
-    ArrayBuffer.isView(b)
-  ) {
-    return false
-  }
-  const oa = a as Record<string, unknown>
-  const ob = b as Record<string, unknown>
-  const keysA = Object.keys(oa)
-  if (keysA.length !== Object.keys(ob).length) return false
-  for (const key of keysA) {
-    if (!Object.hasOwn(ob, key)) return false
-    if (!sameStoredValue(oa[key], ob[key])) return false
-  }
-  return true
-}
-
-function protectedError(): VaultError {
+export function protectedError(): VaultError {
   return new VaultError('protected', 'The vault is already protected')
 }

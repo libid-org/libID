@@ -5,7 +5,7 @@ export type VaultErrorCode =
   | 'corrupted'
   /** Storage was written by a newer format version or uses an unknown well-formed key type. */
   | 'incompatible'
-  /** Key does not exist in this scope, or unlock credential is absent or no longer matches storage. */
+  /** No such key in this scope, no passkey to unlock with, or the passkey presented is another one. */
   | 'not-found'
   /** Passkey prompt was declined, timed out, or the authenticator holds no matching credential. */
   | 'cancelled'
@@ -15,6 +15,14 @@ export type VaultErrorCode =
   | 'locked'
   /** Protection was requested on a vault that is already protected. */
   | 'protected'
+  /** The vault was opened with `requireProtection`, but storage holds no protected vault. */
+  | 'unprotected'
+  /**
+   * The protected vault this `Vault` object opened is gone from storage: wiped, evicted, set up
+   * again, or tampered with. Close it, tell the user, and call `Vault.open()` again. What took its
+   * place is reported as `corrupted` or `incompatible` instead if it cannot be read.
+   */
+  | 'replaced'
 
 /** Every domain and infrastructure failure reported by Vault. Branch on `code`; retry only when `retryable` is true. */
 export class VaultError extends Error {

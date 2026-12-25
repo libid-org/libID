@@ -224,7 +224,7 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
       } catch (err) {
         lockedCode = (err as { code?: string }).code ?? 'other'
       }
-      const count = (await scope.list()).length
+      const count = (await scope.list()).keys.length
       v.close()
       return { stateBefore, lockedCode, count }
     }, dbName)
@@ -244,7 +244,7 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
         await vOther.unlock()
         const stateAfter = await vOther.state()
         const scope = vOther.scope('https://wallet.example')
-        const keys = await scope.list()
+        const { keys } = await scope.list()
         const msg = new TextEncoder().encode('post-unlock')
         let sealedSigned = 0
         for (const k of keys) {
@@ -305,11 +305,20 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
       } catch (err) {
         code = (err as { code?: string }).code ?? 'other'
       }
-      await v.wipe()
+      // The object stays bound to the vault it opened; a new one can wipe what is there now
+      const wipeCode = await v.wipe().then(
+        () => 'ok',
+        (err: { code?: string }) => err.code ?? 'other',
+      )
       v.close()
-      return code
+      const { Vault } = (window as unknown as { __vault: typeof import('../src/index.js') }).__vault
+      const reopened = await Vault.open({ name })
+      await reopened.wipe()
+      const state = await reopened.state()
+      reopened.close()
+      return { code, wipeCode, state }
     }, dbName)
-    expect(swapCaught).toBe('corrupted')
+    expect(swapCaught).toEqual({ code: 'replaced', wipeCode: 'replaced', state: 'empty' })
   })
 
   test('fails protect() cleanly with unsupported on an authenticator without PRF, leaving vault unchanged', async ({

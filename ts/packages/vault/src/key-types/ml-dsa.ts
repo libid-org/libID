@@ -1,6 +1,5 @@
 import { type DSA, ml_dsa65 } from '@noble/post-quantum/ml-dsa.js'
 import { type Bytes, copyBytes, isUint8Array, wipeBytes } from '../bytes.js'
-import { corrupted } from '../readers.js'
 import { AES_GCM_TAG_LENGTH } from '../seal.js'
 import { openSealed, type SealedKeyType, type SealedSignature, sealedKeyType } from './sealed.js'
 
@@ -14,7 +13,7 @@ export interface MlDsaSignOptions {
 
 /**
  * Parameterized FIPS 204 ML-DSA key type factory.
- * Persists only the 32-byte FIPS 204 seed `ξ` inside the hybrid-sealed ciphertext and
+ * Persists only the 32-byte FIPS 204 seed `ξ` inside the sealed ciphertext and
  * deterministically expands the signing key on demand, wiping both seed and expanded key on exit.
  */
 export function createMlDsaKeyType(
@@ -72,9 +71,6 @@ export function createMlDsaKeyType(
       const seed = new Uint8Array(plaintext)
       let secretKey: Bytes | undefined
       try {
-        if (seed.byteLength !== seedLength) {
-          throw corrupted('sealed ML-DSA seed has an unexpected length')
-        }
         const pair = scheme.keygen(seed)
         secretKey = pair.secretKey
         const bytes = scheme.sign(
@@ -102,9 +98,6 @@ export function createMlDsaKeyType(
       const plaintext = await openSealed(() => crypto.subtle.decrypt(from.params, from.key, sealed))
       const seed = new Uint8Array(plaintext)
       try {
-        if (seed.byteLength !== seedLength) {
-          throw corrupted('sealed ML-DSA seed has an unexpected length')
-        }
         return await crypto.subtle.encrypt(to.params, to.key, seed)
       } finally {
         wipeBytes(seed)
