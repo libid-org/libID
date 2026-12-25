@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { copyBytes, equalBytes } from './bytes.js'
 import { Vault, VaultError } from './index.js'
 import { generateWrappingKeyPair } from './seal.js'
-import { KEYS_STORE } from './storage.js'
+import { KEYS_STORE, META_STORE } from './storage.js'
 import {
   FakeWebAuthn,
   installFakeIndexedDb,
@@ -1105,35 +1105,34 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
       }
     }
 
-    // 4. Scope.sign(sealed) racing close() between #loadKey() and wrappingPrivateKey() -> InvalidStateError (not locked)
+    // 4. Scope.sign(sealed) racing close() right at the wrappingPrivateKey() lease boundary -> InvalidStateError (not locked)
     {
       const name = uniqueDbName('close-sign-race')
       const vault = await Vault.open({ name })
       await vault.protect()
       const scope = vault.scope('app')
       const key = await scope.generate('ed25519')
+      const origLease = Unlock.prototype.wrappingPrivateKey
       let hooked = false
-      IDBDatabase.prototype.transaction = function (...args) {
-        const tx = origTx.apply(this, args)
-        if (!hooked && args[1] === 'readonly') {
+      Unlock.prototype.wrappingPrivateKey = function (header) {
+        if (!hooked) {
           hooked = true
-          tx.addEventListener('complete', () => {
-            Promise.resolve().then(() => Promise.resolve().then(() => vault.close()))
-          })
+          vault.close()
         }
-        return tx
+        return origLease.call(this, header)
       }
       try {
         await expect(scope.sign(key, new Uint8Array([1, 2, 3]))).rejects.toMatchObject({
           name: 'InvalidStateError',
         })
+        expect(hooked).toBe(true)
       } finally {
-        IDBDatabase.prototype.transaction = origTx
+        Unlock.prototype.wrappingPrivateKey = origLease
         vault.close()
       }
     }
 
-    // 5. Unlock.see() / onCorruptedHeader() after close() keep observed state permanently cleared
+    // 5. Unlock.see() throws InvalidStateError after close(), and onCorruptedHeader() keeps state cleared
     {
       const name = uniqueDbName('unlock-closed-see')
       const vault = await Vault.open({ name })
@@ -1143,7 +1142,7 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
       unlock.see(header)
       expect(unlock.credentialId).toBeDefined()
       unlock.close()
-      unlock.see(header)
+      expect(() => unlock.see(header)).toThrow(/closed/i)
       unlock.onCorruptedHeader()
       expect(unlock.credentialId).toBeUndefined()
       expect(unlock.isUnlocked(header)).toBe(false)
@@ -1152,6 +1151,581 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
       })
       expect(new VaultError('locked', 'x').code).toBe('locked')
       vault.close()
+    }
+
+    // 6. Two-step protect() and secondPrompt() focus-wait must never fire a 2nd prompt after close()
+    {
+      webauthn.config.prfMode = 'two-step'
+      const name = uniqueDbName('close-two-step-protect')
+      const vault = await Vault.open({ name })
+      const getsBefore = webauthn.getCalls
+      const pending = vault.protect()
+      vault.close()
+      await expect(pending).rejects.toMatchObject({ name: 'InvalidStateError' })
+      expect(webauthn.getCalls).toBe(getsBefore)
+      webauthn.config.prfMode = 'inline'
+    }
+    {
+      const name = uniqueDbName('close-add-focus-wait')
+      const vault = await Vault.open({ name })
+      const scope = vault.scope('app')
+      await scope.generate('passkey')
+      await vault.wipe()
+      let fireFocus!: () => void
+      const focusRegistered = new Promise<void>((resolve) => {
+        Object.defineProperty(globalThis, 'window', {
+          value: {
+            addEventListener: (_event: string, cb: () => void) => {
+              fireFocus = cb
+              resolve()
+            },
+            removeEventListener: () => {},
+          },
+          writable: true,
+          configurable: true,
+        })
+      })
+      let focused = false
+      Object.defineProperty(globalThis, 'document', {
+        value: { hasFocus: () => focused },
+        writable: true,
+        configurable: true,
+      })
+      const getsBefore = webauthn.getCalls
+      try {
+        const pending = scope.add('passkey')
+        await focusRegistered
+        vault.close()
+        focused = true
+        fireFocus()
+        await expect(pending).rejects.toMatchObject({ name: 'InvalidStateError' })
+        expect(webauthn.getCalls - getsBefore).toBe(1)
+      } finally {
+        delete (globalThis as Record<string, unknown>).document
+        delete (globalThis as Record<string, unknown>).window
+      }
+    }
+  })
+
+  it('aborts tampered reads and pre-write mutations cleanly when close() races in-flight transactions', async () => {
+    const origTx = IDBDatabase.prototype.transaction
+
+    // 7. close() racing inside an in-flight readwrite/readonly tx on a tampered vault must fail closed
+    //    with InvalidStateError and abort deletion rather than bypassing the tamper latch
+    {
+      const name = uniqueDbName('close-mid-tx-tamper')
+      const vault = await Vault.open({ name })
+      await vault.protect()
+      const scope = vault.scope('app')
+      const key = await scope.generate('ed25519')
+      const header = (await readRawHeader(name)) as { protection: { salt: Uint8Array } }
+      header.protection.salt[0] = (header.protection.salt[0] ?? 0) ^ 1
+      await putRawHeader(name, header)
+      let hooked = false
+      IDBDatabase.prototype.transaction = function (...args) {
+        const tx = origTx.apply(this, args)
+        if (!hooked && args[1] === 'readwrite') {
+          hooked = true
+          queueMicrotask(() => vault.close())
+        }
+        return tx
+      }
+      try {
+        await expect(scope.delete(key)).rejects.toMatchObject({ name: 'InvalidStateError' })
+        // Deletion MUST have aborted inside the transaction (key still in storage)
+        expect(await readRawKey(name, 'app', key.id)).toBeDefined()
+      } finally {
+        IDBDatabase.prototype.transaction = origTx
+        vault.close()
+      }
+    }
+    {
+      const name = uniqueDbName('close-mid-readonly-tamper')
+      const vault = await Vault.open({ name })
+      await vault.protect()
+      const header = (await readRawHeader(name)) as { protection: { salt: Uint8Array } }
+      header.protection.salt[0] = (header.protection.salt[0] ?? 0) ^ 1
+      await putRawHeader(name, header)
+      let hooked = false
+      IDBDatabase.prototype.transaction = function (...args) {
+        const tx = origTx.apply(this, args)
+        if (!hooked && args[1] === 'readonly') {
+          hooked = true
+          queueMicrotask(() => vault.close())
+        }
+        return tx
+      }
+      try {
+        await expect(vault.state()).rejects.toMatchObject({ name: 'InvalidStateError' })
+      } finally {
+        IDBDatabase.prototype.transaction = origTx
+        vault.close()
+      }
+    }
+
+    // 8. close() at ANY microtask depth after a readonly tx completes on a tampered vault must
+    //    either throw InvalidStateError or corrupted — never silently succeed
+    for (const depth of [0, 1, 2, 3, 4, 5]) {
+      const name = uniqueDbName(`close-microtask-${depth}`)
+      const vault = await Vault.open({ name })
+      const scope = vault.scope('app')
+      await scope.generate('ed25519')
+      await vault.protect()
+      const header = (await readRawHeader(name)) as { protection: { salt: Uint8Array } }
+      header.protection.salt[0] = (header.protection.salt[0] ?? 0) ^ 1
+      await putRawHeader(name, header)
+      IDBDatabase.prototype.transaction = function (...args) {
+        const tx = origTx.apply(this, args)
+        tx.addEventListener('complete', () => {
+          let step = 0
+          const tick = () => {
+            if (step++ === depth) vault.close()
+            else queueMicrotask(tick)
+          }
+          tick()
+        })
+        return tx
+      }
+      try {
+        const err = await scope.list().then(
+          () => undefined,
+          (e: unknown) => e,
+        )
+        expect(err).toBeDefined()
+        const validCloseOrCorrupt =
+          (err instanceof DOMException && err.name === 'InvalidStateError') ||
+          (err instanceof VaultError && err.code === 'corrupted')
+        expect(validCloseOrCorrupt).toBe(true)
+      } finally {
+        IDBDatabase.prototype.transaction = origTx
+        vault.close()
+      }
+    }
+
+    // 9. close() during tryProtect()'s readwrite key-snapshot read aborts before writing header
+    {
+      const name = uniqueDbName('close-protect-rw-getall')
+      const vault = await Vault.open({ name })
+      await vault.scope('app').generate('ed25519')
+      let hooked = false
+      IDBDatabase.prototype.transaction = function (...args) {
+        const tx = origTx.apply(this, args)
+        if (!hooked && args[1] === 'readwrite') {
+          const origStore = tx.objectStore.bind(tx)
+          tx.objectStore = (storeName: string) => {
+            const store = origStore(storeName)
+            if (storeName === KEYS_STORE) {
+              const origGetAll = store.getAll.bind(store)
+              store.getAll = (...getAllArgs: Parameters<IDBObjectStore['getAll']>) => {
+                const req = origGetAll(...getAllArgs)
+                if (!hooked) {
+                  hooked = true
+                  queueMicrotask(() => vault.close())
+                }
+                return req
+              }
+            }
+            return store
+          }
+        }
+        return tx
+      }
+      try {
+        await expect(vault.protect()).rejects.toMatchObject({ name: 'InvalidStateError' })
+        expect(hooked).toBe(true)
+        const persisted = (await readRawHeader(name)) as { protection: { kind: string } }
+        expect(persisted.protection.kind).toBe('none')
+      } finally {
+        IDBDatabase.prototype.transaction = origTx
+        vault.close()
+      }
+    }
+
+    // 10. Pre-write close guards in Scope.delete() and Scope.#storeGenerated() abort before mutating IDB
+    {
+      const name = uniqueDbName('close-prewrite-delete')
+      const vault = await Vault.open({ name })
+      const scope = vault.scope('app')
+      const key = await scope.generate('ed25519')
+      let hooked = false
+      IDBDatabase.prototype.transaction = function (...args) {
+        const tx = origTx.apply(this, args)
+        if (!hooked && args[1] === 'readwrite') {
+          const origStore = tx.objectStore.bind(tx)
+          tx.objectStore = (storeName: string) => {
+            const store = origStore(storeName)
+            if (storeName === KEYS_STORE) {
+              const origGet = store.get.bind(store)
+              store.get = (query) => {
+                const req = origGet(query)
+                req.addEventListener('success', () => {
+                  if (!hooked) {
+                    hooked = true
+                    vault.close()
+                  }
+                })
+                return req
+              }
+            }
+            return store
+          }
+        }
+        return tx
+      }
+      try {
+        await expect(scope.delete(key)).rejects.toMatchObject({ name: 'InvalidStateError' })
+        expect(hooked).toBe(true)
+        expect(await readRawKey(name, 'app', key.id)).toBeDefined()
+      } finally {
+        IDBDatabase.prototype.transaction = origTx
+        vault.close()
+      }
+    }
+    {
+      const name = uniqueDbName('close-prewrite-add')
+      const vault = await Vault.open({ name })
+      const scope = vault.scope('app')
+      const existing = await scope.generate('ed25519')
+      const pk = await scope.generate('passkey')
+      await scope.delete(pk)
+      let hooked = false
+      IDBDatabase.prototype.transaction = function (...args) {
+        const tx = origTx.apply(this, args)
+        if (!hooked && args[1] === 'readwrite') {
+          const origStore = tx.objectStore.bind(tx)
+          tx.objectStore = (storeName: string) => {
+            const store = origStore(storeName)
+            if (storeName === KEYS_STORE) {
+              const origGet = store.get.bind(store)
+              store.get = (query) => {
+                const req = origGet(query)
+                req.addEventListener('success', () => {
+                  if (!hooked) {
+                    hooked = true
+                    vault.close()
+                  }
+                })
+                return req
+              }
+            }
+            return store
+          }
+        }
+        return tx
+      }
+      try {
+        await expect(scope.add('passkey')).rejects.toMatchObject({ name: 'InvalidStateError' })
+        expect(hooked).toBe(true)
+        const reopened = await Vault.open({ name })
+        const list = await reopened.scope('app').list()
+        expect(list).toHaveLength(1)
+        expect(list[0]?.id).toBe(existing.id)
+        reopened.close()
+      } finally {
+        IDBDatabase.prototype.transaction = origTx
+        vault.close()
+      }
+    }
+  })
+
+  it('preserves committed writes, post-readHeaderInto close guards, and single-read passkey credentialId', async () => {
+    const origTx = IDBDatabase.prototype.transaction
+
+    // 11. close() firing on readwrite tx completion must resolve committed writes (protect, wipe, delete, generate)
+    for (const op of ['protect', 'wipe', 'delete', 'generate'] as const) {
+      const name = uniqueDbName(`close-postcommit-${op}`)
+      const vault = await Vault.open({ name })
+      const scope = vault.scope('app')
+      const initialKey = await scope.generate('ed25519')
+      let hooked = false
+      IDBDatabase.prototype.transaction = function (...args) {
+        const tx = origTx.apply(this, args)
+        if (!hooked && args[1] === 'readwrite') {
+          hooked = true
+          tx.addEventListener('complete', () => vault.close())
+        }
+        return tx
+      }
+      try {
+        if (op === 'protect') await vault.protect()
+        else if (op === 'wipe') await vault.wipe()
+        else if (op === 'delete') await scope.delete(initialKey)
+        else await scope.generate('ed25519')
+        expect(hooked).toBe(true)
+        const reopened = await Vault.open({ name })
+        if (op === 'protect') expect(await reopened.state()).toBe('locked')
+        else if (op === 'wipe') expect(await reopened.state()).toBe('empty')
+        else if (op === 'delete') expect(await reopened.scope('app').list()).toHaveLength(0)
+        else expect(await reopened.scope('app').list()).toHaveLength(2)
+        reopened.close()
+      } finally {
+        IDBDatabase.prototype.transaction = origTx
+        vault.close()
+      }
+    }
+
+    // 12. close() right after readHeaderInto() settles must throw InvalidStateError (never locked/protected/not-found)
+    {
+      const origSee = Unlock.prototype.see
+      for (const scenario of [
+        'state',
+        'protect-cached',
+        'unlock-cold',
+        'unlock-post-prompt',
+        'unlock-cancel-replace',
+      ] as const) {
+        const name = uniqueDbName(`close-after-readheader-${scenario}`)
+        const setup = await Vault.open({ name })
+        if (scenario !== 'unlock-cold') await setup.protect()
+        const vault = await Vault.open({ name })
+        if (scenario === 'state' || scenario === 'protect-cached') {
+          await vault.state() // populate cached observed header
+        } else if (scenario === 'unlock-post-prompt' || scenario === 'unlock-cancel-replace') {
+          await vault.state() // warm credential cache
+        }
+        const targetCalls = 1
+        let seenCalls = 0
+        if (scenario === 'unlock-cancel-replace') {
+          webauthn.config.nextGetError = new DOMException('Cancelled', 'NotAllowedError')
+        }
+        Unlock.prototype.see = function (header) {
+          origSee.call(this, header)
+          seenCalls += 1
+          if (seenCalls === targetCalls) {
+            vault.close()
+          }
+        }
+        try {
+          const call =
+            scenario === 'state'
+              ? vault.state()
+              : scenario === 'protect-cached'
+                ? vault.protect()
+                : vault.unlock()
+          await expect(call).rejects.toMatchObject({ name: 'InvalidStateError' })
+          expect(seenCalls).toBe(targetCalls)
+        } finally {
+          Unlock.prototype.see = origSee
+          webauthn.config.nextGetError = undefined
+          setup.close()
+          vault.close()
+        }
+      }
+    }
+
+    // 13a. Scope.sign(passkey) reads credentialId once before the close() guard so a closing getter never prompts
+    {
+      const name = uniqueDbName('close-passkey-getter')
+      const vault = await Vault.open({ name })
+      const scope = vault.scope('app')
+      const pk = await scope.generate('passkey')
+      let reads = 0
+      const getsBefore = webauthn.getCalls
+      const trickyRef = {
+        ...pk,
+        get credentialId() {
+          reads += 1
+          vault.close()
+          return pk.credentialId
+        },
+      }
+      await expect(scope.sign(trickyRef, new Uint8Array([1, 2, 3]))).rejects.toMatchObject({
+        name: 'InvalidStateError',
+      })
+      expect(reads).toBe(1)
+      expect(webauthn.getCalls).toBe(getsBefore)
+      vault.close()
+    }
+
+    // 13b. Successful Scope.sign(passkey) must read credentialId at most once (throwing on 2nd access catches duplicate reads)
+    {
+      const name = uniqueDbName('single-read-passkey-sign')
+      const vault = await Vault.open({ name })
+      const scope = vault.scope('app')
+      const pk = await scope.generate('passkey')
+      let reads = 0
+      const onceRef = {
+        ...pk,
+        get credentialId() {
+          reads += 1
+          if (reads > 1) throw new Error('duplicate credentialId getter read')
+          return pk.credentialId
+        },
+      }
+      const sig = await scope.sign(onceRef, new Uint8Array([4, 5, 6]))
+      expect(sig.type).toBe('passkey')
+      expect(reads).toBe(1)
+      vault.close()
+    }
+  })
+
+  it('rejects with InvalidStateError rather than unavailable when close() races the final conflicting protect() attempt', async () => {
+    const origTx = IDBDatabase.prototype.transaction
+    const name = uniqueDbName('close-final-conflict-protect')
+    const tabA = await Vault.open({ name })
+    const tabB = await Vault.open({ name })
+    const k1 = await tabA.scope('app').generate('ed25519')
+    const k2 = await tabA.scope('app').generate('ed25519')
+    const k3 = await tabA.scope('app').generate('ed25519')
+    const keysToMutate = [k1, k2, k3]
+
+    let rwAttempt = 0
+    IDBDatabase.prototype.transaction = function (...args) {
+      const tx = origTx.apply(this, args)
+      if (args[1] === 'readwrite') {
+        const origStore = tx.objectStore.bind(tx)
+        tx.objectStore = (storeName: string) => {
+          const store = origStore(storeName)
+          if (storeName === KEYS_STORE) {
+            const origGetAll = store.getAll.bind(store)
+            store.getAll = (...getAllArgs: Parameters<IDBObjectStore['getAll']>) => {
+              // Delete a key before `getAll` reads the store so every readwrite attempt sees a
+              // snapshot mismatch ('changed'), and close tabB on the 3rd (final) attempt.
+              const victim = keysToMutate[rwAttempt]
+              rwAttempt += 1
+              if (victim) {
+                store.delete(['app', victim.id])
+              }
+              if (rwAttempt === 3) {
+                tabB.close()
+              }
+              return origGetAll(...getAllArgs)
+            }
+          }
+          return store
+        }
+      }
+      return tx
+    }
+
+    try {
+      await expect(tabB.protect()).rejects.toMatchObject({ name: 'InvalidStateError' })
+      expect(rwAttempt).toBe(3)
+    } finally {
+      IDBDatabase.prototype.transaction = origTx
+      tabA.close()
+      tabB.close()
+    }
+  })
+
+  it('rejects with InvalidStateError when close() runs after tryProtect() exhausts its final attempt', async () => {
+    const origTx = IDBDatabase.prototype.transaction
+    const name = uniqueDbName('close-after-final-tryprotect')
+    const tabA = await Vault.open({ name })
+    const tabB = await Vault.open({ name })
+    const k1 = await tabA.scope('app').generate('ed25519')
+    const k2 = await tabA.scope('app').generate('ed25519')
+    const k3 = await tabA.scope('app').generate('ed25519')
+    const keysToMutate = [k1, k2, k3]
+
+    let rwAttempt = 0
+    IDBDatabase.prototype.transaction = function (...args) {
+      const tx = origTx.apply(this, args)
+      if (args[1] === 'readwrite') {
+        const origStore = tx.objectStore.bind(tx)
+        tx.objectStore = (storeName: string) => {
+          const store = origStore(storeName)
+          if (storeName === KEYS_STORE) {
+            const origGetAll = store.getAll.bind(store)
+            store.getAll = (...getAllArgs: Parameters<IDBObjectStore['getAll']>) => {
+              const victim = keysToMutate[rwAttempt]
+              rwAttempt += 1
+              if (victim) {
+                store.delete(['app', victim.id])
+              }
+              if (rwAttempt === 3) {
+                // Close after `tryProtect()` sees `connection.closed === false` and returns `undefined`,
+                // right before `protectVault()` handles the exhausted retry loop (`if (!written)`).
+                tx.addEventListener('complete', () => {
+                  void Promise.resolve()
+                    .then(() => {})
+                    .then(() => {})
+                    .then(() => {})
+                    .then(() => {
+                      tabB.close()
+                    })
+                })
+              }
+              return origGetAll(...getAllArgs)
+            }
+          }
+          return store
+        }
+      }
+      return tx
+    }
+
+    try {
+      await expect(tabB.protect()).rejects.toMatchObject({ name: 'InvalidStateError' })
+      expect(rwAttempt).toBe(3)
+    } finally {
+      IDBDatabase.prototype.transaction = origTx
+      tabA.close()
+      tabB.close()
+    }
+  })
+
+  it('rejects with InvalidStateError when close() runs after generate() exhausts its final retry attempt', async () => {
+    const origTx = IDBDatabase.prototype.transaction
+    const name = uniqueDbName('close-after-final-generate-retry')
+    const tabA = await Vault.open({ name })
+    const tabB = await Vault.open({ name })
+
+    // Capture two real unprotected headers with distinct wrappingPublicKeys so every readwrite
+    // attempt sees a genuine wrapping-key conflict (`status: 'retry'`).
+    await tabA.scope('app').generate('ed25519')
+    const hdr1 = await readRawHeader(name)
+    await tabA.wipe()
+    await tabA.scope('app').generate('ed25519')
+    const hdr2 = await readRawHeader(name)
+    const alternatingHeaders = [hdr1, hdr2, hdr1]
+
+    let rwAttempt = 0
+    IDBDatabase.prototype.transaction = function (...args) {
+      const tx = origTx.apply(this, args)
+      if (args[1] === 'readwrite') {
+        const origStore = tx.objectStore.bind(tx)
+        tx.objectStore = (storeName: string) => {
+          const store = origStore(storeName)
+          if (storeName === META_STORE) {
+            const origGet = store.get.bind(store)
+            store.get = (...getArgs: Parameters<IDBObjectStore['get']>) => {
+              const replacement = alternatingHeaders[rwAttempt]
+              rwAttempt += 1
+              if (replacement !== undefined) {
+                store.put(replacement, 'header')
+              }
+              if (rwAttempt === 3) {
+                // Close after the 3rd retry attempt finishes `unlock.see()` and returns `undefined`,
+                // right before `#storeGenerated()` handles the exhausted retry loop (`if (!outcome)`).
+                tx.addEventListener('complete', () => {
+                  void Promise.resolve()
+                    .then(() => {})
+                    .then(() => {})
+                    .then(() => {})
+                    .then(() => {
+                      tabB.close()
+                    })
+                })
+              }
+              return origGet(...getArgs)
+            }
+          }
+          return store
+        }
+      }
+      return tx
+    }
+
+    try {
+      await expect(tabB.scope('app').generate('ed25519')).rejects.toMatchObject({
+        name: 'InvalidStateError',
+      })
+      expect(rwAttempt).toBe(3)
+    } finally {
+      IDBDatabase.prototype.transaction = origTx
+      tabA.close()
+      tabB.close()
     }
   })
 })

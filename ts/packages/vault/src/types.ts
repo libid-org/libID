@@ -68,7 +68,7 @@ export interface PresentedKey<Part extends object = object> {
   /** Verifies that an already-stored record matches the presented credential (e.g. its live assertion). */
   verifyStored?(record: KeyFields & Part): boolean
   /** Completes public-key recovery when the scope does not already store this key. */
-  complete(): Promise<NewKey<Part>>
+  complete(isClosed?: () => boolean): Promise<NewKey<Part>>
 }
 
 /** Stored key record paired with the header read in the same transaction and an accessor for unsealing. */
@@ -135,6 +135,7 @@ export interface KeyTypeBase<
     data: Bytes,
     load: () => Promise<StoredKey<Part>>,
     options: SignOpts,
+    identity?: Bytes,
   ): Promise<Sig>
   /** Re-seals the key record to a new `wrappingPublicKey` during `protect()`; returns `undefined` if unsealed. */
   reseal(

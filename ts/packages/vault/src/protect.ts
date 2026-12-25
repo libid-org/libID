@@ -44,11 +44,12 @@ export async function protectVault(
 ): Promise<void> {
   const written = await untilUnchanged(MAX_ATTEMPTS, () => tryProtect(connection, unlock, secret))
   if (!written) {
+    if (connection.closed) throw closedError()
     throw new VaultError('unavailable', 'The vault kept changing while enabling protection')
   }
   if (connection.closed) {
     wipeBytes(written.privateKey.mlKemSeed)
-    throw closedError()
+    return
   }
   unlock.hold(written.header, written.privateKey, startLockEpoch)
 }
@@ -108,8 +109,10 @@ async function tryProtect(
       }
       const currentRecords = await listAllKeyRecords(tx)
       if (!sameHeader(current, read.header) || !sameSnapshot(currentRecords, read)) {
+        if (connection.closed) throw closedError()
         return { status: 'changed' as const }
       }
+      if (connection.closed) throw closedError()
       putHeader(tx, header)
       for (const record of resealed) putKeyRecord(tx, record)
       return { status: 'written' as const }
@@ -123,6 +126,7 @@ async function tryProtect(
     return { header, privateKey: protectedKey.privateKey }
   }
   wipeBytes(protectedKey.privateKey.mlKemSeed)
+  if (connection.closed) throw closedError()
   if (outcome.status === 'protected') {
     unlock.see(outcome.header)
     throw protectedError()

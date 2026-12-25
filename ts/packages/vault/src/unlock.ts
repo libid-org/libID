@@ -136,6 +136,7 @@ export class Unlock {
    * IndexedDB `readwrite` transaction before mutating storage; wipes held secrets before throwing.
    */
   assertHeaderConsistent(header: HeaderRecord | undefined): void {
+    if (this.#closed) throw closedError()
     const fault = this.#headerTamperFault(header)
     if (fault !== undefined) {
       this.#wipeHeld()
@@ -154,7 +155,7 @@ export class Unlock {
    * - Drops and zeroes held secrets if another context wiped or legitimately re-protected the vault.
    */
   see(header: HeaderRecord | undefined): void {
-    if (this.#closed) return
+    if (this.#closed) throw closedError()
     this.assertHeaderConsistent(header)
 
     const prev = this.#observedProtected
@@ -301,10 +302,10 @@ export async function unlockVault(connection: Connection, unlock: Unlock): Promi
   let asked = unlock.credentialId
   if (asked === undefined) {
     const fresh = await readHeaderInto(connection, unlock)
+    if (connection.closed) throw closedError()
     if (!fresh || fresh.protection.kind !== UNLOCK_KIND) {
       throw new VaultError('not-found', 'The vault has no unlock passkey to unlock')
     }
-    if (connection.closed) throw closedError()
     asked = fresh.protection.credentialId
   }
   const headerEpoch = unlock.headerEpoch
@@ -319,6 +320,7 @@ export async function unlockVault(connection: Connection, unlock: Unlock): Promi
     throw error
   }
   const header = await readHeaderInto(connection, unlock)
+  if (connection.closed) throw closedError()
   if (!header) {
     throw new VaultError('not-found', 'The vault is empty and has no unlock passkey')
   }
@@ -347,6 +349,7 @@ async function failIfReplaced(
   cause: VaultError,
 ): Promise<void> {
   await readHeaderInto(connection, unlock)
+  if (connection.closed) throw closedError()
   const current = unlock.credentialId
   if (current === undefined || !equalBytes(current, asked)) {
     throw new VaultError(
