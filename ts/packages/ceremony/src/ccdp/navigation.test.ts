@@ -8,6 +8,10 @@ import {
   readOAuthState,
   readPrefetch,
   readProver,
+  readRenewal,
+  readRenewalState,
+  renewalFragment,
+  renewalState,
 } from './navigation.js'
 
 const id = CEREMONY_ID
@@ -82,7 +86,8 @@ const returnedAt = (...values: string[]) => {
 }
 
 it('reads a Prover fragment that says when Callback began [TEST-CCDP-03]', () => {
-  expect(readProver(returnedAt('1798174800000'))).toEqual(readProver(returnedAt()))
+  expect(readProver(returnedAt('1798174800000')).returnedAt).toBe(1798174800000)
+  expect(readProver(returnedAt())).not.toHaveProperty('returnedAt')
 })
 
 it.each([
@@ -96,6 +101,27 @@ it.each([
   ['1798174800000', '1798174800000'],
 ])('rejects a malformed or repeated time of Callback %s [TEST-CCDP-03]', (...values) => {
   expect(() => readProver(returnedAt(...values))).toThrow()
+})
+
+it('tells a renewed authorization from a ceremony by its state', () => {
+  expect(renewalState(id)).toBe(`v1.renew.${id}`)
+  expect(readRenewalState(renewalState(id))).toBe(id)
+  expect(readOAuthState(renewalState(id))).toBeNull()
+  for (const state of ['', oauthState(id), 'v1.renew.', 'v1.renew.x', `v2.renew.${id}`])
+    expect(readRenewalState(state)).toBeNull()
+})
+
+it('reads the renewal fragment it writes, exactly', () => {
+  const oauthReturn = { query: '?code=a%2Bb', fragment: '' }
+  const fragment = String(renewalFragment(oauthReturn, 1_798_174_800_000))
+  expect(readRenewal(`#${fragment}`)).toEqual({ oauthReturn, returnedAt: 1_798_174_800_000 })
+  for (const invalid of [
+    `${fragment}&other=1`,
+    `${fragment}&returnedAt=1`,
+    String(renewalFragment(oauthReturn, 0)),
+    String(renewalFragment({ query: 'code=a', fragment: '' }, 1)),
+  ])
+    expect(() => readRenewal(invalid)).toThrow()
 })
 
 it.each([

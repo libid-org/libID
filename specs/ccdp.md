@@ -147,6 +147,15 @@ Worker. Authorization is an external document, not a CCDP resource.
 | Role | Accepts the logical Application connection during [Callback to Prover](#3-callback-to-prover), then validates the retained OAuth return under the Application-selected profile and runs [Prover execution](#4-prover-execution). The selected platform ceremony owns its proof and evidence semantics. |
 | Outcome and cleanup | Local proof delivery does not assert Application acceptance. Prover clears transient proving inputs and execution resources without navigating the popup, and requests closure only after sending `IdentityProof` ([REQ-CCDP-08B](#terminal-outcomes)) or drawing its denial or failure ([REQ-CCDP-08A](#terminal-outcomes)). UI is an implementation-owned projection of events. |
 
+### Renewal page `GET /prover/renewal`
+
+| Property | Contract |
+|---|---|
+| Parameters | <table><tr><th>Name</th><td><code>#oauthQuery</code></td><td><code>#oauthFragment</code></td><td><code>#returnedAt</code></td></tr><tr><th>Values</th><td colspan="3">as Prover's</td></tr></table> |
+| Location and context | CCDP origin; versioned, top-level document in a window that Prover opened; not a ceremony participant |
+| Role | Hands the return of a [renewed authorization](#proveidentity) to the Prover that asked for it, over a same-origin broadcast channel named by the UUID of `state`. It connects to no Application. |
+| Outcome and cleanup | It drops the return once Prover answers, or once the return is 22 seconds old, and then requests closure or says what to do. |
+
 ### Worker `GET /ccdp/worker.{hash}.js`
 
 | Property | Contract |
@@ -243,7 +252,10 @@ may be left out. Receivers require the exact field set, allow each optional
 field to be absent, reject duplicates, and otherwise do not depend on parameter
 order.
 
-The Prefetch and Prover routes have no query. Their fragments are never sent
+Prover's `returnedAt` appears at most once. A Callback that sends it MUST also
+forward the return of a renewed authorization to the renewal page.
+
+The Prefetch, Prover and renewal routes have no query. Their fragments are never sent
 in HTTP requests and are copied and cleared before rendering, storage, or
 network use. Prover's `oauthQuery` and `oauthFragment` are the sole internal
 credential-bearing navigation fields. They preserve the original two URL
@@ -467,8 +479,22 @@ transport, fields, client/redirect checks applicable to the response, and
 success/denial grammar. It matches OAuth `state` to
 `v<CCDPVersion>.<ceremonyId>` using the versioned resource and the ID of the
 authenticated logical connection, not a second caller-selected expected state.
-The return is consumed once; no second request or replacement response can
-restart the run.
+Each return is consumed once, and no second `ProveIdentity` can restart the
+run.
+
+Where the profile allows a renewed authorization, Prover MAY replace a
+credential that it has not sent and whose measured lifetime has passed. It MUST:
+
+- discard that credential first;
+- open the authorization only on a user action;
+- use a fresh unpredictable `state`, `v<CCDPVersion>.renew.<lowercase UUIDv4>`,
+  that it sends in no message to an Application;
+- accept one return, for the latest such `state` alone, from the
+  [renewal page](#renewal-page-get-proverrenewal) of its own origin.
+
+The request is otherwise unchanged. Once any byte of a token request is sent,
+Prover MUST NOT accept another return. Prover offers a renewed authorization
+only when its fragment carries `returnedAt`.
 
 ### IdentityProof
 

@@ -1,0 +1,199 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { FakeBroadcastChannel } from '../../testing/channels.js'
+import { type FakeDocumentUi, fakeDocumentUi } from '../../testing/index.js'
+import { isTooOld, renewAuthorization } from './renewAuthorization.js'
+
+const START = 1_798_174_800_000
+
+let ui: FakeDocumentUi
+let windows: { opener: unknown; location: { href: string } }[]
+let blocked: boolean
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: START })
+  vi.stubGlobal('BroadcastChannel', FakeBroadcastChannel)
+  ui = fakeDocumentUi()
+  windows = []
+  blocked = false
+  vi.stubGlobal('window', {
+    open: (url: string) => {
+      expect(url).toBe('about:blank')
+      if (blocked) return null
+      const opened = { opener: 'prover', location: { href: '' } }
+      windows.push(opened)
+      return opened
+    },
+  })
+})
+
+afterEach(() => {
+  expect(FakeBroadcastChannel.open.size).toBe(0)
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+})
+
+/** A renewal whose dropped code is `codeAge` old, `setup` ms after the token session's start. */
+function renewal({ codeAge = 40_000, setup = 40_000 } = {}) {
+  const controller = new AbortController()
+  const began = performance.now()
+  const accept = vi.fn(({ query }: { query: string }, _state: string) =>
+    query === '?denied' ? null : `code of ${query}`,
+  )
+  const outcome = renewAuthorization({
+    platform: 'X',
+    site: 'app.test',
+    lifetimeMs: 25_000,
+    age: () => codeAge + performance.now() - began,
+    setupStarted: began - setup,
+    signal: controller.signal,
+    view: ui,
+    authorizationUrl: (state) => `https://x.test/authorize?state=${state}`,
+    accept,
+  })
+  const settled = vi.fn()
+  outcome.then(settled, settled)
+  return { controller, accept, outcome, settled }
+}
+
+const stateOf = (index: number) =>
+  new URL(windows[index].location.href).searchParams.get('state') ?? ''
+
+/** What the renewal page of window `index` hears after it offers a return of `ageMs`. */
+function returnTo(index: number, { query = '?code=b', ageMs = 1_000 } = {}) {
+  const page = new FakeBroadcastChannel(`libid-renewal-${stateOf(index).slice('v1.renew.'.length)}`)
+  const heard: unknown[] = []
+  page.onmessage = ({ data }) => heard.push(data)
+  page.postMessage({
+    type: 'renewed-return',
+    oauthReturn: { query, fragment: '' },
+    returnedAt: Date.now() - ageMs,
+  })
+  page.close()
+  return heard
+}
+
+it('counts a code as too old from three seconds before its lifetime ends', () => {
+  expect(isTooOld(21_999, 25_000)).toBe(false)
+  expect(isTooOld(22_000, 25_000)).toBe(true)
+})
+
+it('offers the button only once the first code is surely dead, and opens no window by itself', async () => {
+  const { controller, settled } = renewal({ codeAge: 24_000, setup: 24_000 })
+  await vi.advanceTimersByTimeAsync(5_999)
+  expect(ui.renewal).toBeUndefined()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(ui.renewal).toMatchObject({ platform: 'X', site: 'app.test', shown: 'offered' })
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(windows).toEqual([])
+  expect(settled).not.toHaveBeenCalled()
+  controller.abort(new Error('ended'))
+  await vi.advanceTimersByTimeAsync(0)
+})
+
+it('takes the return of the window a press opened, which has no opener', async () => {
+  const { accept, outcome } = renewal()
+  await vi.advanceTimersByTimeAsync(0)
+  ui.renewal!.press()
+  expect(windows[0].opener).toBeNull()
+  expect(stateOf(0)).toMatch(/^v1\.renew\.[0-9a-f-]{36}$/)
+  expect(returnTo(0)).toEqual(['taken'])
+  await expect(outcome).resolves.toBe('code of ?code=b')
+  expect(accept).toHaveBeenCalledExactlyOnceWith({ query: '?code=b', fragment: '' }, stateOf(0))
+  expect(ui.renewal!.shown).toBe('ended')
+})
+
+it('counts only the latest window', async () => {
+  const { accept, outcome } = renewal()
+  await vi.advanceTimersByTimeAsync(0)
+  ui.renewal!.press()
+  ui.renewal!.press()
+  expect(stateOf(0)).not.toBe(stateOf(1))
+  expect(returnTo(0, { query: '?code=old' })).toEqual(['superseded'])
+  expect(accept).not.toHaveBeenCalled()
+  expect(returnTo(1)).toEqual(['taken'])
+  await expect(outcome).resolves.toBe('code of ?code=b')
+})
+
+it('takes one return alone', async () => {
+  const { accept, outcome } = renewal()
+  await vi.advanceTimersByTimeAsync(0)
+  ui.renewal!.press()
+  returnTo(0)
+  expect(returnTo(0, { query: '?code=second' })).toEqual(['superseded'])
+  expect(accept).toHaveBeenCalledOnce()
+  await outcome
+})
+
+it('refuses a new code that is itself too old, and the button stays', async () => {
+  const { accept, outcome } = renewal()
+  await vi.advanceTimersByTimeAsync(0)
+  ui.renewal!.press()
+  expect(returnTo(0, { ageMs: 22_000 })).toEqual(['stale'])
+  expect(accept).not.toHaveBeenCalled()
+  ui.renewal!.press()
+  expect(returnTo(1)).toEqual(['taken'])
+  await expect(outcome).resolves.toBe('code of ?code=b')
+})
+
+it('says so when the browser blocks the window, and a later press opens it', async () => {
+  const { outcome } = renewal()
+  await vi.advanceTimersByTimeAsync(0)
+  blocked = true
+  ui.renewal!.press()
+  expect(ui.renewal!.shown).toBe('blocked')
+  blocked = false
+  ui.renewal!.press()
+  expect(ui.renewal!.shown).toBe('opened')
+  returnTo(0)
+  await outcome
+})
+
+it('reports a denial as null and passes on the refusal of any other return', async () => {
+  const denied = renewal()
+  await vi.advanceTimersByTimeAsync(0)
+  ui.renewal!.press()
+  returnTo(0, { query: '?denied' })
+  await expect(denied.outcome).resolves.toBeNull()
+
+  const refused = renewal()
+  refused.accept.mockImplementation(() => {
+    throw new Error('Invalid OAuth return')
+  })
+  await vi.advanceTimersByTimeAsync(0)
+  ui.renewal!.press()
+  returnTo(1)
+  await expect(refused.outcome).rejects.toThrow('Invalid OAuth return')
+})
+
+it('ends 200 s after the setup began when no window is open', async () => {
+  const { settled } = renewal()
+  await vi.advanceTimersByTimeAsync(159_999)
+  expect(settled).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(settled).toHaveBeenCalledWith(new Error('X did not confirm in time. Please start again.'))
+})
+
+it('lets an open window return until 240 s, and offers no other one after 200 s', async () => {
+  const { settled } = renewal()
+  await vi.advanceTimersByTimeAsync(0)
+  ui.renewal!.press()
+  await vi.advanceTimersByTimeAsync(160_000)
+  expect(ui.renewal!.shown).toBe('closed')
+  ui.renewal!.press()
+  expect(windows).toHaveLength(1)
+  await vi.advanceTimersByTimeAsync(39_999)
+  expect(settled).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(settled).toHaveBeenCalledWith(new Error('X did not confirm in time. Please start again.'))
+})
+
+it('ends with the reason of the signal, and listens to nothing after it', async () => {
+  const { controller, outcome, accept } = renewal()
+  await vi.advanceTimersByTimeAsync(0)
+  ui.renewal!.press()
+  const lost = new Error('connection lost')
+  controller.abort(lost)
+  await expect(outcome).rejects.toBe(lost)
+  expect(returnTo(0)).toEqual([])
+  expect(accept).not.toHaveBeenCalled()
+})

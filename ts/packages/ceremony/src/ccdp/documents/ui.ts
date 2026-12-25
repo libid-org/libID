@@ -121,6 +121,38 @@ export function eventView(feed: EventFeed) {
         if (value !== undefined) bar.value = value
       })
     },
+    /** Offer a renewed authorization in the bar's place; `press` runs inside the click. */
+    offerRenewal(platform: string, site: string, press: () => void) {
+      const before = label.textContent
+      const button = document.createElement('button')
+      button.setAttribute('type', 'button')
+      button.className = 'libid-close'
+      button.textContent = messages.renewalButton(platform)
+      button.addEventListener('click', press)
+      const show = (text: string) => () => {
+        label.textContent = text
+      }
+      const offered = show(messages.renewalNeeded(platform, site))
+      offered()
+      quip.remove()
+      bar.replaceWith(button)
+      return {
+        blocked: show(messages.renewalBlocked(platform)),
+        opened: offered,
+        /** No new window from here on; one already open may still return. */
+        close() {
+          button.remove()
+        },
+        /** Back to the progress, unless the run ended and its outcome stands here. */
+        end() {
+          button.remove()
+          if (ended) return
+          label.after(bar)
+          foot.prepend(quip)
+          label.textContent = before
+        },
+      }
+    },
     /** Give the full bar a paint opportunity before delivery; hidden documents need no wait. */
     async finishProof() {
       bar.value = 1

@@ -43,6 +43,18 @@ export const messages = {
     loginIsolatesWindow
       ? `The ${platform} window closed or lost its connection. If ${platform} asked you to log in, log in to ${platform} in this browser first, then try again.`
       : `The ${platform} window closed before you finished. Try again.`,
+  /** Prover's offer to confirm again once the platform's short-lived code ran out unsent. */
+  renewalNeeded: (platform: string, site: string) =>
+    `Your connection took longer than ${platform} allows. Everything is ready: ${platform} only has to confirm once more, for ${site}.`,
+  renewalButton: (platform: string) => `Continue with ${platform}`,
+  renewalBlocked: (platform: string) =>
+    `Your browser blocked ${platform}'s window. Allow it, then press again.`,
+  renewalExpired: (platform: string) => `${platform} did not confirm in time. Please start again.`,
+  /** The page a renewed authorization returns to. */
+  renewalTaken: 'Confirmed. You can close this window.',
+  renewalUnanswered: 'Go back to the other tab to finish.',
+  renewalSuperseded: 'Go on in the newer window.',
+  renewalStale: 'This confirmation ran out. Go back to the other tab and press the button again.',
   returnToApplication: (message: string) => `${message} Return to your application.`,
   /** The failure page's button, for a browser that refused to close it at once. */
   closeTab: 'Close this tab and go back',

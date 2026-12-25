@@ -204,6 +204,10 @@ async function notarize(prepare: Prepare): Promise<void> {
     const socket = socketFor(prepare.notaryAddress)
     const { ws, turns, opened } = socket
     io = socket.io
+    const lost = new Promise<never>((_, reject) =>
+      ws.addEventListener('close', () => reject(new Error('Notary WebSocket closed'))),
+    )
+    void lost.catch(() => {})
     await opened
     // The peer may close between the open event and this continuation.
     if (ws.readyState !== WebSocket.OPEN) throw new Error('Notary WebSocket closed')
@@ -223,7 +227,8 @@ async function notarize(prepare: Prepare): Promise<void> {
     const sending = next('send')
     reply({ type: 'prepared', attributes: { 'connect-ms': connectMs, ...turns.attributes() } })
 
-    const { request } = await sending
+    // The wait for a new code can be long; a connection lost meanwhile ends it.
+    const { request } = await Promise.race([sending, lost])
     if (request.url !== prepare.url) throw new Error('Request target changed')
     await withHeartbeat(() =>
       prover.send_request(null, {

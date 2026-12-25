@@ -45,6 +45,13 @@ export function defineNotarizedPlatform<P extends string, C extends boolean>(opt
   if (authorization.issuer === null) rejected.push('iss')
   else returnRules.authorizationIssuer = authorization.issuer
 
+  const schedule = notarizedProfile(expiredCode.lifetimeSeconds)
+  const buildAuthorizationUrl = pkceAuthorizationUrlBuilder(
+    authorization.endpoint,
+    authorization.scope,
+    { leading: authorization.leading },
+  )
+
   return {
     platform,
     validation,
@@ -54,14 +61,13 @@ export function defineNotarizedPlatform<P extends string, C extends boolean>(opt
       isClientId: validation.isClientId,
       versions: {
         1: {
-          ...notarizedProfile(expiredCode.lifetimeSeconds),
+          ...schedule,
           pkce: true,
           returnRules,
-          buildAuthorizationUrl: pkceAuthorizationUrlBuilder(
-            authorization.endpoint,
-            authorization.scope,
-            { leading: authorization.leading },
-          ),
+          buildAuthorizationUrl,
+          ...(schedule.tokenFirst && {
+            renewal: { codeLifetimeSeconds: expiredCode.lifetimeSeconds, buildAuthorizationUrl },
+          }),
           events,
           progressWeights,
           ...resultAdapter(validation),

@@ -100,6 +100,29 @@ it.each([
   },
 )
 
+it('ends a prepared session whose connection closes before its request', async () => {
+  const sockets: Socket[] = []
+  const port = replyPort()
+  const { prepare } = await loadWorker(
+    'export default async()=>{};export async function initialize(){};export class Prover {async setup(){}}',
+    class extends Socket {
+      constructor() {
+        super()
+        sockets.push(this)
+      }
+    },
+  )
+  prepare(port)
+  await expect.poll(() => port.replied('prepared')).toBe(true)
+  expect(port.replied('error')).toBe(false)
+  sockets[0].dispatchEvent(new CloseEvent('close', { code: 1006, wasClean: false }))
+  await expect.poll(() => port.replied('error')).toBe(true)
+  expect(port.postMessage).toHaveBeenLastCalledWith({
+    type: 'error',
+    message: 'Notary WebSocket closed (notary connection closed: 1006)',
+  })
+})
+
 it.each([
   [
     'from the socket',

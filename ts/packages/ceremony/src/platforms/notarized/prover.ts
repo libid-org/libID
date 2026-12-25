@@ -33,16 +33,21 @@ async function proveNotarized<P extends PlatformId>(
   const {
     emit,
     request,
-    credential: code,
+    credential,
     codeVerifier,
     tokenFirst,
+    renewal,
     pauseDownloads,
     releaseDownloads,
   } = context
   const { clientId, redirectUri, clientCredential, notaryAddress } = request
   if (notaryAddress === null) throw new CeremonyError('prover', 'Missing notary address')
-  const input = { clientId, code, redirectUri, codeVerifier, clientCredential }
-  const tokenRequest = requests.token.build(input)
+  // One code gives the request, its transcript check and the secrets kept out of errors.
+  const exchangeOf = (code: string) => {
+    const input = { clientId, code, redirectUri, codeVerifier, clientCredential }
+    return { input, request: requests.token.build(input) }
+  }
+  const exchange = exchangeOf(credential)
   const controller = new AbortController()
   const signal = AbortSignal.any([context.signal, controller.signal])
   // The token session's setup cannot share the link with a short-lived code's downloads.
@@ -61,12 +66,15 @@ async function proveNotarized<P extends PlatformId>(
       notaryAddress,
       ...requests,
       tokenFirst,
-      input,
-      tokenRequest,
+      exchange,
+      renewal: renewal && {
+        needed: renewal.needed,
+        renew: async (options) => exchangeOf(await renewal.renew(options)),
+      },
       signal,
       emit,
       observe,
-      sent: releaseDownloads,
+      releaseDownloads,
     })
     const proof = observe(circuit.prove(platformTable(platformId), bearer, token, identity, signal))
     const [bearerLinkProof, evidence] = await Promise.all([proof, attestations])

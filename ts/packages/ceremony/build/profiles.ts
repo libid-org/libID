@@ -10,6 +10,7 @@ export type ResponseProfile =
   | 'asset'
   | 'versions'
   | 'openerCause'
+  | 'renewal'
 
 import { createHash } from 'node:crypto'
 import * as shared from '../src/assets/headers.ts'
@@ -44,6 +45,7 @@ const documents: readonly ResponseProfile[] = [
   'prover',
   'proverFallback',
   'openerCause',
+  'renewal',
 ]
 
 /** Revalidated scripts; documents already declare both in `shared.documentHeaders`. */
@@ -84,8 +86,8 @@ export function responseHeaders(
     }
   headers['Cross-Origin-Resource-Policy'] = 'same-origin'
   if (profile === 'asset') return headers
-  // A failure page: its own inline code and stylesheet, nothing to fetch, spawn or frame.
-  if (profile === 'openerCause') {
+  // Self-contained pages: their own inline code and stylesheet, nothing to fetch, spawn or frame.
+  if (profile === 'openerCause' || profile === 'renewal') {
     headers['Content-Security-Policy'] =
       `${base}; script-src ${inline.map(cspHash).join(' ')}; ${documentStyleSources}`
     return headers

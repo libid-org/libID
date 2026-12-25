@@ -1,4 +1,4 @@
-import { toCeremonyError } from '../../errors.js'
+import { CeremonyError, toCeremonyError } from '../../errors.js'
 import { now, type OperationEvent, operation } from '../../events.js'
 import { isRecord } from '../../primitives.js'
 import { PlatformRefusal, responseJson } from '../http.js'
@@ -63,6 +63,15 @@ function reportRefusal<T>(
   }
 }
 
+/** One code's token request and the input it was built from. */
+export interface TokenExchange {
+  input: TokenRequestInput
+  request: ExactHttpRequest
+}
+
+/** The operations a lost notary session interrupts before its request is sent. */
+const NOTARY_FETCHES: ReadonlySet<string> = new Set(['token-fetch', 'identity-fetch'])
+
 /** Attribute a failure to the operation it interrupted. */
 const failsAs = <T>(p: Promise<T>, event: string) =>
   p.catch((error): never => {
@@ -82,15 +91,19 @@ export async function notarizeOAuth(options: {
   token: TokenRequest
   tokenFirst: boolean
   identity: IdentityRequest
-  input: TokenRequestInput
-  tokenRequest: ExactHttpRequest
+  exchange: TokenExchange
+  /** Gives the exchange of a new code in place of one that ran out unsent. */
+  renewal: {
+    needed(): boolean
+    renew(options: { setupStarted: number; signal: AbortSignal }): Promise<TokenExchange>
+  } | null
   signal: AbortSignal
   emit: (event: OperationEvent) => void
   observe: <T>(p: Promise<T>) => Promise<T>
-  /** Called once the token request has been sent and answered, so its code is spent. */
-  sent: () => void
+  /** Called once the token request was answered, or while it waits for a new code. */
+  releaseDownloads: () => void
 }) {
-  const { input, tokenRequest, emit, observe } = options
+  const { renewal, emit, observe } = options
   // A provisional branch whose failure names its operation.
   const branch = <T>(p: Promise<T>, event: string) => observe(failsAs(p, event))
   // Keep openings available immediately; observe final attestation failure before its join.
@@ -105,9 +118,10 @@ export async function notarizeOAuth(options: {
   const notaryAbort = new AbortController()
   const notarySignal = AbortSignal.any([options.signal, notaryAbort.signal])
   const notary = new NotaryRuntime(options.notaryAddress, notarySignal, emit)
+  const setupStarted = performance.now()
   const tokenPrepared = branch(
     notary.prepare(
-      tokenRequest.url,
+      options.token.url,
       { setup: 'token-setup', fetch: 'token-fetch', attestation: 'token-attestation' },
       // A short-lived code's identity session sets up on a socket opened meanwhile, its upload
       // held until the token request is written.
@@ -125,10 +139,31 @@ export async function notarizeOAuth(options: {
     options.tokenFirst ? tokenPrepared.then(prepareIdentity) : prepareIdentity(),
     'identity-fetch',
   )
+  /** The exchange to send: the first code is dropped unsent when a new one takes its place. */
+  async function currentExchange(): Promise<TokenExchange> {
+    if (!renewal?.needed()) return options.exchange
+    options.releaseDownloads()
+    try {
+      return await operation(emit, 'authorization-renewal', () =>
+        renewal.renew({ setupStarted, signal: notary.signal }),
+      )
+    } catch (error) {
+      const lost = notary.signal.reason
+      if (lost instanceof CeremonyError && NOTARY_FETCHES.has(lost.event))
+        throw new CeremonyError(
+          lost.event,
+          `The connection closed while you were away. Please start again. ${lost.message}`,
+          { cause: lost },
+        )
+      throw error
+    }
+  }
   const token = await operation(emit, 'token-fetch', async () => {
     const session = await tokenPrepared
-    const transcript = await session.send(tokenRequest)
-    options.sent()
+    // The only send of a token request: past it no other code is taken.
+    const { input, request } = await currentExchange()
+    const transcript = await session.send(request)
+    options.releaseDownloads()
     const secrets = [input.code, input.codeVerifier, input.clientCredential ?? '']
     const body = reportRefusal(
       emit,

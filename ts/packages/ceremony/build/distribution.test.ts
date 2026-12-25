@@ -358,6 +358,21 @@ test('publishes one page per opener cause, painting the Callback failure before 
   assert.equal(pages[0], pages[1])
 })
 
+test('publishes the renewal page, which clears its fragment first and fetches nothing', () => {
+  const path = '/ccdp/v1/prover/renewal'
+  const html = readFileSync(join(out, 'public', metadata.files[path]), 'utf8')
+  const scripts = [...html.matchAll(/<script(?: type="module")?>([\s\S]*?)<\/script>/g)]
+  assert.equal(scripts.length, 2)
+  assert.match(scripts[0][1], /replaceState/)
+  const policy = parseCsp(metadata.headers[path]['content-security-policy'])
+  assert.deepEqual(
+    policy.get('script-src'),
+    scripts.map(([, code]) => cspHash(code)),
+  )
+  assert.equal(policy.get('connect-src'), undefined)
+  assert.equal(metadata.headers[path]['referrer-policy'], 'no-referrer')
+})
+
 test('versions.json names the bundled platform ceremony versions, readable from any origin under the Callback cache policy [KIT-023] [LIBID-ASSET-008]', async () => {
   const path = '/ccdp/versions.json'
   const body = readFileSync(join(out, 'public', metadata.files[path]), 'utf8')

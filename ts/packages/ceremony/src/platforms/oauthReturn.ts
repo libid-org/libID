@@ -1,6 +1,6 @@
 import { isClientCredential, type ProveIdentity } from '../ccdp/index.js'
 import { MAX_OAUTH_RETURN_CHARS } from '../ccdp/limits.js'
-import { type OAuthReturn, oauthState } from '../ccdp/navigation.js'
+import type { OAuthReturn } from '../ccdp/navigation.js'
 import { messages } from '../ccdp/uiMessages.js'
 import { CeremonyError } from '../errors.js'
 import { ceremonyFor, type PlatformId, platforms, type SupportedCeremonyVersion } from './index.js'
@@ -100,22 +100,22 @@ export interface AcceptedReturn {
 }
 
 /**
- * Admit `request` against platform `platformId`'s ceremony at `version` and read the run's
- * ceremony-bound return, before any network use: null for valid denial, otherwise the accepted
+ * Admit `request` against platform `platformId`'s ceremony at `version` and read the return
+ * bound to `state`, before any network use: null for valid denial, otherwise the accepted
  * credential. Consuming the return once is the Prover document's job.
  */
 export function acceptReturn<P extends PlatformId>(
   platformId: P,
   version: SupportedCeremonyVersion<P>,
   request: ProveIdentity,
-  capture: { ceremonyId: string; oauthReturn: OAuthReturn },
+  capture: { state: string; oauthReturn: OAuthReturn },
 ): AcceptedReturn | null {
   const platform = platforms[platformId]
   const ceremony = ceremonyFor(platformId, version)
   if (!platform.isClientId(request.clientId) || ceremony.pkce !== (request.codeVerifier !== null))
     throw new CeremonyError('authorization', messages.invalidProvingRequest)
   const returned = parseOAuthReturn(capture.oauthReturn, ceremony.returnRules)
-  if (returned?.state !== oauthState(capture.ceremonyId))
+  if (returned?.state !== capture.state)
     throw new CeremonyError('authorization', 'Invalid OAuth return')
   if (returned.outcome === 'denied') return null
   if (returned.outcome === 'error') {

@@ -9,6 +9,17 @@ type CodeVerifier<P extends PlatformId> = P extends PlatformId
     : null
   : never
 
+/** Replaces a short-lived code that ran out before it was sent. */
+export interface CodeRenewal {
+  /** Whether the admitted code is too old to send. */
+  needed(): boolean
+  /**
+   * Ask the person for a new code for the same request. `setupStarted` is when the token session's
+   * setup began, on the `performance.now` clock, and `signal` aborts when a session is lost.
+   */
+  renew(options: { setupStarted: number; signal: AbortSignal }): Promise<string>
+}
+
 /** Per-run inputs and one event producer shared by the Prover page and platform provers. */
 export interface ProverContext<P extends PlatformId = PlatformId> {
   request: ProveIdentity
@@ -17,6 +28,8 @@ export interface ProverContext<P extends PlatformId = PlatformId> {
   codeVerifier: CodeVerifier<P>
   /** The schedule selected by the platform version, shared with its built asset profile. */
   tokenFirst: boolean
+  /** Null where the platform's codes live long or its Callback handles no renewed return. */
+  renewal: CodeRenewal | null
   signal: AbortSignal
   emit(event: OperationEvent): void
   /**
@@ -26,7 +39,7 @@ export interface ProverContext<P extends PlatformId = PlatformId> {
   pauseDownloads(): void
   /**
    * Continue the paused downloads. Idempotent; a prover calls it once the token session's request
-   * was answered, and on every exit before then.
+   * was answered or waits for a new code, and on every exit before then.
    */
   releaseDownloads(): void
 }

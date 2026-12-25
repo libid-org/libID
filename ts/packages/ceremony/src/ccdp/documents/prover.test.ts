@@ -2,8 +2,10 @@ import { PopupError } from '@libid/popup'
 import { type FakeConnection, fakeConnection } from '@libid/popup/testing'
 import { afterEach, beforeEach, expect, it, type Mock, vi } from 'vitest'
 import { CeremonyError } from '../../errors.js'
+import { deriveCodeChallenge } from '../../platforms/authorization.js'
 import type { ProverContext } from '../../platforms/context.js'
 import { type PlatformId, platforms, supportedPlatforms } from '../../platforms/index.js'
+import { FakeBroadcastChannel } from '../../testing/channels.js'
 import {
   CEREMONY_ID,
   type FakeDocumentUi,
@@ -779,3 +781,78 @@ it('forwards a journaled stall while proving continues after a missing download 
   proof.resolve(proofOf('x'))
   await vi.waitFor(() => expect(sentTypes()).toContain('identity-proof'))
 })
+
+/** X's fragment from a Callback that began `ageMs` ago, or from one that doesn't say when. */
+const xInput = (ageMs?: number) =>
+  proverInput('x') + (ageMs === undefined ? '' : `&returnedAt=${Date.now() - ageMs}`)
+
+/** The renewal the Prover page hands X's prover. */
+async function renewalFor(fragment: string, platformId: PlatformId = 'x') {
+  prove.mockReturnValueOnce(new Promise(() => {}))
+  await startProver(fragment)
+  connection.receive(proveIdentity(platformId))
+  await vi.waitFor(() => expect(prove).toHaveBeenCalledOnce())
+  return prove.mock.calls[0][0].renewal
+}
+
+it('offers no renewal without a Callback that says when it began, nor for a long-lived code', async () => {
+  expect(await renewalFor(xInput())).toBeNull()
+  prove.mockClear()
+  connection = spiedConnection()
+  expect(await renewalFor(`${proverInput('github')}&returnedAt=${Date.now()}`, 'github')).toBeNull()
+})
+
+it.each([
+  ['the time since Callback began', 21_000, 0, false],
+  ['the time since Callback began', 22_000, 0, true],
+  ['its own running time, when the wall clock went back', -60_000, 22_000, true],
+])('measures the age of a code by %s: %i ms, %i ms', async (_name, ageMs, running, needed) => {
+  vi.spyOn(performance, 'now').mockReturnValue(running)
+  vi.spyOn(Date, 'now').mockReturnValue(1_798_174_800_000)
+  expect((await renewalFor(xInput(ageMs)))?.needed()).toBe(needed)
+})
+
+it.each(['accepted', 'denied'] as const)(
+  'asks X again for the same request, and settles a second answer: %s',
+  async (outcome) => {
+    vi.stubGlobal('BroadcastChannel', FakeBroadcastChannel)
+    const opened = { opener: 'prover', location: { href: '' } }
+    vi.stubGlobal('window', { close: vi.fn(), open: () => opened })
+    const renewal = await renewalFor(xInput(40_000))
+    const { signal } = prove.mock.calls[0][0]
+    const code = renewal!.renew({ setupStarted: performance.now(), signal })
+    const settled = Promise.allSettled([code])
+    await vi.waitFor(() =>
+      expect(ui.renewal).toMatchObject({ platform: 'X', site: 'app.test', shown: 'offered' }),
+    )
+    ui.renewal!.press()
+    const { request } = prove.mock.calls[0][0]
+    const url = new URL(opened.location.href)
+    const state = url.searchParams.get('state')!
+    expect(url.origin + url.pathname).toBe('https://x.com/i/oauth2/authorize')
+    expect(Object.fromEntries(url.searchParams)).toMatchObject({
+      client_id: request.clientId,
+      redirect_uri: request.redirectUri,
+      code_challenge: deriveCodeChallenge(request.codeVerifier!),
+    })
+    const query = outcome === 'accepted' ? '?code=second' : '?error=access_denied'
+    const page = new FakeBroadcastChannel(`libid-renewal-${state.slice('v1.renew.'.length)}`)
+    page.postMessage({
+      type: 'renewed-return',
+      oauthReturn: { query: `${query}&state=${state}`, fragment: '' },
+      returnedAt: Date.now(),
+    })
+    page.close()
+    const [result] = await settled
+    // The value stays between the Prover and the renewal page.
+    expect(JSON.stringify(connection.sent)).not.toContain(state.slice('v1.renew.'.length))
+    if (outcome === 'accepted') {
+      expect(result).toEqual({ status: 'fulfilled', value: 'second' })
+      expect(sentTypes()).not.toContain('user-denied')
+    } else {
+      expect(result.status).toBe('rejected')
+      expect(sentTypes().at(-1)).toBe('user-denied')
+      expect(signal.aborted).toBe(true)
+    }
+  },
+)
