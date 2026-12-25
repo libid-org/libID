@@ -112,7 +112,8 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
 
   async function dispatchProfile(reply: MessagePort, profile: string, requests: AssetRequest[]) {
     const started = performance.now()
-    const missing = new Set(await cache.unstored(requests))
+    const [unstored] = await Promise.all([cache.unstored(requests), dropClosed(profile)])
+    const missing = new Set(unstored)
     // Requests marked later start once the rest settle; this reply does not wait for that.
     // Later downloads an earlier run of the profile left running, as a failed run releases them,
     // or paused wait for that too, so a retry's first wave has the link; unless they would soon
@@ -199,6 +200,20 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
       clearInterval(timer)
       reply.close()
     }
+  }
+
+  /** Forget the pauses of closed windows: none of them can send its release. */
+  async function dropClosed(profile: string): Promise<void> {
+    const owners = held.get(profile)
+    if (!owners) return
+    await Promise.all(
+      Array.from(owners, async ([owner, expiry]) => {
+        if (await scope.clients.get(owner)) return
+        clearTimeout(expiry)
+        owners.delete(owner)
+      }),
+    )
+    if (owners.size === 0 && held.get(profile) === owners) held.delete(profile)
   }
 
   /** Release only this client's pause. A duplicate or late release cannot lift another's. */

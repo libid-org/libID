@@ -1498,6 +1498,48 @@ it('reports a failed G1 body without crediting reuse or guessing its transfer si
   })
 })
 
+it('reports a G1 file by its retry after a silent download, counting the bytes of both', async () => {
+  vi.useFakeTimers()
+  memoryCaches()
+  streaming(
+    { headers: ranges, chunks: [[1, 2]], open: true },
+    { status: 206, headers: { 'Content-Range': 'bytes 2-3/4' }, chunks: [[3, 4]] },
+  )
+  const job = prefixCache().prefetch(large)
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(await job.received).toBe('stalled')
+  expect(await job.retry()).toBe('received')
+  expect(takeCrs(job.crs)).toEqual({
+    'crs-source': 'full',
+    'crs-size': 4,
+    'crs-reused-bytes': 0,
+    'crs-fetch-bytes': 4,
+    'crs-attempts': 2,
+  })
+})
+
+it('counts as reused only stored G1 bytes when a suffix falls silent and is asked for again', async () => {
+  memoryCaches()
+  streaming({ chunks: [[1, 2]] })
+  await prefixCache().prefetch(small).complete
+  vi.useFakeTimers()
+  streaming(
+    { status: 206, headers: { 'Content-Range': 'bytes 2-3/4' }, chunks: [[3]], open: true },
+    { status: 206, headers: { 'Content-Range': 'bytes 3-3/4' }, chunks: [[4]] },
+  )
+  const job = prefixCache().prefetch(large)
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(await job.received).toBe('stalled')
+  expect(await job.retry()).toBe('received')
+  expect(takeCrs(job.crs)).toEqual({
+    'crs-source': 'suffix',
+    'crs-size': 4,
+    'crs-reused-bytes': 2,
+    'crs-fetch-bytes': 2,
+    'crs-attempts': 2,
+  })
+})
+
 it('extends a persisted G1 prefix once for prefetch and joined readers [LIBID-ASSET-021]', async () => {
   const stored = memoryCaches()
   const fetching = streaming(
