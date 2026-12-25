@@ -104,6 +104,18 @@ const quote = (callGas: number, minRefund = '1000') => ({
 const ID = `0x${'11'.repeat(32)}` as Hex
 /// OP Stack's L1 fee oracle.
 const ORACLE = '0x420000000000000000000000000000000000000F'
+type Read = { address: Address; functionName: string; args?: unknown[] }
+/// The contract that has each function.
+const HAS: Record<string, Address> = {
+  ...{ walletFor: REGISTRY, quoteFor: REGISTRY, factory: REGISTRY },
+  ...{ walletAddress: FACTORY, latest: FACTORY },
+  ...{ idBinding: a(5), handleBinding: a(5), walletRegistry: a(5) },
+  ...{ NATIVE: a(6), escrowed: a(6) },
+}
+/// Fails a read of `functionName` at any address but its contract's.
+const checked = ({ address, functionName }: Read, at = HAS[functionName] ?? address) => {
+  if (address !== at) throw new Error(`${functionName} was asked of ${address}, not ${at}`)
+}
 /// A chain where the identity has no wallet and no linked handle.
 const client = {
   getChainId: async () => config.chainId,
@@ -112,9 +124,11 @@ const client = {
   // No wallet, and no L1 fee oracle.
   getCode: async () => '0x',
   getBalance: async () => 0n,
-  readContract: async ({ functionName }: { functionName: string }) =>
-    ({
+  readContract: async (c: Read) => {
+    checked(c)
+    const answers: Record<string, unknown> = {
       walletFor: WALLET,
+      factory: FACTORY,
       walletAddress: WALLET,
       latest: [a(9), 1n],
       quoteFor: FEE,
@@ -123,7 +137,10 @@ const client = {
       handleBinding: [zeroAddress, 0n],
       walletRegistry: REGISTRY,
       escrowed: 0n,
-    })[functionName],
+    }
+    if (!(c.functionName in answers)) throw new Error(`the chain has no ${c.functionName}`)
+    return answers[c.functionName]
+  },
   simulateContract: async (c: { functionName: string; args: [Record<string, bigint>] }) => {
     const [p] = c.args
     const answers: Record<string, () => unknown> = {
@@ -139,10 +156,12 @@ const k = privateKeyToAccount(generatePrivateKey())
 const holding = (held: Holding[], on = client) =>
   ({
     ...on,
-    readContract: async (c: { functionName: string; args: [Hex, Address] }) =>
-      c.functionName === 'escrowed'
+    readContract: async (c: Read & { args: [Hex, Address] }) => {
+      checked(c)
+      return c.functionName === 'escrowed'
         ? (held.find((h) => h.token === c.args[1])?.amount ?? 0n)
-        : on.readContract(c as never),
+        : on.readContract(c as never)
+    },
   }) as unknown as PublicClient
 const newcomer = (held: Holding[]): Connect => ({
   relayerUrl: 'http://relayer.test',
@@ -168,7 +187,8 @@ const reading = (o: Connect, reads: Record<string, unknown>): Connect => ({
   ...o,
   client: {
     ...o.client,
-    readContract: async (c: { functionName: string; args?: unknown[] }) => {
+    readContract: async (c: Read) => {
+      checked(c)
       if (!(c.functionName in reads)) return o.client.readContract(c as never)
       const answer = reads[c.functionName]
       return typeof answer === 'function' ? answer(...(c.args ?? [])) : answer
@@ -271,14 +291,16 @@ const existingWallet = (held: bigint, nonce = 5n) =>
   ({
     ...client,
     getCode: async ({ address }: { address: Address }) => (address === WALLET ? '0x01' : '0x'),
-    readContract: async (c: { functionName: string }) =>
-      ({
+    readContract: async (c: Read) => {
+      const own: Record<string, unknown> = {
         eip712Domain: ['0x0f', 'WebWallet', '3', 31337n, WALLET, SALT, []],
         getNonce: nonce,
         threshold: 1,
-        idBinding: [WALLET, 1n],
-        handleBinding: [WALLET, 1n],
-      })[c.functionName] ?? client.readContract(c as never),
+      }
+      const linked = { idBinding: [WALLET, 1n], handleBinding: [WALLET, 1n] }
+      checked(c, c.functionName in own ? WALLET : undefined)
+      return { ...own, ...linked }[c.functionName] ?? client.readContract(c as never)
+    },
     getBalance: async () => held,
   }) as unknown as PublicClient
 /// A body's `data` decoded under `existingWallet`'s domain.
@@ -1561,7 +1583,7 @@ describe('connect to the next salt, leaving a lost wallet', () => {
 })
 
 test('a registry whose owner has not named a factory is RegistryWithoutFactory', async () => {
-  const unset = { walletFor: () => failedRead(REVERTS) }
+  const unset = { walletFor: () => failedRead(REVERTS), factory: zeroAddress }
   relayer({})
   const refused = await connect(reading(ethOnly, unset)).catch((e) => e)
   expect(refused).toBeInstanceOf(RegistryWithoutFactory)
