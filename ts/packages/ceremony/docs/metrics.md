@@ -141,6 +141,12 @@ The failure text keeps the platform's status line and body, with the code, code
 verifier, client credential and bearer the request carried removed. It is display
 text and stays out of telemetry; the event's attributes are what to export.
 
+### Renewed authorizations
+
+`authorization-renewal` `started` says that the Prover dropped a code that ran out unsent
+and asks the person to confirm again. `finished` says that the new code arrived. An
+Application that bounds the token setup or the proof leaves the time between them out.
+
 The failure text also keeps what the other platform answers say: an authorization
 return's `error` and `error_description`, the HTTP status of a public fetch (Google's
 signing keys, the Bridge's configuration), and which Google ID token check failed,
