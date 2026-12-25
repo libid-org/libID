@@ -173,9 +173,23 @@ commits its own `connectTransactionData`, of its own key and policy.
 The refund comes from the wallet's own ETH, what the batch claims, and a swap
 of one approved token when those fall short; the user pays nothing up front.
 An identity with nothing waiting and no ETH at its wallet's address cannot
-repay: `connect` throws `BalanceTooLow {held, required}`, in wei, before
-relaying. ETH sent to `walletFor(client, registry, platformId, idNode)` counts,
-before the wallet exists too.
+repay: `connect` throws `BalanceTooLow { wallet, held, required, handle }`, the
+amounts in wei, before relaying. ETH sent to that `wallet` counts, before the
+wallet exists too. Send to no other address: `walletFor` can name a stranger's
+wallet, which `connect` refuses or has the page confirm first.
+
+With `handle` `unlinked`, on a network whose `IdentityRegistry` takes no link
+from a login that names no wallet, the money may be in the escrow, which such a
+login cannot claim. A login that names the wallet can, on any network:
+
+```ts
+// The account's first wallet; `salt: 0n` also names it once it is in use.
+const replacement = await replacementWallet({ client, registry, platformId, idNode, salt: 0n })
+```
+
+When `replacement.wallet` is the `wallet` of the error, ask for a login that
+commits it, as in "Leaving a lost wallet", and pass it to `connect`. When it is
+not, the login would move the user to it: ask them for ETH instead.
 
 ### Other networks
 
@@ -506,5 +520,5 @@ pnpm -C ts install
 pnpm -C ts/packages/relayer-client test   # unit tests
 ```
 
-The end-to-end tests run against the relayer's local stack, in
-[libid-org/relayer](https://github.com/libid-org/relayer).
+The unit tests mock the chain and the relayer. No test in this repository runs
+`connect` against the contracts or a real relayer.

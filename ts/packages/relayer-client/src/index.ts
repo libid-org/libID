@@ -388,7 +388,7 @@ export async function releasable(o: {
   if (!code.startsWith('0xef0100')) return entry
   const read = { address: entry, abi: webWalletAbi, functionName: 'isLinked' } as const
   const args = [identityOf(platformId, idNode)] as const
-  return (await answered(client.readContract({ ...read, args }))) ? undefined : entry
+  return (await answered(client.readContract({ ...read, args }), HALTED)) ? undefined : entry
 }
 
 /// The wallet at `salt` of a user who leaves the one the registry gives them.
@@ -662,9 +662,11 @@ export async function connect(o: Connect): Promise<Connected> {
     if (minOut === 0n) return undefined
     valued ??= value()
     const best = await valued
-    if (!best) throw new BalanceTooLow(eth, refund)
+    if (!best) throw new BalanceTooLow(wallet, eth, refund, logins[0].handle)
     const quotedIn = await quoteSwap(o.client, best.route, { out: minOut })
-    if (quotedIn > best.held) throw new BalanceTooLow(eth + best.worth, refund)
+    if (quotedIn > best.held) {
+      throw new BalanceTooLow(wallet, eth + best.worth, refund, logins[0].handle)
+    }
     // The slippage bound, at most all it holds; `minOut` still bounds the price.
     let amountIn = withSlippage(quotedIn, o.slippageBps ?? 100)
     if (amountIn > best.held) amountIn = best.held
@@ -847,7 +849,7 @@ async function handleLink(
 /// The identity that opened `wallet`; undefined when it is no wallet of `factory`'s.
 async function genesisOf(client: PublicClient, factory: Address, wallet: Address) {
   const read = { address: wallet, abi: webWalletAbi, functionName: 'genesisIdentity' } as const
-  const genesis = await answered(client.readContract(read))
+  const genesis = await answered(client.readContract(read), HALTED)
   if (!genesis) return undefined
   const [platformId, idNode] = genesis
   const itself = isAddressEqual(await walletAddress(client, factory, ...genesis), wallet)
@@ -855,20 +857,26 @@ async function genesisOf(client: PublicClient, factory: Address, wallet: Address
 }
 
 /// `read`'s answer; undefined when the contract reverts, has no such function or
-/// answers something else. Throws when the node cannot say.
-async function answered<T>(read: Promise<T>): Promise<T | undefined> {
+/// answers something else. Throws when the node cannot say: when `failed` does
+/// not match its message.
+async function answered<T>(read: Promise<T>, failed = /revert/): Promise<T | undefined> {
   try {
     return await read
   } catch (e) {
     if (!(e instanceof ContractFunctionExecutionError)) throw e
     // With none, the call went through and its answer did not decode.
-    const failed = e.walk((c) => c instanceof CallExecutionError)
+    const refused = e.walk((c) => c instanceof CallExecutionError)
     // A node reports a revert as code 3, or by its message alone.
     const reverted = e.walk((c) => (c as { code?: number }).code === 3)
-    if (!failed || reverted || e.details?.includes('revert')) return undefined
+    if (!refused || reverted || failed.test(e.details ?? '')) return undefined
     throw e
   }
 }
+
+/// How anvil and geth word the end of anyone's code: a revert, all its gas
+/// burnt, or an instruction that cannot run.
+const HALTED =
+  /revert|EVM error|out of gas|gas uint64 overflow|invalid (opcode|jump)|stack (underflow|limit)/
 
 /// What the registry charges for the login. viem's errors quote the arguments,
 /// here the payload, so only their summary is thrown.
@@ -880,15 +888,19 @@ async function feeOf(client: PublicClient, registry: Address, { proof: p }: Logi
   })
 }
 
-/// The wallet's ETH, with what a connect claims, cannot pay the batch's value
-/// and repay the relayer: `held` and `required` in wei.
+/// The ETH of `wallet`, with what a connect claims, cannot pay the batch's
+/// value and repay the relayer: `held` and `required` in wei. ETH sent to
+/// `wallet` counts, before it exists too.
 export class BalanceTooLow extends Error {
   override readonly name = 'BalanceTooLow'
   constructor(
+    readonly wallet: Address,
     readonly held: bigint,
     readonly required: bigint,
+    /// A connect's: unless `linked`, what waits in the escrow is not in `held`.
+    readonly handle?: HandleLink,
   ) {
-    super(`the wallet holds ${held} wei, the batch needs ${required}`)
+    super(`the wallet ${wallet} holds ${held} wei, the batch needs ${required}`)
   }
 }
 
@@ -1015,7 +1027,7 @@ export async function relaySession(o: SessionBatch): Promise<SessionRelayed> {
   const send = async (head: readonly Execution[], repay: boolean, quote: Quote, n: number) => {
     const refund = refundOf(0n, quote)
     const required = head.reduce((sum, e) => sum + e.value, refund)
-    if (state.held < required) throw new BalanceTooLow(state.held, required)
+    if (state.held < required) throw new BalanceTooLow(wallet, state.held, required)
     const batch = [...head, ...refunds(leaf, refund, n)]
     const deadline = deadlineOf(config, quote)
     const data = await authorize(batch, quote.callGas, deadline, o.signer)

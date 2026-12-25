@@ -242,6 +242,13 @@ const failedRead = (error?: { code: number; message: string }) => {
   })
 }
 const REVERTS = { code: 3, message: 'execution reverted' }
+/// How nodes answer for code that burns all its gas or runs INVALID: anvil, then geth.
+const HALTS = [
+  { code: -32003, message: 'EVM error OutOfGas' },
+  { code: -32003, message: 'EVM error InvalidFEOpcode' },
+  { code: -32000, message: 'out of gas' },
+  { code: -32000, message: 'invalid opcode: INVALID' },
+]
 /// How viem reads `call` of a contract that answers every call with the number `n`, or reverts.
 const oddRead = (call: object, n?: bigint) => {
   const request = async () => {
@@ -521,7 +528,7 @@ describe('connect', () => {
     const sent = relayer({ '/v1/quote': [priced, priced, priced], '/v1/relay': [] })
     const required = 10n ** 15n + FEE
     const some = { token: NATIVE, amount: 4n * 10n ** 14n }
-    const short = { name: 'BalanceTooLow', required }
+    const short = { name: 'BalanceTooLow', wallet: WALLET, required, handle: 'linked' }
     const tokens = { token: TOKEN, amount: 1_000_000n }
     for (const [held, worth] of [
       [[], 0n],
@@ -531,6 +538,13 @@ describe('connect', () => {
       await expect(connect(newcomer(held))).rejects.toMatchObject({ ...short, held: worth })
     }
     expect(sent['/v1/relay']).toBeUndefined()
+  })
+
+  test('says that the handle stays unlinked where that keeps the escrow from repaying', async () => {
+    relayer({ '/v1/quote': [[200, quote(1)]] })
+    const o = reading(ethOnly, { walletRegistry: () => failedRead(REVERTS) })
+    const short = { name: 'BalanceTooLow', wallet: WALLET, held: 0n, handle: 'unlinked' }
+    await expect(connect(o)).rejects.toMatchObject(short)
   })
 
   test('repays from the ETH already at the wallet address when nothing waits for the handle', async () => {
@@ -1203,6 +1217,7 @@ describe('connect, a returning user', () => {
       () => failedRead(REVERTS),
       () => failedRead(),
       () => oddRead(GENESIS, 1n),
+      ...HALTS.map((halt) => () => failedRead(halt)),
     ]) {
       const sent = relayer({})
       const o = reading(login(ETHER), { ...secondIdentity(OTHER_ID), genesisIdentity })
@@ -1285,6 +1300,18 @@ describe('releasable', () => {
     const odd = { genesisIdentity: () => oddRead(GENESIS, 1n) }
     await expect(asked('0x01', odd)).resolves.toBe(ENTRY)
     await expect(asked(account, { isLinked: () => oddRead(IS_LINKED, 2n) })).resolves.toBe(ENTRY)
+    for (const halt of HALTS) {
+      const halts = () => failedRead(halt)
+      await expect(asked('0x01', { genesisIdentity: halts })).resolves.toBe(ENTRY)
+      await expect(asked(account, { isLinked: halts })).resolves.toBe(ENTRY)
+    }
+  })
+
+  test('a node that cannot say rejects', async () => {
+    const down = () => failedRead({ code: -32603, message: 'header not found' })
+    for (const reads of [{ genesisIdentity: down }, { isLinked: down }]) {
+      await expect(asked(account, reads)).rejects.toThrow('header not found')
+    }
   })
 })
 
