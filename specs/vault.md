@@ -174,8 +174,9 @@ method edited to name another key no longer unlocks.
 The signature that unlocks the lock then leaves one key. So with
 `{ unlock: lock }`, `add()` stores the passkey that unlocks the lock as a key
 with that one prompt, or without any if it has unlocked the lock before or was
-just created for it. That takes no other passkey, and ends with `cancelled` if
-the lock is locked or wiped meanwhile. If its key is not settled yet, or the
+just created for it. That takes no passkey the lock does not have, unless it has
+none, and ends with `cancelled` if the lock is locked or wiped before the key is
+stored. If its key is not settled yet, or the
 authenticator left out the user handle, it prompts again. What it goes by
 without a prompt of its own is the key returned at creation, or that a signature
 made with UV for the relying party fits a key in `publicKeys`; the origin and
@@ -288,13 +289,14 @@ stateDiagram-v2
   loses nothing. No list of devices or browsers is needed. `protect()` creates
   the passkey on this device unless asked for an `external` one, so that nobody
   is sent to look for their phone.
-- **User gestures:** Every call that may show a WebAuthn prompt
-  (`generate('passkey')`, `add('passkey')`, `sign(passkeyKey, ...)`, `protect()`
-  on an unprotected lock, and `unlock()` and `addUnlockMethod()` with cached
-  credential ids) calls `navigator.credentials.create/get` synchronously before
-  its first `await`. Only `unlock()`, and `sign()` and `add()` with `unlock`, read
-  storage first, while the object has not yet seen that the passkey unlocks the
-  lock.
+- **User gestures:** Every call that starts with a WebAuthn prompt
+  (`generate('passkey')`, `add('passkey')`, `sign(passkeyKey, ...)`, and
+  `protect()`, `unlock()`, and `addUnlockMethod()` when they are given a passkey
+  first) calls `navigator.credentials.create/get` synchronously before its first
+  `await`. An `addUnlockMethod()` that proves a password creates a passkey only
+  once that is checked. `unlock()`, `addUnlockMethod()`, and `sign()` and `add()`
+  with `unlock` read storage first while the object has not yet seen that the
+  passkey unlocks the lock.
   `Lock.open()` sees what already exists, so this only concerns what another
   tab set up since; calling `state()` beforehand, for example from `onChange()`,
   avoids it.

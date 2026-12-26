@@ -202,6 +202,7 @@ export class Lock {
       const { lock, method, secret } = presented
       // Before a passkey is created, or a password stretched, for nothing.
       wipeBytes((await this.#unlock.open(presented)).mlKemSecretKey)
+      this.#unlock.remember(presented)
       const ask = from.type === 'passkey' ? secondPrompt : prompt
       await this.#setUp(to, lock.id, ask, async (created) => {
         const rewrapped = await rewrapPrivateKey(secret, lock, method, created)

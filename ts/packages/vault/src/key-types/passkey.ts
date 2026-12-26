@@ -17,6 +17,7 @@ import { randomBytes } from '../seal.js'
 import type { AddContext, AlsoUnlock, KeyType, NewKey, PresentedKey } from '../types.js'
 import {
   creationOptions,
+  isCredentialId,
   isRpId,
   isUserVerified,
   MAX_CREDENTIAL_ID_LENGTH,
@@ -357,7 +358,7 @@ export function readAssertion(credential: Credential | null): Assertion {
   }
   const { response } = credential
   const credentialId = new Uint8Array(credential.rawId)
-  if (credentialId.byteLength < 1 || credentialId.byteLength > MAX_CREDENTIAL_ID_LENGTH) {
+  if (!isCredentialId(credentialId)) {
     throw new VaultError('unavailable', 'The authenticator returned an invalid credential id')
   }
   return {

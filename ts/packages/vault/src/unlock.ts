@@ -97,7 +97,18 @@ export class Unlock {
   }
 
   set seen(seen: SeenPasskey) {
-    this.#seen = seen
+    const before = this.#seen
+    const isSame = before && equalBytes(before.credentialId, seen.credentialId)
+    // An authenticator that was asked for this very passkey may leave the user handle out.
+    this.#seen = isSame ? { ...seen, userHandle: seen.userHandle ?? before.userHandle } : seen
+  }
+
+  /**
+   * Whether this passkey unlocks the lock, as storage was last read. `undefined` if none does.
+   */
+  isUnlockedBy(credentialId: Bytes): boolean | undefined {
+    const ids = passkeyIds(this.#pinned?.methods ?? [])
+    return ids.length > 0 ? ids.some((id) => equalBytes(id, credentialId)) : undefined
   }
 
   get unlocked(): boolean {
@@ -260,7 +271,7 @@ export class Unlock {
     const presented = await this.present(request, session)
     this.#hold(await this.open(presented), session)
     session.throwIfAborted()
-    this.#remember(presented)
+    this.remember(presented)
   }
 
   /**
@@ -285,7 +296,7 @@ export class Unlock {
         const secret = result === undefined ? undefined : await importPrfSecret(result)
         const presented = await this.#find({ is, seen, secret }, 'passkey', session)
         this.#hold(await this.open(presented), session)
-        if (!session.aborted) this.#remember(presented)
+        if (!session.aborted) this.remember(presented)
       },
     })
     session.throwIfAborted()
@@ -297,9 +308,9 @@ export class Unlock {
     return unwrapWrappingKey(secret, lock, method)
   }
 
-  /** Keeps what is known of the passkey that just unlocked the lock, for `add()`. */
-  #remember({ method, seen }: PresentedMethod): void {
-    if (!seen || method.type !== 'passkey') return
+  /** Keeps what is known of the passkey that just opened the lock, for `add()`. */
+  remember({ lock, method, seen }: PresentedMethod): void {
+    if (!seen || method.type !== 'passkey' || !sameLock(this.#pinned, lock)) return
     this.seen = { ...seen, publicKeys: () => narrow(seen.publicKeys(), method.publicKeys) }
   }
 
@@ -417,6 +428,7 @@ export class Unlock {
   reset(reason?: unknown): void {
     this.lock(reason)
     this.#pinned = undefined
+    this.#seen = undefined
   }
 }
 

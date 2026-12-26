@@ -1,7 +1,7 @@
 import { type Bytes, copyBytes, encodeUtf8, isUint8Array } from './bytes.js'
 import type { PasskeyPart } from './key-types/passkey.js'
 import { readAppData, readLabel } from './keys.js'
-import { isRpId } from './webauthn.js'
+import { isCredentialId, isRpId } from './webauthn.js'
 
 type PasskeyRef = Pick<PasskeyPart, 'credentialId' | 'rpId'>
 
@@ -87,7 +87,7 @@ export function readUnlockMethod(value: unknown): UnlockRequest {
 function readUse(value: unknown): PasskeyRef | 'existing' {
   if (value === 'existing') return value
   const { credentialId, rpId } = (value ?? {}) as Record<string, unknown>
-  if (!isUint8Array(credentialId) || !isRpId(rpId)) {
+  if (!isUint8Array(credentialId) || !isCredentialId(credentialId) || !isRpId(rpId)) {
     throw new TypeError("use must be the KeyInfo of a passkey or 'existing'")
   }
   return { credentialId: copyBytes(credentialId), rpId }

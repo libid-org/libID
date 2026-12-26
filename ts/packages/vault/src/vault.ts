@@ -123,13 +123,19 @@ export class Vault {
     const { signal } = this.#connection
     signal.throwIfAborted()
     const addSeen = unlock !== undefined
-    if (addSeen && !this.#unlock.unlocked) await this.#unlock.unlockByPasskey()
     // What is added is the passkey of this very lock, so `lock()` and `wipe()` cancel it.
     const session = addSeen ? this.#unlock.session : signal
+    if (addSeen && !this.#unlock.unlocked) await this.#unlock.unlockByPasskey()
+    session.throwIfAborted()
     const { rpId, seen } = this.#unlock
     const context = { rpId, signal: session, seen, addSeen }
     const presented = await this.#fromKeyType(kind.add(this.#name, context), ADD_FAILED)
     const stored = await readPresented(this.#unlock, this.#name, type, presented)
+    session.throwIfAborted()
+    // Another tab may have removed it from the lock, or the user picked another one.
+    if (addSeen && !(this.#unlock.isUnlockedBy(presented.identity) ?? !seen)) {
+      throw new VaultError('not-found', 'The presented passkey does not unlock the lock')
+    }
     if (stored) return keyInfo(stored) as KeyInfo<T>
     const key = await this.#fromKeyType(presented.complete(), ADD_FAILED)
     const { record, created } = await this.#store(type, label, key, true, session)
@@ -274,6 +280,7 @@ export class Vault {
             }
           }
           if (!sameLock(current, before)) return undefined
+          session.throwIfAborted()
           if (!current) putHeader(tx, header)
           addKeyRecord(tx, record)
           return { record, created: true }

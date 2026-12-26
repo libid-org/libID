@@ -6,6 +6,9 @@ import { isP256Spki, p256PointToSpki } from './p256-spki.js'
 const ES256_ALG = -7
 /** Maximum WebAuthn credential ID length in bytes (WebAuthn §5.8.3 / Credential ID). */
 export const MAX_CREDENTIAL_ID_LENGTH = 1023
+export function isCredentialId(bytes: Uint8Array): boolean {
+  return bytes.byteLength > 0 && bytes.byteLength <= MAX_CREDENTIAL_ID_LENGTH
+}
 const CREATE_CHALLENGE_LENGTH = 32
 const RP_NAME = 'Vault'
 // authenticatorData: 32B rpIdHash || 1B flags || 4B signCount (WebAuthn §6.1, minimum 37 bytes).
@@ -173,6 +176,7 @@ export async function secondPrompt(
     if (
       error instanceof VaultError &&
       error.code === 'cancelled' &&
+      !signal.aborted &&
       hasDocument &&
       !globalThis.document.hasFocus()
     ) {
@@ -225,7 +229,7 @@ export function readCreatedCredential(
   }
   const { response } = credential
   const credentialId = new Uint8Array(credential.rawId)
-  if (credentialId.byteLength < 1 || credentialId.byteLength > MAX_CREDENTIAL_ID_LENGTH) {
+  if (!isCredentialId(credentialId)) {
     throw new VaultError(
       'unavailable',
       `${subject}: authenticator returned an invalid credential id`,

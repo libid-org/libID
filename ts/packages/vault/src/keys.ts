@@ -71,7 +71,8 @@ export interface AddOptions {
   /**
    * Add the passkey that unlocks this, the lock of the vault, by the same prompt. One that
    * unlocked it before, or was just created for it, is added without a prompt. Another passkey
-   * needs a call without this. If only a password unlocked it, the user picks one.
+   * needs a call without this. If a password unlocked it, the user picks one of its passkeys, or
+   * any if it has none.
    */
   readonly unlock?: Lock
 }

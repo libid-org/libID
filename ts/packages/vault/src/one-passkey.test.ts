@@ -3,6 +3,7 @@ import { sha256 } from '@noble/hashes/sha2.js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { concatBytes, copyBytes, equalBytes, toBase64Url } from './bytes.js'
 import { type KeyInfo, Lock, type Signature, type UnlockMethod, Vault } from './index.js'
+import { internalsOf } from './lock.js'
 import { P256_SPKI_PREFIX } from './p256-spki.js'
 import {
   FakeWebAuthn,
@@ -665,6 +666,122 @@ describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
     }
   })
 
+  it('adds only a passkey that unlocks the lock by now, if any does', async () => {
+    const name = uniqueDbName('by-now')
+    const lock = await Lock.open({ name })
+    const vault = new Vault(lock, VAULT)
+    const add = () => vault.add('passkey', { unlock: lock })
+    await lock.protect()
+    const first = last()
+    await lock.addUnlockMethod({ type: 'passkey' }, { type: 'passkey' })
+    const second = last()
+    const ids = async () => (await lock.unlockMethods()).map(({ id }) => id)
+
+    // The one it remembers is removed here, so the user picks: the other one of the lock will do
+    await lock.removeUnlockMethod((await ids())[1]!)
+    webauthn.config.forceCredentialId = second.id
+    await expect(add()).rejects.toMatchObject({ code: 'not-found' })
+    webauthn.config.forceCredentialId = first.id
+    expect((await add()).credentialId).toEqual(first.id)
+
+    // The one it remembers is removed in another tab, which it finds out by itself
+    await vault.delete((await vault.list()).keys[0]!)
+    await lock.addUnlockMethod({ type: 'passkey' }, HORSE)
+    const other = await Lock.open({ name })
+    await other.unlock(HORSE)
+    await other.removeUnlockMethod((await ids())[0]!)
+    await expect(add()).rejects.toMatchObject({ code: 'not-found' })
+    expect((await vault.list()).keys).toEqual([])
+
+    // Nor does the next lock bring back what it remembers, even if it has the same passkey
+    await lock.addUnlockMethod(HORSE, { type: 'passkey' })
+    const { id: credentialId, rpId } = last()
+    await lock.wipe()
+    const next = await Lock.open({ name })
+    await next.protect(HORSE)
+    await next.addUnlockMethod(HORSE, { type: 'passkey', use: { credentialId, rpId } })
+    await lock.unlock(HORSE)
+    webauthn.config.forceCredentialId = undefined
+    webauthn.config.nextGetError = new DOMException('Closed', 'NotAllowedError')
+    await expect(add()).rejects.toMatchObject({ code: 'cancelled' })
+    for (const opened of [lock, other, next]) opened.close()
+  })
+
+  it('remembers what it learned of a passkey, whatever it was asked for', async () => {
+    // Who it is for is said at creation, even if the authenticator leaves it out later
+    const lock = await Lock.open({ name: uniqueDbName('remember-user') })
+    await lock.protect({ type: 'passkey', appData: ACCOUNT })
+    lock.lock()
+    webauthn.config.omitUserHandle = true
+    let before = prompts()
+    const key = await new Vault(lock, VAULT).add('passkey', { unlock: lock })
+    expect(prompts() - before).toBe(1)
+    expect(key.appData).toEqual(ACCOUNT)
+    webauthn.config.omitUserHandle = false
+
+    // Two signatures say which key it is, also if the second one was for adding a password
+    const device = await Lock.open({ name: uniqueDbName('remember-proof') })
+    await device.protect(using(key))
+    await device.addUnlockMethod({ type: 'passkey' }, HORSE)
+    before = prompts()
+    const added = await new Vault(device, VAULT).add('passkey', { unlock: device })
+    expect(prompts() - before).toBe(0)
+    expect(added.publicKey).toEqual(key.publicKey)
+    lock.close()
+    device.close()
+  })
+
+  it('says that adding was cancelled, whenever the lock is locked', async () => {
+    const lock = await Lock.open({ name: uniqueDbName('cancelled') })
+    const vault = new Vault(lock, VAULT)
+    const add = () => vault.add('passkey', { unlock: lock })
+    await lock.protect()
+
+    // Between unlocking and adding
+    lock.lock()
+    const unlocking = internalsOf(lock)
+      .unlock.unlockByPasskey()
+      .then(() => lock.lock())
+    await expect(add()).rejects.toMatchObject({ code: 'cancelled' })
+    await unlocking
+    expect((await vault.list()).keys).toEqual([])
+
+    // With the passkey in the vault already
+    await add()
+    const adding = add()
+    lock.lock()
+    await expect(adding).rejects.toMatchObject({ code: 'cancelled' })
+
+    // While the key is written
+    const [added] = (await vault.list()).keys
+    await vault.delete(added!)
+    const { transaction } = IDBDatabase.prototype
+    const spy = vi.spyOn(IDBDatabase.prototype, 'transaction')
+    spy.mockImplementation(function (this: IDBDatabase, stores, mode, options) {
+      if (mode === 'readwrite') queueMicrotask(() => lock.lock())
+      return transaction.call(this, stores, mode, options)
+    })
+    await expect(add()).rejects.toMatchObject({ code: 'cancelled' })
+    spy.mockRestore()
+    expect((await vault.list()).keys).toEqual([])
+
+    // With the page out of focus, which looks like a prompt that could not start
+    const device = await Lock.open({ name: uniqueDbName('cancelled-focus') })
+    await device.protect({ type: 'passkey', use: 'existing' })
+    let focused = true
+    vi.stubGlobal('document', { hasFocus: () => focused })
+    webauthn.config.onGet = () => {
+      focused = false
+      device.lock()
+    }
+    const unfocused = new Vault(device, VAULT).add('passkey', { unlock: device })
+    await expect(unfocused).rejects.toMatchObject({ code: 'cancelled' })
+    vi.unstubAllGlobals()
+    webauthn.config.onGet = undefined
+    lock.close()
+    device.close()
+  })
+
   it('adds nothing with a lock that no passkey unlocks, or that is not the one of the vault', async () => {
     const lock = await Lock.open({ name: uniqueDbName('unlock-add-refused') })
     const other = await Lock.open({ name: uniqueDbName('unlock-add-other') })
@@ -868,6 +985,8 @@ describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
       { appData: 'text' },
       { use: [] },
       { use: { ...use, credentialId: 'id' } },
+      { use: { ...use, credentialId: new Uint8Array() } },
+      { use: { ...use, credentialId: new Uint8Array(1024) } },
       { use: { ...use, rpId: '' } },
       { use, external: true },
       { key: { vault: VAULT } },
