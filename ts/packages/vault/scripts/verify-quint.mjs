@@ -16,7 +16,7 @@ const pkgDir = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
 const SPECS = [
   {
-    file: '../../../specs/vault/connection.qnt',
+    file: '../../../formal/vault/connection.qnt',
     main: 'connection',
     observations: [
       'obsCoalescedReconnect',
@@ -26,7 +26,7 @@ const SPECS = [
     ],
   },
   {
-    file: '../../../specs/vault/adversary.qnt',
+    file: '../../../formal/vault/adversary.qnt',
     main: 'adversary',
     observations: [
       'obsUnlockedWithSealedKey',
@@ -38,7 +38,7 @@ const SPECS = [
     unreachable: ['obsAddingUnlockMethodToReplacedHeader'],
   },
   {
-    file: '../../../specs/vault/adversary.qnt',
+    file: '../../../formal/vault/adversary.qnt',
     main: 'adversary_methods',
     observations: [
       'obsUnlockAskingForReplacedHeader',
@@ -50,7 +50,7 @@ const SPECS = [
     unreachable: ['obsUnlockedWithSealedKey', 'obsRequireProtectionSeals'],
   },
   {
-    file: '../../../specs/vault/vault.qnt',
+    file: '../../../formal/vault/vault.qnt',
     main: 'vault',
     observations: [
       'obsBothTabsUnlocked',
@@ -60,7 +60,7 @@ const SPECS = [
     unreachable: ['obsSeveralUnlockMethods'],
   },
   {
-    file: '../../../specs/vault/vault.qnt',
+    file: '../../../formal/vault/vault.qnt',
     main: 'vault_methods',
     observations: ['obsBothTabsUnlocked', 'obsTabLeftOnReplacedLock', 'obsSeveralUnlockMethods'],
     // It has no keys.

@@ -15,7 +15,7 @@ change by accident (§2.4).
 |---|---|
 | Offline copy of browser profile or disk (including harvest-now-decrypt-later quantum adversary) (unprotected) | [`src/storage.test.ts`](../src/storage.test.ts) |
 | Offline copy of browser profile or disk (including harvest-now-decrypt-later quantum adversary) (protected) | [`src/protection.test.ts`](../src/protection.test.ts), [`e2e/passkey.spec.ts`](../e2e/passkey.spec.ts) |
-| Storage writer (same-origin script or profile editor) adds, modifies, swaps, or deletes records | [`src/storage.test.ts`](../src/storage.test.ts), [`src/protection.test.ts`](../src/protection.test.ts), [`src/passkey.test.ts`](../src/passkey.test.ts), [`e2e/vault.spec.ts`](../e2e/vault.spec.ts), [`e2e/passkey.spec.ts`](../e2e/passkey.spec.ts), [`adversary.qnt`](../../../../specs/vault/adversary.qnt) |
+| Storage writer (same-origin script or profile editor) adds, modifies, swaps, or deletes records | [`src/storage.test.ts`](../src/storage.test.ts), [`src/protection.test.ts`](../src/protection.test.ts), [`src/passkey.test.ts`](../src/passkey.test.ts), [`e2e/vault.spec.ts`](../e2e/vault.spec.ts), [`e2e/passkey.spec.ts`](../e2e/passkey.spec.ts), [`adversary.qnt`](../../../../formal/vault/adversary.qnt) |
 | Malicious same-origin script or untrusted subdomain (unprotected) | [`src/vault.test.ts`](../src/vault.test.ts) |
 | Malicious same-origin script or untrusted subdomain (protected) | [`src/unlock.ts`](../src/unlock.ts), [`src/protection.test.ts`](../src/protection.test.ts) |
 | Lost unlock passkey or forgotten password (protected) | [`src/protection.test.ts`](../src/protection.test.ts) |
@@ -26,7 +26,7 @@ change by accident (§2.4).
 ## Formal models
 
 CI does not run them, as they check the models in
-[`specs/vault/`](../../../../specs/vault/) and not the code. Run them after
+[`formal/vault/`](../../../../formal/vault/) and not the code. Run them after
 changing one: `pnpm spec:test`, `spec:run`, `spec:verify` (about five minutes,
 needs Java 21), and `spec:crypto` (about half a minute, needs Tamarin or its
 container image).
@@ -58,13 +58,13 @@ key-substitution verification, and an authoritative linear lock lifecycle
 injective `LockState` fact, with **zero lifecycle restrictions** — only
 `restriction Equality`) are formally proved in one
 [Tamarin Prover 1.13](https://tamarin-prover.com/) model
-([`crypto.spthy`](../../../../specs/vault/crypto.spthy), checked by
+([`crypto.spthy`](../../../../formal/vault/crypto.spthy), checked by
 `pnpm spec:crypto` via [`verify-tamarin.mjs`](../scripts/verify-tamarin.mjs)
 with `--quit-on-warning` and full derivation checks) under an active Dolev-Yao
 IndexedDB storage adversary with `Unlock_Oracle`, `Sign_Oracle`,
 `Storage_Reseal_Key`, and per-epoch / per-rotation compromise oracles. It treats
 the secret of every unlock method as random bytes; a second, small model
-([`password.spthy`](../../../../specs/vault/password.spthy)) shows what a
+([`password.spthy`](../../../../formal/vault/password.spthy)) shows what a
 password needs for that:
 
 | Category | Verified Lemmas (`29/29` and `7/7`, zero well-formedness/derivation warnings) |
@@ -84,7 +84,7 @@ its key resides in the browser profile per §1.2, though it runs the same
 `Generate_Key_Protected` seals to the lock's own public key; that the code
 never seals to any but the pinned header, which is the lock's own once
 `unlock()` has succeeded, is what
-[`adversary.qnt`](../../../../specs/vault/adversary.qnt) checks, and
+[`adversary.qnt`](../../../../formal/vault/adversary.qnt) checks, and
 `header_aad_authenticity` here justifies its assumption that a storage writer
 cannot set up an unlock method the user's passkey opens;
 `unlocked_lock_is_the_users` does so for a password.
