@@ -402,13 +402,19 @@ The operation domain table lists every operation-domain string starting
 with `libid.`. Each row names the protocol that owns the domain and where
 its Authorized Transaction Data encoding is fixed. A new `libid.` domain
 is added here first. Its entry's `data` becomes public once any entry of
-its list is submitted (REQ-COMMON-01L), so a new domain either binds its
-Transaction Submitter or is harmless when anyone applies it first.
+its list is submitted (REQ-COMMON-01L), so a new domain either binds the
+immediate caller that applies it or is harmless when anyone applies it
+first.
 
 | Domain string | Owner protocol | Data encoding |
 |---|---|---|
 | `libid.operations` | Operation List; every Consumer (REQ-COMMON-01K) | [chain profiles](chain-profiles.md) §3.3 |
 | `libid.bind-identity` | libID identity binding | [platform ceremonies](platform-ceremonies.md) §2.1c; EVM: [chain profiles](chain-profiles.md) §3.3 |
+| `libid.bind-wallet` | libID identity binding | EVM: [chain profiles](chain-profiles.md) §3.6 |
+| `libid.webwallet.link-identity` | libID WebWallet (`WalletRegistry`) | [chain profiles](chain-profiles.md) §3.4 |
+| `libid.webwallet.add-session` | libID WebWallet (`WalletRegistry`) | [chain profiles](chain-profiles.md) §3.4 |
+| `libid.webwallet.remove-sessions` | libID WebWallet (`WalletRegistry`) | [chain profiles](chain-profiles.md) §3.4 |
+| `libid.webwallet.release-identity` | libID WebWallet (`WalletRegistry`) | [chain profiles](chain-profiles.md) §3.4 |
 | `libid.claim-identity` | conformance tests: the §5 digest vector | the §5 vector |
 | `libid.test.a`, `libid.test.b` | conformance tests: the Operation List vectors | [chain profiles](chain-profiles.md) §3.3 |
 
@@ -449,7 +455,10 @@ implementing it under the same canonical addresses.
   input. Necessity: a Consumer that requires the Transaction Author to be the
   subject of its Authorized Transaction Data gives the holder of a proof
   nothing on a second Consumer Chain that a second ceremony would not, so the
-  common digest stays chain-free and one ceremony serves every chain. An
+  common digest stays chain-free and one ceremony serves every chain. This
+  assumes that the subject has one controller on every Consumer Chain where
+  the effect can be applied: a contract account whose address another party
+  controls on a second chain does not meet it. An
   effect that is chain-specific needs the chain in the data the ceremony
   authorized, compared against a value no caller chooses.
 - REQ-COMMON-01D (upholds SP-BIND-01, SP-FRESH-01):
@@ -517,13 +526,18 @@ lists differently go in a separate ceremony.
   second entry it would apply would never be applied though the user
   approved it; with no entry of its own the list authorizes nothing at that
   Consumer; and an entry under `libid.operations` selects no effect
-  (REQ-COMMON-01A).
+  (REQ-COMMON-01A). Chain profiles make two exceptions: the EVM WebWallet's
+  `WalletRegistry` selects its entry by chain (REQ-CHAIN-07E), and the
+  candidates of the EVM bind call are under two domains, one of them
+  selected by chain (REQ-CHAIN-07M).
 - REQ-COMMON-01J (upholds SP-BIND-01):
   The Consumer MUST apply only its own entry. The Consumer decodes the
   whole list only to check its encoding under REQ-COMMON-01H and to read
   the domains that REQ-COMMON-01I needs. The
   Consumer MUST NOT interpret or act on any other entry. Necessity: an entry's `data` and its meaning belong to the
-  Consumer that owns its domain.
+  Consumer that owns its domain. Chain profiles REQ-CHAIN-07E and
+  REQ-CHAIN-07M make one exception: `WalletRegistry` and the EVM bind call
+  read the chain in the `data` of the entries they select by chain.
 - REQ-COMMON-01K (upholds SP-BIND-01):
   The Consumer MUST accept both its own domain with its data and an
   Operation List. Every Consumer fixes `libid.operations`. The Consumer
@@ -543,7 +557,9 @@ lists differently go in a separate ceremony.
   apply under the same domain makes it reject the list, and one under
   another of its domains never runs once the first spends the digest; and
   every entry's `data` becomes public, and appliable by others, wherever
-  any entry is submitted.
+  any entry is submitted. Chain profiles REQ-CHAIN-07E and REQ-CHAIN-07M
+  make one exception: one entry for `WalletRegistry`, and one under
+  `libid.bind-wallet`, for each Consumer Chain.
 - REQ-COMMON-01M (upholds SP-BIND-01):
   The Application that composes an Operation List MUST show the user every
   entry, naming the Consumer it is for and the effect its `data`
@@ -589,7 +605,9 @@ every entry's domain and `data` is public wherever any entry is submitted,
 on every Consumer Chain. Nothing in the list is hidden; REQ-COMMON-01L
 keeps out of it what must stay private. Once the Submission is public,
 anyone may apply any entry first at a Consumer that accepts any
-Transaction Submitter (REQ-COMMON-01L).
+Transaction Submitter (REQ-COMMON-01L). The EVM WebWallet binds its
+immediate caller and rejects the copy ([chain
+profiles](chain-profiles.md) REQ-CHAIN-07C).
 
 Each Consumer that applies an entry verifies the proof through the Proof
 Verifier; Consumers called in one transaction share one verification only
