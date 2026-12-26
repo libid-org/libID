@@ -533,11 +533,9 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     for (const bad of unreadable) await vault.delete(bad)
     expect(await vault.list()).toMatchObject({ keys: [{ id: good.id }], unreadable: [] })
     await lock.protect()
-    expect(webauthn.forgotten).toHaveLength(1)
-
-    // The passkey of a wiped lock is of no use either
+    // The passkey of a wiped lock may unlock another device, or sign there
     await lock.wipe()
-    expect(webauthn.forgotten.at(-1)).toBe(toBase64Url(webauthn.credentials.at(-1)!.id))
+    expect(webauthn.forgotten).toHaveLength(1)
     lock.close()
   })
 
@@ -736,10 +734,8 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     expect(unknown).toEqual([])
     blind.close()
 
-    // A header never unlocked may name any passkey of the user's
-    const locked = await Lock.open({ name })
-    expect(await forgottenBy(() => locked.wipe())).toEqual([])
-    locked.close()
+    // One that was in use
+    expect(await forgottenBy(() => lock.wipe())).toEqual([])
     lock.close()
 
     // Created without user verification

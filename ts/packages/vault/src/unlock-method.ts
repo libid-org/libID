@@ -2,6 +2,8 @@ import { type Bytes, copyBytes, encodeUtf8, isUint8Array } from './bytes.js'
 import type { PasskeyPart } from './key-types/passkey.js'
 import { isRpId } from './webauthn.js'
 
+type PasskeyRef = Pick<PasskeyPart, 'credentialId' | 'rpId'>
+
 /**
  * A way to open a lock: what `protect()` and `addUnlockMethod()` set up, and `unlock()` asks for.
  * `external` and `use` only matter when it is set up.
@@ -15,10 +17,11 @@ export type UnlockMethod =
        */
       readonly external?: boolean
       /**
-       * Unlock with this passkey, which a vault has as a key, instead of creating one that only
-       * unlocks and can never be a key. Both uses go on without the other.
+       * Unlock with a passkey there is, instead of creating one: that of a key of a vault, or with
+       * `'existing'` one that the user picks, such as from another device. The passkey can be a key
+       * and unlock the lock independently.
        */
-      readonly use?: Pick<PasskeyPart, 'credentialId' | 'rpId'>
+      readonly use?: PasskeyRef | 'existing'
     }
   | {
       readonly type: 'password'
@@ -35,7 +38,7 @@ export type UnlockRequest =
   | {
       readonly type: 'passkey'
       readonly external: boolean
-      readonly use?: { readonly credentialId: Bytes; readonly rpId: string }
+      readonly use?: PasskeyRef | 'existing'
     }
   | { readonly type: 'password'; readonly password: Bytes }
 
@@ -67,10 +70,11 @@ export function readUnlockMethod(value: unknown): UnlockRequest {
   return { type, password: bytes }
 }
 
-function readUse(value: unknown): NonNullable<(UnlockRequest & { type: 'passkey' })['use']> {
+function readUse(value: unknown): PasskeyRef | 'existing' {
+  if (value === 'existing') return value
   const { credentialId, rpId } = (value ?? {}) as Record<string, unknown>
   if (!isUint8Array(credentialId) || !isRpId(rpId)) {
-    throw new TypeError('use must be the KeyInfo of a passkey')
+    throw new TypeError("use must be the KeyInfo of a passkey or 'existing'")
   }
   return { credentialId: copyBytes(credentialId), rpId }
 }

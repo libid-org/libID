@@ -345,29 +345,100 @@ describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
     lock.close()
   })
 
-  it('has one forgotten that only unlocks, if the authenticator says so', async () => {
-    const name = uniqueDbName('says-so')
-    const lock = await Lock.open({ name })
-    await lock.protect()
-    const id = toBase64Url(last().id)
-    lock.close()
-    const silent = await Lock.open({ name })
-    webauthn.config.omitUserHandle = true
-    await silent.unlock()
-    await silent.wipe()
-    expect(webauthn.forgotten).toEqual([])
-    silent.close()
+  it('adds the passkey that unlocks the lock as a key, with one prompt', async () => {
+    for (const mode of ['inline', 'two-step'] as const) {
+      const name = uniqueDbName(`promote-${mode}`)
+      webauthn.config.prfMode = mode
+      const lock = await Lock.open({ name })
+      const vault = new Vault(lock, VAULT)
+      /** Adds the passkey, and returns the key and how many prompts that took. */
+      const add = async (to = vault) => {
+        const before = prompts()
+        return [await to.add('passkey', { label: 'mine' }), prompts() - before] as const
+      }
+      // Right after it was created for the lock, which says what its public key is
+      await lock.protect()
+      const [key, count] = await add()
+      expect(count).toBe(1)
+      expect(equalBytes(key.publicKey, last().publicKeySpki)).toBe(true)
+      expect(key).not.toHaveProperty('appData')
+      expect(await signs(lock, key)).toBe(true)
+      expect(await add()).toEqual([key, 1])
+      await vault.delete(key)
+      lock.close()
 
-    webauthn.config.omitUserHandle = false
-    const telling = await Lock.open({ name })
-    await telling.protect()
-    telling.close()
-    const reopened = await Lock.open({ name })
-    await reopened.unlock()
-    await reopened.wipe()
-    expect(webauthn.forgotten).toEqual([toBase64Url(last().id)])
-    expect(webauthn.forgotten).not.toEqual([id])
-    reopened.close()
+      // Later, after unlocking with it, of which locking again takes nothing away
+      const later = await Lock.open({ name })
+      const again = new Vault(later, VAULT)
+      await later.unlock()
+      later.lock()
+      const [added, prompted] = await add(again)
+      expect([added.id, prompted]).toEqual([key.id, 1])
+      expect(added.publicKey).toEqual(key.publicKey)
+      expect(await signs(later, added)).toBe(true)
+
+      // Any other passkey takes two, and so does this one where it unlocked nothing
+      const other = await new Vault(later, 'elsewhere').generate('passkey')
+      webauthn.config.forceCredentialId = other.credentialId
+      const [, two] = await add(new Vault(later, 'elsewhere'))
+      expect(two).toBe(1) // Stored there already
+      later.close()
+      webauthn.deleteCredential(copyBytes(other.credentialId))
+      const stranger = await Lock.open({ name: uniqueDbName('stranger') })
+      const [same, full] = await add(new Vault(stranger, VAULT))
+      expect([same.id, full]).toEqual([key.id, 2])
+      stranger.close()
+    }
+  })
+
+  it('takes one prompt to protect a new device with a passkey there is, and one to add it', async () => {
+    const old = await Lock.open({ name: uniqueDbName('old') })
+    const made = await new Vault(old, VAULT).generate('passkey', { appData: ACCOUNT })
+    await old.protect(using(made))
+    for (const original of [
+      made,
+      // One that a lock created, which carries nothing
+      await (async () => {
+        await old.addUnlockMethod(using(made), { type: 'passkey' })
+        return new Vault(old, VAULT).add('passkey')
+      })(),
+    ]) {
+      const lock = await Lock.open({ name: uniqueDbName('new'), requireProtection: true })
+      const vault = new Vault(lock, VAULT)
+      const pick = () => {
+        webauthn.config.forceCredentialId = original.credentialId
+        return prompts()
+      }
+      let before = pick()
+      await lock.protect({ type: 'passkey', use: 'existing' })
+      expect(prompts() - before).toBe(1)
+      expect((await vault.list()).keys).toEqual([])
+      before = pick()
+      const key = await vault.add('passkey')
+      expect(prompts() - before).toBe(1)
+      expect(key).toEqual({ ...original, createdAt: key.createdAt })
+      expect(await signs(lock, key)).toBe(true)
+      lock.lock()
+      await vault.sign(key, DIGEST, { unlock: lock })
+      expect(await lock.state()).toBe('unlocked')
+      await lock.wipe()
+      lock.close()
+    }
+    // It may still be in use on the old device
+    expect(webauthn.forgotten).toEqual([])
+
+    // Without one, or one that cannot unlock, nothing changes
+    webauthn.credentials.length = 0
+    const lock = await Lock.open({ name: uniqueDbName('none') })
+    const existing = { type: 'passkey', use: 'existing' } as const
+    await expect(lock.protect(existing)).rejects.toMatchObject({ code: 'cancelled' })
+    webauthn.config.prfMode = 'unsupported'
+    await new Vault(old, VAULT).generate('passkey')
+    await expect(lock.protect(existing)).rejects.toMatchObject({ code: 'unsupported' })
+    expect(await lock.state()).toBe('empty')
+    expect(webauthn.forgotten).toEqual([])
+    lock.close()
+    old.close()
   })
 
   it('uses the relying party it is given for every passkey', async () => {
@@ -393,15 +464,7 @@ describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
     })
     await adopting.wipe()
 
-    // The browser is asked to forget a passkey where it belongs
-    await adopting.protect()
     adopting.close()
-    const elsewhere = await Lock.open({ name: fresh })
-    await elsewhere.unlock()
-    await elsewhere.wipe()
-    expect(webauthn.forgotten.splice(0)).toEqual([toBase64Url(last().id)])
-    elsewhere.close()
-    webauthn.credentials.pop()
 
     // An app that moves to another one keeps the passkeys it has, and adds new ones there
     const moved = await Lock.open({ name })
@@ -425,9 +488,6 @@ describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
       expect(publicKey!.rpId).toBe(asked.rpId)
       expect(publicKey!.allowCredentials!.map(({ id }) => id)).toEqual([asked.id])
     }
-    await moved.removeUnlockMethod(after!.id)
-    expect(webauthn.forgotten).toEqual([toBase64Url(last().id)])
-    webauthn.forgotten.length = 0
     moved.close()
 
     webauthn.config.rpIdOverride = 'lock.example'
@@ -437,10 +497,6 @@ describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
       code: 'unavailable',
     })
     webauthn.config.rpIdOverride = undefined
-    await lock.addUnlockMethod({ type: 'passkey' }, { type: 'passkey' })
-    const [, unlockOnly] = await lock.unlockMethods()
-    await lock.removeUnlockMethod(unlockOnly!.id)
-    expect(webauthn.forgotten).toEqual([toBase64Url(last().id)])
     lock.close()
     for (const bad of [
       '',
@@ -506,6 +562,8 @@ describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
     const use = { credentialId: new Uint8Array(32), rpId: 'lock.example' }
     for (const options of [
       { use: null },
+      { use: 'other' },
+      { use: 'existing', external: true },
       { use: [] },
       { use: { ...use, credentialId: 'id' } },
       { use: { ...use, rpId: '' } },
@@ -541,8 +599,12 @@ describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
         code: 'unavailable',
       })
     }
-    // One that only unlocks does without
+    // One that unlocks does without, but takes two prompts to add then
     await lock.protect()
+    const before = prompts()
+    const added = await new Vault(lock, VAULT).add('passkey')
+    expect(prompts() - before).toBe(2)
+    expect(equalBytes(added.publicKey, last().publicKeySpki)).toBe(true)
     // Extension outputs may follow
     webauthn.config.attestedData = (data) => concatBytes(data, new Uint8Array([0xa0]))
     const key = await new Vault(lock, VAULT).generate('passkey')

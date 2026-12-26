@@ -107,8 +107,9 @@ export class Vault {
 
   /**
    * Adopts an existing external key (such as a passkey on a fresh device) into this vault.
-   * Starts its prompt before any await. If the vault already holds this key, verifies the stored
-   * public key against the presented assertion and returns it without a second prompt.
+   * Starts its prompt before any await. A passkey takes a second prompt, unless it last unlocked or
+   * was set up for the lock through the same `Lock`, or the vault already holds it: then the stored
+   * public key is verified against the presented assertion.
    */
   async add<T extends AddableKeyTypeName>(type: T, options?: AddOptions): Promise<KeyInfo<T>> {
     if (!isKeyTypeName(type)) throw new TypeError(`Unknown key type: ${String(type)}`)
@@ -119,7 +120,7 @@ export class Vault {
     const { label } = readKeyOptions(options, false)
     const { signal } = this.#connection
     signal.throwIfAborted()
-    const context = { rpId: this.#unlock.rpId, signal }
+    const context = { rpId: this.#unlock.rpId, signal, seen: this.#unlock.seen }
     const presented = await this.#fromKeyType(kind.add(this.#name, context), ADD_FAILED)
     const stored = await readPresented(this.#unlock, this.#name, type, presented)
     if (stored) return keyInfo(stored) as KeyInfo<T>

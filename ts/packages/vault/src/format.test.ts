@@ -180,7 +180,7 @@ describe('Locks stored by earlier builds', { timeout: 30_000 }, () => {
     lock.close()
   })
 
-  it('opens a protected one by each passkey, and knows which is a key too', async () => {
+  it('opens a protected one by each passkey, and either can be a key', async () => {
     const stored = await restore('protected')
     const passkeys = webauthn.credentials.slice(-2)
     for (const { id } of passkeys) {
@@ -189,10 +189,12 @@ describe('Locks stored by earlier builds', { timeout: 30_000 }, () => {
       await lock.unlock()
       webauthn.config.forceCredentialId = undefined
       await expectAllSign(lock, stored)
-      if (id === passkeys[1]!.id) await lock.wipe()
+      // The first is of this vault for good, the second, which the lock created, of none
+      const vault = new Vault(lock, id === passkeys[0]!.id ? VAULT : 'another')
+      webauthn.config.forceCredentialId = id
+      expect((await vault.add('passkey')).credentialId).toEqual(id)
       lock.close()
     }
-    expect(webauthn.forgotten).toEqual([toBase64Url(passkeys[1]!.id)])
   })
 
   it('finds its passkey again on another device', async () => {

@@ -14,7 +14,7 @@ import type { Lock } from '../lock.js'
 import { isP256Spki, P256_SPKI_PREFIX, p256PointToSpki } from '../p256-spki.js'
 import { corrupted, readMinBytes } from '../readers.js'
 import { randomBytes } from '../seal.js'
-import type { AlsoUnlock, KeyType, NewKey, PresentedKey, PromptContext } from '../types.js'
+import type { AddContext, AlsoUnlock, KeyType, NewKey, PresentedKey } from '../types.js'
 import {
   creationOptions,
   isRpId,
@@ -33,14 +33,17 @@ import { parsePrehashed } from './prehashed.js'
 
 // Storage format v1 passkey key constants.
 const DOMAIN_VAULT_MARK = 'vault/v1/passkey-key'
-const VAULT_MARK_LENGTH = 16
-/** Keeps two passkeys of a vault from replacing each other at the authenticator. */
+const DOMAIN_UNLOCK_MARK = 'vault/v1/passkey-unlock'
+const MARK_LENGTH = 16
+/** Keeps two passkeys from replacing each other at the authenticator. */
 const USER_ID_RANDOM_LENGTH = 8
 const ADD_CHALLENGE_LENGTH = 32
 /** What a passkey is called at its provider unless the app labels it. */
 const DEFAULT_PASSKEY_NAME = 'Vault key'
 /** What is left of the 64 bytes that WebAuthn §5.4.3 allows a user handle. */
-export const MAX_APP_DATA_LENGTH = 64 - VAULT_MARK_LENGTH - USER_ID_RANDOM_LENGTH
+export const MAX_APP_DATA_LENGTH = 64 - MARK_LENGTH - USER_ID_RANDOM_LENGTH
+/** Starts the user handle of a passkey that a lock created. Any vault may add it as a key. */
+export const UNLOCK_MARK = sha256(encode(DOMAIN_UNLOCK_MARK)).subarray(0, MARK_LENGTH)
 // Authenticators may emit high-S ECDSA signatures; ES256 hashes the signed bytes with SHA-256.
 const VERIFY_OPTIONS = { prehash: true, lowS: false, format: 'der' } as const
 
@@ -127,7 +130,7 @@ export const passkey: PasskeyKeyType = {
   async generate({ vault, label = DEFAULT_PASSKEY_NAME, appData, rpId, signal }) {
     const publicKey = creationOptions({
       rpId,
-      userId: passkeyUserId(vault, appData),
+      userId: passkeyUserId(vaultMark(vault), appData),
       name: label,
     })
     const created = readCreatedCredential(
@@ -136,7 +139,11 @@ export const passkey: PasskeyKeyType = {
       'The new passkey',
     )
     const { credentialId } = created
-    return newPasskeyKey(created.publicKey(), { credentialId, rpId, appData })
+    const spki = created.publicKey()
+    if (!spki) {
+      throw new VaultError('unavailable', 'The new passkey did not return a valid ES256 public key')
+    }
+    return newPasskeyKey(spki, { credentialId, rpId, appData })
   },
 
   async sign(data, load, options, { signal: closing, unlockWith }, ref) {
@@ -196,10 +203,13 @@ export const passkey: PasskeyKeyType = {
   add: presentPasskey,
 }
 
-/** Has the user pick a passkey of `vault`, which `credentials.get()` finds without knowing its id. */
+/**
+ * Has the user pick a passkey of `vault`, or one that a lock created, which `credentials.get()`
+ * finds without knowing its id.
+ */
 async function presentPasskey(
   vault: string,
-  { rpId, signal: closing }: PromptContext,
+  { rpId, signal: closing, seen }: AddContext,
 ): Promise<PresentedKey<PasskeyPart>> {
   const challenge = randomChallenge()
   const answer = await prompt(
@@ -212,7 +222,8 @@ async function presentPasskey(
   )
   const first = readAssertion(answer)
   const userHandle = first.userHandle ?? new Uint8Array()
-  if (!equalBytes(userHandle.subarray(0, VAULT_MARK_LENGTH), vaultMark(vault))) {
+  const mark = userHandle.subarray(0, MARK_LENGTH)
+  if (!equalBytes(mark, vaultMark(vault)) && !equalBytes(mark, UNLOCK_MARK)) {
     throw new VaultError('not-found', 'The presented passkey does not belong to this vault')
   }
   failAdd(checkAssertion(first, first.credentialId, challenge, rpId, 'The presented passkey'))
@@ -227,6 +238,10 @@ async function presentPasskey(
       record.rpId === rpId &&
       carries(userHandle, record.appData),
     async complete() {
+      if (seen && equalBytes(seen.credentialId, credentialId)) {
+        const [publicKey, other] = seen.publicKeys().filter((key) => verifyAssertion(first, key))
+        if (publicKey && !other) return newPasskeyKey(publicKey, { credentialId, rpId, appData })
+      }
       const secondChallenge = randomChallenge()
       const allowCredentials = [{ type: 'public-key' as const, id: credentialId }]
       const answered = await secondPrompt(
@@ -290,13 +305,13 @@ function randomChallenge(): Bytes {
   return randomBytes(ADD_CHALLENGE_LENGTH)
 }
 
-/** User handle of a passkey of `vault`. It never changes, so the passkey stays in that vault. */
-function passkeyUserId(vault: string, appData: Bytes = new Uint8Array()): Bytes {
-  return concatBytes(vaultMark(vault), randomBytes(USER_ID_RANDOM_LENGTH), appData)
+/** User handle of a new passkey. It never changes, so a passkey of a vault stays in that vault. */
+export function passkeyUserId(mark: Uint8Array, appData: Bytes = new Uint8Array()): Bytes {
+  return concatBytes(mark, randomBytes(USER_ID_RANDOM_LENGTH), appData)
 }
 
 function readAppData(userHandle: Bytes): Bytes {
-  return copyBytes(userHandle.subarray(VAULT_MARK_LENGTH + USER_ID_RANDOM_LENGTH))
+  return copyBytes(userHandle.subarray(MARK_LENGTH + USER_ID_RANDOM_LENGTH))
 }
 
 function carries(userHandle: Bytes, appData: Bytes = new Uint8Array()): boolean {
@@ -304,7 +319,7 @@ function carries(userHandle: Bytes, appData: Bytes = new Uint8Array()): boolean 
 }
 
 function vaultMark(vault: string): Uint8Array {
-  return sha256(encode(DOMAIN_VAULT_MARK, vault)).subarray(0, VAULT_MARK_LENGTH)
+  return sha256(encode(DOMAIN_VAULT_MARK, vault)).subarray(0, MARK_LENGTH)
 }
 
 interface Assertion extends PasskeySignature {
@@ -377,11 +392,11 @@ export interface SignedAssertionData {
   readonly signature: Bytes
 }
 
-function signedBytes({
+export function signedBytes({
   authenticatorData,
   clientDataJSON,
   signature,
-}: Assertion): SignedAssertionData {
+}: PasskeySignature): SignedAssertionData {
   const clientDataHash = sha256(clientDataJSON)
   const signed = new Uint8Array(
     new ArrayBuffer(authenticatorData.byteLength + clientDataHash.byteLength),

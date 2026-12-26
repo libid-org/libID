@@ -219,8 +219,7 @@ export class Lock {
    */
   async removeUnlockMethod(id: string): Promise<void> {
     if (typeof id !== 'string') throw new TypeError('id must be a string')
-    const removed = await this.#unlock.removeMethod((method) => methodId(method) === id)
-    this.#forgetOwn([removed])
+    await this.#unlock.removeMethod((method) => methodId(method) === id)
     this.#changes.notify()
   }
 
@@ -233,13 +232,14 @@ export class Lock {
   ): Promise<void> {
     const { signal } = this.#connection
     const { rpId } = this.#unlock
-    // One that is a key may sign elsewhere, whatever becomes of this lock: it is never forgotten.
     const use = request.type === 'passkey' ? request.use : undefined
     const created: UnlockSecret =
       request.type === 'password'
         ? await createUnlockPassword(request.password)
         : use
-          ? await unlockWithPasskey(use.credentialId, lockId, { rpId: use.rpId, signal }, ask)
+          ? await (use === 'existing'
+              ? unlockWithPasskey(undefined, lockId, { rpId, signal }, ask)
+              : unlockWithPasskey(use.credentialId, lockId, { rpId: use.rpId, signal }, ask))
           : await createUnlockPasskey(request.external, lockId, { rpId, signal }, ask)
     const { identity } = created
     try {
@@ -249,16 +249,8 @@ export class Lock {
       signal.throwIfAborted()
       throw error
     }
-    if (!use) this.#unlock.own(identity)
+    if (created.seen) this.#unlock.seen = created.seen
     this.#changes.notify()
-  }
-
-  /** Has the browser forget the passkeys among `methods` that are known to be of no use now. */
-  #forgetOwn(methods: readonly StoredUnlockMethod[]): void {
-    for (const method of methods) {
-      if (method.type !== 'passkey' || !this.#unlock.owns(method.credentialId)) continue
-      forgetCredential(method.rpId, method.credentialId)
-    }
   }
 
   /**
@@ -310,8 +302,7 @@ export class Lock {
    * newer build can read (`unreadable` in `list()`) go with the rest.
    */
   async wipe(): Promise<void> {
-    const erased = await this.#unlock.wipe()
-    this.#forgetOwn(erased?.methods ?? [])
+    await this.#unlock.wipe()
     this.#changes.notify()
   }
 

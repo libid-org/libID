@@ -268,7 +268,6 @@ describe('Unlock methods', { timeout: 30_000 }, () => {
     const name = uniqueDbName('remove-method')
     const lock = await Lock.open({ name })
     await lock.protect()
-    const passkey = lastPasskey()
     await lock.addUnlockMethod(PASSKEY, HORSE)
     const stale = await Lock.open({ name })
     const [first, second] = await lock.unlockMethods()
@@ -283,7 +282,6 @@ describe('Unlock methods', { timeout: 30_000 }, () => {
     })
     await lock.removeUnlockMethod(first!.id)
     expect(changes).toBe(1)
-    expect(webauthn.forgotten).toEqual([passkey])
     expect(await lock.unlockMethods()).toEqual([second])
     await expect(lock.removeUnlockMethod(second!.id)).rejects.toMatchObject({
       code: 'last-method',
@@ -312,33 +310,16 @@ describe('Unlock methods', { timeout: 30_000 }, () => {
     for (const v of [lock, other, third]) v.close()
   })
 
-  it('never has a passkey forgotten because an edited lock names it', async () => {
-    const name = uniqueDbName('planted-method')
+  it('reads no lock that names a passkey twice', async () => {
+    const name = uniqueDbName('named-twice')
     const lock = await Lock.open({ name })
     await lock.protect()
-    const own = lastPasskey()
-    const key = await new Vault(lock, 'app').generate('passkey')
     const header = (await readRawHeader(name)) as ProtectedHeader
     const real = passkeyOf(header)
     const salt = real.salt.map((byte) => byte ^ 0xff)
-    const planted = { ...real, salt, credentialId: key.credentialId }
-
-    await putRawHeader(name, { ...header, methods: [real, planted] })
-    await lock.removeUnlockMethod(toBase64Url(salt))
-    expect(webauthn.forgotten).toEqual([])
-
-    // One that names the passkey still in use would have it forgotten along with the copy
     await putRawHeader(name, { ...header, methods: [real, { ...real, salt }] })
     await expect(lock.unlockMethods()).rejects.toMatchObject({ code: 'corrupted' })
-
-    await putRawHeader(name, { ...header, methods: [real, planted] })
-    const reopened = await Lock.open({ name })
-    webauthn.config.forceCredentialId = real.credentialId
-    await reopened.unlock()
-    await reopened.wipe()
-    expect(webauthn.forgotten).toEqual([own])
     lock.close()
-    reopened.close()
   })
 
   it('keeps methods that two tabs add at the same time', async () => {

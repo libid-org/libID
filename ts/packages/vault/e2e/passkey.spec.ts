@@ -419,8 +419,18 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
         const w = window as unknown as Record<string, unknown>
         const { Lock } = w.__vault as typeof import('../src/index.js')
         w.__v = await Lock.open({ requireProtection: true, rpId: id })
+        w.__prompts = 0
+        for (const method of ['create', 'get'] as const) {
+          const ask = navigator.credentials[method].bind(navigator.credentials)
+          navigator.credentials[method] = (options?: object) => {
+            w.__prompts = (w.__prompts as number) + 1
+            return ask(options)
+          }
+        }
       }, rpId)
     }
+    const prompts = () =>
+      page.evaluate(() => (window as unknown as { __prompts: number }).__prompts)
     const run = async <T>(
       action: (
         v: import('../src/index.js').Lock,
@@ -449,7 +459,8 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
           lowS: false,
           format: 'der',
         })
-        return { valid, id: key.id, publicKey: [...key.publicKey], appData: [...key.appData!] }
+        const appData = [...(key.appData ?? [])]
+        return { valid, id: key.id, publicKey: [...key.publicKey], appData }
       })
 
     await open('a.wallet.localhost')
@@ -461,19 +472,19 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
     )
     const original = await signs()
     expect(original).toMatchObject({ valid: true, appData: Array(40).fill(7) })
-    const protect = () =>
-      run(async (v, Vault) => {
-        const [use] = (await new Vault(v, 'passkeys').list()).keys
-        if (use?.type !== 'passkey') throw new Error('No passkey is stored')
-        await v.protect({ type: 'passkey', use })
-        v.lock()
-        await v.unlock()
-      })
-    await protect()
+    await run(async (v, Vault) => {
+      const [use] = (await new Vault(v, 'passkeys').list()).keys
+      if (use?.type !== 'passkey') throw new Error('No passkey is stored')
+      await v.protect({ type: 'passkey', use })
+      v.lock()
+      await v.unlock()
+    })
 
+    // One prompt to protect the new device, and one to add the key
     await open('b.wallet.localhost')
+    await run((v) => v.protect({ type: 'passkey', use: 'existing' }))
     await run((v, Vault) => new Vault(v, 'passkeys').add('passkey'))
-    await protect()
+    expect(await prompts()).toBe(2)
     expect(await signs()).toEqual(original)
     const states = await run(async (v, Vault) => {
       const key = await new Vault(v, 'device').generate('ed25519')
@@ -493,6 +504,15 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
     // The passkey is still there for whoever else accepts it
     const { credentials } = await cdp.send('WebAuthn.getCredentials', { authenticatorId })
     expect(credentials.map((credential) => credential.rpId)).toEqual([rpId])
+
+    // A passkey that a lock created becomes a key later, with one prompt after the one to unlock
+    await cdp.send('WebAuthn.clearCredentials', { authenticatorId })
+    await run((v) => v.protect())
+    await open('b.wallet.localhost')
+    await run((v) => v.unlock())
+    await run((v, Vault) => new Vault(v, 'passkeys').add('passkey'))
+    expect(await prompts()).toBe(2)
+    expect(await signs()).toMatchObject({ valid: true, appData: [] })
   })
 
   test('falls back to a password on an authenticator without PRF, which leaves the lock unchanged', async ({

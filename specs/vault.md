@@ -50,7 +50,7 @@ inside the lock's own origin.
 |---|---|---|---|
 | **Offline copy of browser profile or disk** (including harvest-now-decrypt-later quantum adversary) | Unprotected | No private key bytes are stored in plaintext; the key that opens them is a non-extractable WebCrypto `CryptoKey`. | **Not protected against disk compromise:** the browser stores the `CryptoKey`'s bytes inside the profile, so a profile copy can open every key. This is what a key generated without any prompt costs. It cannot sign here before `protect()`, but a copy made earlier still opens it, so replace such a key with one generated afterwards. |
 | | Protected | Both wrapping private halves are encrypted at rest under `HKDF-SHA-256(unlock secret) -> AES-256-GCM`, and every sealed key is additionally encrypted under hybrid `P-256 + ML-KEM-768 -> AES-256-GCM`. `protect()` creates a new key pair, so what an unprotected lock leaked cannot open keys generated later. | **A quantum computer needs no sealed key to forge `ed25519`, `secp256k1`, or passkey signatures:** their public keys are stored in the clear, and it derives the private key from those. Post-quantum sealing protects `ml-dsa-65` keys. A profile copy **plus** an unlock passkey (or the cloud account syncing it) opens sealed keys. **With a password, a profile copy lets an attacker guess it offline:** the browser-held key is in the copy too, so only the password's strength and Argon2id (64 MiB, 3 passes per guess) stand in the way. IndexedDB overwrites (`protect()`, `delete()`, `wipe()`, `removeUnlockMethod()`) are logical, and a removed method or old password still opens copies made before: Chromium's LevelDB/SQLite files and SSD flash blocks may retain pre-upgrade unprotected headers or old records until compacted/overwritten. For maximum confidentiality, call `protect()` on an empty lock before generating sensitive keys. |
-| **Storage writer** (same-origin script or profile editor) adds, modifies, swaps, or deletes records | Both | Reads are strictly parsed (deterministic `id`, unknown fields, wrong `v`, out-of-range `createdAt`, wrong store schema, bad `CryptoKey` attributes, invalid public keys, impossible lengths, keys without a header) and fail closed with `corrupted`. A malformed key record breaks only itself: `list()` reports it as `unreadable`, `delete()` removes it, and `protect()` refuses to run while it exists, naming it in the error. `sign()` catches edits to `label`, `createdAt`, ciphertext, or the key itself through AAD and post-sign verification; `add('passkey')` verifies an existing record's `publicKey` and `appData` against the live assertion. **Header pinning (§3):** once a `Lock` object has seen a protected lock, it uses and stores no key while storage holds any other, whether swapped, downgraded, evicted, or set up again. Editing its unlock methods can only keep the user from unlocking: a method opens no lock but the one it was set up for, and Vault asks the browser to forget only passkeys that say they do nothing but unlock (§2.3) and that this object created or that opened the lock, never one that storage merely names. A new object pins what it finds, but a successful `unlock()` proves that the lock was made with the user's own passkey or password. With `requireProtection`, no private key is ever stored in an unprotected lock, including after eviction. That of a passkey never is stored. | **Before the first `unlock()`** of a new `Lock` object, a planted protected header is believed: keys generated then are sealed to whoever planted it, so unlock before generating keys that matter. With a password, that proves nothing against someone who knows it. `unlock()` does not prove the header is the *latest* one. An unprotected lock can be replaced unnoticed; `requireProtection` only keeps new keys out of one. A malformed record under a vault name no app can use blocks `protect()` until `wipe()`. `protect()` notices keys added or removed meanwhile, but not an existing record edited in place, which could as well be edited right after. A freshly synthesized, self-consistent key record looks like a legitimate one, and silent deletion of one is not detected. A passkey record's `publicKey` and `appData` are authenticated by `sign()` and `add()` but not by `list()`, `appData` by `sign()` only if the authenticator returns the user handle, and its `label`/`createdAt` never are. |
+| **Storage writer** (same-origin script or profile editor) adds, modifies, swaps, or deletes records | Both | Reads are strictly parsed (deterministic `id`, unknown fields, wrong `v`, out-of-range `createdAt`, wrong store schema, bad `CryptoKey` attributes, invalid public keys, impossible lengths, keys without a header) and fail closed with `corrupted`. A malformed key record breaks only itself: `list()` reports it as `unreadable`, `delete()` removes it, and `protect()` refuses to run while it exists, naming it in the error. `sign()` catches edits to `label`, `createdAt`, ciphertext, or the key itself through AAD and post-sign verification; `add('passkey')` verifies an existing record's `publicKey` and `appData` against the live assertion. **Header pinning (§3):** once a `Lock` object has seen a protected lock, it uses and stores no key while storage holds any other, whether swapped, downgraded, evicted, or set up again. Editing its unlock methods can only keep the user from unlocking: a method opens no lock but the one it was set up for, and Vault never asks the browser to forget a passkey that storage names. A new object pins what it finds, but a successful `unlock()` proves that the lock was made with the user's own passkey or password. With `requireProtection`, no private key is ever stored in an unprotected lock, including after eviction. That of a passkey never is stored. | **Before the first `unlock()`** of a new `Lock` object, a planted protected header is believed: keys generated then are sealed to whoever planted it, so unlock before generating keys that matter. With a password, that proves nothing against someone who knows it. `unlock()` does not prove the header is the *latest* one. An unprotected lock can be replaced unnoticed; `requireProtection` only keeps new keys out of one. A malformed record under a vault name no app can use blocks `protect()` until `wipe()`. `protect()` notices keys added or removed meanwhile, but not an existing record edited in place, which could as well be edited right after. A freshly synthesized, self-consistent key record looks like a legitimate one, and silent deletion of one is not detected. A passkey record's `publicKey` and `appData` are authenticated by `sign()` and `add()` but not by `list()`, `appData` by `sign()` only if the authenticator returns the user handle, and its `label`/`createdAt` never are. |
 | **Older consistent snapshot restored** | Both | — | **Not detected.** IndexedDB is the sole persistent store, so no external monotonic counter exists: deleted keys reappear and newer keys vanish. |
 | **Malicious same-origin script or untrusted subdomain** | Unprotected | No API returns private key bytes; `Vault` exposes no reference to `Lock` or sibling vaults. | **Not a same-origin sandbox:** `sign()` refuses, but same-origin code can read IndexedDB directly and use the key there. Cross-consumer isolation requires separate origins (e.g. hosting Vault in a dedicated origin behind `@libid/popup`). |
 | | Protected | While locked, same-origin code cannot sign with sealed keys. Adding an unlock method takes one the lock already has, even while unlocked. Passwords can be tried only in this browser, as the HMAC key next to them cannot be exported. While unlocked, the P-256 wrapping private key stays non-extractable inside WebCrypto and unlocked state lives only in private fields of one `Lock` instance until `lock()` or `close()`. | **Not protected against active same-origin XSS:** the PRF input is no secret, as the lock's `id` is stored in the clear, so malicious same-origin code that hooks or invokes `navigator.credentials.get()` during one user-approved prompt can capture the raw PRF output and decrypt current and future sealed keys offline or read a password as it is typed (and every origin that may use the `rpId`, by default `location.hostname`, can do so: subdomains of it and other ports; host Vault on a dedicated hostname with no untrusted subdomains, and set a parent domain as `rpId` only if all of it is trusted). With a passkey that also signs, the same prompt can sign anything else instead. Rotation requires `wipe()`. |
@@ -139,11 +139,12 @@ Passkey keys are discoverable WebAuthn ES256 credentials
 (`residentKey: 'required'`, `userVerification: 'required'`). User verification
 and the RP ID hash are checked in `authenticatorData` on both creation and
 assertions, and the public key is read from there too. `user.id` is a 16-byte
-mark, random bytes so that multiple passkeys never overwrite each other at the
-authenticator (8 for a passkey of a vault, 16 for one that only unlocks), and up
-to 40 bytes of `appData`, which `add()` returns on any device. The mark says
-what the passkey is for, for good: a key of the vaults of one name, on whatever device
-(`SHA-256(encode('vault/v1/passkey-key', vault))[0..16]`), or only unlocking.
+mark, 8 random bytes so that multiple passkeys never overwrite each other at the
+authenticator, and up to 40 bytes of `appData`, which `add()` returns on any
+device. The mark says for good who made the passkey: vaults of one name, on
+whatever device (`SHA-256(encode('vault/v1/passkey-key', vault))[0..16]`), or a
+lock (`SHA-256(encode('vault/v1/passkey-unlock'))[0..16]`). `add()` accepts one
+made by a vault of the same name or by a lock.
 
 `sign()` uses `SHA-256(data)` as the WebAuthn challenge, or `data` itself with
 `{ prehashed: true }`: verifiers such as ERC-7913 ones get a 32-byte hash and
@@ -158,12 +159,16 @@ with 1 prompt). Otherwise it issues a second `get()` for that `credentialId`
 public key shared by both ECDSA assertions, reconstructing the exact `id`,
 `publicKey`, and `appData` that `generate('passkey')` originally stored.
 
-A passkey of a vault can unlock the lock as well: `protect()` and
-`addUnlockMethod()` with `use` ask it for the PRF output, by its credential id,
-instead of creating one that only unlocks. That neither reads nor writes its key
-record, and the two stay independent: `delete()` removes the key, and
-`removeUnlockMethod()` the method. Vault asks for PRF whenever it creates a
-passkey, since some authenticators enable it only then.
+Any passkey can unlock the lock and be a key. `protect()` and
+`addUnlockMethod()` create one, or with `use` ask for the PRF output of one there
+is, by its credential id or, with `'existing'`, whichever the user picks. That
+neither reads nor writes a key record, and the two stay independent: `delete()`
+removes the key, and `removeUnlockMethod()` the method. Vault asks for PRF
+whenever it creates a passkey, since some authenticators enable it only then.
+
+The lock remembers, in memory only, what the passkey that it last created or was
+unlocked with said about its public key: the key itself, or a signature. For
+that passkey, `add()` therefore needs no second assertion.
 
 Such a passkey can sign and unlock with one prompt: with `{ unlock: lock }`,
 `sign()` asks for the PRF output together with the signature. It unlocks the
@@ -171,9 +176,9 @@ lock only after the signature has been verified, and returns the signature only
 if that worked. It takes the `Lock`, so that code with only a `Vault` still
 cannot unlock anything.
 
-The browser is never asked to forget a passkey of a vault: whoever accepts its
-signatures still does after a `wipe()`. This also holds for one that no longer
-does anything in this lock.
+The browser is asked to forget a passkey only if Vault just created it and could
+not set it up. After a `wipe()`, one may still unlock another device it is synced
+to, and whoever accepts its signatures still does.
 
 ### 2.4 Versioning, Migration & Eviction
 

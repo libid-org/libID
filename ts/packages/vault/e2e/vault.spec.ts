@@ -240,6 +240,8 @@ test.describe('Cross-engine Lock E2E (Chromium, Firefox, WebKit)', () => {
             authenticatorData,
             getAuthenticatorData: () => authenticatorData,
             userHandle: null,
+            clientDataJSON: new ArrayBuffer(0),
+            signature: new ArrayBuffer(0),
           }),
           getClientExtensionResults: () => ({
             prf: { enabled: true, results: { first: new Uint8Array(32).fill(7).buffer } },

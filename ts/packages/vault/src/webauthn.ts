@@ -214,8 +214,8 @@ export function readCreatedCredential(
   subject: string,
 ): {
   credentialId: Bytes
-  /** Reads the P-256 SPKI. */
-  publicKey: () => Bytes
+  /** Reads the P-256 SPKI, if there is a valid one. */
+  publicKey: () => Bytes | undefined
 } {
   if (
     !(credential instanceof PublicKeyCredential) ||
@@ -244,12 +244,7 @@ export function readCreatedCredential(
       `${subject}: authenticator data RP ID hash does not match ${rpId}`,
     )
   }
-  const publicKey = () => {
-    const key = readAttestedKey(authData, credentialId)
-    if (key) return key
-    throw new VaultError('unavailable', `${subject} did not return a valid ES256 public key`)
-  }
-  return { credentialId, publicKey }
+  return { credentialId, publicKey: () => readAttestedKey(authData, credentialId) }
 }
 
 /**

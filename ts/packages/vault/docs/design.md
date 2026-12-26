@@ -120,7 +120,7 @@ independently audited):
 | **Password strength** | Any password that is not empty | Minimum length or a strength estimate | Rules belong where the user is asked, with the wording and the reason. |
 | **Concurrency** | Optimistic retry over single IndexedDB transactions | Web Locks API | IndexedDB transactions already serialize storage mutations and avoid holding locks across user-interactive WebAuthn prompts. Trade-off: wasted crypto work under rare concurrent races. |
 | **Vaults and locks** | A `Lock` with any number of vaults, in one database | A database for each vault, which refers to a lock in another | IndexedDB has no transaction across databases, so `protect()` and `wipe()` could stop halfway, and a vault could be left with a lock that is gone. Trade-off: a vault cannot move to another lock. |
-| **One passkey that unlocks and signs** | `generate()` it in a vault, then give it to `protect()` | `protect()` that also stores its passkey as a key | Protecting a lock and adding a key are different things, which a user may want apart, and the lock knows nothing of keys this way. Trade-off: one more prompt for who wants both. |
+| **One passkey that unlocks and signs** | Separate calls: `protect()`, and `add()` or `generate()` | `protect()` that also stores its passkey as a key | Protecting a lock and adding a key are different things, which a user may want at different times, and the lock knows nothing of keys this way. Trade-off: two prompts for who wants both at once. |
 | **Key types** | Registry in `key-types.ts` (`KeyType` contract) | Core `switch (type)` | Adding `ml-dsa-44`, `ml-dsa-87`, or another scheme is a local addition with zero core edits (enforced by unit test in `src/vault.test.ts`). |
 
 ## Known limits
@@ -136,17 +136,14 @@ independently audited):
   Safari still accepts the click after it when `addUnlockMethod()` creates a
   passkey from a password, or a third prompt when it proves one
   passkey and creates another on a security key. If not, it fails with `cancelled` and changes nothing.
-- **Orphan credentials at passkey providers:** `vault.delete()` on a passkey
-  key, `wipe()` while locked, wiping the lock or removing an unlock passkey
-  through a `Lock` object that neither created that passkey nor unlocked with
-  it, closing the lock or page during `protect()` or while a passkey is being
-  created, or a `generate('passkey')` that fails after its prompt, leave a
-  credential at the user's authenticator/provider (relevant to YubiKey
-  resident-key slot limits). So does everything done with a passkey that also
-  signs (§2.3). Otherwise, after a failed `protect()`, `removeUnlockMethod()`, or a
-  `wipe()` while unlocked, Vault asks for its removal through the WebAuthn
-  Signal API where the browser has it. Unlock passkeys include their creation
-  date to help users distinguish active from stale credentials.
+- **Orphan credentials at passkey providers:** a passkey stays at the user's
+  provider after `wipe()`, `removeUnlockMethod()`, and `vault.delete()`
+  (relevant to YubiKey resident-key slot limits), as it may unlock another
+  device or sign there (§2.3). Vault only asks for the removal of one that it
+  just created and could not set up, through the WebAuthn Signal API where the
+  browser has it, but not if the lock or page is closed meanwhile, or after a
+  `generate('passkey')` that fails after its prompt. Unlock passkeys include
+  their creation date to help users distinguish active from stale credentials.
 - **Best-effort `BroadcastChannel`:** notifications can be lost if a tab closes
   immediately after commit or in opaque origins; external edits outside Vault
   are not notified.

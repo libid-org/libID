@@ -97,6 +97,19 @@ export interface PromptContext {
   readonly signal: AbortSignal
 }
 
+/** What a passkey said about its public key when it was asked to unlock. */
+export interface SeenPasskey {
+  readonly credentialId: Bytes
+  /** The public key, or the few that its signature leaves possible. */
+  publicKeys(): Bytes[]
+}
+
+/** What a key type needs to add a key that exists already. */
+export interface AddContext extends PromptContext {
+  /** The passkey that last unlocked the lock, which takes one prompt less to add. */
+  readonly seen: SeenPasskey | undefined
+}
+
 /** Has a prompt for a signature unlock the lock as well. */
 export interface AlsoUnlock {
   /** To ask the passkey for. */
@@ -174,7 +187,7 @@ export type KeyType<
     | {
         readonly canAdd: true
         /** Starts a prompt before any await to discover an existing external key in `vault`. */
-        add(vault: string, context: PromptContext): Promise<PresentedKey<Part>>
+        add(vault: string, context: AddContext): Promise<PresentedKey<Part>>
       }
   )
 
