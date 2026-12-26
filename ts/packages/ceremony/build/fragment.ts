@@ -11,7 +11,8 @@ const unableToContinue = `const root=document.getElementById('libid-root');if(ro
 /**
  * Clear the document URL, refuse any query, other path or oversized caller fragment, keep the
  * captured fragment. A single `@libid/popup` continuity envelope (`#!libid-popup-claim=<64hex>`)
- * is excluded from the caller fragment bound and unwrapped by `currentWindow` before CCDP parsing.
+ * is excluded from the caller fragment bound and unwrapped by `currentWindow` before CCDP parsing
+ * (pinned to `ts/packages/popup/src/keeper.ts` in `fragment.test.ts`).
  */
 export const captureFragment = (path: string) =>
   `(()=>{const query=location.search,fragment=location.hash,path=location.pathname;history.replaceState(null,'',path);const payload=fragment.replace(/^#!libid-popup-claim=[0-9a-f]{64}(?:&|$)/,'#');if(query||path!==${JSON.stringify(path)}||payload.length>${MAX_NAVIGATION_FRAGMENT_CHARS}){${unableToContinue}return}Object.defineProperty(window,'${property}',{value:fragment,configurable:true})})()`

@@ -638,6 +638,13 @@ origins, and the fallback authentication boundary of ASM-POPUP-06 when used.
   same-origin replacement fragment (REQ-POPUP-CONT-01), adoption of the
   destination document MUST strip that envelope before exposing the caller
   fragment and recover the caller's exact serialization byte-for-byte. The
+  transport reserves the leading fragment prefix `!libid-popup-claim=`
+  followed by a 64-character lowercase hexadecimal capability (terminated
+  by `&` or end-of-fragment) for its continuity envelope: caller fragments
+  starting with that reserved envelope form are not guaranteed to survive
+  an un-enveloped load verbatim (`URLSearchParams`-encoded fragments cannot
+  collide because `!` percent-encodes as `%21`), while all other caller
+  fragments preserve their exact serialization byte-for-byte. The
   transport MUST NOT disclose a Popup Endpoint's locally selected
   destination, fragment, or continuity capability to the Application
   Endpoint, signaling, diagnostics, or durable continuity storage.

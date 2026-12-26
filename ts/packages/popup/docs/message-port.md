@@ -267,8 +267,14 @@ declare class PortKeeper {
 The constructor fixes the active worker for both operations; the connection
 version is the package constant. Each `keep` generates a fresh 256-bit
 random `claimToken`, carried to the same-origin replacement in its transient
-URL fragment envelope (`!libid-popup-claim=<64hex>[&<caller>]`) and stripped by
-`PopupWindow.current()` before exposing the caller's fragment. `keep` resolves
+URL fragment envelope (using the reserved prefix
+`!libid-popup-claim=<64hex>[&<caller>]`) and stripped by
+`PopupWindow.current()` before exposing the caller's fragment.
+`PopupWindow.current()` strips the envelope only from `window.fragment` and
+does not mutate `location.hash`, so a host using `@libid/popup` directly
+should clear the launch URL with `history.replaceState` if it does not want
+the already-spent token left in the address bar (the token is single-use and
+grants nothing once claimed or expired). `keep` resolves
 only after the worker owns the exact port, after which connection replaces the
 source document with the wrapped URL. `claim` atomically returns and removes
 the unchanged port with its backlog only when both `connectionId` and
