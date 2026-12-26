@@ -6,8 +6,9 @@ Machine-checked formal models of the highest-risk protocol layers of the normati
 | :--- | :--- | :--- |
 | [`ceremony/`](./ceremony/) | **1A — End-to-End Identity Ceremony Protocol** across all four launch profiles | Tamarin, ProVerif |
 | [`popup/`](./popup/) | **1B — Browser Popup Transport + CCDP Cross-Document Protocol** | Tamarin, Quint |
+| [`vault/`](./vault/) | **Key vault** of `@libid/vault` ([`specs/vault.md`](../specs/vault.md)): its locks across tabs and changed storage, and the cryptography that seals its keys | Quint, Tamarin |
 
-The container recipes for the provers are shared, in [`containers/`](./containers/).
+The container recipes of the first two are shared, in [`containers/`](./containers/); the vault's scripts pull a published Tamarin image.
 
 ---
 
