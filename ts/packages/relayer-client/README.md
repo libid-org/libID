@@ -47,10 +47,15 @@ digest. The client never sees a private key.
 Take the contracts from the page's own settings, never from the relayer: a
 `WalletRegistry` of its choice could give the account a stranger's wallet, which
 takes the handle and its escrow. `connect` reads the wallet factory from
-`registry` and refuses a relayer whose config names another of either. The
-relayer's word is still taken for the address its refund goes to, and for how
-long a signed batch may wait to land. The page also trusts its RPC node: one
-that lies about the registry can do what a false registry does.
+`registry` and refuses a relayer whose config names another of either. The page
+also trusts its RPC node: one that lies about the registry can do what a false
+registry does.
+
+The relayer still names its fee, the address its refund goes to, and how long a
+signed batch may wait to land. `connect` bounds the refund before it signs (step
+4 of "What `connect` does"), but the page sees the amount only in its result,
+once the batch is signed and sent. To cap it yourself, set `bounds.maxRefund`,
+in wei.
 
 The new key signs the batch, so its policy is admin, which
 `connectTransactionData` checks before anyone logs in. `connect` refuses a
