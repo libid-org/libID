@@ -68,7 +68,7 @@ The wallet is the one the `WalletRegistry` gives the identity (`walletFor`):
 | The identity                                           | The wallet                              |
 | ------------------------------------------------------ | --------------------------------------- |
 | is new                                                 | its first address, created by the batch |
-| has its first wallet                                   | that wallet; see below if it left it    |
+| has its first wallet                                   | that wallet; see below if it used more  |
 | has another wallet, or is linked to another identity's | that wallet, once the page confirms it  |
 
 `created` says which.
@@ -77,11 +77,11 @@ Any wallet but the first may be the user's own, or a thief's. One phished login
 is enough: it links the account to a stranger's wallet, or moves it to another
 of its own wallets, past the first one's threshold, with the thief's key there.
 So `connect` throws `WalletUnconfirmed { wallet }`, unless that is the first
-wallet of one of the logins' accounts. It throws it for the first one too when
-another wallet of the same account holds a login's ID in the `IdentityRegistry`:
-the person left the first one, and something brought it back. Ask the user whether `wallet` is theirs,
-and only then call again with `wallet` set to it. Until then `connect` has
-shown the login's payload to nobody, the RPC node included.
+wallet of one of the logins' accounts. It throws it for the first one too once
+that account has used its next wallet, at salt 1: the person may have left the
+first one, and a phished login brought it back. Ask the user whether `wallet` is
+theirs, and only then call again with `wallet` set to it. Until then `connect`
+has shown the login's payload to nobody, the RPC node included.
 A page that knows the user's wallet sets `wallet` from the start, and any other
 one is refused.
 
@@ -89,7 +89,8 @@ If the wallet is not theirs, drop the login and send its payload nowhere: with
 it alone the wallet's owner takes the handle and what waits for it. Then the
 way out is a new login:
 
-- from another wallet of the same account, the one for a `replacement`, below;
+- from another wallet of the same account, the one for a `replacement`, below. To
+  go back to a wallet the user knows, take that wallet's own salt;
 - from a stranger's wallet, one for that wallet's `removeSessionsByLogin`, with
   no key, sent by the submitter it names. The next login must be newer: ask for
   it once the first has landed.
@@ -245,8 +246,12 @@ names a wallet that another account opened, or a contract that is no wallet,
 `connect` throws `IdentityElsewhere`.
 
 With `salt`, `replacementWallet` returns the wallet there, whoever holds its
-keys. Use it only to go back to a wallet the user knows: `salt: 0n` for their
-first, after a phished login moved them off it.
+keys. Use it only to go back to a wallet the user knows, after a phished login
+moved them off it; without `salt` they would start another, empty one. The first
+wallet's salt is `0n`. A later wallet's is the third value its
+`genesisIdentity()` returns. Its address is the ID's holder, `idBinding(idNode)`
+of the `IdentityRegistry`, unless the phished login took that link too: then try
+`1n` and up, and have the user recognise the address.
 
 ### What `connect` does
 

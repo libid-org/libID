@@ -182,9 +182,9 @@ export class IdentityElsewhere extends Error {
   }
 }
 
-/// `wallet` is not the first one of any of the logins' accounts, or another
-/// wallet of its account holds a login's ID, or the page expects another one:
-/// `Connect.wallet` confirms it. Until then the login's payload goes to nobody:
+/// `wallet` is not the first one of any of the logins' accounts, or that account
+/// has used its next one, or the page expects another: `Connect.wallet` confirms
+/// it. Until then the login's payload goes to nobody:
 /// the owner of a wallet the account was tricked into could take the handle, and
 /// what waits for it, with the payload alone.
 export class WalletUnconfirmed extends Error {
@@ -362,8 +362,7 @@ export async function walletsOf(
     ])
     // `walletFor` also names the wallet a first login would create, which anyone may deploy.
     const first = await walletAddress(client, factory, platformId, idNode)
-    const read = { address: wallet, abi: webWalletAbi, functionName: 'hadSession' } as const
-    const has = !isAddressEqual(wallet, first) || (await answered(client.readContract(read)))
+    const has = !isAddressEqual(wallet, first) || (await hadSession(client, wallet))
     return has ? [{ chainId, wallet }] : []
   })
   return (await Promise.all(found)).flat()
@@ -411,12 +410,10 @@ export async function replacementWallet(o: {
   salt?: bigint
 }): Promise<Replacement> {
   const factory = await factoryOf(o.client, o.registry)
-  const read = { abi: webWalletAbi, functionName: 'hadSession' } as const
   for (let salt = o.salt ?? 0n; ; salt++) {
     const wallet = await walletAddress(o.client, factory, o.platformId, o.idNode, salt)
     if (o.salt !== undefined) return { salt, wallet }
-    const used = await answered(o.client.readContract({ ...read, address: wallet }))
-    if (!used) return { salt, wallet }
+    if (!(await hadSession(o.client, wallet))) return { salt, wallet }
   }
 }
 
@@ -780,20 +777,17 @@ async function sharedWallet(
     ? identity
     : await genesisOf(client, factory, entries[0])
   if (!genesis || (replacement && genesis !== identity)) throw new IdentityElsewhere(entries[0])
-  const expected = o.wallet ? [o.wallet] : replacement ? [wallet] : firsts
-  if (!expected.some((e) => isAddressEqual(e, wallet))) throw new WalletUnconfirmed(wallet)
-  if (replacement) return { wallet, salt, left: entries[0] }
-  // The person left this wallet when another one of its account holds a login's ID.
-  const read = { address: o.identityRegistry, abi: identityRegistryAbi } as const
-  const leftFor = async ({ idNode }: Login) => {
-    const args = [idNode] as const
-    const [holder] = await client.readContract({ ...read, functionName: 'idBinding', args })
-    if (isAddressEqual(holder, wallet)) return false
-    return (await genesisOf(client, factory, holder)) === genesis
+  const left = replacement && entries[0]
+  const known = o.wallet ?? replacement?.wallet
+  if (known) {
+    if (!isAddressEqual(known, wallet)) throw new WalletUnconfirmed(wallet)
+    return { wallet, salt, left }
   }
-  if (!o.wallet && (await Promise.all(given.map(leftFor))).includes(true)) {
-    throw new WalletUnconfirmed(wallet)
-  }
+  // A person who leaves their first wallet goes to their next.
+  const opener = given.find((_, n) => isAddressEqual(firsts[n], wallet))
+  if (!opener) throw new WalletUnconfirmed(wallet)
+  const next = await walletAddress(client, factory, opener.proof.platformId, opener.idNode, 1n)
+  if (await hadSession(client, next)) throw new WalletUnconfirmed(wallet)
   return { wallet, salt }
 }
 
@@ -855,6 +849,10 @@ async function handleLink(
   const bind = linksFor !== undefined && isAddressEqual(linksFor, registry)
   return { handle: bind ? 'linked' : 'unlinked', bind }
 }
+
+/// Whether a login ever added a session at `wallet`; undefined where there is no wallet.
+const hadSession = (client: PublicClient, wallet: Address) =>
+  answered(client.readContract({ address: wallet, abi: webWalletAbi, functionName: 'hadSession' }))
 
 /// The identity that opened `wallet`; undefined when it is no wallet of `factory`'s.
 async function genesisOf(client: PublicClient, factory: Address, wallet: Address) {

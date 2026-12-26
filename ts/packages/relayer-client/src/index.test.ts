@@ -142,6 +142,7 @@ const client = {
       handleBinding: [zeroAddress, 0n],
       walletRegistry: REGISTRY,
       escrowed: 0n,
+      hadSession: false,
     }
     if (!(c.functionName in answers)) throw new Error(`the chain has no ${c.functionName}`)
     return answers[c.functionName]
@@ -216,7 +217,8 @@ const newcomer = (held: Holding[]): Connect =>
     routes: { 31337: [{ token: TOKEN, fee: 500, router: ROUTER, quoter: ROUTER, weth: a(11) }] },
   })
 const ethOnly = newcomer([{ token: NATIVE, amount: ETHER }])
-/// `o` on a chain that answers `reads` by function name, a function by its arguments.
+/// `o` on a chain that answers `reads` by function name, a function by its arguments or, where
+/// the contract takes none, by the address asked.
 const reading = (o: Connect, reads: Record<string, unknown>): Connect => ({
   ...o,
   client: {
@@ -225,7 +227,7 @@ const reading = (o: Connect, reads: Record<string, unknown>): Connect => ({
       checked(c)
       if (!(c.functionName in reads)) return o.client.readContract(c as never)
       const answer = reads[c.functionName]
-      return typeof answer === 'function' ? answer(...(c.args ?? [])) : answer
+      return typeof answer === 'function' ? answer(...(c.args ?? [c.address])) : answer
     },
   } as unknown as PublicClient,
 })
@@ -1173,27 +1175,36 @@ describe('connect, a returning user', () => {
     }
   })
 
-  test("the first wallet, once the account's ID is held by another of its own, needs the page's word", async () => {
-    // The person left it for a replacement, and a phished login or a removal brought it back.
+  test("the first wallet, once the account's next one was used, needs the page's word", async () => {
+    // The person left it for that one, and a phished login brought it back, the ID's link too.
     const LATER = a(16)
-    const later = (genesis: Hex) => ({
+    const later = (opener: Hex) => ({
       walletAddress: (_: Hex, idNode: Hex, salt: bigint) =>
-        idNode === genesis && salt === 1n ? LATER : WALLET,
-      genesisIdentity: [zeroHash, genesis, 1n],
-      idBinding: [LATER, 1n],
+        idNode === opener ? [WALLET, LATER][Number(salt)] : [a(12), a(17)][Number(salt)],
+      genesisIdentity: [zeroHash, opener, 0n],
+      idBinding: [WALLET, 1n],
+      handleBinding: [WALLET, 1n],
     })
+    const other = proved({ ...ethOnly, idNode: OTHER_ID })
     const seen: string[] = []
-    const sent = relayer({})
-    const e = await connect(watched(reading(login(ETHER), later(ID)), seen)).catch((e) => e)
-    expect(e).toBeInstanceOf(WalletUnconfirmed)
-    expect([e.wallet, sent, seen]).toEqual([WALLET, {}, []])
-    // Confirmed, or held by a wallet that another account opened, it is only linked elsewhere.
+    const used = (wallet: Address) => ({ hadSession: (at: Address) => at === wallet })
     for (const o of [
-      { ...reading(login(ETHER), later(ID)), wallet: WALLET },
-      reading(login(ETHER), later(OTHER_ID)),
+      reading(login(ETHER), { ...later(ID), ...used(LATER) }),
+      reading({ ...login(ETHER), more: [other] }, { ...later(OTHER_ID), ...used(LATER) }),
+    ]) {
+      const sent = relayer({})
+      const e = await connect(watched(o, seen)).catch((e) => e)
+      expect(e).toBeInstanceOf(WalletUnconfirmed)
+      expect([e.wallet, sent, seen]).toEqual([WALLET, {}, []])
+    }
+    // Confirmed by the page, or while no login has used the next one of the account that opened it.
+    for (const o of [
+      { ...reading(login(ETHER), { ...later(ID), ...used(LATER) }), wallet: WALLET },
+      reading(login(ETHER), { ...later(ID), ...used(WALLET) }),
+      reading({ ...login(ETHER), more: [other] }, { ...later(OTHER_ID), ...used(a(17)) }),
     ]) {
       relayer({ '/v1/quote': [priced], '/v1/relay': [relays] })
-      await expect(connect(o)).resolves.toMatchObject({ wallet: WALLET, handle: 'elsewhere' })
+      await expect(connect(o)).resolves.toMatchObject({ wallet: WALLET, handle: 'linked' })
     }
   })
 
