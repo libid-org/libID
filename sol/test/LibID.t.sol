@@ -178,6 +178,7 @@ contract LibIDTest is LibIDTestBase {
         deployLibIDAt(LibID.registry(), LibID.escrow());
         addLibIDPlatform(LibID.GITHUB);
         addLibIDPlatform(LibID.GOOGLE);
+        addLibIDPlatform(LibID.TELEGRAM);
 
         consumer = new Consumer();
         vm.deal(address(consumer), 10 ether);
@@ -220,6 +221,7 @@ contract LibIDTest is LibIDTestBase {
         assertEq(LibID.GITHUB, CeremonyProfile.PLATFORM_GITHUB);
         assertEq(LibID.X, CeremonyProfile.PLATFORM_X);
         assertEq(LibID.GOOGLE, CeremonyProfile.PLATFORM_GOOGLE);
+        assertEq(LibID.TELEGRAM, CeremonyProfile.PLATFORM_TELEGRAM);
     }
 
     /// The registry's and the test base's nodes match nodes computed apart
@@ -257,6 +259,19 @@ contract LibIDTest is LibIDTestBase {
         _bindGoogle(alice, "0xabc", "alice@gmail.com");
         assertEq(consumer.resolve(LibID.GOOGLE, "Alice@Gmail.com"), alice);
         assertEq(consumer.resolve(LibID.GOOGLE, "@alice@gmail.com"), address(0));
+    }
+
+    /// A Telegram handle binds and reads back, at the nodes sha256sum gives for
+    /// `libid.telegram.handle` and `libid.telegram.user-id`.
+    function test_aTelegramHandleReadsBack() public {
+        bindHandle(alice, LibID.TELEGRAM, "777000", "Brynn_QX");
+        assertEq(consumer.resolve(LibID.TELEGRAM, "brynn_QX"), alice);
+        assertEq(consumer.resolve(LibID.TELEGRAM, "@brynn_qx"), address(0));
+        assertEq(consumer.resolveId(0xca6542e19daaa153f9c325d8df762431ff6a6b4d03392e93147b79879ca91f59), alice);
+        (address holder,) =
+            libidRegistry.handleBinding(0xf6416e7788cea1d8d9d7ada243b2f998a33296b61db647298ce61722c04c925b);
+        assertEq(holder, alice);
+        _assertPrimary(alice, LibID.TELEGRAM, "brynn_qx");
     }
 
     /// X has no verifier here: its handles read as unheld, and paying one
@@ -343,7 +358,7 @@ contract LibIDTest is LibIDTestBase {
         uint64 ahead = CeremonyProfile.MAX_FUTURE_ATTESTATION_SKEW_SECONDS_GITHUB;
         uint64 allowance = CeremonyProfile.FUTURE_OBSERVATION_ALLOWANCE_SECONDS_GITHUB;
         if (ahead > allowance) ahead = allowance;
-        _bindSignedAt(alice, "1001", "octocat", blockTime + ahead, true);
+        _bindSignedAt(LibID.GITHUB, alice, "1001", "octocat", blockTime + ahead, true);
 
         uint64 youngest = allowance - ahead;
         assertEq(youngest, 0);
@@ -368,10 +383,27 @@ contract LibIDTest is LibIDTestBase {
     function test_aGitHubProofBoundLateIsAlreadyOverAnHourOld() public {
         _tick();
         uint64 blockTime = uint64(vm.getBlockTimestamp());
-        _bindSignedAt(alice, "1001", "octocat", blockTime - (CeremonyProfile.PROOF_LIFETIME_SECONDS_GITHUB - 1), true);
+        uint64 oldest = blockTime - (CeremonyProfile.PROOF_LIFETIME_SECONDS_GITHUB - 1);
+        _bindSignedAt(LibID.GITHUB, alice, "1001", "octocat", oldest, true);
         assertFalse(consumer.isHolder(alice, LibID.GITHUB, "octocat", 1 hours));
         assertFalse(consumer.isHolder(alice, LibID.GITHUB, "octocat", 65 minutes - 2));
         assertTrue(consumer.isHolder(alice, LibID.GITHUB, "octocat", 65 minutes - 1));
+    }
+
+    /// The Telegram verifier accepts a token issued up to 5 minutes ahead of the
+    /// block, or up to an hour before it, so a proof can have no age at all when
+    /// bound, or be nearly 65 minutes old.
+    function test_aTelegramProofsAgeAtBothEndsOfItsWindow() public {
+        _tick();
+        uint64 blockTime = uint64(vm.getBlockTimestamp());
+        uint64 newest = blockTime + CeremonyProfile.MAX_FUTURE_ATTESTATION_SKEW_SECONDS_TELEGRAM;
+        _bindSignedAt(LibID.TELEGRAM, alice, "777000", "brynn_qx", newest, true);
+        assertTrue(consumer.isHolder(alice, LibID.TELEGRAM, "brynn_qx", 0));
+
+        uint64 oldest = blockTime - (CeremonyProfile.PROOF_LIFETIME_SECONDS_TELEGRAM - 1);
+        _bindSignedAt(LibID.TELEGRAM, bob, "777001", "bob_tg", oldest, true);
+        assertFalse(consumer.isHolder(bob, LibID.TELEGRAM, "bob_tg", 65 minutes - 2));
+        assertTrue(consumer.isHolder(bob, LibID.TELEGRAM, "bob_tg", 65 minutes - 1));
     }
 
     /// The Google verifier accepts a token until it expires, so a proof can
@@ -479,7 +511,7 @@ contract LibIDTest is LibIDTestBase {
     function test_payReturnsTheNodeTheEscrowBooks() public {
         bytes32 node = keccak256("another node");
         vm.mockCall(
-            LibID.registry(), abi.encodeCall(IIdentityRegistry.handleNodeOf, (LibID.GITHUB, "carol")), abi.encode(node)
+            LibID.registry(), abi.encodeCall(IdentityRegistry.handleNodeOf, (LibID.GITHUB, "carol")), abi.encode(node)
         );
         assertEq(consumer.pay(LibID.GITHUB, "carol", 1 ether), node);
         assertEq(libidEscrow.escrowed(node, LibID.NATIVE), 1 ether);
@@ -801,31 +833,31 @@ contract LibIDTest is LibIDTestBase {
     /// Binds a GitHub handle from a session the notary signed in this block.
     function _bind(address who, string memory id, string memory handle, bool primary) internal {
         _tick();
-        _bindSignedAt(who, id, handle, uint64(vm.getBlockTimestamp()), primary);
+        _bindSignedAt(LibID.GITHUB, who, id, handle, uint64(vm.getBlockTimestamp()), primary);
     }
 
-    /// Binds a GitHub handle as the GitHub verifier dates a session the notary
-    /// signed at `createdAt`. The verifier accepts `createdAt` up to its skew
-    /// and its allowance ahead of the block, until its proof lifetime has
-    /// passed, and sets `observedAt` to `createdAt` less the allowance.
-    function _bindSignedAt(address who, string memory id, string memory handle, uint64 createdAt, bool primary)
-        internal
-    {
+    /// Binds a handle as the GitHub and Telegram verifiers date evidence signed
+    /// at `createdAt`: the notary's session, or Telegram's token. They accept
+    /// `createdAt` up to the skew and the allowance ahead of the block, until
+    /// the proof lifetime has passed, and set `observedAt` to `createdAt` less
+    /// the allowance.
+    function _bindSignedAt(
+        bytes32 platformId,
+        address who,
+        string memory id,
+        string memory handle,
+        uint64 createdAt,
+        bool primary
+    ) internal {
         uint64 blockTime = uint64(vm.getBlockTimestamp());
+        uint64 allowance = CeremonyProfile.futureObservationAllowance(platformId);
         require(
-            createdAt <= blockTime + CeremonyProfile.MAX_FUTURE_ATTESTATION_SKEW_SECONDS_GITHUB
-                && createdAt <= blockTime + CeremonyProfile.FUTURE_OBSERVATION_ALLOWANCE_SECONDS_GITHUB
-                && blockTime < createdAt + CeremonyProfile.PROOF_LIFETIME_SECONDS_GITHUB,
+            createdAt <= blockTime + CeremonyProfile.maxFutureAttestationSkew(platformId)
+                && createdAt <= blockTime + allowance
+                && blockTime < createdAt + CeremonyProfile.proofLifetime(platformId),
             "the verifier would refuse it"
         );
-        bindHandle(
-            who,
-            LibID.GITHUB,
-            id,
-            handle,
-            createdAt - CeremonyProfile.FUTURE_OBSERVATION_ALLOWANCE_SECONDS_GITHUB,
-            primary
-        );
+        bindHandle(who, platformId, id, handle, createdAt - allowance, primary);
     }
 
     /// Binds a Google handle from a token Google issued in this block.
@@ -871,8 +903,8 @@ contract LibIDTestBaseTest is LibIDTestBase {
     }
 
     /// Every platform is set up, and a proof bound now reads as old as it
-    /// would with the clocks in step: 5 minutes on GitHub and X, an hour on
-    /// Google.
+    /// would with the clocks in step: 5 minutes on GitHub, X and Telegram, an
+    /// hour on Google.
     function test_deployLibIDSetsUpEveryPlatform() public {
         deployLibID();
         assertTrue(LibID.isEscrowAvailable());
@@ -884,6 +916,10 @@ contract LibIDTestBaseTest is LibIDTestBase {
         bindHandle(alice, LibID.X, "2002", "jack");
         assertTrue(LibID.isHolder(alice, LibID.X, "jack", 5 minutes));
         assertFalse(LibID.isHolder(alice, LibID.X, "jack", 5 minutes - 1));
+
+        bindHandle(alice, LibID.TELEGRAM, "777000", "brynn_qx");
+        assertTrue(LibID.isHolder(alice, LibID.TELEGRAM, "brynn_qx", 5 minutes));
+        assertFalse(LibID.isHolder(alice, LibID.TELEGRAM, "brynn_qx", 5 minutes - 1));
 
         bindHandle(alice, LibID.GOOGLE, "0xabc", "alice@gmail.com");
         assertTrue(LibID.isHolder(alice, LibID.GOOGLE, "alice@gmail.com", 1 hours));
@@ -1065,6 +1101,15 @@ abstract contract ForkTest is LibIDTestBase {
         assertTrue(consumer.isAvailable());
         assertTrue(consumer.isEscrowAvailable());
         assertEq(address(escrow.registry()), address(registry));
+    }
+
+    /// The live registry knows every platform LibID names: a read of one it does
+    /// not know reverts `UnknownPlatform`.
+    function test_theRegistryKnowsEveryPlatform() public deployed {
+        bytes32[4] memory platforms = [LibID.GITHUB, LibID.X, LibID.GOOGLE, LibID.TELEGRAM];
+        for (uint256 i; i < platforms.length; ++i) {
+            assertEq(consumer.resolve(platforms[i], "not a handle"), address(0));
+        }
     }
 
     /// GitHub never issues a handle with a space, so nobody can hold it.

@@ -68,7 +68,7 @@ abstract contract LibIDTestBase is Test {
     }
 
     /// @notice libID at the addresses `LibID` picks for this chain, with
-    ///         GitHub, X and Google set up. Set the chain id first with
+    ///         GitHub, X, Google and Telegram set up. Set the chain id first with
     ///         `vm.chainId` to test against a testnet's addresses. With
     ///         `via_ir` the optimizer treats the chain id as constant within a
     ///         call: use one chain per test function, or read `LibID` only
@@ -90,7 +90,7 @@ abstract contract LibIDTestBase is Test {
     }
 
     /// @notice Set up a platform: a stand-in verifier for it. `platformId` is
-    ///         `LibID.GITHUB`, `LibID.X` or `LibID.GOOGLE`.
+    ///         `LibID.GITHUB`, `LibID.X`, `LibID.GOOGLE` or `LibID.TELEGRAM`.
     function addLibIDPlatform(bytes32 platformId) internal libidKeepsCallers {
         StubPlatformVerifier verifier = new StubPlatformVerifier(platformId, 0);
         libidVerifiers[platformId] = verifier;
@@ -99,9 +99,9 @@ abstract contract LibIDTestBase is Test {
     }
 
     /// @notice Bind a handle to `holder` as its primary handle, as a proof made now
-    ///         with the notary's or Google's clock on the block's would:
-    ///         `observedAt` is 5 minutes ago on GitHub and X, and an hour ago
-    ///         on Google. Moves the clock a second first, so each such proof
+    ///         with the notary's or the platform's clock on the block's would:
+    ///         `observedAt` is 5 minutes ago on GitHub, X and Telegram, and an hour
+    ///         ago on Google. Moves the clock a second first, so each such proof
     ///         is newer than the last, and on to just past that age if it
     ///         reads less, as it does at the start of a test.
     function bindHandle(address holder, bytes32 platformId, string memory id, string memory handle) internal {
@@ -153,11 +153,12 @@ abstract contract LibIDTestBase is Test {
     }
 
     /// @notice How old a platform's proof made now reads, with the notary's or
-    ///         Google's clock on the block's: the verifier's allowance, less
+    ///         the platform's clock on the block's: the verifier's allowance, less
     ///         the token's lifetime on Google.
     function libidAgeNow(bytes32 platformId) internal pure returns (uint64) {
         if (platformId == LibID.GITHUB) return CeremonyProfile.FUTURE_OBSERVATION_ALLOWANCE_SECONDS_GITHUB;
         if (platformId == LibID.X) return CeremonyProfile.FUTURE_OBSERVATION_ALLOWANCE_SECONDS_X;
+        if (platformId == LibID.TELEGRAM) return CeremonyProfile.FUTURE_OBSERVATION_ALLOWANCE_SECONDS_TELEGRAM;
         if (platformId == LibID.GOOGLE) {
             return CeremonyProfile.FUTURE_OBSERVATION_ALLOWANCE_SECONDS_GOOGLE - LIBID_GOOGLE_TOKEN_LIFETIME;
         }
@@ -168,6 +169,7 @@ abstract contract LibIDTestBase is Test {
         addLibIDPlatform(LibID.GITHUB);
         addLibIDPlatform(LibID.X);
         addLibIDPlatform(LibID.GOOGLE);
+        addLibIDPlatform(LibID.TELEGRAM);
     }
 
     function _libidDeployAt(address registry, address escrow) private {

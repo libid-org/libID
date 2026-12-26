@@ -60,8 +60,8 @@ same import and the same build work on every chain:
 They are chain-configurations' addresses, the same on every chain in the
 table. The production chains are the mainnets in its
 [mainnet table](https://github.com/libid-org/chain-configurations#factory-first-deterministic-addresses).
-`LibID` was written against libID-contracts v0.19's IdentityRegistry and
-v0.21's HandleEscrow. Every chain without a testnet chain id gets the
+`LibID` is tested against the IdentityRegistry and HandleEscrow of
+libID-contracts v0.27.0. Every chain without a testnet chain id gets the
 production pair, including a testnet not listed here and a local chain such
 as anvil's 31337. Where that pair has no code, `isAvailable()` and
 `isEscrowAvailable()` are false and the calls revert `LibIDUnavailable`.
@@ -111,8 +111,8 @@ contract GuestbookTest is LibIDTestBase {
 
 - `bindHandle(holder, platformId, id, handle)` binds the handle as the
   holder's primary handle, its one name across platforms, as a proof made now
-  would: it reads 5 minutes old on GitHub and X and an
-  hour old on Google, as with the notary's or Google's clock on the block's.
+  would: it reads 5 minutes old on GitHub, X and Telegram and an hour old on
+  Google, as with the notary's or the platform's clock on the block's.
   It moves the clock forward a second first, so binds in one block do not
   refuse each other as stale.
 - `bindHandle(holder, platformId, id, handle, observedAt, primary)` takes the
@@ -180,20 +180,21 @@ builds and tests it.
 | `isEscrowAvailable()` | whether it also has the HandleEscrow, bound to that registry, for payments |
 | `registry()`, `escrow()` | this chain's IdentityRegistry and HandleEscrow addresses |
 
-Platform ids are `LibID.GITHUB`, `LibID.X` and `LibID.GOOGLE`. A handle is
-looked up as typed, with only A-Z folded to a-z. `OctoCat` finds `octocat`;
-`@octocat` and ` octocat` are other handles, which nobody holds. A Google
-handle is the email address exactly as Google reports it: dots and plus tags
-are kept, so a dotted Gmail address and the same address without the dots
-are different handles, even though Gmail delivers both to one inbox.
+Platform ids are `LibID.GITHUB`, `LibID.X`, `LibID.GOOGLE` and
+`LibID.TELEGRAM`. A handle is looked up as typed, with only A-Z folded to a-z.
+`OctoCat` finds `octocat`; `@octocat` and ` octocat` are other handles, which
+nobody holds. A Google handle is the email address exactly as Google reports
+it: dots and plus tags are kept, so a dotted Gmail address and the same address
+without the dots are different handles, even though Gmail delivers both to one
+inbox.
 
 `resolveId` takes the id node, never the id. Compute it off chain:
 `SHA256("libid.<platform>.user-id" || id)`, as `idNode('github', '583231')`
 from `@libid/contracts/platforms` does. Nothing on chain computes it.
 
 Where a contract is not deployed, the functions that need it revert
-`LibIDUnavailable`. Any platform id but the three makes every read and gate
-revert `UnknownPlatform`. A platform with no verifier yet reads as unheld.
+`LibIDUnavailable`. Any other platform id makes every read and gate revert
+`UnknownPlatform`. A platform with no verifier yet reads as unheld.
 
 `resolve` with a `maxAge` returns zero for a handle nobody holds and for a
 proof that is too old. Use `bindingOf` to tell them apart.
@@ -202,20 +203,22 @@ proof that is too old. Use `bindingOf` to tell them apart.
 
 `maxAge` is counted from the proof's `observedAt`, which the platform
 verifiers set a fixed allowance before the evidence: 5 minutes before the
-notary signed the session on GitHub and X, and 2 hours before the expiry of
-Google's sign-in token. The verifiers accept evidence that is already a while
-old, and evidence dated up to the allowance ahead of the block, so a proof
-that was bound a moment ago can read as:
+notary signed the session on GitHub and X, 5 minutes before Telegram issued
+its sign-in token, and 2 hours before the expiry of Google's sign-in token.
+The verifiers accept evidence that is already a while old, and evidence dated
+up to the allowance ahead of the block, so a proof that was bound a moment ago
+can read as:
 
 | Platform | Age of a just-bound proof | With clocks in step |
 | --- | --- | --- |
 | GitHub, X | 0 to 65 minutes (the session can be up to an hour old, or signed up to 5 minutes ahead of the block) | 5 minutes |
+| Telegram | 0 to 65 minutes (the token can be up to an hour old, or issued up to 5 minutes ahead of the block) | 5 minutes |
 | Google | 0 to 2 hours (the token is accepted until it expires, if that is at most 2 hours ahead of the block) | 1 hour |
 
-The last column is a fresh session, or a token Google just issued, with the
-notary's or Google's clock on the block's. A `maxAge` below the top of the
-range rejects some honest holders. A
-`maxAge` of `type(uint256).max` accepts any age.
+The last column is a fresh session, or a token the platform just issued, with
+the notary's or the platform's clock on the block's. A `maxAge` below the top
+of the range rejects some honest holders. A `maxAge` of `type(uint256).max`
+accepts any age.
 
 ## Payments
 
@@ -265,11 +268,12 @@ verifiers give, at both ends of their acceptance windows. One test checks
 both pairs of addresses against their environment's factory and the CREATE3
 derivation of the canonical names, and others check which chain ids get
 which pair. The fork tests run `LibID` against Ethereum mainnet, Sepolia and
-Eden testnet, on local forks, and check that it picks that chain's pair.
-They read, and pay a handle nobody holds and refund it after its refund
-date. Where a chain has no code at the addresses, they check only
-that the library reports it unavailable, and skip the rest. Where it has the registry but not the escrow, they skip the payments. Each is
-skipped without its RPC URL (`ETH_RPC_URL`, `SEPOLIA_RPC_URL`,
+Eden testnet, on local forks, and check that it picks that chain's pair and
+that the registry there knows every platform LibID names. They read, and pay a
+handle nobody holds and refund it after its refund date. Where a chain has no
+code at the addresses, they check only that the library reports it unavailable,
+and skip the rest. Where it has the registry but not the escrow, they skip the
+payments. Each is skipped without its RPC URL (`ETH_RPC_URL`, `SEPOLIA_RPC_URL`,
 `EDEN_RPC_URL`), unless `LIBID_REQUIRE_FORK=true`, which CI sets: then a
 missing URL fails. CI reads Eden testnet's URL from the `EDEN_RPC_URL`
 secret, as chain-configurations keeps it, and without the secret skips the

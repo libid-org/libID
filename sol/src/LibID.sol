@@ -7,18 +7,18 @@ pragma solidity ^0.8.20;
 ///
 /// @dev The contracts sit at the same address on every chain of one
 ///      environment, so the addresses are constants. They name one
-///      libID-contracts deployment, from chain-configurations: the v0.19
-///      IdentityRegistry and the v0.21 HandleEscrow. Each call picks its pair
-///      by `block.chainid`: Sepolia, Arbitrum Sepolia and Eden testnet get the
-///      testnet pair, and every other chain gets the production pair, that of
-///      the mainnets chain-configurations lists. Any other testnet gets the
-///      production pair too, until a release lists it.
+///      libID-contracts deployment, from chain-configurations. This library is
+///      tested against v0.27.0's IdentityRegistry and HandleEscrow. Each call
+///      picks its pair by `block.chainid`: Sepolia, Arbitrum Sepolia and Eden
+///      testnet get the testnet pair, and every other chain gets the production
+///      pair, that of the mainnets chain-configurations lists. Any other testnet
+///      gets the production pair too, until a release lists it.
 ///      Every function is `internal`: it is compiled into the calling
 ///      contract, and there is nothing to deploy or link. Where a contract has
 ///      no code, the functions that need it revert `LibIDUnavailable`: check
 ///      `isAvailable` before reading or gating, and `isEscrowAvailable` before
-///      paying. A platform other than GitHub, X and Google makes every read
-///      and gate revert `UnknownPlatform`.
+///      paying. A platform other than GitHub, X, Google and Telegram makes every
+///      read and gate revert `UnknownPlatform`.
 ///
 ///      A handle is looked up as typed, with only A-Z folded to a-z. A
 ///      leading at-sign or a space makes another handle, which nobody holds.
@@ -44,6 +44,7 @@ library LibID {
     bytes32 internal constant GITHUB = keccak256("github");
     bytes32 internal constant X = keccak256("x");
     bytes32 internal constant GOOGLE = keccak256("google");
+    bytes32 internal constant TELEGRAM = keccak256("telegram");
 
     /// @notice The address the escrow uses for the chain's own coin (EIP-7528).
     address internal constant NATIVE = 0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE;
@@ -140,13 +141,14 @@ library LibID {
     ///         `maxAge` seconds.
     /// @dev Age is counted from the proof's `observedAt`, which the platform
     ///      verifiers set a fixed allowance before the evidence: 5 minutes before
-    ///      the notary signed the session on GitHub and X, and 2 hours before a
-    ///      Google token's expiry. The verifiers accept a session up to an hour
-    ///      old and a token until it expires, so a proof that was just bound can
-    ///      already be up to 65 minutes old on GitHub and X, and up to 2 hours
-    ///      on Google. A smaller `maxAge` rejects honest holders. Any `maxAge` of
-    ///      at least the block time, such as `type(uint256).max`, accepts any
-    ///      age.
+    ///      the notary signed the session on GitHub and X, 5 minutes before
+    ///      Telegram issued its token, and 2 hours before a Google token's
+    ///      expiry. The verifiers accept a session or a Telegram token up to an
+    ///      hour old and a Google token until it expires, so a proof that was
+    ///      just bound can already be up to 65 minutes old on GitHub, X and
+    ///      Telegram, and up to 2 hours on Google. A smaller `maxAge` rejects
+    ///      honest holders. Any `maxAge` of at least the block time, such as
+    ///      `type(uint256).max`, accepts any age.
     function isHolder(address account, bytes32 platformId, string memory handle, uint256 maxAge)
         internal
         view
