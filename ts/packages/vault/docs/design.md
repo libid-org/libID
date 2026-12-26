@@ -121,8 +121,9 @@ have been audited independently, `@noble/post-quantum` only by its author.
   `vault.delete()` leave the passkey there, as it may unlock another device or
   sign elsewhere. Vault only asks for the removal of one that it just created and
   could not set up, where the browser can do that, and not if the lock is wiped or
-  closed or the page left meanwhile, or after a `generate('passkey')` that fails after its prompt.
-  Unlock passkeys carry their creation date, so that users can tell them apart.
+  closed or the page left meanwhile, or after a `generate('passkey')` that fails
+  after its prompt. Unlock passkeys carry their creation date, so that users can
+  tell them apart.
 - **Notifications can get lost** if a tab closes right after a change. Changes
   made to the database by anything but Vault are not announced.
 - **Not tried on real devices yet:** see [Testing](testing.md#real-devices).

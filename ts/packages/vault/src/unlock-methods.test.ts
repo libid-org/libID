@@ -3,7 +3,7 @@ import { hkdf } from '@noble/hashes/hkdf.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { ml_kem768 } from '@noble/post-quantum/ml-kem.js'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { copyBytes, encode, toBase64Url } from './bytes.js'
+import { copyBytes, encode } from './bytes.js'
 import { Lock, type UnlockMethod, Vault } from './index.js'
 import { methodAad } from './protection.js'
 import {
@@ -40,7 +40,6 @@ describe('Unlock methods', { timeout: 30_000 }, () => {
 
   const prompts = () => webauthn.createCalls + webauthn.getCalls
   const types = async (lock: Lock) => (await lock.unlockMethods()).map(({ type }) => type)
-  const lastPasskey = () => toBase64Url(webauthn.credentials.at(-1)!.id)
 
   /** Whether a lock object opened just now unlocks with `method`. */
   async function opens(name: string, method: UnlockMethod): Promise<boolean> {
