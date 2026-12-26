@@ -394,6 +394,8 @@ describe('Unlock methods', { timeout: 30_000 }, () => {
         { ...passkey, [field]: flip(passkey[field]) },
       ]),
       [PASSKEY, { ...passkey, credentialId: flip(passkeyOf(header).credentialId) }],
+      // The key of another passkey, which `add()` would take for this one's
+      [PASSKEY, { ...passkey, publicKeys: [header.wrappingPublicKey.p256] }],
       // Another passkey of the user's
       [
         PASSKEY,

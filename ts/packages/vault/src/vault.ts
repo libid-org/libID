@@ -87,7 +87,7 @@ export class Vault {
   ): Promise<KeyInfo<T>> {
     if (!isKeyTypeName(type)) throw new TypeError(`Unknown key type: ${String(type)}`)
     const kind = keyType(type)
-    const { label, appData } = readKeyOptions(options, kind.takesAppData)
+    const { label, appData } = readKeyOptions(options, kind.takesAppData && 'appData')
     const { signal } = this.#connection
     signal.throwIfAborted()
     const key = await this.#fromKeyType(
@@ -109,7 +109,8 @@ export class Vault {
    * Adopts an existing external key (such as a passkey on a fresh device) into this vault.
    * Starts its prompt before any await. A passkey takes a second prompt, unless it last unlocked or
    * was set up for the lock through the same `Lock`, or the vault already holds it: then the stored
-   * public key is verified against the presented assertion.
+   * public key is verified against the presented assertion. With `unlock`, the prompt that unlocks
+   * the lock is enough. Should adding fail after that, the lock stays unlocked.
    */
   async add<T extends AddableKeyTypeName>(type: T, options?: AddOptions): Promise<KeyInfo<T>> {
     if (!isKeyTypeName(type)) throw new TypeError(`Unknown key type: ${String(type)}`)
@@ -117,10 +118,13 @@ export class Vault {
     if (!kind.canAdd) {
       throw new TypeError(`A key of type ${type} cannot be added, only generated`)
     }
-    const { label } = readKeyOptions(options, false)
+    const { label, unlock } = readKeyOptions(options, 'unlock')
+    if (unlock !== undefined) this.#checkLock(unlock)
     const { signal } = this.#connection
     signal.throwIfAborted()
-    const context = { rpId: this.#unlock.rpId, signal, seen: this.#unlock.seen }
+    const addSeen = unlock !== undefined
+    if (addSeen) await this.#unlock.unlockByPasskey()
+    const context = { rpId: this.#unlock.rpId, signal, seen: this.#unlock.seen, addSeen }
     const presented = await this.#fromKeyType(kind.add(this.#name, context), ADD_FAILED)
     const stored = await readPresented(this.#unlock, this.#name, type, presented)
     if (stored) return keyInfo(stored) as KeyInfo<T>
@@ -187,10 +191,7 @@ export class Vault {
       rpId: this.#unlock.rpId,
       signal,
       unlockWith: (lock, credentialId, ask) => {
-        // Whoever has only the vault must not be able to unlock it.
-        if (!(lock instanceof Lock) || internalsOf(lock).unlock !== this.#unlock) {
-          throw new TypeError('unlock must be the lock of this vault')
-        }
+        this.#checkLock(lock)
         return this.#unlock.unlockWith(credentialId, ask)
       },
     }
@@ -214,6 +215,13 @@ export class Vault {
     }
     const deleted = await this.#unlock.transact('readwrite', (tx) => deleteKeyRecord(tx, record))
     if (deleted) this.#changes.notify()
+  }
+
+  /** Whoever has only the vault must not be able to unlock it. */
+  #checkLock(lock: unknown): void {
+    if (!(lock instanceof Lock) || internalsOf(lock).unlock !== this.#unlock) {
+      throw new TypeError('unlock must be the lock of this vault')
+    }
   }
 
   #readKeyRef(key: unknown): { id: unknown; type: unknown; fields: Fields } {

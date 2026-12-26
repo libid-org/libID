@@ -70,7 +70,7 @@ both validated on open):
 | Store | Key | Record contents | Integrity check |
 |---|---|---|---|
 | `meta` | `'header'` | Unprotected: `{ v: 1, kind: 'none', id, key }` | Strict shape, 16-byte random `id`, exact `CryptoKey` type/extractability/algorithm/usages. |
-| `meta` | `'header'` | Protected: `{ v: 1, kind: 'protected', id, wrappingPublicKey: { p256, mlKem768 }, methods }`, with one or more methods `{ v: 1, type: 'passkey', salt, credentialId, rpId, ...wrapped }` and at most one `{ v: 1, type: 'password', salt, memory, passes, key, ...wrapped }`, where `wrapped` is `{ p256Iv, wrappedP256PrivateKey, mlKemIv, wrappedMlKemSeed }` | Strict shape, bounded Argon2id parameters, exact `CryptoKey` attributes, on-curve P-256 SPKI, valid FIPS 203 §7.2 ML-KEM-768 modulus check; on `unlock()`, AES-GCM AAD over the lock's `id` and public keys and the method's fields, and the unwrapped seed checked against `mlKem768`. Keys without a header -> `corrupted`. |
+| `meta` | `'header'` | Protected: `{ v: 1, kind: 'protected', id, wrappingPublicKey: { p256, mlKem768 }, methods }`, with one or more methods `{ v: 1, type: 'passkey', salt, credentialId, rpId, publicKeys, ...wrapped }` and at most one `{ v: 1, type: 'password', salt, memory, passes, key, ...wrapped }`, where `wrapped` is `{ p256Iv, wrappedP256PrivateKey, mlKemIv, wrappedMlKemSeed }` | Strict shape, bounded Argon2id parameters, exact `CryptoKey` attributes, on-curve P-256 SPKI, valid FIPS 203 §7.2 ML-KEM-768 modulus check; on `unlock()`, AES-GCM AAD over the lock's `id` and public keys and the method's fields, and the unwrapped seed checked against `mlKem768`. Keys without a header -> `corrupted`. |
 | `keys` | `[vault, id]` | Sealed key: `{ v: 1, vault, id, type, publicKey, createdAt, label?, sealed: { iv, ciphertext, kem? } }`, with `kem: { ephemeralPublicKey, kemCiphertext }` in a protected lock | `id = base64url(SHA-256(encode('vault/v1/key-id', vault, type, publicKey)))` verified on `list()`; `vault` is the vault's name; AAD binds every stored field; post-sign verification catches key substitution. |
 | `keys` | `[vault, id]` | Passkey key: `{ v: 1, vault, id, type, publicKey, credentialId, rpId, appData?, createdAt, label? }` | `id = base64url(SHA-256(encode('vault/v1/key-id', vault, type, credentialId)))` verified on `list()`; P-256 SPKI validated on read; ES256 assertion + UV + origin + challenge verified on `sign()` and `add()`. |
 
@@ -93,7 +93,7 @@ Protected lock: hybrid wrapping key pair (ECDH P-256, FIPS 203 ML-KEM-768)
      ├─ KEK_p256  = HKDF-SHA-256(secret, salt, encode('vault/v1/unlock/p256'))  → AES-256-GCM wrapKey('pkcs8')
      ├─ KEK_mlkem = HKDF-SHA-256(secret, salt, encode('vault/v1/unlock/mlkem')) → AES-256-GCM encrypt(64B seed)
      └─ AAD = encode('vault/v1/header', method.v, id, wrappingPublicKey.p256, wrappingPublicKey.mlKem768,
-                     type, salt, passkey: credentialId, rpId | password: memory, passes)
+                     type, salt, passkey: credentialId, rpId, ...publicKeys | password: memory, passes)
 
 Per-key hybrid sealing:
   1. Ephemeral WebCrypto ECDH P-256 keypair → non-extractable HKDF base key (ecdhSecret never enters JS)
@@ -166,9 +166,19 @@ neither reads nor writes a key record, and the two stay independent: `delete()`
 removes the key, and `removeUnlockMethod()` the method. Vault asks for PRF
 whenever it creates a passkey, since some authenticators enable it only then.
 
-The lock remembers, in memory only, what the passkey that it last created or was
-unlocked with said about its public key: the key itself, or a signature. For
-that passkey, `add()` therefore needs no second assertion.
+An unlock method stores what is known of the passkey's public key when it is set
+up, in `publicKeys`: the key itself if the passkey was just created, or the two
+that one signature leaves possible. They are public, and bound by the AAD, so a
+method edited to name another key no longer unlocks.
+The signature that unlocks the lock then leaves one key. So with
+`{ unlock: lock }`, `add()` stores the passkey that unlocks the lock as a key
+with that one prompt, or without any if it has unlocked the lock before. If the
+authenticator left out the user handle, or the browser gave no public key at
+creation, it prompts again.
+
+The `Lock` remembers all that in memory. Without `{ unlock }`, `add()` still has
+the user pick a passkey, but needs no second assertion if it is the one that last
+unlocked the lock or was set up for it.
 
 Such a passkey can sign and unlock with one prompt: with `{ unlock: lock }`,
 `sign()` asks for the PRF output together with the signature. It unlocks the

@@ -9,6 +9,7 @@ import {
   type SignatureOf,
   type SignOptionsOf,
 } from './key-types.js'
+import type { Lock } from './lock.js'
 import { corrupted } from './readers.js'
 import { isLabel, keyId, MAX_LABEL_LENGTH, parseKeyRecord } from './records.js'
 import { getKeyRecord } from './storage.js'
@@ -67,9 +68,15 @@ export interface KeyList {
 export interface AddOptions {
   /** Well-formed UTF-16 string of 1 to 256 code units; immutable after creation. */
   readonly label?: string
+  /**
+   * Add the passkey that unlocks this, the lock of the vault, by the same prompt. If a passkey
+   * unlocked it before, that one is added without a prompt. Another passkey needs a call without
+   * this.
+   */
+  readonly unlock?: Lock
 }
 
-export type GenerateOptions<T extends KeyTypeName = KeyTypeName> = AddOptions &
+export type GenerateOptions<T extends KeyTypeName = KeyTypeName> = Pick<AddOptions, 'label'> &
   (T extends AppDataKeyTypeName
     ? {
         /**
@@ -109,12 +116,12 @@ export async function readPresented(
 /** Validates what an app may set on a new key; `appData` is a copy. */
 export function readKeyOptions(
   options: unknown = {},
-  takesAppData: boolean,
-): { readonly label?: string; readonly appData?: Bytes } {
+  takes?: 'appData' | 'unlock' | false,
+): { readonly label?: string; readonly appData?: Bytes; readonly unlock?: unknown } {
   if (typeof options !== 'object' || options === null || Array.isArray(options)) {
     throw new TypeError('options must be an object')
   }
-  const { label, appData, ...others } = options as Record<string, unknown>
+  const { label, appData, unlock, ...others } = options as Record<string, unknown>
   const [unknown] = Object.keys(others)
   if (unknown !== undefined) throw new TypeError(`Unknown option: ${unknown}`)
   if (label !== undefined && !isLabel(label)) {
@@ -122,8 +129,10 @@ export function readKeyOptions(
       `A label must be a well-formed string of 1 to ${MAX_LABEL_LENGTH} UTF-16 code units`,
     )
   }
-  if (appData === undefined) return label === undefined ? {} : { label }
-  if (!takesAppData) throw new TypeError('appData is only for a new passkey')
+  if (unlock !== undefined && takes !== 'unlock') throw new TypeError('unlock is only for add()')
+  const read = { ...(label !== undefined && { label }), ...(unlock !== undefined && { unlock }) }
+  if (appData === undefined) return read
+  if (takes !== 'appData') throw new TypeError('appData is only for a new passkey')
   if (
     !isUint8Array(appData) ||
     appData.byteLength < 1 ||
@@ -131,7 +140,7 @@ export function readKeyOptions(
   ) {
     throw new TypeError(`appData must be a Uint8Array of 1 to ${MAX_APP_DATA_LENGTH} bytes`)
   }
-  return { ...(label !== undefined && { label }), appData: copyBytes(appData) }
+  return { ...read, appData: copyBytes(appData) }
 }
 
 export function keyInfo(record: KeyRecord<KeyTypeName>): KeyInfo {

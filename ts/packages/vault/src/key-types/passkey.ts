@@ -14,7 +14,14 @@ import type { Lock } from '../lock.js'
 import { isP256Spki, P256_SPKI_PREFIX, p256PointToSpki } from '../p256-spki.js'
 import { corrupted, readMinBytes } from '../readers.js'
 import { randomBytes } from '../seal.js'
-import type { AddContext, AlsoUnlock, KeyType, NewKey, PresentedKey } from '../types.js'
+import type {
+  AddContext,
+  AlsoUnlock,
+  KeyType,
+  NewKey,
+  PresentedKey,
+  SeenPasskey,
+} from '../types.js'
 import {
   creationOptions,
   isRpId,
@@ -209,10 +216,16 @@ export const passkey: PasskeyKeyType = {
  */
 async function presentPasskey(
   vault: string,
-  { rpId, signal: closing, seen }: AddContext,
+  { rpId, signal: closing, seen, addSeen }: AddContext,
 ): Promise<PresentedKey<PasskeyPart>> {
+  if (addSeen && seen?.userHandle) {
+    const [publicKey, other] = seen.publicKeys()
+    if (publicKey && !other) return seenPasskey(vault, seen, seen.userHandle, publicKey)
+  }
   const challenge = randomChallenge()
-  const answer = await prompt(
+  // Right after unlocking, the page may not have the focus back.
+  const ask = addSeen ? secondPrompt : prompt
+  const answer = await ask(
     (signal) =>
       navigator.credentials.get({
         publicKey: { rpId, challenge, userVerification: 'required' },
@@ -222,14 +235,9 @@ async function presentPasskey(
   )
   const first = readAssertion(answer)
   const userHandle = first.userHandle ?? new Uint8Array()
-  const mark = userHandle.subarray(0, MARK_LENGTH)
-  if (!equalBytes(mark, vaultMark(vault)) && !equalBytes(mark, UNLOCK_MARK)) {
-    throw new VaultError('not-found', 'The presented passkey does not belong to this vault')
-  }
+  const appData = appDataFor(vault, userHandle)
   failAdd(checkAssertion(first, first.credentialId, challenge, rpId, 'The presented passkey'))
   const { credentialId } = first
-  const carried = readAppData(userHandle)
-  const appData = carried.byteLength > 0 ? carried : undefined
   return {
     identity: credentialId,
     // Authenticate an already-stored record against the live assertion we just received.
@@ -270,6 +278,34 @@ async function presentPasskey(
       return newPasskeyKey(publicKey, { credentialId, rpId, appData })
     },
   }
+}
+
+/** The passkey that unlocked the lock, whose public key two prompts have settled by now. */
+function seenPasskey(
+  vault: string,
+  { credentialId, rpId }: SeenPasskey,
+  userHandle: Bytes,
+  publicKey: Bytes,
+): PresentedKey<PasskeyPart> {
+  const appData = appDataFor(vault, userHandle)
+  return {
+    identity: credentialId,
+    verifyStored: (record) =>
+      equalBytes(record.publicKey, publicKey) &&
+      record.rpId === rpId &&
+      carries(userHandle, record.appData),
+    complete: async () => newPasskeyKey(publicKey, { credentialId, rpId, appData }),
+  }
+}
+
+/** What a passkey carries for the app, once it is seen to be one that `vault` may add. */
+function appDataFor(vault: string, userHandle: Bytes): Bytes | undefined {
+  const mark = userHandle.subarray(0, MARK_LENGTH)
+  if (!equalBytes(mark, vaultMark(vault)) && !equalBytes(mark, UNLOCK_MARK)) {
+    throw new VaultError('not-found', 'The presented passkey does not belong to this vault')
+  }
+  const appData = readAppData(userHandle)
+  return appData.byteLength > 0 ? appData : undefined
 }
 
 /** A passkey as a key to store. Nothing in it is secret. */

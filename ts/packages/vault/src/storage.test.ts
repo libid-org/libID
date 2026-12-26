@@ -268,7 +268,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     const { wrappingPublicKey } = protectedHeader
     const passkey = passkeyOf(protectedHeader)
     const { salt: _salt, ...withoutSalt } = passkey
-    const { credentialId: _id, rpId: _rpId, type: _type, ...wrapped } = passkey
+    const { credentialId: _id, rpId: _rpId, publicKeys, type: _type, ...wrapped } = passkey
     const hmac = (extractable: boolean, usages: KeyUsage[], length = 256, hash = 'SHA-256') =>
       crypto.subtle.generateKey({ name: 'HMAC', hash, length }, extractable, usages)
     const password = {
@@ -292,6 +292,9 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       [{ ...passkey, v: 0 }],
       [{ ...passkey, rpId: '' }],
       [{ ...passkey, extra: 1 }],
+      [{ ...passkey, publicKeys: undefined }],
+      [{ ...passkey, publicKeys: [new Uint8Array(91)] }],
+      [{ ...passkey, publicKeys: Array(3).fill(publicKeys[0]) }],
       [{ ...passkey, credentialId: new Uint8Array(1024) }],
       [{ ...passkey, wrappedMlKemSeed: new Uint8Array(16) }],
       [passkey, { ...passkey, p256Iv: new Uint8Array(11) }],
@@ -690,9 +693,10 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       salt,
       credentialId: copyBytes(new Uint8Array([5, 6])),
       rpId: 'a.b',
+      publicKeys: [copyBytes(new Uint8Array([10])), copyBytes(new Uint8Array([11]))],
     })
     expect(toHex(passkey)).toBe(
-      `${headerPart}07706173736b657902000000020708020000000205060100000003612e62`,
+      `${headerPart}07706173736b657902000000020708020000000205060100000003612e6202000000010a02000000010b`,
     )
     const password = methodAad(header, {
       v: 1,

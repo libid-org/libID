@@ -391,6 +391,130 @@ describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
     }
   })
 
+  it('unlocks the lock and adds its passkey as a key with one prompt', async () => {
+    const name = uniqueDbName('unlock-add')
+    const [old, created] = [uniqueDbName('unlock-add-old'), uniqueDbName('unlock-add-created')]
+    const owner = await Lock.open({ name: old })
+    const made = await new Vault(owner, VAULT).generate('passkey', { appData: ACCOUNT })
+    owner.close()
+
+    /** Adds the passkey of `lock`, and returns the key and how many prompts that took. */
+    const add = async (lock: Lock, vault = VAULT) => {
+      const before = prompts()
+      const key = await new Vault(lock, vault).add('passkey', { label: 'mine', unlock: lock })
+      return [key, prompts() - before] as const
+    }
+    for (const [database, use, prf] of [
+      [created, undefined, 'inline'],
+      [`${created}-two-step`, undefined, 'two-step'],
+      [name, 'existing', 'inline'],
+      [`${name}-named`, made, 'inline'],
+    ] as const) {
+      webauthn.config.prfMode = prf
+      if (use) webauthn.config.forceCredentialId = made.credentialId
+      const lock = await Lock.open({ name: database, requireProtection: true })
+      await lock.protect({ type: 'passkey', ...(use && { use }) })
+      const [stored] = await lock.unlockMethods()
+      if (stored?.type !== 'passkey') throw new Error('No passkey')
+      // Protecting is another matter: it takes a prompt of its own
+      webauthn.config.forceCredentialId = stored.credentialId
+      const [key, count] = await add(lock)
+      expect(count).toBe(1)
+      expect(key.credentialId).toEqual(stored.credentialId)
+      expect(key.appData).toEqual(use && ACCOUNT)
+      expect(await signs(lock, key)).toBe(true)
+      await new Vault(lock, VAULT).delete(key)
+      lock.close()
+
+      const later = await Lock.open({ name: database })
+      const get = vi.spyOn(navigator.credentials, 'get').mockClear()
+      const adding = add(later)
+      expect(get).toHaveBeenCalledTimes(1) // Before any await, so within the user gesture
+      const [again, once] = await adding
+      expect(once).toBe(1)
+      expect({ ...again, createdAt: key.createdAt }).toEqual(key)
+      expect(await later.state()).toBe('unlocked')
+      expect(await signs(later, again)).toBe(true)
+
+      // Unlocked by it, it takes none, whether or not the vault has it
+      expect(await add(later)).toEqual([again, 0])
+      await new Vault(later, VAULT).delete(again)
+      const [readded, none] = await add(later)
+      expect([readded.id, none]).toEqual([key.id, 0])
+      // One of a vault stays in that vault, and what a lock created can be in any
+      const elsewhere = add(later, 'elsewhere')
+      if (use) await expect(elsewhere).rejects.toMatchObject({ code: 'not-found' })
+      else expect((await elsewhere)[1]).toBe(0)
+      expect(await later.state()).toBe('unlocked')
+
+      // Without the option, the user picks one
+      const before = prompts()
+      webauthn.config.forceCredentialId = key.credentialId
+      await new Vault(later, VAULT).add('passkey')
+      expect(prompts() - before).toBe(1)
+      later.close()
+    }
+
+    // A record that does not match is noticed even without a prompt
+    const lock = await Lock.open({ name })
+    const [key] = await add(lock)
+    const record = (await readRawKey(name, VAULT, key.id)) as object
+    const publicKey = webauthn.credentials.find(({ id }) => !equalBytes(id, key.credentialId))!
+    for (const edit of [
+      { publicKey: publicKey.publicKeySpki },
+      { rpId: 'other.example' },
+      { appData: new Uint8Array(1) },
+    ]) {
+      await putRawKey(name, { ...record, ...edit })
+      await expect(add(lock)).rejects.toMatchObject({ code: 'corrupted' })
+    }
+
+    // Nothing is left to go by after a wipe
+    await lock.wipe()
+    await lock.protect(HORSE)
+    webauthn.config.forceCredentialId = made.credentialId
+    expect((await add(lock))[1]).toBe(2)
+    lock.close()
+  })
+
+  it('prompts again if the unlocking passkey does not say which key it is', async () => {
+    const name = uniqueDbName('unlock-add-silent')
+    const protecting = await Lock.open({ name })
+    await protecting.protect()
+    protecting.close()
+    webauthn.config.omitUserHandle = true
+    const lock = await Lock.open({ name })
+    const vault = new Vault(lock, VAULT)
+    const before = prompts()
+    const key = await vault.add('passkey', { unlock: lock })
+    expect(prompts() - before).toBe(2)
+    expect(equalBytes(key.publicKey, last().publicKeySpki)).toBe(true)
+    lock.close()
+  })
+
+  it('adds nothing with a lock that no passkey unlocks, or that is not the one of the vault', async () => {
+    const lock = await Lock.open({ name: uniqueDbName('unlock-add-refused') })
+    const other = await Lock.open({ name: uniqueDbName('unlock-add-other') })
+    const vault = new Vault(lock, VAULT)
+    const add = (unlock: unknown) => vault.add('passkey', { unlock: unlock as Lock })
+    for (const bad of [other, null, true, {}]) await expect(add(bad)).rejects.toThrow(TypeError)
+    // @ts-expect-error only for add()
+    await expect(vault.generate('passkey', { unlock: lock })).rejects.toThrow(TypeError)
+    await expect(add(lock)).rejects.toMatchObject({ code: 'unprotected' })
+    await lock.protect(HORSE)
+    lock.lock()
+    await expect(add(lock)).rejects.toMatchObject({ code: 'not-found' })
+    expect(prompts()).toBe(0)
+
+    await lock.addUnlockMethod(HORSE, { type: 'passkey' })
+    webauthn.config.nextGetError = new DOMException('Closed', 'NotAllowedError')
+    await expect(add(lock)).rejects.toMatchObject({ code: 'cancelled' })
+    expect(await lock.state()).toBe('locked')
+    expect((await vault.list()).keys).toEqual([])
+    lock.close()
+    other.close()
+  })
+
   it('takes one prompt to protect a new device with a passkey there is, and one to add it', async () => {
     const old = await Lock.open({ name: uniqueDbName('old') })
     const made = await new Vault(old, VAULT).generate('passkey', { appData: ACCOUNT })

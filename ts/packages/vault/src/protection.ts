@@ -122,7 +122,6 @@ export async function presentUnlockPasskey(
 /** Has a passkey with PRF output `result` unlock, and wipes that. */
 async function passkeySecret(
   seen: SeenPasskey,
-  rpId: string,
   result: unknown,
 ): Promise<UnlockSecret<PasskeyIdentity>> {
   if (result === undefined) {
@@ -134,7 +133,8 @@ async function passkeySecret(
       type: 'passkey',
       salt: randomBytes(SALT_LENGTH),
       credentialId: seen.credentialId,
-      rpId,
+      rpId: seen.rpId,
+      publicKeys: seen.publicKeys(),
     },
     secret: await importPrfSecret(result),
     seen,
@@ -182,7 +182,7 @@ export async function createUnlockPasskey(
       return await unlockWithPasskey(credentialId, lockId, context, secondPrompt)
     }
     const publicKeys = () => [publicKey() ?? []].flat()
-    return await passkeySecret({ credentialId, publicKeys }, rpId, result)
+    return await passkeySecret({ credentialId, rpId, publicKeys }, result)
   } catch (error) {
     wipePrfResult(result)
     if (created) forgetCredential(rpId, created)
@@ -206,7 +206,7 @@ export async function unlockWithPasskey(
     wipePrfResult(result)
     throw new VaultError('unavailable', 'The prompt was answered by another passkey')
   }
-  return passkeySecret(seen, context.rpId, result)
+  return passkeySecret(seen, result)
 }
 
 /** Sets up `password` as a new unlock method. */
@@ -283,8 +283,14 @@ async function assertUnlock(
   const clientDataJSON = new Uint8Array(credential.response.clientDataJSON)
   const signature = new Uint8Array(credential.response.signature)
   const signed = signedBytes({ authenticatorData: authData, clientDataJSON, signature })
-  const credentialId = new Uint8Array(credential.rawId)
-  return { seen: { credentialId, publicKeys: () => publicKeyCandidates(signed) }, result }
+  const { userHandle } = credential.response
+  const seen = {
+    credentialId: new Uint8Array(credential.rawId),
+    rpId,
+    userHandle: userHandle ? new Uint8Array(userHandle) : undefined,
+    publicKeys: () => publicKeyCandidates(signed),
+  }
+  return { seen, result }
 }
 
 /**
@@ -430,7 +436,7 @@ export function methodAad(
     identity.type,
     identity.salt,
     ...(identity.type === 'passkey'
-      ? [identity.credentialId, identity.rpId]
+      ? [identity.credentialId, identity.rpId, ...identity.publicKeys]
       : [identity.memory, identity.passes]),
   )
 }

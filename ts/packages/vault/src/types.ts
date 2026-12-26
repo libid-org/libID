@@ -34,6 +34,11 @@ export interface PasskeyIdentity {
   readonly credentialId: Bytes
   /** Relying party ID the passkey belongs to. */
   readonly rpId: string
+  /**
+   * The public key, or the two that the signature it was set up with leaves possible, so that the
+   * next signature says enough to add the passkey as a key. Empty if the browser gave none.
+   */
+  readonly publicKeys: readonly Bytes[]
 }
 
 /** How an unlock password is turned into a secret. */
@@ -97,17 +102,22 @@ export interface PromptContext {
   readonly signal: AbortSignal
 }
 
-/** What a passkey said about its public key when it was asked to unlock. */
+/** What is known of a passkey since it was set up to unlock, or last did. */
 export interface SeenPasskey {
   readonly credentialId: Bytes
-  /** The public key, or the few that its signature leaves possible. */
-  publicKeys(): Bytes[]
+  readonly rpId: string
+  /** Not there before it has signed, and an authenticator may leave it out. */
+  readonly userHandle?: Bytes | undefined
+  /** The public key, or the few that its signatures leave possible. */
+  publicKeys(): readonly Bytes[]
 }
 
 /** What a key type needs to add a key that exists already. */
 export interface AddContext extends PromptContext {
-  /** The passkey that last unlocked the lock, which takes one prompt less to add. */
+  /** A passkey of the lock, which takes one prompt less to add. */
   readonly seen: SeenPasskey | undefined
+  /** Whether to add that one, without a prompt if enough is known of it. */
+  readonly addSeen: boolean
 }
 
 /** Has a prompt for a signature unlock the lock as well. */

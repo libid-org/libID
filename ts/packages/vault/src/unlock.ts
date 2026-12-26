@@ -69,7 +69,7 @@ export class Unlock {
   /** Aborted by `lock()`: work started before it must not leave the lock unlocked. */
   #session = new AbortController()
   #unlocking: Promise<void> | undefined
-  /** The passkey that last unlocked the lock or was set up for it. Nothing in it is secret. */
+  /** The passkey that last opened the lock or was set up for it. Nothing in it is secret. */
   seen: SeenPasskey | undefined
 
   constructor(connection: Connection, rpId: string, requireProtection = false) {
@@ -235,6 +235,11 @@ export class Unlock {
     return unlocking
   }
 
+  /** Unlocks with a passkey, if it is locked. Starts the prompt before any await as `unlock()` does. */
+  async unlockByPasskey(): Promise<void> {
+    if (!this.#privateKey) await this.unlock({ type: 'passkey', external: false })
+  }
+
   async #unlock(request: UnlockRequest, session: AbortSignal): Promise<void> {
     if (this.#privateKey || !this.#pinned) await this.header(session)
     session.throwIfAborted()
@@ -274,7 +279,12 @@ export class Unlock {
   /** Unwraps the private key with a method the user presented. */
   async open({ lock, method, seen, secret }: PresentedMethod): Promise<WrappingPrivateKey> {
     const privateKey = await unwrapWrappingKey(secret, lock, method)
-    if (seen) this.seen = seen
+    if (seen && method.type === 'passkey' && method.publicKeys.length > 0) {
+      const isStored = (key: Bytes) => method.publicKeys.some((other) => equalBytes(key, other))
+      this.seen = { ...seen, publicKeys: () => seen.publicKeys().filter(isStored) }
+    } else if (seen) {
+      this.seen = seen
+    }
     return privateKey
   }
 
@@ -392,6 +402,7 @@ export class Unlock {
   reset(reason?: unknown): void {
     this.lock(reason)
     this.#pinned = undefined
+    this.seen = undefined
   }
 }
 

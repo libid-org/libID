@@ -134,11 +134,16 @@ function readPublicKey(value: unknown, name: string, type: KeyTypeName): Bytes {
   return bytes
 }
 
+function parseP256(value: unknown, name: string): Bytes {
+  const key = readBytes(value, name)
+  if (!isP256Spki(key)) throw corrupted(name)
+  return key
+}
+
 function parseWrappingPublicKey(value: unknown): WrappingPublicKey {
   const obj = readObject(value, 'header.wrappingPublicKey')
   assertOnlyFields(obj, 'header.wrappingPublicKey', ['p256', 'mlKem768'])
-  const p256 = readBytes(obj.p256, 'header.wrappingPublicKey.p256')
-  if (!isP256Spki(p256)) throw corrupted('header.wrappingPublicKey.p256')
+  const p256 = parseP256(obj.p256, 'header.wrappingPublicKey.p256')
   const mlKem768 = readBytes(
     obj.mlKem768,
     'header.wrappingPublicKey.mlKem768',
@@ -234,17 +239,28 @@ function parseUnlockIdentity(method: Fields, name: string): UnlockIdentity {
   const v = readVersion(method.v, `${name}.v`, UNLOCK_METHOD_VERSION)
   const { type } = method
   if (type === 'passkey') {
-    assertOnlyFields(method, name, ['v', 'type', 'salt', 'credentialId', 'rpId', ...WRAPPED_FIELDS])
+    assertOnlyFields(method, name, [
+      'v',
+      'type',
+      'salt',
+      'credentialId',
+      'rpId',
+      'publicKeys',
+      ...WRAPPED_FIELDS,
+    ])
     const credentialId = readMinBytes(method.credentialId, `${name}.credentialId`, 1)
     if (credentialId.byteLength > MAX_CREDENTIAL_ID_LENGTH) throw corrupted(`${name}.credentialId`)
     const { rpId } = method
     if (!isRpId(rpId)) throw corrupted(`${name}.rpId`)
+    const { publicKeys } = method
+    if (!Array.isArray(publicKeys) || publicKeys.length > 2) throw corrupted(`${name}.publicKeys`)
     return {
       v,
       type,
       salt: readBytes(method.salt, `${name}.salt`, SALT_LENGTH),
       credentialId,
       rpId,
+      publicKeys: Array.from(publicKeys, (key) => parseP256(key, `${name}.publicKeys`)),
     }
   }
   if (type !== 'password') throw unknownName(type, `${name}.type`)
