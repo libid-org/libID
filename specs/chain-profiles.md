@@ -400,11 +400,15 @@ address of its factory wallet at salt 0, deployed or not.
   one that fails or answers in another shape, is no factory wallet.
   `WalletRegistry` MUST NOT accept a release because its caller supplied too
   little gas for this check. It MAY reject a login for that reason; the same
-  login passes again with more gas. Necessity: a link can put any contract
-  in a record, so what that contract states proves nothing, and its failure
-  must not stop the release that takes the identity off it; and a submitter
-  who could make the check fail would release an identity from a factory
-  wallet (REQ-CHAIN-07K).
+  login passes again with more gas. `WalletRegistry` MAY limit the gas of
+  this check. Every release of the wallet MUST answer within that limit on
+  every chain it runs on. Necessity: a link can put any contract in a
+  record, so what that contract states proves nothing, and its failure must
+  not stop the release that takes the identity off it; one that burns its
+  gas would make that release dear, and a wallet that needs more than the
+  limit would count as no factory wallet; and a submitter who could make the
+  check fail would release an identity from a factory wallet
+  (REQ-CHAIN-07K).
 - REQ-CHAIN-07I (upholds SP-BIND-01):
   `WalletRegistry` MUST offer a call, without a proof, that clears the
   wallet of a record when that wallet is the caller, and that does nothing
@@ -659,9 +663,10 @@ The same vector is in libID-contracts
   started over. Neither can spend a release that stands alone first, under
   its own domain or another. A release is rejected for a record without a
   wallet, for a factory wallet of the identity or of another one at any gas
-  limit, from another submitter, with another `wallet`, with a `key`, and
-  when it is not newer than the record. A link older than the release is
-  rejected after it.
+  limit of the transaction, from another submitter, with another `wallet`,
+  with a `key`, and when it is not newer than the record. A link older than
+  the release is rejected after it. The answer of a factory wallet stays
+  within the registry's gas limit, if it has one.
 - TEST-CHAIN-13 (exercises REQ-CHAIN-07L, REQ-CHAIN-07M):
   A bind call under `libid.bind-wallet` from the identity's current wallet
   binds the identity to it, alone and from an Operation List that also
