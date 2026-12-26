@@ -1,5 +1,5 @@
 import { isG1 } from './crs.js'
-import { matchesPin, type PartialBody, validateResponse } from './download.js'
+import { matchesPin, type PartialBody, sha256Hex, validateResponse } from './download.js'
 import type { AssetRequest } from './index.js'
 import { requestKey } from './keys.js'
 
@@ -11,6 +11,18 @@ export function forRequest(stored: Response, spec: AssetRequest): Response {
   return spec.range ? new Response(stored.body, { status: 206, headers: stored.headers }) : stored
 }
 
+/** Ends when the last stored copy that was asked for has its sum. */
+let lastSum: Promise<unknown> = Promise.resolve()
+
+/** The SHA-256 of a stored copy. A copy is held whole while it is summed, so they take turns. */
+function summed(stored: Response): Promise<string> {
+  const sum = lastSum.then(async () =>
+    sha256Hex(new Uint8Array(await stored.clone().arrayBuffer())),
+  )
+  lastSum = sum.catch(() => {})
+  return sum
+}
+
 /** A validated stored copy, or undefined after evicting an invalid entry. */
 async function cachedResponse(
   cache: Cache,
@@ -19,8 +31,6 @@ async function cachedResponse(
 ): Promise<Response | undefined> {
   const hit = await cache.match(key)
   if (!hit) return
-  // Complete bodies were checked and length-tagged before cache.put; both ordinary and ranged
-  // hits stream directly without rereading or copying the body.
   try {
     if (
       hit.redirected ||
@@ -31,6 +41,9 @@ async function cachedResponse(
       (spec.bytes !== undefined && hit.headers.get('content-length') !== String(spec.bytes))
     )
       throw new Error('Invalid cached asset')
+    // The stored response itself answers: a browser can keep compiled code with it.
+    if (spec.sha256 !== undefined && (await summed(hit)) !== spec.sha256)
+      throw new Error('Cached asset does not match its pin')
     const response = forRequest(hit, spec)
     validateResponse(response, spec)
     return response

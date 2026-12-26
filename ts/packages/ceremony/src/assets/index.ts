@@ -9,6 +9,8 @@ export interface AssetRequest {
   range?: string
   bytes?: number
   mime?: string
+  /** The hex SHA-256 of the whole decoded file. */
+  sha256?: string
   /** Prefetched once the profile's other requests have arrived. */
   later?: true
   /** Bytes on the wire to a browser that accepts Brotli, for scheduling. */

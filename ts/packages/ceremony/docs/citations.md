@@ -54,7 +54,7 @@ with `pnpm exec vitest run src/testing/traceability.test.ts -u`.
 | LIBID-ASSET-016 | [build/distribution.test.ts](../build/distribution.test.ts) |
 | LIBID-ASSET-017 | [e2e/assets.spec.ts](../e2e/assets.spec.ts) |
 | LIBID-ASSET-018 | [build/loaders.test.ts](../build/loaders.test.ts) |
-| LIBID-ASSET-019 | [src/assets/cache.test.ts](../src/assets/cache.test.ts) |
+| LIBID-ASSET-019 | [build/distribution.test.ts](../build/distribution.test.ts), [src/assets/cache.test.ts](../src/assets/cache.test.ts) |
 | LIBID-ASSET-020 | [e2e/assets.spec.ts](../e2e/assets.spec.ts), [src/assets/registration.test.ts](../src/assets/registration.test.ts) |
 | LIBID-ASSET-021 | [build/distribution.test.ts](../build/distribution.test.ts), [e2e/assets.spec.ts](../e2e/assets.spec.ts), [src/assets/cache.test.ts](../src/assets/cache.test.ts), [src/assets/rootWorker.test.ts](../src/assets/rootWorker.test.ts) |
 | LIBID-ASSET-022 | [build/assetPlugin.test.ts](../build/assetPlugin.test.ts), [build/assets.test.ts](../build/assets.test.ts), [build/distribution.test.ts](../build/distribution.test.ts), [e2e/runtime.spec.ts](../e2e/runtime.spec.ts), [src/barretenberg/engine.worker.test.ts](../src/barretenberg/engine.worker.test.ts) |

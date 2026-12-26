@@ -161,7 +161,7 @@ test('Prover documents modulepreload their one static chunk without preloading l
   )
 })
 
-test('static artifact has complete bodies, immutable policies, exact subsets and valid sidecars [LIBID-ASSET-001] [LIBID-ASSET-023] [LIBID-ASSET-008] [LIBID-ASSET-011] [LIBID-ASSET-012] [LIBID-PROVER-005]', () => {
+test('static artifact has complete bodies, immutable policies, exact subsets and valid sidecars [LIBID-ASSET-001] [LIBID-ASSET-019] [LIBID-ASSET-023] [LIBID-ASSET-008] [LIBID-ASSET-011] [LIBID-ASSET-012] [LIBID-PROVER-005]', () => {
   // smol-toml returns null-prototype tables; deep equality compares prototypes too.
   const config = structuredClone(parse(readFileSync(join(out, 'sws.toml'), 'utf8')))
   assert.equal((config.general as TomlTable)['text-charset'], false)
@@ -254,6 +254,11 @@ test('static artifact has complete bodies, immutable policies, exact subsets and
     assert.deepEqual(later(new RegExp(`/${name}$`)), [true])
   for (const list of [google, github, telegram]) assert.ok(!list.some((r) => r.later))
   assert.ok(!metadata.allowedRequests.some((r) => 'later' in r))
+  // The Worker compares each stored copy with the SHA-256 of the file as published.
+  assert.deepEqual(
+    metadata.allowedRequests.map(({ url, sha256 }) => [url, sha256]),
+    metadata.allowedRequests.map(({ url }) => [url, hash(readFileSync(join(out, 'public', url)))]),
+  )
   for (const extension of ['br', 'gz'])
     assert.ok(existsSync(join(out, 'public', `${wasm.url}.${extension}`)))
   assert.ok(x.some((r) => r.url.endsWith('/tlsn_wasm.js')))
