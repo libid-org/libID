@@ -28,7 +28,7 @@
 //   - Models the split-origin deployment (`bridgeOrigin != ccdpOrigin`,
 //     `specs/ccdp.md:1032-1037`), where Bridge ("bridge") and CCDP ("ccdp") are
 //     distinct browser origins; same-origin Bridge (`ceremony.ts:234-236`) is
-//     documented in `formal/README.md`.
+//     documented in `formal/popup/README.md`.
 //   - Models the notarized proving profile (abstracting the six X/GitHub proving
 //     operations at `specs/ccdp.md:632`, `notarized/events.ts:6` into `"notary"` and
 //     `"zk"` buckets); OIDC `"zk"`-only profiles (`specs/ccdp.md:632-634`,
@@ -36,7 +36,7 @@
 //     and dependency checking (`sequence.ts:107-108`), `navigate` control, destination
 //     validation (`REQ-POPUP-CONTROL-03`), origin patterns, native-anchor binding,
 //     opaque fragments, launch checks (`REQ-POPUP-LIFE-07/08`), and the optional
-//     Fallback Carrier are explicitly excluded (see `formal/README.md`).
+//     Fallback Carrier are explicitly excluded (see `formal/popup/README.md`).
 // ============================================================================
 
 module popup_ccdp {

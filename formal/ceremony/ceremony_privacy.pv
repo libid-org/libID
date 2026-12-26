@@ -8,7 +8,7 @@
  *
  * Fixed-instance honest ceremonies (one per launch platform) under an unbounded
  * Dolev-Yao adversary (unbounded multi-session stateful verification is in
- * `formal/tamarin/ceremony.spthy`):
+ * `formal/ceremony/ceremony.spthy`):
  *   - Phase 0 (pre-redemption, REQ-COMMON-14, REQ-COMMON-02A, §6a.1): verifies
  *     secrecy of BOTH `nonce` AND derived `code_verifier` (`cv`) for X, GitHub,
  *     AND Telegram — including Telegram's subtler case where `authorizationDigest`
@@ -38,7 +38,7 @@
  * Phase-boundary note: ProVerif's global `phase 0 -> phase 1` transition models
  * the separation between pre-redemption secrecy and post-submission publication;
  * overlapping multi-session ceremonies at different redemption stages are
- * verified statefully in `formal/tamarin/ceremony.spthy`.
+ * verified statefully in `formal/ceremony/ceremony.spthy`.
  * ============================================================================ *)
 
 free net : channel.

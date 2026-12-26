@@ -50,8 +50,9 @@
 
 ## Formal verification
 
-- Formal models live in `formal/` alongside `specs/` and are not run in CI;
-  see `formal/README.md` for reproduction commands and prover selection.
+- Formal models live in `formal/`, one folder per topic, and are not run in CI;
+  see `formal/README.md` for prover selection and the README of each folder for
+  reproduction commands.
 - Update and re-run the affected prover(s) only when changing core protocol
   security properties (`SP-*`), trust assumptions (`ASM-*`), cross-origin
   authentication/continuity flows, or adding a new platform profile or carrier.

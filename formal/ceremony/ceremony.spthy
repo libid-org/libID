@@ -49,7 +49,7 @@
  *     proof-joined honest-victim Notary blast-radius witnesses (requiring
  *     non-genuine `pk_forged`)!
  *
- * Explicitly out of symbolic Dolev-Yao scope (documented in `formal/README.md`):
+ * Explicitly out of symbolic Dolev-Yao scope (documented in `formal/ceremony/README.md`):
  *   JWKS generation eviction & 30-day/2-hour grace arithmetic (this model
  *   verifies chain/key-list-local multi-key notarized provenance only),
  *   wall-clock proof expiry (`SP-FRESH-01`), browser-side frozen config checks
@@ -1703,7 +1703,7 @@ lemma cross_platform_digest_isolation [heuristic={iso_tactic}]:
 
 /* Symbolic secrecy of high-entropy/unguessable identifiers (`Fr(~uid)`, `Fr(~handle)`).
  * Guessable handles, emails, or low-entropy/sequential UIDs remain offline-confirmable
- * via unsalted `idNode`/`handleNode` as shown in `proverif/ceremony_weaksecret.pv`
+ * via unsalted `idNode`/`handleNode` as shown in `ceremony_weaksecret.pv`
  * (`ASM-HASH-01`, `SP-PRIV-01`). */
 lemma sp_priv_01_uid_secrecy [heuristic={ceremony_tactic}]:
   "All plat u x #i. SecretUid(plat, u, x) @ #i
