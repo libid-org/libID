@@ -7,6 +7,7 @@ import { P256_SPKI_PREFIX } from './p256-spki.js'
 import {
   FakeWebAuthn,
   installFakeIndexedDb,
+  passkeyOf,
   putRawKey,
   readRawHeader,
   readRawKey,
@@ -521,19 +522,147 @@ describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
     other.close()
   })
 
-  it('prompts again if the unlocking passkey does not say which key it is', async () => {
-    const name = uniqueDbName('unlock-add-silent')
-    const protecting = await Lock.open({ name })
-    await protecting.protect()
-    protecting.close()
-    webauthn.config.omitUserHandle = true
+  it('adds the passkey of the lock and no other', async () => {
+    const old = await Lock.open({ name: uniqueDbName('only-that-old') })
+    const mine = await new Vault(old, VAULT).generate('passkey', { appData: ACCOUNT })
+    const other = await new Vault(old, VAULT).generate('passkey')
+    old.close()
+    const name = uniqueDbName('only-that')
     const lock = await Lock.open({ name })
     const vault = new Vault(lock, VAULT)
-    const before = prompts()
-    const key = await vault.add('passkey', { unlock: lock })
-    expect(prompts() - before).toBe(2)
-    expect(equalBytes(key.publicKey, last().publicKeySpki)).toBe(true)
+    webauthn.config.forceCredentialId = mine.credentialId
+    await lock.protect({ type: 'passkey', use: 'existing' })
+
+    // Its key is not settled yet, so it is asked for by name, right within the user gesture
+    const get = vi.spyOn(navigator.credentials, 'get').mockClear()
+    const adding = vault.add('passkey', { unlock: lock })
+    expect(get).toHaveBeenCalledTimes(1)
+    const { allowCredentials } = get.mock.lastCall![0]!.publicKey!
+    expect(allowCredentials!.map(({ id }) => id)).toEqual([mine.credentialId])
+    const added = await adding
+    expect(added.id).toBe(mine.id)
+
+    // What the app does with the bytes it got does not reach the lock
+    const id = copyBytes(added.credentialId)
+    added.credentialId.fill(0)
+    added.publicKey.fill(0)
+    lock.lock()
+    await lock.unlock()
+    const first = await vault.add('passkey', { unlock: lock })
+    first.credentialId.fill(0)
+    first.publicKey.fill(0)
+    await vault.delete(first)
+    const again = await vault.add('passkey', { unlock: lock })
+    expect(again.credentialId).toEqual(id)
+    expect(await signs(lock, again)).toBe(true)
+    lock.lock()
+    await vault.sign(again, DIGEST, { unlock: lock })
+    await vault.delete(again)
+    ;(await vault.add('passkey', { unlock: lock })).publicKey.fill(0)
+    await vault.delete(again)
+    expect((await vault.add('passkey', { unlock: lock })).publicKey).toEqual(again.publicKey)
+    await vault.delete(again)
     lock.close()
+
+    // An authenticator that names no user has to be asked without naming the passkey
+    webauthn.config.omitUserHandle = true
+    const silent = await Lock.open({ name })
+    webauthn.config.onGet = () => {
+      webauthn.config.onGet = () => {
+        webauthn.config.forceCredentialId = other.credentialId
+      }
+    }
+    await expect(new Vault(silent, VAULT).add('passkey', { unlock: silent })).rejects.toMatchObject(
+      { code: 'not-found' },
+    )
+    webauthn.config.onGet = undefined
+    expect((await new Vault(silent, VAULT).list()).keys).toEqual([])
+    silent.close()
+  })
+
+  it('adds nothing once the lock is locked or wiped meanwhile', async () => {
+    for (const end of ['lock', 'wipe'] as const) {
+      const old = await Lock.open({ name: uniqueDbName('ended-old') })
+      const mine = await new Vault(old, VAULT).generate('passkey')
+      old.close()
+      const lock = await Lock.open({ name: uniqueDbName(`ended-${end}`) })
+      webauthn.config.forceCredentialId = mine.credentialId
+      await lock.protect({ type: 'passkey', use: 'existing' })
+      const { get } = navigator.credentials
+      navigator.credentials.get = async (options) => {
+        const credential = await get(options)
+        await lock[end]()
+        return credential
+      }
+      const adding = new Vault(lock, VAULT).add('passkey', { unlock: lock })
+      await expect(adding).rejects.toMatchObject({ code: 'cancelled' })
+      navigator.credentials.get = get
+      expect(await lock.state()).toBe(end === 'lock' ? 'locked' : 'empty')
+      expect((await new Vault(lock, VAULT).list()).keys).toEqual([])
+      lock.close()
+    }
+  })
+
+  it('stores what creating a passkey said about its key, also if it took two steps', async () => {
+    for (const mode of ['inline', 'two-step'] as const) {
+      const name = uniqueDbName(`known-${mode}`)
+      webauthn.config.prfMode = mode
+      const lock = await Lock.open({ name })
+      await lock.protect()
+      const { publicKeys } = passkeyOf(await readRawHeader(name))
+      expect(publicKeys).toHaveLength(1)
+      expect(equalBytes(publicKeys[0]!, last().publicKeySpki)).toBe(true)
+      lock.close()
+    }
+  })
+
+  it('keeps out a passkey whose id the lock could not be read with', async () => {
+    const name = uniqueDbName('bad-id')
+    const lock = await Lock.open({ name })
+    await lock.protect(HORSE)
+    await new Vault(lock, VAULT).generate('passkey')
+    for (const length of [0, 1024]) {
+      webauthn.credentials.push({ ...last(), id: new Uint8Array(length) })
+      const adding = lock.addUnlockMethod(HORSE, { type: 'passkey', use: 'existing' })
+      await expect(adding).rejects.toMatchObject({ code: 'unavailable' })
+    }
+    expect(await lock.unlockMethods()).toHaveLength(1)
+    lock.close()
+  })
+
+  it('prompts again if the unlocking passkey does not say which key it is', async () => {
+    for (const omitted of [true, 'empty'] as const) {
+      const name = uniqueDbName(`unlock-add-silent-${omitted}`)
+      webauthn.config.omitUserHandle = omitted
+      const protecting = await Lock.open({ name })
+      await protecting.protect()
+      protecting.close()
+      const lock = await Lock.open({ name })
+      const before = prompts()
+      const key = await new Vault(lock, VAULT).add('passkey', { unlock: lock })
+      expect(prompts() - before).toBe(2)
+      expect(equalBytes(key.publicKey, last().publicKeySpki)).toBe(true)
+      lock.close()
+    }
+  })
+
+  it('does not take a passkey that was removed from the lock for its own', async () => {
+    const name = uniqueDbName('removed')
+    const lock = await Lock.open({ name })
+    const other = await Lock.open({ name })
+    await lock.protect()
+    await lock.addUnlockMethod({ type: 'passkey' }, HORSE)
+    await other.unlock()
+    const [method] = await lock.unlockMethods()
+    await lock.removeUnlockMethod(method!.id)
+    await other.state()
+    for (const opened of [lock, other]) {
+      // Unlocked still, so that the user is asked, as if a password had unlocked it
+      webauthn.config.nextGetError = new DOMException('Closed', 'NotAllowedError')
+      const adding = new Vault(opened, VAULT).add('passkey', { unlock: opened })
+      await expect(adding).rejects.toMatchObject({ code: 'cancelled' })
+      opened.close()
+    }
   })
 
   it('adds nothing with a lock that no passkey unlocks, or that is not the one of the vault', async () => {

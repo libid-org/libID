@@ -3,7 +3,7 @@ import { sha256 } from '@noble/hashes/sha2.js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { concatBytes, equalBytes, toBase64Url } from './bytes.js'
 import { Lock, Vault } from './index.js'
-import { publicKeyCandidates, sharedPublicKey } from './key-types/passkey.js'
+import { narrow, publicKeyCandidates } from './key-types/passkey.js'
 import { P256_SPKI_PREFIX, p256PointToSpki } from './p256-spki.js'
 import {
   FakeWebAuthn,
@@ -374,7 +374,7 @@ describe('Passkey keys: multi-passkey, UV verification, and fresh-device recover
     }
   })
 
-  it('handles malformed DER and mismatched signatures cleanly in publicKeyCandidates/sharedPublicKey', () => {
+  it('handles malformed DER and mismatched signatures cleanly in publicKeyCandidates', () => {
     expect(
       publicKeyCandidates({ signed: new Uint8Array([1]), signature: new Uint8Array([0xff]) }),
     ).toEqual([])
@@ -385,8 +385,10 @@ describe('Passkey keys: multi-passkey, UV verification, and fresh-device recover
     const m2 = new Uint8Array([4, 5, 6])
     const s1 = p256.sign(m1, k1.secretKey, { prehash: true, format: 'der' })
     const s2 = p256.sign(m2, k2.secretKey, { prehash: true, format: 'der' })
-    expect(sharedPublicKey({ signed: m1, signature: s1 }, { signed: m2, signature: s2 })).toBe(
-      undefined,
-    )
+    const ofK1 = publicKeyCandidates({ signed: m1, signature: s1 })
+    const ofK2 = publicKeyCandidates({ signed: m2, signature: s2 })
+    expect([ofK1, ofK2].map((keys) => keys.length)).toEqual([2, 2])
+    expect(narrow(ofK1, ofK2)).toEqual(ofK1)
+    expect(narrow(ofK1, ofK1.slice(1))).toEqual(ofK1.slice(1))
   })
 })

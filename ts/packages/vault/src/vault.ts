@@ -123,13 +123,16 @@ export class Vault {
     const { signal } = this.#connection
     signal.throwIfAborted()
     const addSeen = unlock !== undefined
-    if (addSeen) await this.#unlock.unlockByPasskey()
-    const context = { rpId: this.#unlock.rpId, signal, seen: this.#unlock.seen, addSeen }
+    if (addSeen && !this.#unlock.unlocked) await this.#unlock.unlockByPasskey()
+    // What is added is the passkey of this very lock, so `lock()` and `wipe()` cancel it.
+    const session = addSeen ? this.#unlock.session : signal
+    const { rpId, seen } = this.#unlock
+    const context = { rpId, signal: session, seen, addSeen }
     const presented = await this.#fromKeyType(kind.add(this.#name, context), ADD_FAILED)
     const stored = await readPresented(this.#unlock, this.#name, type, presented)
     if (stored) return keyInfo(stored) as KeyInfo<T>
     const key = await this.#fromKeyType(presented.complete(), ADD_FAILED)
-    const { record, created } = await this.#store(type, label, key, true)
+    const { record, created } = await this.#store(type, label, key, true, session)
     if (created) this.#changes.notify()
     return keyInfo(record) as KeyInfo<T>
   }
@@ -254,10 +257,12 @@ export class Vault {
     label: string | undefined,
     key: NewKey,
     reuseExisting: boolean,
+    session: AbortSignal = this.#connection.signal,
   ): Promise<{ record: KeyRecord<KeyTypeName>; created: boolean }> {
     try {
       const outcome = await untilUnchanged(MAX_ATTEMPTS, async () => {
         const before = await this.#unlock.header()
+        session.throwIfAborted()
         const header = before ?? (await createUnprotectedHeader())
         const seal = this.#unlock.sealTo(header)
         const record = await createKeyRecord(type, this.#name, label, key, seal)

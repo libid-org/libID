@@ -4,6 +4,7 @@ import { VaultError, webCryptoError } from './errors.js'
 import {
   passkeyUserId,
   publicKeyCandidates,
+  readAssertion,
   signedBytes,
   UNLOCK_MARK,
 } from './key-types/passkey.js'
@@ -180,10 +181,11 @@ export async function createUnlockPasskey(
       rpId,
       'The unlock passkey',
     )
-    const publicKeys = () => [publicKey() ?? []].flat()
-    const seen = { credentialId, rpId, userHandle, publicKeys }
+    const known = publicKey()
+    const seen = { credentialId, rpId, userHandle, publicKeys: () => (known ? [known] : []) }
     if (result === undefined && prf?.enabled === true) {
-      return { ...(await unlockWithPasskey(credentialId, lockId, context, secondPrompt)), seen }
+      const answer = await assertKnown(credentialId, lockId, context, secondPrompt)
+      return await passkeySecret(known ? seen : { ...answer.seen, userHandle }, answer.result)
     }
     return await passkeySecret(seen, result)
   } catch (error) {
@@ -203,12 +205,9 @@ export async function unlockWithPasskey(
   context: PromptContext,
   ask: typeof prompt,
 ): Promise<UnlockSecret<PasskeyIdentity>> {
-  const ids = credentialId ? [credentialId] : []
-  const { seen, result } = await assertUnlock(ids, lockId, context, ask)
-  if (credentialId && !equalBytes(seen.credentialId, credentialId)) {
-    wipePrfResult(result)
-    throw new VaultError('unavailable', 'The prompt was answered by another passkey')
-  }
+  const { seen, result } = await (credentialId
+    ? assertKnown(credentialId, lockId, context, ask)
+    : assertUnlock([], lockId, context, ask))
   return passkeySecret(seen, result)
 }
 
@@ -267,33 +266,38 @@ async function assertUnlock(
     extensions: prfExtension(lockId) as unknown as AuthenticationExtensionsClientInputs,
   }
   const credential = await ask((signal) => navigator.credentials.get({ publicKey, signal }), signal)
-  if (
-    !(credential instanceof PublicKeyCredential) ||
-    !(credential.response instanceof AuthenticatorAssertionResponse)
-  ) {
-    throw new VaultError('unavailable', 'The browser returned no passkey assertion')
-  }
-  const result: unknown = readPrfExtension(credential)?.results?.first
-  const authData = new Uint8Array(credential.response.authenticatorData)
-  if (!isUserVerified(authData)) {
+  const result: unknown =
+    credential instanceof PublicKeyCredential
+      ? readPrfExtension(credential)?.results?.first
+      : undefined
+  try {
+    const assertion = readAssertion(credential)
+    const { credentialId, userHandle, authenticatorData } = assertion
+    if (!isUserVerified(authenticatorData)) throw noUserVerification('The unlock passkey')
+    if (!matchesRpIdHash(authenticatorData, rpId)) {
+      throw new VaultError('unavailable', `The unlock passkey RP ID hash does not match ${rpId}`)
+    }
+    const publicKeys = () => publicKeyCandidates(signedBytes(assertion))
+    return { seen: { credentialId, rpId, userHandle, publicKeys }, result }
+  } catch (error) {
     wipePrfResult(result)
-    throw noUserVerification('The unlock passkey')
+    throw error
   }
-  if (!matchesRpIdHash(authData, rpId)) {
-    wipePrfResult(result)
-    throw new VaultError('unavailable', `The unlock passkey RP ID hash does not match ${rpId}`)
+}
+
+/** Has the passkey `credentialId`, and no other, answer. */
+async function assertKnown(
+  credentialId: Bytes,
+  lockId: Bytes,
+  context: PromptContext,
+  ask: typeof prompt,
+): Promise<{ seen: SeenPasskey; result: unknown }> {
+  const answer = await assertUnlock([credentialId], lockId, context, ask)
+  if (!equalBytes(answer.seen.credentialId, credentialId)) {
+    wipePrfResult(answer.result)
+    throw new VaultError('unavailable', 'The prompt was answered by another passkey')
   }
-  const clientDataJSON = new Uint8Array(credential.response.clientDataJSON)
-  const signature = new Uint8Array(credential.response.signature)
-  const signed = signedBytes({ authenticatorData: authData, clientDataJSON, signature })
-  const { userHandle } = credential.response
-  const seen = {
-    credentialId: new Uint8Array(credential.rawId),
-    rpId,
-    userHandle: userHandle ? new Uint8Array(userHandle) : undefined,
-    publicKeys: () => publicKeyCandidates(signed),
-  }
-  return { seen, result }
+  return answer
 }
 
 /**

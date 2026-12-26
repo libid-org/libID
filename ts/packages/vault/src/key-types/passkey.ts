@@ -14,14 +14,7 @@ import type { Lock } from '../lock.js'
 import { isP256Spki, P256_SPKI_PREFIX, p256PointToSpki } from '../p256-spki.js'
 import { corrupted, readMinBytes } from '../readers.js'
 import { randomBytes } from '../seal.js'
-import type {
-  AddContext,
-  AlsoUnlock,
-  KeyType,
-  NewKey,
-  PresentedKey,
-  SeenPasskey,
-} from '../types.js'
+import type { AddContext, AlsoUnlock, KeyType, NewKey, PresentedKey } from '../types.js'
 import {
   creationOptions,
   isRpId,
@@ -192,7 +185,7 @@ export const passkey: PasskeyKeyType = {
         }
         const { authenticatorData, clientDataJSON, signature, userHandle } = assertion
         // An authenticator that was given the credential id may leave the user handle out.
-        if (userHandle?.byteLength && !carries(userHandle, record.appData)) {
+        if (userHandle && !carries(userHandle, record.appData)) {
           throw corrupted(`key ${record.id} does not match the app data in its passkey`)
         }
         const publicKeys = () => [record.publicKey]
@@ -213,90 +206,85 @@ export const passkey: PasskeyKeyType = {
 
 /**
  * Has the user pick a passkey of `vault`, or one that a lock created, which `credentials.get()`
- * finds without knowing its id.
+ * finds without knowing its id. With `addSeen` it has to be `seen`, if there is one, and what is
+ * known of that may do without a prompt.
  */
 async function presentPasskey(
   vault: string,
-  { rpId, signal: closing, seen, addSeen }: AddContext,
+  { signal, seen, addSeen, ...context }: AddContext,
 ): Promise<PresentedKey<PasskeyPart>> {
-  if (addSeen && seen?.userHandle) {
-    const [publicKey, other] = seen.publicKeys()
-    if (publicKey && !other) return seenPasskey(vault, seen, seen.userHandle, publicKey)
+  const wanted = addSeen ? seen : undefined
+  const rpId = wanted?.rpId ?? context.rpId
+  let passkey = wanted
+  if (!wanted?.userHandle || wanted.publicKeys().length !== 1) {
+    // Only an authenticator that is not told which passkey is sure to return the user handle.
+    const id = wanted?.userHandle && wanted.credentialId
+    // Right after unlocking, the page may not have the focus back.
+    const answer = await presentAssertion(rpId, id, signal, addSeen ? secondPrompt : prompt)
+    const { credentialId } = answer
+    if (wanted && !equalBytes(credentialId, wanted.credentialId)) {
+      throw new VaultError('not-found', 'The presented passkey is not the one of the lock')
+    }
+    const isSeen = seen && equalBytes(seen.credentialId, credentialId)
+    const publicKeys = narrow(
+      publicKeyCandidates(signedBytes(answer)),
+      isSeen ? seen.publicKeys() : [],
+    )
+    const userHandle = wanted?.userHandle ?? answer.userHandle
+    passkey = { credentialId, rpId, userHandle, publicKeys: () => publicKeys }
   }
-  const challenge = randomChallenge()
-  // Right after unlocking, the page may not have the focus back.
-  const ask = addSeen ? secondPrompt : prompt
-  const answer = await ask(
-    (signal) =>
-      navigator.credentials.get({
-        publicKey: { rpId, challenge, userVerification: 'required' },
-        signal,
-      }),
-    closing,
-  )
-  const first = readAssertion(answer)
-  const userHandle = first.userHandle ?? new Uint8Array()
+  const { userHandle = new Uint8Array(), publicKeys } = passkey!
   const appData = appDataFor(vault, userHandle)
-  failAdd(checkAssertion(first, first.credentialId, challenge, rpId, 'The presented passkey'))
-  const { credentialId } = first
+  // Copies, as the app gets to hold them.
+  const credentialId = copyBytes(passkey!.credentialId)
+  const candidates = publicKeys().map((key) => copyBytes(key))
   return {
     identity: credentialId,
-    // Authenticate an already-stored record against the live assertion we just received.
     verifyStored: (record) =>
-      verifyAssertion(first, record.publicKey) &&
+      candidates.some((key) => equalBytes(key, record.publicKey)) &&
       record.rpId === rpId &&
       carries(userHandle, record.appData),
     async complete() {
-      if (seen && equalBytes(seen.credentialId, credentialId)) {
-        const [publicKey, other] = seen.publicKeys().filter((key) => verifyAssertion(first, key))
-        if (publicKey && !other) return newPasskeyKey(publicKey, { credentialId, rpId, appData })
+      let left = candidates
+      if (left.length !== 1) {
+        const second = await presentAssertion(rpId, credentialId, signal, secondPrompt)
+        left = candidates.filter((key) => verifyAssertion(second, key))
       }
-      const secondChallenge = randomChallenge()
-      const allowCredentials = [{ type: 'public-key' as const, id: credentialId }]
-      const answered = await secondPrompt(
-        (signal) =>
-          navigator.credentials.get({
-            publicKey: {
-              rpId,
-              challenge: secondChallenge,
-              allowCredentials,
-              userVerification: 'required',
-            },
-            signal,
-          }),
-        closing,
-      )
-      const second = readAssertion(answered)
-      failAdd(checkAssertion(second, credentialId, secondChallenge, rpId, 'The presented passkey'))
-      const publicKey = sharedPublicKey(signedBytes(first), signedBytes(second))
-      if (
-        publicKey === undefined ||
-        !verifyAssertion(first, publicKey) ||
-        !verifyAssertion(second, publicKey)
-      ) {
-        throw addFailed('its two assertions share no unique public key')
-      }
+      const [publicKey, other] = left
+      if (!publicKey || other) throw addFailed('its two assertions share no unique public key')
       return newPasskeyKey(publicKey, { credentialId, rpId, appData })
     },
   }
 }
 
-/** A passkey of the lock whose public key is known by now, without another prompt. */
-function seenPasskey(
-  vault: string,
-  { credentialId, rpId }: SeenPasskey,
-  userHandle: Bytes,
-  publicKey: Bytes,
-): PresentedKey<PasskeyPart> {
-  const appData = appDataFor(vault, userHandle)
-  return {
-    identity: credentialId,
-    verifyStored: (record) =>
-      equalBytes(record.publicKey, publicKey) &&
-      record.rpId === rpId &&
-      carries(userHandle, record.appData),
-    complete: async () => newPasskeyKey(publicKey, { credentialId, rpId, appData }),
-  }
+/** Prompts for the passkey `credentialId`, or for any, to sign a random challenge. */
+async function presentAssertion(
+  rpId: string,
+  credentialId: Bytes | undefined,
+  signal: AbortSignal,
+  ask: typeof prompt,
+): Promise<Assertion> {
+  const challenge = randomChallenge()
+  const answer = await ask(
+    (signal) =>
+      navigator.credentials.get({
+        publicKey: {
+          rpId,
+          challenge,
+          ...(credentialId && {
+            allowCredentials: [{ type: 'public-key' as const, id: credentialId }],
+          }),
+          userVerification: 'required',
+        },
+        signal,
+      }),
+    signal,
+  )
+  const assertion = readAssertion(answer)
+  const expected = credentialId ?? assertion.credentialId
+  const fault = checkAssertion(assertion, expected, challenge, rpId, 'The presented passkey')
+  if (fault !== undefined) throw addFailed(fault)
+  return assertion
 }
 
 /** What a passkey carries for the app, once it is seen to be one that `vault` may add. */
@@ -330,10 +318,6 @@ function passkeyPart({
   return { credentialId, rpId, ...(appData && { appData }) }
 }
 
-function failAdd(fault: string | undefined): void {
-  if (fault !== undefined) throw addFailed(fault)
-}
-
 function addFailed(fault: string): VaultError {
   return new VaultError('unavailable', `Adding the presented passkey failed: ${fault}`)
 }
@@ -364,7 +348,7 @@ interface Assertion extends PasskeySignature {
   readonly userHandle: Bytes | undefined
 }
 
-function readAssertion(credential: Credential | null): Assertion {
+export function readAssertion(credential: Credential | null): Assertion {
   if (
     !(credential instanceof PublicKeyCredential) ||
     !(credential.response instanceof AuthenticatorAssertionResponse)
@@ -378,7 +362,7 @@ function readAssertion(credential: Credential | null): Assertion {
   }
   return {
     credentialId,
-    userHandle: response.userHandle === null ? undefined : new Uint8Array(response.userHandle),
+    userHandle: response.userHandle?.byteLength ? new Uint8Array(response.userHandle) : undefined,
     authenticatorData: new Uint8Array(response.authenticatorData),
     clientDataJSON: new Uint8Array(response.clientDataJSON),
     signature: new Uint8Array(response.signature),
@@ -482,14 +466,8 @@ export function publicKeyCandidates({ signed, signature }: SignedAssertionData):
   })
 }
 
-/** Returns the unique P-256 SPKI public key shared by two independent ES256 assertions, or `undefined`. */
-export function sharedPublicKey(
-  first: SignedAssertionData,
-  second: SignedAssertionData,
-): Bytes | undefined {
-  const secondCandidates = publicKeyCandidates(second)
-  const shared = publicKeyCandidates(first).filter((candidate) =>
-    secondCandidates.some((other) => equalBytes(candidate, other)),
-  )
-  return shared.length === 1 ? shared[0] : undefined
+/** The candidates in `keys` that another signature or the creation of the passkey left possible too. */
+export function narrow(keys: readonly Bytes[], known: readonly Bytes[]): readonly Bytes[] {
+  const both = keys.filter((key) => known.some((other) => equalBytes(key, other)))
+  return both.length > 0 ? both : keys
 }

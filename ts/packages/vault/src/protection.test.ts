@@ -1449,6 +1449,11 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
       releaseWipeUnwrap()
       await expect(staleUnlock).rejects.toMatchObject({ code: 'cancelled' })
       expect(await lock.state()).toBe('unlocked')
+      // Nor is the passkey of the wiped lock taken for that of the new one
+      const vault = new Vault(lock, 'after')
+      const key = await vault.add('passkey', { unlock: lock })
+      expect(key.credentialId).toEqual(webauthn.credentials.at(-1)!.id)
+      await vault.delete(key)
     } finally {
       Object.defineProperty(crypto.subtle, 'unwrapKey', {
         value: origUnwrap,

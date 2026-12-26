@@ -1,6 +1,7 @@
 import { type Bytes, equalBytes, wipeBytes } from './bytes.js'
 import type { Connection } from './connection.js'
 import { VaultError, type VaultErrorCode } from './errors.js'
+import { narrow } from './key-types/passkey.js'
 import {
   importPrfSecret,
   PROTECTED_KIND,
@@ -69,8 +70,7 @@ export class Unlock {
   /** Aborted by `lock()`: work started before it must not leave the lock unlocked. */
   #session = new AbortController()
   #unlocking: Promise<void> | undefined
-  /** The passkey that last opened the lock or was set up for it. Nothing in it is secret. */
-  seen: SeenPasskey | undefined
+  #seen: SeenPasskey | undefined
 
   constructor(connection: Connection, rpId: string, requireProtection = false) {
     this.rpId = rpId
@@ -85,6 +85,19 @@ export class Unlock {
 
   get pinned(): ProtectedHeader | undefined {
     return this.#pinned
+  }
+
+  /**
+   * The passkey that last unlocked the lock or was set up for it, unless it no longer unlocks it.
+   * Nothing in it is secret.
+   */
+  get seen(): SeenPasskey | undefined {
+    const seen = this.#seen
+    return seen && this.#pinned?.methods.some(isPasskey(seen.credentialId)) ? seen : undefined
+  }
+
+  set seen(seen: SeenPasskey) {
+    this.#seen = seen
   }
 
   get unlocked(): boolean {
@@ -235,9 +248,8 @@ export class Unlock {
     return unlocking
   }
 
-  /** Unlocks with a passkey, if it is locked. Starts the prompt before any await as `unlock()` does. */
-  async unlockByPasskey(): Promise<void> {
-    if (!this.#privateKey) await this.unlock({ type: 'passkey', external: false })
+  unlockByPasskey(): Promise<void> {
+    return this.unlock({ type: 'passkey', external: false })
   }
 
   async #unlock(request: UnlockRequest, session: AbortSignal): Promise<void> {
@@ -245,8 +257,10 @@ export class Unlock {
     session.throwIfAborted()
     // Also when a `protect()` finished during that read.
     if (this.#privateKey) return
-    this.#hold(await this.open(await this.present(request, session)), session)
+    const presented = await this.present(request, session)
+    this.#hold(await this.open(presented), session)
     session.throwIfAborted()
+    this.#remember(presented)
   }
 
   /**
@@ -269,10 +283,9 @@ export class Unlock {
       extension: prfExtension(this.#pinned.id),
       unlock: async (result, seen) => {
         const secret = result === undefined ? undefined : await importPrfSecret(result)
-        this.#hold(
-          await this.open(await this.#find({ is, seen, secret }, 'passkey', session)),
-          session,
-        )
+        const presented = await this.#find({ is, seen, secret }, 'passkey', session)
+        this.#hold(await this.open(presented), session)
+        if (!session.aborted) this.#remember(presented)
       },
     })
     session.throwIfAborted()
@@ -280,15 +293,14 @@ export class Unlock {
   }
 
   /** Unwraps the private key with a method the user presented. */
-  async open({ lock, method, seen, secret }: PresentedMethod): Promise<WrappingPrivateKey> {
-    const privateKey = await unwrapWrappingKey(secret, lock, method)
-    if (seen && method.type === 'passkey' && method.publicKeys.length > 0) {
-      const isStored = (key: Bytes) => method.publicKeys.some((other) => equalBytes(key, other))
-      this.seen = { ...seen, publicKeys: () => seen.publicKeys().filter(isStored) }
-    } else if (seen) {
-      this.seen = seen
-    }
-    return privateKey
+  open({ lock, method, secret }: PresentedMethod): Promise<WrappingPrivateKey> {
+    return unwrapWrappingKey(secret, lock, method)
+  }
+
+  /** Keeps what is known of the passkey that just unlocked the lock, for `add()`. */
+  #remember({ method, seen }: PresentedMethod): void {
+    if (!seen || method.type !== 'passkey') return
+    this.seen = { ...seen, publicKeys: () => narrow(seen.publicKeys(), method.publicKeys) }
   }
 
   /**
@@ -405,7 +417,6 @@ export class Unlock {
   reset(reason?: unknown): void {
     this.lock(reason)
     this.#pinned = undefined
-    this.seen = undefined
   }
 }
 

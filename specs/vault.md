@@ -72,7 +72,7 @@ both validated on open):
 | `meta` | `'header'` | Unprotected: `{ v: 1, kind: 'none', id, key }` | Strict shape, 16-byte random `id`, exact `CryptoKey` type/extractability/algorithm/usages. |
 | `meta` | `'header'` | Protected: `{ v: 1, kind: 'protected', id, wrappingPublicKey: { p256, mlKem768 }, methods }`, with one or more methods `{ v: 1, type: 'passkey', salt, credentialId, rpId, publicKeys, ...wrapped }` and at most one `{ v: 1, type: 'password', salt, memory, passes, key, ...wrapped }`, where `wrapped` is `{ p256Iv, wrappedP256PrivateKey, mlKemIv, wrappedMlKemSeed }` | Strict shape, bounded Argon2id parameters, exact `CryptoKey` attributes, on-curve P-256 SPKI, valid FIPS 203 §7.2 ML-KEM-768 modulus check; on `unlock()`, AES-GCM AAD over the lock's `id` and public keys and the method's fields, and the unwrapped seed checked against `mlKem768`. Keys without a header -> `corrupted`. |
 | `keys` | `[vault, id]` | Sealed key: `{ v: 1, vault, id, type, publicKey, createdAt, label?, sealed: { iv, ciphertext, kem? } }`, with `kem: { ephemeralPublicKey, kemCiphertext }` in a protected lock | `id = base64url(SHA-256(encode('vault/v1/key-id', vault, type, publicKey)))` verified on `list()`; `vault` is the vault's name; AAD binds every stored field; post-sign verification catches key substitution. |
-| `keys` | `[vault, id]` | Passkey key: `{ v: 1, vault, id, type, publicKey, credentialId, rpId, appData?, createdAt, label? }` | `id = base64url(SHA-256(encode('vault/v1/key-id', vault, type, credentialId)))` verified on `list()`; P-256 SPKI validated on read; ES256 assertion + UV + origin + challenge verified on `sign()` and `add()`. |
+| `keys` | `[vault, id]` | Passkey key: `{ v: 1, vault, id, type, publicKey, credentialId, rpId, appData?, createdAt, label? }` | `id = base64url(SHA-256(encode('vault/v1/key-id', vault, type, credentialId)))` verified on `list()`; P-256 SPKI validated on read; ES256 assertion + UV + origin + challenge verified on `sign()` and on every prompt of `add()`. |
 
 All hashed and authenticated tuples use unambiguous binary TLV framing
 (`1-byte tag || 4-byte uint32 length || payload`), preventing boundary ambiguity
@@ -174,8 +174,12 @@ method edited to name another key no longer unlocks.
 The signature that unlocks the lock then leaves one key. So with
 `{ unlock: lock }`, `add()` stores the passkey that unlocks the lock as a key
 with that one prompt, or without any if it has unlocked the lock before or was
-just created for it. If the authenticator left out the user handle, or the
-browser gave no public key at creation, it prompts again.
+just created for it. That takes no other passkey, and ends with `cancelled` if
+the lock is locked or wiped meanwhile. If its key is not settled yet, or the
+authenticator left out the user handle, it prompts again. What it goes by
+without a prompt of its own is the key returned at creation, or that a signature
+made with UV for the relying party fits a key in `publicKeys`; the origin and
+challenge of the prompt that unlocks are not checked, as nothing depends on them.
 
 The `Lock` remembers all that in memory. Without `{ unlock }`, `add()` still has
 the user pick a passkey, but needs no second assertion if it is the one that last
@@ -288,7 +292,7 @@ stateDiagram-v2
   (`generate('passkey')`, `add('passkey')`, `sign(passkeyKey, ...)`, `protect()`
   on an unprotected lock, and `unlock()` and `addUnlockMethod()` with cached
   credential ids) calls `navigator.credentials.create/get` synchronously before
-  its first `await`. Only `unlock()`, and `sign()` with `unlock`, read
+  its first `await`. Only `unlock()`, and `sign()` and `add()` with `unlock`, read
   storage first, while the object has not yet seen that the passkey unlocks the
   lock.
   `Lock.open()` sees what already exists, so this only concerns what another

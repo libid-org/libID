@@ -148,7 +148,7 @@ export interface FakeAuthenticatorConfig {
   /** Changes the attested credential data that `create()` returns. */
   attestedData?: ((data: Bytes) => Uint8Array) | undefined
   /** Leaves out the user handle where a passkey was asked for by id, as an authenticator may. */
-  omitUserHandle?: boolean | undefined
+  omitUserHandle?: boolean | 'empty' | undefined
   /** Override `PublicKeyCredential.getClientCapabilities()['extension:prf']`. */
   clientCapabilityPrf: boolean | undefined
   /** `PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()`; `undefined` lacks it. */
@@ -502,7 +502,11 @@ export class FakeWebAuthn {
       clientDataJSON: copyBytes(clientDataJSON),
       signature,
       userHandle:
-        this.config.omitUserHandle && allowIds.length > 0 ? null : copyBytes(selected.userId),
+        this.config.omitUserHandle && allowIds.length > 0
+          ? this.config.omitUserHandle === 'empty'
+            ? new Uint8Array()
+            : null
+          : copyBytes(selected.userId),
     })
     return Promise.resolve(
       new FakePublicKeyCredential(
