@@ -8,6 +8,7 @@ import {
   executeDigest,
   handleEscrowAbi,
   identityRegistryAbi,
+  type Operation,
   OPERATIONS_DOMAIN,
   walletRegistryAbi,
   walletSalt,
@@ -159,10 +160,17 @@ const client = {
 const PROOF = parseAbiParameters(
   '(uint16 ceremonyVersion, bytes32 operationDomain, bytes32 authorizationNonce, bytes transactionData, bytes proof)',
 )
-/// `l` once its account logged in for its key and policy, and `replacement` when set.
-const proved = <L extends Login>(l: L, replacement?: Replacement): L => {
+const LIST = parseAbiParameters('(bytes32 domain, bytes data)[]')
+/// `l` once its account logged in for its key and policy, and `replacement` when set; `list` is
+/// what the login commits, given the operations of a connect.
+const proved = <L extends Login>(
+  l: L,
+  replacement?: Replacement,
+  list = (own: readonly Operation[]) => own,
+): L => {
   const p = { chainId: config.chainId, registry: REGISTRY, key: l.signer.key, policy: l.policy }
-  const transactionData = connectTransactionData({ ...p, replacement })
+  const [own] = decodeAbiParameters(LIST, connectTransactionData({ ...p, replacement }))
+  const transactionData = encodeOperationList(list(own))
   const nonce = { operationDomain: OPERATIONS_DOMAIN, authorizationNonce: l.idNode }
   const payload = encodeAbiParameters(PROOF, [
     { ceremonyVersion: 1, ...nonce, transactionData, proof: l.proof.platformId },
@@ -1646,6 +1654,26 @@ describe('connect to the next salt, leaving a lost wallet', () => {
       const refused = 'does not commit this key, policy and replacement'
       await expect(connect(watched(reading(o, lost(LOST)), seen))).rejects.toThrow(refused)
       expect([sent, seen]).toEqual([{}, []])
+    }
+  })
+
+  test('may commit operations of other chains and apps too, but both of its own', async () => {
+    const elsewhere = walletTransactionData(1, zeroAddress, zeroAddress, k.address, ethOnly.policy)
+    const others = [
+      { domain: ADD_SESSION_DOMAIN, data: elsewhere },
+      { domain: keccak256('0x01'), data: '0x01' as Hex },
+    ]
+    for (const replacement of [undefined, next]) {
+      const logged = (list: (own: readonly Operation[]) => readonly Operation[]) =>
+        reading(proved({ ...ethOnly, replacement }, replacement, list), lost(LOST))
+      relayer({ '/v1/quote': [[200, quote(1)]], '/v1/relay': [[202, { id: '0xab' }]] })
+      const mixed = logged(([session, link]) => [others[0], link, others[1], session])
+      await expect(connect(mixed)).resolves.toMatchObject({ id: '0xab' })
+      for (const n of [0, 1]) {
+        relayer({})
+        const lacking = logged((own) => [...others, own[n]])
+        await expect(connect(lacking)).rejects.toThrow('does not commit this key')
+      }
     }
   })
 

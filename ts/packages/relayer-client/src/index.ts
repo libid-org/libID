@@ -18,6 +18,7 @@ import {
   executeDigest,
   handleEscrowAbi,
   identityRegistryAbi,
+  type Operation,
   type SessionPolicy,
   walletFactoryAbi,
   walletRegistryAbi,
@@ -283,15 +284,19 @@ export function connectTransactionData(p: {
   policy: SessionPolicy
   replacement?: Replacement
 }): Hex {
+  return encodeOperationList(connectOperations(p))
+}
+
+function connectOperations(p: Parameters<typeof connectTransactionData>[0]): Operation[] {
   if (!p.policy.admin) throw new Error('a connect takes an admin policy')
   const wallet = p.replacement?.wallet ?? zeroAddress
-  return encodeOperationList([
+  return [
     {
       domain: ADD_SESSION_DOMAIN,
       data: walletTransactionData(p.chainId, wallet, wallet, p.key, p.policy),
     },
     p.replacement ? bindOperation(wallet) : bindWalletOperation(p.registry),
-  ])
+  ]
 }
 
 /// The wallet `factory` creates for the identity at `salt`.
@@ -726,14 +731,19 @@ async function sameFactory(
   return factory
 }
 
-/// Throws unless `l`'s proof carries what `connectTransactionData` commits for it.
+const OPERATION = parseAbiParameters('bytes32 domain, bytes data')
+
+/// Throws unless `l`'s proof carries each operation that `connectTransactionData`
+/// commits for it; it may carry other chains' and apps' too.
 function commits(
   { proof, signer, policy }: Login,
   on: { chainId: number; registry: Address },
   replacement?: Replacement,
 ) {
-  const data = connectTransactionData({ ...on, key: signer.key, policy, replacement })
-  if (proof.payload.toLowerCase().includes(data.slice(2).toLowerCase())) return
+  const payload = proof.payload.toLowerCase()
+  const carried = ({ domain, data }: Operation) =>
+    payload.includes(encodeAbiParameters(OPERATION, [domain, data]).slice(2).toLowerCase())
+  if (connectOperations({ ...on, key: signer.key, policy, replacement }).every(carried)) return
   const { platformId } = proof
   throw new Error(`the login of ${platformId} does not commit this key, policy and replacement`)
 }

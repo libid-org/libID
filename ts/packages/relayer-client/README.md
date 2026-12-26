@@ -54,8 +54,9 @@ that lies about the registry can do what a false registry does.
 
 The new key signs the batch, so its policy is admin, which
 `connectTransactionData` checks before anyone logs in. `connect` refuses a
-login whose proof does not carry the `connectTransactionData` of its `signer`,
-`policy` and `replacement`, before it shows the login to anyone.
+login whose proof does not carry the operations that `connectTransactionData`
+commits for its `signer`, `policy` and `replacement`, before it shows the login
+to anyone. Operations of other chains or apps may stand beside them.
 
 The wallet is the one the `WalletRegistry` gives the identity (`walletFor`):
 
