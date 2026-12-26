@@ -8,7 +8,7 @@ export type VaultErrorCode =
    * the app before a rollback. Nothing is damaged: have the user reload or update, never wipe.
    */
   | 'incompatible'
-  /** No such key in this scope, no such unlock method, or the passkey presented is another one. */
+  /** No such key, no such unlock method, or the passkey presented is another one. */
   | 'not-found'
   /** Passkey prompt was declined, timed out, or the authenticator holds no matching credential. */
   | 'cancelled'

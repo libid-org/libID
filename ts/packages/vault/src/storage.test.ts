@@ -8,7 +8,7 @@ import { ml_kem768 } from '@noble/post-quantum/ml-kem.js'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { type Bytes, copyBytes, encode, fromHex } from './bytes.js'
 import { beginTransaction, openDatabase, runTransaction } from './db.js'
-import { type Scope, Vault } from './index.js'
+import { Vault } from './index.js'
 import { keyAad } from './key-types/sealed.js'
 import { P256_SPKI_LENGTH, p256PointToSpki } from './p256-spki.js'
 import { methodAad } from './protection.js'
@@ -51,9 +51,9 @@ async function expectProtectFails(vault: Vault, code: string): Promise<void> {
   }
 }
 
-/** Error codes of the records `scope` cannot read. */
-async function unreadable(scope: Scope): Promise<string[]> {
-  return (await scope.list()).unreadable.map(({ error }) => error.code)
+/** Error codes of the records `vault` cannot read. */
+async function unreadable(vault: Vault): Promise<string[]> {
+  return (await vault.list()).unreadable.map(({ error }) => error.code)
 }
 
 describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and versioning', () => {
@@ -64,11 +64,10 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
   it('stores zero plaintext private keys: under one browser key, then under P-256 + ML-KEM-768 once protected', async () => {
     const name = uniqueDbName('pq-seal')
     const vault = await Vault.open({ name })
-    const scope = vault.scope('app')
     const keys = [
-      await scope.generate('ed25519'),
-      await scope.generate('secp256k1'),
-      await scope.generate('ml-dsa-65'),
+      await vault.generate('ed25519'),
+      await vault.generate('secp256k1'),
+      await vault.generate('ml-dsa-65'),
     ]
     type Raw = {
       sealed: { kem?: Record<string, Uint8Array>; iv: Uint8Array; ciphertext: Uint8Array }
@@ -78,8 +77,8 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     expect(header).toEqual({ v: 1, kind: 'none', id: header.id, key: header.key })
     expect(header.id).toHaveLength(16)
     expect(header.key.extractable).toBe(false)
-    for (const { scope, id } of keys) {
-      const { sealed } = (await readRawKey(name, scope, id)) as Raw
+    for (const { id } of keys) {
+      const { sealed } = (await readRawKey(name, id)) as Raw
       expect(Object.keys(sealed).sort()).toEqual(['ciphertext', 'iv'])
       expect(sealed.iv).toHaveLength(12)
       expect(sealed.ciphertext.byteLength).toBeGreaterThan(16)
@@ -99,8 +98,8 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     const passkey = passkeyOf(protectedHeader)
     expect(passkey.wrappedMlKemSeed).toHaveLength(80)
     expect(Object.values(passkey).some((value) => value instanceof CryptoKey)).toBe(false)
-    for (const { scope, id } of keys) {
-      const { sealed } = (await readRawKey(name, scope, id)) as Raw
+    for (const { id } of keys) {
+      const { sealed } = (await readRawKey(name, id)) as Raw
       expect(sealed.kem?.ephemeralPublicKey).toHaveLength(P256_SPKI_LENGTH)
       expect(sealed.kem?.kemCiphertext).toHaveLength(ML_KEM_CIPHERTEXT_LENGTH)
     }
@@ -112,8 +111,8 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     const vault = await openProtected(name)
     const ivs = new Set<string>()
     const generate = async () => {
-      const { id } = await vault.scope('app').generate('secp256k1')
-      const { sealed } = (await readRawKey(name, 'app', id)) as { sealed: Sealed }
+      const { id } = await vault.generate('secp256k1')
+      const { sealed } = (await readRawKey(name, id)) as { sealed: Sealed }
       ivs.add(toHex(sealed.iv))
     }
     await generate()
@@ -129,11 +128,10 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
   it('detects tampering in either the P-256 or ML-KEM-768 half of hybrid sealed ciphertext', async () => {
     const name = uniqueDbName('hybrid-tamper')
     const vault = await openProtected(name)
-    const scope = vault.scope('app')
-    const key = await scope.generate('ml-dsa-65')
+    const key = await vault.generate('ml-dsa-65')
     const msg = new TextEncoder().encode('integrity check')
 
-    const original = (await readRawKey(name, 'app', key.id)) as {
+    const original = (await readRawKey(name, key.id)) as {
       sealed: {
         kem: { ephemeralPublicKey: Uint8Array; kemCiphertext: Uint8Array }
         iv: Uint8Array
@@ -145,19 +143,19 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     const badKem = structuredClone(original)
     badKem.sealed.kem.kemCiphertext[0] = (badKem.sealed.kem.kemCiphertext[0] ?? 0) ^ 0x01
     await putRawKey(name, badKem)
-    await expect(scope.sign(key, msg)).rejects.toMatchObject({ code: 'corrupted' })
+    await expect(vault.sign(key, msg)).rejects.toMatchObject({ code: 'corrupted' })
 
     // 2. Flip one bit in IV
     const badIv = structuredClone(original)
     badIv.sealed.iv[0] = (badIv.sealed.iv[0] ?? 0) ^ 0x80
     await putRawKey(name, badIv)
-    await expect(scope.sign(key, msg)).rejects.toMatchObject({ code: 'corrupted' })
+    await expect(vault.sign(key, msg)).rejects.toMatchObject({ code: 'corrupted' })
 
     // 3. Flip one bit in ciphertext
     const badCt = structuredClone(original)
     badCt.sealed.ciphertext[0] = (badCt.sealed.ciphertext[0] ?? 0) ^ 0x01
     await putRawKey(name, badCt)
-    await expect(scope.sign(key, msg)).rejects.toMatchObject({ code: 'corrupted' })
+    await expect(vault.sign(key, msg)).rejects.toMatchObject({ code: 'corrupted' })
 
     // 4. Replace ephemeralPublicKey with another valid P-256 SPKI (wrong ECDH secret -> AES-GCM fails)
     const otherPair = await crypto.subtle.generateKey(
@@ -169,23 +167,23 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     const badEph = structuredClone(original)
     badEph.sealed.kem.ephemeralPublicKey = otherSpki
     await putRawKey(name, badEph)
-    await expect(scope.sign(key, msg)).rejects.toMatchObject({ code: 'corrupted' })
+    await expect(vault.sign(key, msg)).rejects.toMatchObject({ code: 'corrupted' })
 
     // 5. An envelope without its KEM half, as in an unprotected vault, is never opened
     const { iv, ciphertext } = original.sealed
     await putRawKey(name, { ...original, sealed: { iv, ciphertext } })
-    await expect(scope.sign(key, msg)).rejects.toMatchObject({ code: 'corrupted' })
+    await expect(vault.sign(key, msg)).rejects.toMatchObject({ code: 'corrupted' })
 
     // Restore original -> signs cleanly again
     await putRawKey(name, original)
-    expect((await scope.sign(key, msg)).bytes).toHaveLength(3309)
+    expect((await vault.sign(key, msg)).bytes).toHaveLength(3309)
     vault.close()
 
     // Nor does protect() open an envelope with one
     const plainName = uniqueDbName('hybrid-in-plain')
     const plain = await Vault.open({ name: plainName })
-    const plainKey = await plain.scope('app').generate('ml-dsa-65')
-    const raw = (await readRawKey(plainName, 'app', plainKey.id)) as { sealed: object }
+    const plainKey = await plain.generate('ml-dsa-65')
+    const raw = (await readRawKey(plainName, plainKey.id)) as { sealed: object }
     await putRawKey(plainName, { ...raw, sealed: { ...raw.sealed, kem: original.sealed.kem } })
     await expectProtectFails(plain, 'corrupted')
     plain.close()
@@ -194,45 +192,43 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
   it('detects AAD tampering (label, createdAt, cross-key ciphertext swap) and key substitution', async () => {
     const name = uniqueDbName('aad-tamper')
     const vault = await openProtected(name)
-    const scope = vault.scope('app')
-    const k1 = await scope.generate('secp256k1', { label: 'Wallet A' })
-    const k2 = await scope.generate('secp256k1', { label: 'Wallet B' })
+    const k1 = await vault.generate('secp256k1', { label: 'Wallet A' })
+    const k2 = await vault.generate('secp256k1', { label: 'Wallet B' })
     const msg = new TextEncoder().encode('aad test')
 
-    const r1 = (await readRawKey(name, 'app', k1.id)) as Record<string, unknown>
-    const r2 = (await readRawKey(name, 'app', k2.id)) as Record<string, unknown>
+    const r1 = (await readRawKey(name, k1.id)) as Record<string, unknown>
+    const r2 = (await readRawKey(name, k2.id)) as Record<string, unknown>
 
     // Mutate label -> AAD mismatch on sign
     await putRawKey(name, { ...r1, label: 'Spoofed' })
-    await expect(scope.sign(k1, msg)).rejects.toMatchObject({ code: 'corrupted' })
+    await expect(vault.sign(k1, msg)).rejects.toMatchObject({ code: 'corrupted' })
 
     // Mutate createdAt -> AAD mismatch on sign
     await putRawKey(name, { ...r1, createdAt: (r1.createdAt as number) + 1 })
-    await expect(scope.sign(k1, msg)).rejects.toMatchObject({ code: 'corrupted' })
+    await expect(vault.sign(k1, msg)).rejects.toMatchObject({ code: 'corrupted' })
 
     // Swap sealed envelope from k2 into k1 -> AAD mismatch on sign
     await putRawKey(name, { ...r1, sealed: r2.sealed })
-    await expect(scope.sign(k1, msg)).rejects.toMatchObject({ code: 'corrupted' })
+    await expect(vault.sign(k1, msg)).rejects.toMatchObject({ code: 'corrupted' })
 
     // Mutate publicKey -> id mismatch caught immediately on list()
     await putRawKey(name, { ...r1, publicKey: r2.publicKey })
-    expect(await unreadable(scope)).toEqual(['corrupted'])
+    expect(await unreadable(vault)).toEqual(['corrupted'])
     vault.close()
   })
 
   it('fails closed on deleted header, extra fields, bad CryptoKey attributes, and bad public keys', async () => {
     const name = uniqueDbName('corrupt-shapes')
     const vault = await Vault.open({ name, rpId: 'vault.example' })
-    const scope = vault.scope('app')
-    const key = await scope.generate('ed25519')
+    const key = await vault.generate('ed25519')
     const validHeader = (await readRawHeader(name)) as Record<string, unknown>
-    const validKey = (await readRawKey(name, 'app', key.id)) as Record<string, unknown>
+    const validKey = (await readRawKey(name, key.id)) as Record<string, unknown>
 
     // 1. Deleted header with surviving keys -> corrupted on every read/write/delete; wipe recovers
     await deleteRawHeader(name)
     await expect(vault.state()).rejects.toMatchObject({ code: 'corrupted' })
-    await expect(scope.list()).rejects.toMatchObject({ code: 'corrupted' })
-    await expect(scope.delete(key)).rejects.toMatchObject({ code: 'corrupted' })
+    await expect(vault.list()).rejects.toMatchObject({ code: 'corrupted' })
+    await expect(vault.delete(key)).rejects.toMatchObject({ code: 'corrupted' })
     await putRawHeader(name, validHeader)
 
     // 3. Extra field on header -> corrupted
@@ -329,15 +325,15 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
 
     // 7. Out-of-range createdAt (> JS Date max 8_640_000_000_000_000) -> corrupted on list()
     await putRawKey(name, { ...validKey, createdAt: 8_640_000_000_000_001 })
-    expect(await unreadable(scope)).toEqual(['corrupted'])
+    expect(await unreadable(vault)).toEqual(['corrupted'])
 
     // 8. Small-order Ed25519 public key -> corrupted on list()
     const torsion = fromHex(ED25519_TORSION_SUBGROUP[0]!)
-    await scope.delete(key)
-    const small = { ...validKey, publicKey: torsion, id: keyId('app', 'ed25519', torsion) }
+    await vault.delete(key)
+    const small = { ...validKey, publicKey: torsion, id: keyId(name, 'ed25519', torsion) }
     await putRawKey(name, small)
-    expect(await unreadable(scope)).toEqual(['corrupted'])
-    await scope.delete({ ...key, id: small.id })
+    expect(await unreadable(vault)).toEqual(['corrupted'])
+    await vault.delete({ ...key, id: small.id })
 
     // Fields that v1 does not know, at every level, bad labels, and resizable buffers
     const sealed = validKey.sealed as { iv: Uint8Array; ciphertext: Uint8Array }
@@ -349,7 +345,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       }),
     )
     await putRawKey(name, { ...validKey, sealed: { ...sealed, kem } })
-    expect(await unreadable(scope)).toEqual([])
+    expect(await unreadable(vault)).toEqual([])
     for (const bad of [
       { sneaky: 1 },
       { sealed: { ...sealed, sneaky: 1 } },
@@ -359,16 +355,14 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       { label: 'x'.repeat(257) },
     ]) {
       await putRawKey(name, { ...validKey, ...bad })
-      expect(await unreadable(scope)).toEqual(['corrupted'])
+      expect(await unreadable(vault)).toEqual(['corrupted'])
     }
 
-    // 9. Well-formed unknown key type -> incompatible in its scope only
+    // 9. Well-formed unknown key type -> incompatible, and the other keys still work
     await putRawKey(name, validKey)
-    const futureScope = vault.scope('future')
     await withRawStore(name, KEYS_STORE, 'readwrite', (store) => {
       store.put({
         v: 1,
-        scope: 'future',
         id: 'future-id',
         type: 'future-pq-sig',
         publicKey: new Uint8Array(32),
@@ -376,52 +370,54 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       })
       return undefined
     })
-    expect(await unreadable(futureScope)).toEqual(['incompatible'])
-    expect((await scope.list()).keys).toHaveLength(1)
+    expect(await unreadable(vault)).toEqual(['incompatible'])
+    expect((await vault.list()).keys).toHaveLength(1)
+    await vault.delete({ id: 'future-id' })
 
     // 10. Impossible ciphertext lengths (tag-only 16B and wrong fixed 47B) and >1023B credentialId fail at parse time
-    const secpKey = await scope.generate('secp256k1')
-    const rawSecp = (await readRawKey(name, 'app', secpKey.id)) as {
+    const secpKey = await vault.generate('secp256k1')
+    const rawSecp = (await readRawKey(name, secpKey.id)) as {
       sealed: { ciphertext: Uint8Array }
     }
     const badSecp = structuredClone(rawSecp)
     badSecp.sealed.ciphertext = new Uint8Array(47)
     await putRawKey(name, badSecp)
-    expect(await unreadable(scope)).toEqual(['corrupted'])
+    expect(await unreadable(vault)).toEqual(['corrupted'])
     await putRawKey(name, rawSecp)
 
     const badCtKey = structuredClone(validKey) as { sealed: { ciphertext: Uint8Array } }
     badCtKey.sealed.ciphertext = new Uint8Array(16)
     await putRawKey(name, badCtKey)
-    expect(await unreadable(scope)).toEqual(['corrupted'])
+    expect(await unreadable(vault)).toEqual(['corrupted'])
     await putRawKey(name, validKey)
 
     const webauthn = new FakeWebAuthn()
     webauthn.install()
     try {
-      const pkKey = await scope.generate('passkey')
-      const rawPk = (await readRawKey(name, 'app', pkKey.id)) as { credentialId: Uint8Array }
+      const pkKey = await vault.generate('passkey')
+      const rawPk = (await readRawKey(name, pkKey.id)) as { credentialId: Uint8Array }
       const tooLong = new Uint8Array(1024)
-      const id = keyId('app', 'passkey', tooLong)
+      const id = keyId(name, 'passkey', tooLong)
       await putRawKey(name, { ...rawPk, credentialId: tooLong, id })
-      expect(await unreadable(scope)).toEqual(['corrupted'])
-      await scope.delete({ ...pkKey, id })
+      expect(await unreadable(vault)).toEqual(['corrupted'])
+      await vault.delete({ ...pkKey, id })
 
-      // A scope no Scope can have, which only protect() comes across
-      const nowhere = { ...rawPk, scope: '', id: keyId('', 'passkey', pkKey.credentialId) }
-      await putRawKey(name, nowhere)
+      // A key of another vault, which has the name of that one in its id
+      const id2 = keyId('elsewhere', 'passkey', pkKey.credentialId)
+      await putRawKey(name, { ...rawPk, id: id2 })
+      expect(await unreadable(vault)).toEqual(['corrupted'])
       await expect(vault.protect()).rejects.toMatchObject({ code: 'corrupted' })
+      await vault.delete({ id: id2 })
     } finally {
       webauthn.uninstall()
     }
 
-    // Non-empty array-valued malformed key id in scope must be caught by scoped list()!
-    const arrayScope = vault.scope('array-id-scope')
+    // Non-empty array-valued malformed key id
     await withRawStore(name, KEYS_STORE, 'readwrite', (store) => {
-      store.put({ v: 1, scope: 'array-id-scope', id: [1, 2], type: 'ed25519' })
+      store.put({ v: 1, id: [1, 2], type: 'ed25519' })
       return undefined
     })
-    expect(await unreadable(arrayScope)).toEqual(['corrupted'])
+    expect(await unreadable(vault)).toEqual(['corrupted'])
 
     // 11. Wipe always recovers even from corrupted/incompatible storage, also after a reload
     for (const header of [undefined, { ...validHeader, sneaky: 1 }]) {
@@ -443,7 +439,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       const req = indexedDB.open(newerName, 2)
       req.onupgradeneeded = () => {
         req.result.createObjectStore('meta')
-        req.result.createObjectStore('keys', { keyPath: ['scope', 'id'] })
+        req.result.createObjectStore('keys', { keyPath: 'id' })
       }
       req.onsuccess = () => {
         req.result.close()
@@ -479,7 +475,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       const req = indexedDB.open(wrongKeyPath, 1)
       req.onupgradeneeded = () => {
         req.result.createObjectStore('meta')
-        req.result.createObjectStore('keys', { keyPath: 'id' })
+        req.result.createObjectStore('keys', { keyPath: ['scope', 'id'] })
       }
       req.onsuccess = () => {
         req.result.close()
@@ -514,7 +510,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     // Transaction abort from ConstraintError must preserve ConstraintError (not AbortError) as cause
     const name = uniqueDbName('constraint-cause')
     const vault = await Vault.open({ name })
-    await vault.scope('app').generate('ed25519')
+    await vault.generate('ed25519')
     const db = await openRawDb(name)
     try {
       await expect(
@@ -537,14 +533,14 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     const webauthn = new FakeWebAuthn()
     webauthn.install()
     const vault = await Vault.open({ name })
-    const key = await vault.scope('app').generate('secp256k1', { label: 'L' })
+    const key = await vault.generate('secp256k1', { label: 'L' })
     try {
       await vault.protect()
     } finally {
       webauthn.uninstall()
     }
     const header = (await readRawHeader(name)) as ProtectedHeader
-    const record = (await readRawKey(name, 'app', key.id)) as KeyFields & {
+    const record = (await readRawKey(name, key.id)) as KeyFields & {
       sealed: Sealed & { kem: Encapsulation }
     }
 
@@ -611,7 +607,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
   it('reports what a newer build wrote as incompatible, and does not wipe it', async () => {
     const name = uniqueDbName('newer')
     const vault = await openProtected(name)
-    const key = await vault.scope('app').generate('ed25519')
+    const key = await vault.generate('ed25519')
     const header = (await readRawHeader(name)) as ProtectedHeader
     const passkey = passkeyOf(header)
     for (const newer of [
@@ -630,14 +626,14 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     await putRawHeader(name, header)
 
     // One newer key does not get in the way of the others
-    const record = (await readRawKey(name, 'app', key.id)) as KeyFields
-    const other = await vault.scope('app').generate('ed25519')
+    const record = (await readRawKey(name, key.id)) as KeyFields
+    const other = await vault.generate('ed25519')
     await putRawKey(name, { ...record, v: 2, unheardOf: 1 })
-    expect(await unreadable(vault.scope('app'))).toEqual(['incompatible'])
-    await expect(vault.scope('app').sign(key, new Uint8Array(1))).rejects.toMatchObject({
+    expect(await unreadable(vault)).toEqual(['incompatible'])
+    await expect(vault.sign(key, new Uint8Array(1))).rejects.toMatchObject({
       code: 'incompatible',
     })
-    expect((await vault.scope('app').list()).keys).toEqual([other])
+    expect((await vault.list()).keys).toEqual([other])
     vault.close()
   })
 
@@ -649,12 +645,11 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       '01000000026869030000000800000000000000010200000002abcd',
     )
 
-    const id = keyId('scope', 'ed25519', copyBytes(new Uint8Array(32)))
-    expect(id).toBe('ULE3eDhtjYBFh1QzsvgpfLydi4DhFWqTL-VvUzGass0')
+    const id = keyId('app', 'ed25519', copyBytes(new Uint8Array(32)))
+    expect(id).toBe('Q_uhzeU6h_qN0lKnmYUIRyXh-632UqqIE6WlDBI3v6M')
 
     const aadWithoutLabel = keyAad({
       v: 1,
-      scope: 's',
       id,
       type: 'ed25519',
       publicKey: copyBytes(new Uint8Array(32)),
@@ -662,7 +657,6 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     })
     const aadWithLabel = keyAad({
       v: 1,
-      scope: 's',
       id,
       type: 'ed25519',
       publicKey: copyBytes(new Uint8Array(32)),
@@ -670,7 +664,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       label: 'L',
     })
     const expectedNoLabel =
-      '010000000c7661756c742f76312f6b657903000000080000000000000001010000000173010000002b554c4533654468746a5942466831517a73766770664c796469344468465771544c2d5676557a47617373300100000007656432353531390200000020000000000000000000000000000000000000000000000000000000000000000003000000080000018bcfe56800'
+      '010000000c7661756c742f76312f6b657903000000080000000000000001010000002b515f75687a655536685f714e306c4b6e6d595549527958682d363332557171494536576c4442493376364d0100000007656432353531390200000020000000000000000000000000000000000000000000000000000000000000000003000000080000018bcfe56800'
     expect(toHex(aadWithoutLabel)).toBe(expectedNoLabel)
     expect(toHex(aadWithLabel)).toBe(`${expectedNoLabel}01000000056c6162656c01000000014c`)
 
@@ -710,9 +704,8 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
   it('classifies transient WebCrypto and IndexedDB infrastructure errors as unavailable and preserves programming errors', async () => {
     const name = uniqueDbName('error-classification')
     const vault = await Vault.open({ name })
-    const scope = vault.scope('app')
-    await scope.generate('ed25519')
-    const signing = (await openProtected(uniqueDbName('error-classification-sign'))).scope('app')
+    await vault.generate('ed25519')
+    const signing = await openProtected(uniqueDbName('error-classification-sign'))
     const ed = await signing.generate('ed25519')
     const msg = new Uint8Array([1, 2, 3])
 
@@ -797,7 +790,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       configurable: true,
     })
     try {
-      await expect(scope.generate('ed25519')).rejects.toMatchObject({
+      await expect(vault.generate('ed25519')).rejects.toMatchObject({
         code: 'unsupported',
         retryable: false,
       })
@@ -883,13 +876,11 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
   it('catches attacker-sealed key substitution, a swapped browser key, and invalid sealed secp256k1 scalar', async () => {
     const name = uniqueDbName('substitute')
     const vault = await openProtected(name)
-    const scope = vault.scope('app')
-    const victim = await scope.generate('secp256k1', { label: 'Victim' })
+    const victim = await vault.generate('secp256k1', { label: 'Victim' })
     const header = (await readRawHeader(name)) as ProtectedHeader
     const seal = sealHybrid(header.wrappingPublicKey)
-    const rawVictim = (await readRawKey(name, 'app', victim.id)) as {
+    const rawVictim = (await readRawKey(name, victim.id)) as {
       v: 1
-      scope: string
       id: string
       type: 'secp256k1'
       publicKey: Uint8Array<ArrayBuffer>
@@ -907,7 +898,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     )
     await putRawKey(name, { ...rawVictim, sealed: substitutedSealed })
     // Decryption succeeds, but post-sign verification catches that the key does not match publicKey!
-    await expect(scope.sign(victim, new Uint8Array([1, 2, 3]))).rejects.toMatchObject({
+    await expect(vault.sign(victim, new Uint8Array([1, 2, 3]))).rejects.toMatchObject({
       code: 'corrupted',
     })
 
@@ -917,7 +908,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       crypto.subtle.encrypt(params, key, zeroScalar),
     )
     await putRawKey(name, { ...rawVictim, sealed: invalidScalarSealed })
-    await expect(scope.sign(victim, new Uint8Array([1, 2, 3]))).rejects.toMatchObject({
+    await expect(vault.sign(victim, new Uint8Array([1, 2, 3]))).rejects.toMatchObject({
       code: 'corrupted',
     })
 
@@ -926,7 +917,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     // 3. An unprotected header whose key is not the one records were sealed under -> corrupted on protect()!
     const plainName = uniqueDbName('substitute-plain')
     const plain = await Vault.open({ name: plainName })
-    await plain.scope('app').generate('secp256k1')
+    await plain.generate('secp256k1')
     const plainHeader = (await readRawHeader(plainName)) as object
     const key = await crypto.subtle.generateKey(
       { name: 'AES-GCM', length: 256 },
@@ -941,7 +932,6 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
   it('retries transient WebKit OperationError during Ed25519 key generation', async () => {
     const name = uniqueDbName('webkit-ed25519-retry')
     const vault = await Vault.open({ name })
-    const scope = vault.scope('app')
     const origGenerateKey = crypto.subtle.generateKey.bind(crypto.subtle)
     let edCalls = 0
     const spy = (async (algorithm: unknown, extractable: boolean, usages: KeyUsage[]) => {
@@ -961,7 +951,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       configurable: true,
     })
     try {
-      const key = await scope.generate('ed25519')
+      const key = await vault.generate('ed25519')
       expect(edCalls).toBe(3)
       expect(key.publicKey).toHaveLength(32)
     } finally {

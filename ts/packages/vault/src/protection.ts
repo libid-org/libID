@@ -61,7 +61,7 @@ const ARGON2_MEMORY_KIB = 64 * 1024
 const ARGON2_PASSES = 3
 export const HMAC_SHA256: HmacKeyGenParams = { name: 'HMAC', hash: 'SHA-256', length: 256 }
 
-/** Starts the user handle of a passkey that only unlocks. Others start with the mark of a scope. */
+/** Starts the user handle of a passkey that only unlocks. Others start with the mark of their vault. */
 const UNLOCK_MARK = sha256(encode(DOMAIN_UNLOCK_MARK)).subarray(0, USER_MARK_LENGTH)
 const KEK_P256_INFO = encode(DOMAIN_KEK_P256)
 const KEK_MLKEM_INFO = encode(DOMAIN_KEK_MLKEM)
@@ -153,7 +153,7 @@ export async function passkeySecret(
 
 /**
  * Creates a new discoverable unlock passkey with PRF enabled, on this device or, with `external`,
- * on a phone or a security key. With `key` it is a signing key of that scope too.
+ * on a phone or a security key. With `key` it is a signing key of the vault too.
  * Starts `credentials.create()` before its first await; verifies UV in attestation data;
  * runs a follow-up assertion if the authenticator reports `prf.enabled === true` without an inline result.
  * A passkey that turns out unusable is reported to its provider as unknown. `ask` is
@@ -165,11 +165,11 @@ export async function createUnlockPasskey(
   context: PromptContext,
   ask: typeof prompt = prompt,
 ): Promise<NewUnlockMethod> {
-  const { rpId, signal } = context
+  const { vaultName, rpId, signal } = context
   const publicKey = creationOptions({
     rpId,
     userId: key
-      ? passkeyUserId(key.scope, key.appData)
+      ? passkeyUserId(vaultName, key.appData)
       : concatBytes(UNLOCK_MARK, randomBytes(USER_ID_RANDOM_LENGTH)),
     name: key
       ? (key.label ?? DEFAULT_PASSKEY_NAME)

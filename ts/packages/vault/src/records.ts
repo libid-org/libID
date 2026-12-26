@@ -42,14 +42,14 @@ import { isRpId, MAX_CREDENTIAL_ID_LENGTH } from './webauthn.js'
 
 // The `v1` in domain separators is a part of their name, not a version of `versions.ts`.
 const DOMAIN_KEY_ID = 'vault/v1/key-id'
-/** Long enough for any origin so cross-origin host wrappers can name scopes by origin. */
-export const MAX_SCOPE_NAME_LENGTH = 1024
+/** Long enough for any origin, so that a host can name vaults by it. */
+export const MAX_VAULT_NAME_LENGTH = 1024
 /** Maximum label length in UTF-16 code units. */
 export const MAX_LABEL_LENGTH = 256
 /** Maximum timestamp representable as a valid JS Date (ECMA-262 §21.4.1.1). */
 const MAX_TIMESTAMP_MS = 8_640_000_000_000_000
 
-const KEY_FIELDS = ['v', 'scope', 'id', 'type', 'publicKey', 'createdAt', 'label'] as const
+const KEY_FIELDS = ['v', 'id', 'type', 'publicKey', 'createdAt', 'label'] as const
 
 const WRAPPED_FIELDS = [
   'p256Iv',
@@ -62,9 +62,9 @@ const WRAPPED_FIELDS = [
 const ARGON2_MEMORY_RANGE = [8, 1024 * 1024] as const
 const ARGON2_PASSES_RANGE = [1, 64] as const
 
-/** Well-formed UTF-16 string of 1..MAX_SCOPE_NAME_LENGTH code units (compared literally, no normalization). */
-export function isScopeName(value: unknown): value is string {
-  return isWellFormedBoundedString(value, MAX_SCOPE_NAME_LENGTH)
+/** Well-formed UTF-16 string of 1..MAX_VAULT_NAME_LENGTH code units (compared literally, no normalization). */
+export function isVaultName(value: unknown): value is string {
+  return isWellFormedBoundedString(value, MAX_VAULT_NAME_LENGTH)
 }
 
 /** Well-formed UTF-16 string of 1..MAX_LABEL_LENGTH code units. */
@@ -105,11 +105,6 @@ function unknownName(value: unknown, name: string): VaultError {
 
 function newer(name: string, value: string | number): VaultError {
   return new VaultError('incompatible', `Written by a newer Vault: ${name} is ${value}`)
-}
-
-function readScopeName(value: unknown, name: string): string {
-  if (!isScopeName(value)) throw corrupted(name)
-  return value
 }
 
 function readLabel(value: unknown, name: string): string {
@@ -303,10 +298,10 @@ export function sameVault(a: HeaderRecord | undefined, b: HeaderRecord | undefin
 }
 
 /**
- * Synchronously parses an untrusted key record and verifies its deterministic `id` matches its
- * identity (safe inside an open IndexedDB transaction with zero async crypto).
+ * Synchronously parses an untrusted key record and verifies that its deterministic `id` is the one
+ * of this key in this vault (safe inside an open IndexedDB transaction with zero async crypto).
  */
-export function parseKeyRecord(value: unknown): KeyRecord<KeyTypeName> {
+export function parseKeyRecord(value: unknown, vaultName: string): KeyRecord<KeyTypeName> {
   const key = readObject(value, 'key')
   const v = readVersion(key.v, 'key.v', KEY_VERSION)
   // Check type before checking remaining fields so a newer key type surfaces as `incompatible`.
@@ -315,7 +310,6 @@ export function parseKeyRecord(value: unknown): KeyRecord<KeyTypeName> {
   assertOnlyFields(key, 'key', [...KEY_FIELDS, ...kind.fields])
   const record: KeyRecord<KeyTypeName> = {
     v,
-    scope: readScopeName(key.scope, 'key.scope'),
     id: readString(key.id, 'key.id'),
     type,
     publicKey: readPublicKey(key.publicKey, 'key.publicKey', type),
@@ -323,7 +317,7 @@ export function parseKeyRecord(value: unknown): KeyRecord<KeyTypeName> {
     ...(Object.hasOwn(key, 'label') && { label: readLabel(key.label, 'key.label') }),
     ...kind.parse(key),
   }
-  const expected = keyId(record.scope, record.type, kind.identity(record))
+  const expected = keyId(vaultName, record.type, kind.identity(record))
   if (record.id !== expected) throw corrupted('key.id does not match its identity')
   return record
 }
@@ -331,15 +325,14 @@ export function parseKeyRecord(value: unknown): KeyRecord<KeyTypeName> {
 /** Builds the record of a new key, sealing what is secret in it with `seal`. */
 export async function createKeyRecord(
   type: KeyTypeName,
-  scope: string,
+  vaultName: string,
   label: string | undefined,
   key: NewKey,
   seal: Seal,
 ): Promise<KeyRecord<KeyTypeName>> {
   const fields: KeyFields<KeyTypeName> = {
     v: KEY_VERSION,
-    scope,
-    id: keyId(scope, type, key.identity),
+    id: keyId(vaultName, type, key.identity),
     type,
     publicKey: key.publicKey,
     createdAt: Date.now(),
@@ -348,7 +341,7 @@ export async function createKeyRecord(
   return { ...fields, ...(await key.part(fields, seal)) }
 }
 
-/** Deterministic key identifier: base64url(SHA-256(encode(DOMAIN_KEY_ID, scope, type, identity))). */
-export function keyId(scope: string, type: KeyTypeName, identity: Bytes): string {
-  return toBase64Url(sha256(encode(DOMAIN_KEY_ID, scope, type, identity)))
+/** Deterministic key identifier: base64url(SHA-256(encode(DOMAIN_KEY_ID, vaultName, type, identity))). */
+export function keyId(vaultName: string, type: KeyTypeName, identity: Bytes): string {
+  return toBase64Url(sha256(encode(DOMAIN_KEY_ID, vaultName, type, identity)))
 }

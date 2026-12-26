@@ -93,12 +93,11 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
   it('upgrades a populated vault atomically, re-seals every key to a hybrid pair, and isolates unlock per context', async () => {
     const name = uniqueDbName('protect-upgrade')
     const vault = await Vault.open({ name })
-    const scope = vault.scope('wallet')
 
-    const edKey = await scope.generate('ed25519', { label: 'Ed' })
-    const secpKey = await scope.generate('secp256k1', { label: 'Secp' })
-    const pqKey = await scope.generate('ml-dsa-65', { label: 'PQ' })
-    const passkeyKey = await scope.generate('passkey', { label: 'Hardware' })
+    const edKey = await vault.generate('ed25519', { label: 'Ed' })
+    const secpKey = await vault.generate('secp256k1', { label: 'Secp' })
+    const pqKey = await vault.generate('ml-dsa-65', { label: 'PQ' })
+    const passkeyKey = await vault.generate('passkey', { label: 'Hardware' })
 
     expect(await readRawHeader(name)).toMatchObject({ kind: 'none' })
 
@@ -114,30 +113,29 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     // Unlocked context signs all sealed keys without additional prompts
     const msg = new TextEncoder().encode('post-protect')
     const getsBefore = webauthn.getCalls
-    const edSig = await scope.sign(edKey, msg)
-    const secpSig = await scope.sign(secpKey, msg)
-    const pqSig = await scope.sign(pqKey, msg)
+    const edSig = await vault.sign(edKey, msg)
+    const secpSig = await vault.sign(secpKey, msg)
+    const pqSig = await vault.sign(pqKey, msg)
     expect(webauthn.getCalls).toBe(getsBefore)
     expect(ed25519.verify(edSig.bytes, msg, edKey.publicKey, { zip215: false })).toBe(true)
     expect(secpSig.bytes).toHaveLength(64)
     expect(ml_dsa65.verify(pqSig.bytes, msg, pqKey.publicKey)).toBe(true)
 
     // Passkey key still prompts on sign even while vault is unlocked
-    await scope.sign(passkeyKey, msg)
+    await vault.sign(passkeyKey, msg)
     expect(webauthn.getCalls).toBe(getsBefore + 1)
 
     // Second context opens locked (unlocked state is never persisted or shared)
     const otherTab = await Vault.open({ name })
     expect(await otherTab.state()).toBe('locked')
-    const otherScope = otherTab.scope('wallet')
 
     // Cheap to add while locked: generating sealed keys needs zero prompts or unlock!
-    const lockedGenerated = await otherScope.generate('ml-dsa-65', { label: 'Added While Locked' })
+    const lockedGenerated = await otherTab.generate('ml-dsa-65', { label: 'Added While Locked' })
     expect(webauthn.createCalls).toBe(beforeCreate + 1)
-    expect((await otherScope.list()).keys).toHaveLength(5)
+    expect((await otherTab.list()).keys).toHaveLength(5)
 
     // Signing sealed keys while locked fails with `locked`
-    await expect(otherScope.sign(lockedGenerated, msg)).rejects.toMatchObject({
+    await expect(otherTab.sign(lockedGenerated, msg)).rejects.toMatchObject({
       code: 'locked',
       retryable: false,
     })
@@ -150,7 +148,7 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     expect(await otherTab.state()).toBe('unlocked')
 
     // Every key (including keys generated while locked) signs with zero prompts
-    const lockedSig = await otherScope.sign(lockedGenerated, msg)
+    const lockedSig = await otherTab.sign(lockedGenerated, msg)
     expect(ml_dsa65.verify(lockedSig.bytes, msg, lockedGenerated.publicKey)).toBe(true)
     expect(webauthn.getCalls).toBe(getsBeforeUnlock + 1)
 
@@ -168,8 +166,7 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
 
     const name = uniqueDbName('two-step-prf')
     const vault = await Vault.open({ name })
-    const scope = vault.scope('app')
-    const key = await scope.generate('ed25519')
+    const key = await vault.generate('ed25519')
 
     await vault.protect()
     expect(webauthn.createCalls).toBe(1)
@@ -180,7 +177,7 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     vault.lock()
     await vault.unlock()
     expect(webauthn.getCalls).toBe(2)
-    expect((await scope.sign(key, new Uint8Array([1, 2, 3]))).bytes).toHaveLength(64)
+    expect((await vault.sign(key, new Uint8Array([1, 2, 3]))).bytes).toHaveLength(64)
     vault.close()
   })
 
@@ -194,7 +191,7 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     expect(await vault.state()).toBe('unlocked')
 
     // An object that has not seen the protection yet says the same, whatever is stored by now
-    await vault.scope('app').generate('ed25519')
+    await vault.generate('ed25519')
     await expect(unaware.protect()).rejects.toMatchObject({ code: 'protected' })
     unaware.close()
 
@@ -207,8 +204,7 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
   it('leaves the vault unchanged when protect() fails due to unsupported PRF, malformed PRF, missing UV, or cancel', async () => {
     const name = uniqueDbName('protect-fail')
     const vault = await Vault.open({ name })
-    const scope = vault.scope('app')
-    const key = await scope.generate('secp256k1')
+    const key = await vault.generate('secp256k1')
 
     webauthn.config.prfMode = 'unsupported'
     await expect(vault.protect()).rejects.toMatchObject({ code: 'unsupported' })
@@ -241,15 +237,14 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
 
     // The key is intact
     await vault.protect()
-    expect((await scope.sign(key, new Uint8Array([9]))).bytes).toHaveLength(64)
+    expect((await vault.sign(key, new Uint8Array([9]))).bytes).toHaveLength(64)
     vault.close()
   })
 
   it('never downgrades a protected vault on failed/cancelled/lost unlock or tampered header', async () => {
     const name = uniqueDbName('no-downgrade')
     const vault = await Vault.open({ name })
-    const scope = vault.scope('app')
-    const key = await scope.generate('ed25519')
+    const key = await vault.generate('ed25519')
     await vault.protect()
     const rawProtectedHeader = structuredClone(await readRawHeader(name)) as ProtectedHeader
     vault.lock()
@@ -260,7 +255,7 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     expect(await vault.state()).toBe('locked')
 
     // 2. Wrong authenticator credential -> not-found, still locked
-    const decoyKey = await scope.generate('passkey')
+    const decoyKey = await vault.generate('passkey')
     webauthn.config.forceCredentialId = decoyKey.credentialId
     await expect(vault.unlock()).rejects.toMatchObject({ code: 'not-found' })
     expect(await vault.state()).toBe('locked')
@@ -293,8 +288,8 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     expect(await vault.state()).toBe('locked')
 
     // Sealed key stays listed, cannot sign, wipe() is the clean escape hatch
-    expect((await scope.list()).keys.some((k) => k.id === key.id)).toBe(true)
-    await expect(scope.sign(key, new Uint8Array([1]))).rejects.toMatchObject({ code: 'locked' })
+    expect((await vault.list()).keys.some((k) => k.id === key.id)).toBe(true)
+    await expect(vault.sign(key, new Uint8Array([1]))).rejects.toMatchObject({ code: 'locked' })
     await vault.wipe()
     expect(await vault.state()).toBe('empty')
     vault.close()
@@ -335,12 +330,11 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
       for (const lockFirst of [false, true]) {
         const name = uniqueDbName('pinned')
         const vault = await Vault.open({ name })
-        const scope = vault.scope('app')
         await vault.protect()
-        const key = await scope.generate('ed25519')
+        const key = await vault.generate('ed25519')
         if (lockFirst) vault.lock()
         const original = (await readRawHeader(name)) as ProtectedHeader
-        const rawKey = await readRawKey(name, 'app', key.id)
+        const rawKey = await readRawKey(name, key.id)
         const swapped = swap(original)
         await withRawStore(name, KEYS_STORE, 'readwrite', (store) => store.clear())
         if (swapped) await putRawHeader(name, swapped)
@@ -349,10 +343,10 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
 
         const replaced = { code: 'replaced', retryable: false }
         const creates = webauthn.createCalls
-        await expect(scope.generate('secp256k1'), label).rejects.toMatchObject(replaced)
-        await expect(scope.list(), label).rejects.toMatchObject(replaced)
-        await expect(scope.sign(key, new Uint8Array([1])), label).rejects.toMatchObject(replaced)
-        await expect(scope.delete(key), label).rejects.toMatchObject(replaced)
+        await expect(vault.generate('secp256k1'), label).rejects.toMatchObject(replaced)
+        await expect(vault.list(), label).rejects.toMatchObject(replaced)
+        await expect(vault.sign(key, new Uint8Array([1])), label).rejects.toMatchObject(replaced)
+        await expect(vault.delete(key), label).rejects.toMatchObject(replaced)
         await expect(vault.state(), label).rejects.toMatchObject(replaced)
         await expect(vault.protect(), label).rejects.toMatchObject(replaced)
         expect(webauthn.createCalls).toBe(creates)
@@ -368,7 +362,7 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
         await putRawKey(name, rawKey)
         expect(await vault.state()).toBe('locked')
         await vault.unlock()
-        expect((await scope.sign(key, new Uint8Array([1]))).bytes).toHaveLength(64)
+        expect((await vault.sign(key, new Uint8Array([1]))).bytes).toHaveLength(64)
         vault.close()
       }
     }
@@ -377,23 +371,22 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
   it('refuses to store keys in an unprotected vault opened with requireProtection', async () => {
     const name = uniqueDbName('require-protection')
     const vault = await Vault.open({ name, requireProtection: true })
-    const scope = vault.scope('app')
     const refused = { code: 'unprotected', retryable: false }
-    await expect(scope.generate('ed25519')).rejects.toMatchObject(refused)
-    await expect(scope.generate('passkey')).rejects.toMatchObject(refused)
-    await expect(scope.add('passkey')).rejects.toMatchObject(refused)
+    await expect(vault.generate('ed25519')).rejects.toMatchObject(refused)
+    await expect(vault.generate('passkey')).rejects.toMatchObject(refused)
+    await expect(vault.add('passkey')).rejects.toMatchObject(refused)
     expect(webauthn.createCalls + webauthn.getCalls).toBe(0)
     expect(await vault.state()).toBe('empty')
 
     // Another context without the option may still create an unprotected vault
     const lax = await Vault.open({ name })
-    await lax.scope('app').generate('ed25519')
-    await expect(scope.generate('ed25519')).rejects.toMatchObject(refused)
-    expect((await scope.list()).keys).toHaveLength(1)
+    await lax.generate('ed25519')
+    await expect(vault.generate('ed25519')).rejects.toMatchObject(refused)
+    expect((await vault.list()).keys).toHaveLength(1)
 
     await vault.protect()
-    await scope.generate('ed25519')
-    expect((await scope.list()).keys).toHaveLength(2)
+    await vault.generate('ed25519')
+    expect((await vault.list()).keys).toHaveLength(2)
 
     // A fresh object after eviction has no pin, but still refuses to start over unprotected
     vault.close()
@@ -401,7 +394,7 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     await withRawStore(name, KEYS_STORE, 'readwrite', (store) => store.clear())
     const reopened = await Vault.open({ name, requireProtection: true })
     expect(await reopened.state()).toBe('empty')
-    await expect(reopened.scope('app').generate('ed25519')).rejects.toMatchObject(refused)
+    await expect(reopened.generate('ed25519')).rejects.toMatchObject(refused)
     reopened.close()
     lax.close()
 
@@ -435,8 +428,7 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
 
   it('cancels an open prompt on close(), and an unlock prompt on lock()', async () => {
     const vault = await Vault.open({ name: uniqueDbName('cancel-prompts') })
-    const scope = vault.scope('app')
-    const passkey = await scope.generate('passkey')
+    const passkey = await vault.generate('passkey')
     await vault.protect()
     vault.lock()
     const signals: AbortSignal[] = []
@@ -453,8 +445,8 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     vault.lock()
     await expect(unlocking).rejects.toMatchObject({ code: 'cancelled' })
 
-    const pending = [vault.unlock(), scope.generate('passkey'), scope.add('passkey')]
-    const signing = scope.sign(passkey, new Uint8Array([1]))
+    const pending = [vault.unlock(), vault.generate('passkey'), vault.add('passkey')]
+    const signing = vault.sign(passkey, new Uint8Array([1]))
     vault.close()
     for (const call of [...pending, signing]) {
       await expect(call).rejects.toMatchObject({ name: 'InvalidStateError' })
@@ -466,16 +458,15 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
   it('lists around unreadable records, deletes them, and keeps the failed protect() from leaving a passkey behind', async () => {
     const name = uniqueDbName('unreadable')
     const vault = await Vault.open({ name })
-    const scope = vault.scope('app')
-    const good = await scope.generate('ed25519')
-    const broken = await scope.generate('ed25519')
-    const newer = await scope.generate('ed25519')
-    await putRawKey(name, { v: 1, scope: 'app', id: [1, 2], type: 'ed25519' })
-    const raw = async (id: string) => (await readRawKey(name, 'app', id)) as object
+    const good = await vault.generate('ed25519')
+    const broken = await vault.generate('ed25519')
+    const newer = await vault.generate('ed25519')
+    await putRawKey(name, { v: 1, id: [1, 2], type: 'ed25519' })
+    const raw = async (id: string) => (await readRawKey(name, id)) as object
     await putRawKey(name, { ...(await raw(broken.id)), createdAt: 'yesterday' })
     await putRawKey(name, { ...(await raw(newer.id)), type: 'future-pq-sig' })
 
-    const { keys, unreadable } = await scope.list()
+    const { keys, unreadable } = await vault.list()
     expect(keys.map((key) => key.id)).toEqual([good.id])
     expect(new Map(unreadable.map((bad) => [bad.id, bad.error.code]))).toEqual(
       new Map<IDBValidKey, string>([
@@ -488,8 +479,8 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     await expect(vault.protect()).rejects.toMatchObject({ retryable: false })
     expect(webauthn.forgotten).toEqual([toBase64Url(webauthn.credentials.at(-1)!.id)])
 
-    for (const bad of unreadable) await scope.delete(bad)
-    expect(await scope.list()).toMatchObject({ keys: [{ id: good.id }], unreadable: [] })
+    for (const bad of unreadable) await vault.delete(bad)
+    expect(await vault.list()).toMatchObject({ keys: [{ id: good.id }], unreadable: [] })
     await vault.protect()
     expect(webauthn.forgotten).toHaveLength(1)
 
@@ -611,13 +602,12 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     const name = uniqueDbName('one-malformed')
     const vault = await Vault.open({ name })
     await vault.protect()
-    const scope = vault.scope('app')
-    const [bad, good] = [await scope.generate('ed25519'), await scope.generate('ed25519')]
-    const raw = (await readRawKey(name, 'app', bad.id)) as object
+    const [bad, good] = [await vault.generate('ed25519'), await vault.generate('ed25519')]
+    const raw = (await readRawKey(name, bad.id)) as object
     await putRawKey(name, { ...raw, createdAt: 'yesterday' })
     const data = new Uint8Array([1])
-    await expect(scope.sign(bad, data)).rejects.toMatchObject({ code: 'corrupted' })
-    await scope.sign(good, data)
+    await expect(vault.sign(bad, data)).rejects.toMatchObject({ code: 'corrupted' })
+    await vault.sign(good, data)
     expect(await vault.state()).toBe('unlocked')
     vault.close()
   })
@@ -710,7 +700,7 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     webauthn.config.userVerified = true
 
     // Its second prompt answered by another passkey
-    await other.scope('app').generate('passkey')
+    await other.generate('passkey')
     const stranger = webauthn.credentials.at(-1)!.id
     webauthn.config.prfMode = 'two-step'
     webauthn.config.onGet = () => {
@@ -745,7 +735,7 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
       else await deleteRawHeader(name)
       await vault.wipe()
       expect(await vault.state()).toBe('empty')
-      await vault.scope('app').generate('ed25519')
+      await vault.generate('ed25519')
       expect(await vault.state()).toBe('unprotected')
       vault.close()
     }
@@ -768,12 +758,11 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
   it('prompts before any await with requireProtection once the vault was seen protected', async () => {
     const vault = await Vault.open({ name: uniqueDbName('gesture'), requireProtection: true })
     await vault.protect()
-    const scope = vault.scope('app')
     const { createCalls, getCalls } = webauthn
-    const generating = scope.generate('passkey')
+    const generating = vault.generate('passkey')
     expect(webauthn.createCalls).toBe(createCalls + 1)
     await generating
-    const adding = scope.add('passkey')
+    const adding = vault.add('passkey')
     expect(webauthn.getCalls).toBe(getCalls + 1)
     await adding
     vault.close()
@@ -784,10 +773,9 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
       const strict = await Vault.open({ name, requireProtection: true })
       const other = await Vault.open({ name })
       await other.protect()
-      if (type === 'add') await other.scope('app').generate('passkey')
-      const scope = strict.scope('app')
-      const key = await (type === 'add' ? scope.add('passkey') : scope.generate('passkey'))
-      expect((await scope.list()).keys).toEqual([key])
+      if (type === 'add') await other.generate('passkey')
+      const key = await (type === 'add' ? strict.add('passkey') : strict.generate('passkey'))
+      expect((await strict.list()).keys).toEqual([key])
       await other.wipe()
       other.close()
       strict.close()
@@ -828,14 +816,13 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
   it('deletes the record named when delete() was called', async () => {
     const name = uniqueDbName('mutable-id')
     const vault = await Vault.open({ name })
-    const scope = vault.scope('app')
-    await scope.generate('ed25519')
-    for (const id of [[1], [2]]) await putRawKey(name, { v: 1, scope: 'app', id, type: 'ed25519' })
+    await vault.generate('ed25519')
+    for (const id of [[1], [2]]) await putRawKey(name, { v: 1, id, type: 'ed25519' })
     const id = [1]
-    const deleting = scope.delete({ id, scope: 'app' })
+    const deleting = vault.delete({ id })
     id[0] = 2
     await deleting
-    expect((await scope.list()).unreadable.map((key) => key.id)).toEqual([[2]])
+    expect((await vault.list()).unreadable.map((key) => key.id)).toEqual([[2]])
     vault.close()
   })
 
@@ -845,8 +832,7 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
   ])('leaves the vault as it was when %s halfway through protect()', async (_, throws) => {
     const name = uniqueDbName('protect-halfway')
     const vault = await Vault.open({ name })
-    const scope = vault.scope('app')
-    const keys = [await scope.generate('ed25519'), await scope.generate('secp256k1')]
+    const keys = [await vault.generate('ed25519'), await vault.generate('secp256k1')]
     const header = await readRawHeader(name)
     const origTx = IDBDatabase.prototype.transaction
     let writes = 0
@@ -877,21 +863,20 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     expect(writes).toBe(throws ? 2 : 3)
     expect(await readRawHeader(name)).toEqual(header)
     await vault.protect()
-    for (const key of keys) await scope.sign(key, new Uint8Array([1]))
+    for (const key of keys) await vault.sign(key, new Uint8Array([1]))
     vault.close()
   })
 
   it('reports missing WebAuthn as unsupported', async () => {
     const vault = await Vault.open({ name: uniqueDbName('no-webauthn') })
-    const scope = vault.scope('app')
     const { PublicKeyCredential } = globalThis
     Reflect.deleteProperty(globalThis, 'PublicKeyCredential')
     try {
       expect(await Vault.hasDevicePasskey()).toBe(false)
       const unsupported = { code: 'unsupported' }
       await expect(vault.protect()).rejects.toMatchObject(unsupported)
-      await expect(scope.generate('passkey')).rejects.toMatchObject(unsupported)
-      await expect(scope.add('passkey')).rejects.toMatchObject(unsupported)
+      await expect(vault.generate('passkey')).rejects.toMatchObject(unsupported)
+      await expect(vault.add('passkey')).rejects.toMatchObject(unsupported)
     } finally {
       globalThis.PublicKeyCredential = PublicKeyCredential
     }
@@ -995,8 +980,8 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
 
   it('opens no further key once closed during protect()', async () => {
     const vault = await Vault.open({ name: uniqueDbName('close-reseal') })
-    await vault.scope('app').generate('secp256k1')
-    await vault.scope('app').generate('secp256k1')
+    await vault.generate('secp256k1')
+    await vault.generate('secp256k1')
     const { decrypt } = crypto.subtle
     const decrypts = vi.spyOn(crypto.subtle, 'decrypt').mockImplementation((...args) => {
       vault.close()
@@ -1030,18 +1015,18 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     const name = uniqueDbName('protect-swap')
     const vault = await Vault.open({ name })
     const other = await Vault.open({ name })
-    const old = await vault.scope('app').generate('secp256k1')
+    const old = await vault.generate('secp256k1')
     let added = old
     const wrap = crypto.subtle.wrapKey.bind(crypto.subtle)
     const spy = vi.spyOn(crypto.subtle, 'wrapKey').mockImplementation(async (...args) => {
       spy.mockRestore()
-      await other.scope('app').delete(old)
-      added = await other.scope('app').generate('secp256k1')
+      await other.delete(old)
+      added = await other.generate('secp256k1')
       return wrap(...args)
     })
     await vault.protect()
-    expect((await vault.scope('app').list()).keys).toEqual([added])
-    await vault.scope('app').sign(added, new Uint8Array([1]))
+    expect((await vault.list()).keys).toEqual([added])
+    await vault.sign(added, new Uint8Array([1]))
     other.close()
     vault.close()
   })
@@ -1049,9 +1034,9 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
   it('does not put an old record back over one a newer build wrote during protect()', async () => {
     const name = uniqueDbName('protect-migrated')
     const vault = await Vault.open({ name })
-    const key = await vault.scope('app').generate('secp256k1')
+    const key = await vault.generate('secp256k1')
     const header = await readRawHeader(name)
-    const newer = { ...((await readRawKey(name, 'app', key.id)) as object), v: 2, added: true }
+    const newer = { ...((await readRawKey(name, key.id)) as object), v: 2, added: true }
     const wrap = crypto.subtle.wrapKey.bind(crypto.subtle)
     const spy = vi.spyOn(crypto.subtle, 'wrapKey').mockImplementation(async (...args) => {
       spy.mockRestore()
@@ -1059,24 +1044,23 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
       return wrap(...args)
     })
     await expect(vault.protect()).rejects.toMatchObject({ code: 'incompatible' })
-    expect(await readRawKey(name, 'app', key.id)).toEqual(newer)
+    expect(await readRawKey(name, key.id)).toEqual(newer)
     expect(await readRawHeader(name)).toEqual(header)
     vault.close()
   })
 
   it('notifies of a new protection and of every key added', async () => {
     const vault = await Vault.open({ name: uniqueDbName('notify') })
-    const scope = vault.scope('app')
     let changes = 0
     vault.onChange(() => changes++)
     await vault.protect()
     expect(changes).toBe(1)
-    const key = await scope.generate('passkey')
-    await scope.delete(key)
+    const key = await vault.generate('passkey')
+    await vault.delete(key)
     expect(changes).toBe(3)
-    await scope.add('passkey')
+    await vault.add('passkey')
     expect(changes).toBe(4)
-    await scope.add('passkey')
+    await vault.add('passkey')
     expect(changes).toBe(4)
     vault.close()
   })
@@ -1115,16 +1099,15 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
 
   it('returns no signature once closed', async () => {
     const vault = await Vault.open({ name: uniqueDbName('close-while-signing') })
-    const scope = vault.scope('app')
     await vault.protect()
-    const key = await scope.generate('ed25519')
+    const key = await vault.generate('ed25519')
     const sign = crypto.subtle.sign
     crypto.subtle.sign = async (...args: Parameters<typeof sign>) => {
       vault.close()
       return sign.apply(crypto.subtle, args)
     }
     try {
-      await expect(scope.sign(key, new Uint8Array([1]))).rejects.toMatchObject({
+      await expect(vault.sign(key, new Uint8Array([1]))).rejects.toMatchObject({
         name: 'InvalidStateError',
       })
     } finally {
@@ -1153,7 +1136,7 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     webauthn.config.onCreate = () => {
       wiping = vault.wipe()
     }
-    await expect(vault.scope('app').generate('passkey')).rejects.toMatchObject({
+    await expect(vault.generate('passkey')).rejects.toMatchObject({
       code: 'unprotected',
     })
     await wiping
@@ -1164,13 +1147,13 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
   it('names the record that keeps a vault from being protected', async () => {
     const name = uniqueDbName('blocking-record')
     const vault = await Vault.open({ name })
-    const key = await vault.scope('app').generate('ed25519')
-    const raw = (await readRawKey(name, 'app', key.id)) as object
+    const key = await vault.generate('ed25519')
+    const raw = (await readRawKey(name, key.id)) as object
     for (const edit of [{ label: 'edited' }, { createdAt: 'yesterday' }]) {
       await putRawKey(name, { ...raw, ...edit })
       await expect(vault.protect()).rejects.toMatchObject({
         code: 'corrupted',
-        message: expect.stringContaining(`["app","${key.id}"]`),
+        message: expect.stringContaining(`"${key.id}"`),
       })
     }
     vault.close()
@@ -1194,10 +1177,10 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
         Reflect.deleteProperty(crypto.subtle, 'importKey')
       }
     }
-    await vault.scope('app').generate('ed25519')
+    await vault.generate('ed25519')
     await failing(() => vault.protect())
     await vault.protect()
-    await failing(() => vault.scope('app').generate('ed25519'))
+    await failing(() => vault.generate('ed25519'))
     vault.close()
   })
 
@@ -1210,9 +1193,9 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     }
     try {
       const vault = await Vault.open({ name: uniqueDbName('durability') })
-      const key = await vault.scope('app').generate('ed25519')
+      const key = await vault.generate('ed25519')
       await vault.protect()
-      await vault.scope('app').delete(key)
+      await vault.delete(key)
       await vault.wipe()
       vault.close()
     } finally {
@@ -1237,16 +1220,16 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     await expect(tabB.state()).rejects.toMatchObject({ code: 'replaced' })
 
     // 2. Intervening malformed header causes readHeader() to throw -> must NOT clear the pin,
-    //    AND must wipe held secrets in an unlocked tab whether hit via Vault.state() or Scope.list()!
+    //    AND must wipe held secrets in an unlocked tab whether hit via Vault.state() or Vault.list()!
     await putRawHeader(name, { ...originalHeader, extraField: true })
     await expect(tabB.state()).rejects.toMatchObject({ code: 'corrupted' })
-    await expect(tabA.scope('app').list()).rejects.toMatchObject({ code: 'corrupted' })
+    await expect(tabA.list()).rejects.toMatchObject({ code: 'corrupted' })
 
     // 3. Restoring the swapped header must STILL fail closed on generate()
     await putRawHeader(name, swappedHeader)
-    await expect(tabB.scope('app').generate('ed25519')).rejects.toMatchObject({ code: 'replaced' })
+    await expect(tabB.generate('ed25519')).rejects.toMatchObject({ code: 'replaced' })
 
-    // 4. Restore valid header; tabA was locked by the earlier corrupted header read via Scope.list(),
+    // 4. Restore valid header; tabA was locked by the earlier corrupted header read via Vault.list(),
     //    and an in-flight unlock() interrupted by corruption during the prompt also fails closed!
     await putRawHeader(name, originalHeader)
     expect(await tabA.state()).toBe('locked')
@@ -1334,7 +1317,7 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
       const req = indexedDB.open(name, 1)
       req.onupgradeneeded = () => {
         req.result.createObjectStore('meta').put(originalHeader, 'header')
-        req.result.createObjectStore('keys', { keyPath: ['scope', 'id'] })
+        req.result.createObjectStore('keys', { keyPath: 'id' })
       }
       req.onsuccess = () => {
         req.result.close()
@@ -1351,8 +1334,7 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
   it('prevents stale unlock() completions from clobbering newer unlocks or surviving wipes, classifies transient header unwrap errors as unavailable, and wipes PRF on rejected UV', async () => {
     const name = uniqueDbName('stale-unlock-races')
     const vault = await Vault.open({ name })
-    const scope = vault.scope('app')
-    await scope.generate('ed25519')
+    await vault.generate('ed25519')
     await vault.protect()
     vault.lock()
 
@@ -1478,14 +1460,13 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
   it('fails protect() on a record that does not decrypt, without writing anything', async () => {
     const name2 = uniqueDbName('protect-batch-drain')
     const v2 = await Vault.open({ name: name2 })
-    const s2 = v2.scope('app')
     const keys = await Promise.all([
-      s2.generate('ed25519'),
-      s2.generate('secp256k1'),
-      s2.generate('ml-dsa-65'),
-      s2.generate('ed25519'),
+      v2.generate('ed25519'),
+      v2.generate('secp256k1'),
+      v2.generate('ml-dsa-65'),
+      v2.generate('ed25519'),
     ])
-    const rawFirst = (await readRawKey(name2, 'app', keys[0]!.id)) as {
+    const rawFirst = (await readRawKey(name2, keys[0]!.id)) as {
       sealed: { ciphertext: Uint8Array }
     }
     const corruptedFirst = structuredClone(rawFirst)
@@ -1525,8 +1506,8 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     // 3. 0-key unprotected vault with a malformed header must fail closed on protect()
     const name3 = uniqueDbName('zero-key-corrupt-protect')
     const v3 = await Vault.open({ name: name3 })
-    const k3 = await v3.scope('app').generate('ed25519')
-    await v3.scope('app').delete(k3)
+    const k3 = await v3.generate('ed25519')
+    await v3.delete(k3)
     const rawHeader3 = (await readRawHeader(name3)) as object
     await putRawHeader(name3, { ...rawHeader3, id: new Uint8Array(15) })
     await expect(v3.protect()).rejects.toMatchObject({ code: 'corrupted' })
@@ -1538,7 +1519,7 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     const tabA = await Vault.open({ name })
     // tabB opens BEFORE tabA protects, so tabB has no cached credentialId yet
     const tabB = await Vault.open({ name })
-    await tabA.scope('app').generate('ed25519')
+    await tabA.generate('ed25519')
     await tabA.protect()
 
     // Calling unlock() directly on tabB (without calling tabB.state() first) must refresh and succeed
@@ -1573,7 +1554,7 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     // 3. lock() while protect() is in flight -> vault protects in storage, caller stays locked
     const name2 = uniqueDbName('protect-lock-race')
     const v2 = await Vault.open({ name: name2 })
-    await v2.scope('app').generate('ed25519')
+    await v2.generate('ed25519')
     webauthn.config.onCreate = () => {
       v2.lock()
     }
@@ -1625,7 +1606,7 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     expect(webauthn.getCalls).toBe(0)
 
     // Unprotected vault -> unprotected with 0 prompts
-    await tabA.scope('app').generate('ed25519')
+    await tabA.generate('ed25519')
     await expect(tabA.unlock()).rejects.toMatchObject({ code: 'unprotected' })
     expect(webauthn.getCalls).toBe(0)
 
@@ -1643,7 +1624,7 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
   it('enforces the pin inside tryProtect() readwrite commit against mid-flight header downgrade', async () => {
     const name = uniqueDbName('protect-commit-tamper')
     const vault = await Vault.open({ name })
-    await vault.scope('app').generate('ed25519')
+    await vault.generate('ed25519')
     const hUnprot = await readRawHeader(name)
     const other = uniqueDbName('protect-commit-other')
     const attacker = await Vault.open({ name: other })
@@ -1714,11 +1695,11 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
       tabB.close()
     }
 
-    // 2. Scope.add('passkey') key lookup racing close() -> 0 second prompts started
+    // 2. Vault.add('passkey') key lookup racing close() -> 0 second prompts started
     {
       const name = uniqueDbName('close-add-passkey')
       const tabA = await Vault.open({ name })
-      await tabA.scope('app').generate('passkey')
+      await tabA.generate('passkey')
       await tabA.wipe()
       const tabB = await Vault.open({ name })
       const getsBefore = webauthn.getCalls
@@ -1732,7 +1713,7 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
         return tx
       }
       try {
-        await expect(tabB.scope('app').add('passkey')).rejects.toMatchObject({
+        await expect(tabB.add('passkey')).rejects.toMatchObject({
           name: 'InvalidStateError',
         })
         expect(webauthn.getCalls - getsBefore).toBe(1)
@@ -1769,13 +1750,12 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
       }
     }
 
-    // 4. Scope.sign(sealed) racing close() right before the private key is used -> InvalidStateError (not locked)
+    // 4. Vault.sign(sealed) racing close() right before the private key is used -> InvalidStateError (not locked)
     {
       const name = uniqueDbName('close-sign-race')
       const vault = await Vault.open({ name })
       await vault.protect()
-      const scope = vault.scope('app')
-      const key = await scope.generate('ed25519')
+      const key = await vault.generate('ed25519')
       const origOpenFor = Unlock.prototype.openFor
       let hooked = false
       Unlock.prototype.openFor = function (header) {
@@ -1786,7 +1766,7 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
         return origOpenFor.call(this, header)
       }
       try {
-        await expect(scope.sign(key, new Uint8Array([1, 2, 3]))).rejects.toMatchObject({
+        await expect(vault.sign(key, new Uint8Array([1, 2, 3]))).rejects.toMatchObject({
           name: 'InvalidStateError',
         })
         expect(hooked).toBe(true)
@@ -1811,8 +1791,7 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     {
       const name = uniqueDbName('close-add-focus-wait')
       const vault = await Vault.open({ name })
-      const scope = vault.scope('app')
-      await scope.generate('passkey')
+      await vault.generate('passkey')
       await vault.wipe()
       const focusRegistered = new Promise<void>((resolve) => {
         Object.defineProperty(globalThis, 'window', {
@@ -1831,7 +1810,7 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
       })
       const getsBefore = webauthn.getCalls
       try {
-        const pending = scope.add('passkey')
+        const pending = vault.add('passkey')
         await focusRegistered
         // Rejects at once rather than when the wait for focus ends
         const closedAt = performance.now()
@@ -1855,8 +1834,7 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
       const name = uniqueDbName('close-mid-tx-tamper')
       const vault = await Vault.open({ name })
       await vault.protect()
-      const scope = vault.scope('app')
-      const key = await scope.generate('ed25519')
+      const key = await vault.generate('ed25519')
       const { wrappingPublicKey } = await protectedHeader()
       await putRawHeader(name, { ...((await readRawHeader(name)) as object), wrappingPublicKey })
       let hooked = false
@@ -1869,9 +1847,9 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
         return tx
       }
       try {
-        await expect(scope.delete(key)).rejects.toMatchObject({ name: 'InvalidStateError' })
+        await expect(vault.delete(key)).rejects.toMatchObject({ name: 'InvalidStateError' })
         // Deletion MUST have aborted inside the transaction (key still in storage)
-        expect(await readRawKey(name, 'app', key.id)).toBeDefined()
+        expect(await readRawKey(name, key.id)).toBeDefined()
       } finally {
         IDBDatabase.prototype.transaction = origTx
         vault.close()
@@ -1904,7 +1882,7 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     {
       const name = uniqueDbName('close-protect-rw-getall')
       const vault = await Vault.open({ name })
-      await vault.scope('app').generate('ed25519')
+      await vault.generate('ed25519')
       let hooked = false
       IDBDatabase.prototype.transaction = function (...args) {
         const tx = origTx.apply(this, args)
@@ -1938,12 +1916,11 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
       }
     }
 
-    // 9. Pre-write close guards in Scope.delete() and Scope.#store() abort before mutating IDB
+    // 9. Pre-write close guards in Vault.delete() and Vault.#store() abort before mutating IDB
     {
       const name = uniqueDbName('close-prewrite-delete')
       const vault = await Vault.open({ name })
-      const scope = vault.scope('app')
-      const key = await scope.generate('ed25519')
+      const key = await vault.generate('ed25519')
       let hooked = false
       IDBDatabase.prototype.transaction = function (...args) {
         const tx = origTx.apply(this, args)
@@ -1970,9 +1947,9 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
         return tx
       }
       try {
-        await expect(scope.delete(key)).rejects.toMatchObject({ name: 'InvalidStateError' })
+        await expect(vault.delete(key)).rejects.toMatchObject({ name: 'InvalidStateError' })
         expect(hooked).toBe(true)
-        expect(await readRawKey(name, 'app', key.id)).toBeDefined()
+        expect(await readRawKey(name, key.id)).toBeDefined()
       } finally {
         IDBDatabase.prototype.transaction = origTx
         vault.close()
@@ -1981,10 +1958,9 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     {
       const name = uniqueDbName('close-prewrite-add')
       const vault = await Vault.open({ name })
-      const scope = vault.scope('app')
-      const existing = await scope.generate('ed25519')
-      const pk = await scope.generate('passkey')
-      await scope.delete(pk)
+      const existing = await vault.generate('ed25519')
+      const pk = await vault.generate('passkey')
+      await vault.delete(pk)
       let hooked = false
       IDBDatabase.prototype.transaction = function (...args) {
         const tx = origTx.apply(this, args)
@@ -2011,10 +1987,10 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
         return tx
       }
       try {
-        await expect(scope.add('passkey')).rejects.toMatchObject({ name: 'InvalidStateError' })
+        await expect(vault.add('passkey')).rejects.toMatchObject({ name: 'InvalidStateError' })
         expect(hooked).toBe(true)
         const reopened = await Vault.open({ name })
-        const list = (await reopened.scope('app').list()).keys
+        const list = (await reopened.list()).keys
         expect(list).toHaveLength(1)
         expect(list[0]?.id).toBe(existing.id)
         reopened.close()
@@ -2032,8 +2008,7 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     for (const op of ['protect', 'wipe', 'delete', 'generate'] as const) {
       const name = uniqueDbName(`close-postcommit-${op}`)
       const vault = await Vault.open({ name })
-      const scope = vault.scope('app')
-      const initialKey = await scope.generate('ed25519')
+      const initialKey = await vault.generate('ed25519')
       let hooked = false
       IDBDatabase.prototype.transaction = function (...args) {
         const tx = origTx.apply(this, args)
@@ -2046,14 +2021,14 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
       try {
         if (op === 'protect') await vault.protect()
         else if (op === 'wipe') await vault.wipe()
-        else if (op === 'delete') await scope.delete(initialKey)
-        else await scope.generate('ed25519')
+        else if (op === 'delete') await vault.delete(initialKey)
+        else await vault.generate('ed25519')
         expect(hooked).toBe(true)
         const reopened = await Vault.open({ name })
         if (op === 'protect') expect(await reopened.state()).toBe('locked')
         else if (op === 'wipe') expect(await reopened.state()).toBe('empty')
-        else if (op === 'delete') expect((await reopened.scope('app').list()).keys).toHaveLength(0)
-        else expect((await reopened.scope('app').list()).keys).toHaveLength(2)
+        else if (op === 'delete') expect((await reopened.list()).keys).toHaveLength(0)
+        else expect((await reopened.list()).keys).toHaveLength(2)
         reopened.close()
       } finally {
         IDBDatabase.prototype.transaction = origTx
@@ -2117,12 +2092,11 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
       }
     }
 
-    // 13a. Scope.sign(passkey) reads credentialId once before the close() guard so a closing getter never prompts
+    // 13a. Vault.sign(passkey) reads credentialId once before the close() guard so a closing getter never prompts
     {
       const name = uniqueDbName('close-passkey-getter')
       const vault = await Vault.open({ name })
-      const scope = vault.scope('app')
-      const pk = await scope.generate('passkey')
+      const pk = await vault.generate('passkey')
       let reads = 0
       const getsBefore = webauthn.getCalls
       const trickyRef = {
@@ -2133,7 +2107,7 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
           return pk.credentialId
         },
       }
-      await expect(scope.sign(trickyRef, new Uint8Array([1, 2, 3]))).rejects.toMatchObject({
+      await expect(vault.sign(trickyRef, new Uint8Array([1, 2, 3]))).rejects.toMatchObject({
         name: 'InvalidStateError',
       })
       expect(reads).toBe(1)
@@ -2141,12 +2115,11 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
       vault.close()
     }
 
-    // 13b. Successful Scope.sign(passkey) must read credentialId at most once (throwing on 2nd access catches duplicate reads)
+    // 13b. Successful Vault.sign(passkey) must read credentialId at most once (throwing on 2nd access catches duplicate reads)
     {
       const name = uniqueDbName('single-read-passkey-sign')
       const vault = await Vault.open({ name })
-      const scope = vault.scope('app')
-      const pk = await scope.generate('passkey')
+      const pk = await vault.generate('passkey')
       let reads = 0
       const onceRef = {
         ...pk,
@@ -2156,7 +2129,7 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
           return pk.credentialId
         },
       }
-      const sig = await scope.sign(onceRef, new Uint8Array([4, 5, 6]))
+      const sig = await vault.sign(onceRef, new Uint8Array([4, 5, 6]))
       expect(sig.type).toBe('passkey')
       expect(reads).toBe(1)
       vault.close()
@@ -2168,9 +2141,9 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     const name = uniqueDbName('close-final-conflict-protect')
     const tabA = await Vault.open({ name })
     const tabB = await Vault.open({ name })
-    const k1 = await tabA.scope('app').generate('ed25519')
-    const k2 = await tabA.scope('app').generate('ed25519')
-    const k3 = await tabA.scope('app').generate('ed25519')
+    const k1 = await tabA.generate('ed25519')
+    const k2 = await tabA.generate('ed25519')
+    const k3 = await tabA.generate('ed25519')
     const keysToMutate = [k1, k2, k3]
 
     let rwAttempt = 0
@@ -2188,7 +2161,7 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
               const victim = keysToMutate[rwAttempt]
               rwAttempt += 1
               if (victim) {
-                store.delete(['app', victim.id])
+                store.delete(victim.id)
               }
               if (rwAttempt === 3) {
                 tabB.close()
@@ -2217,9 +2190,9 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     const name = uniqueDbName('close-after-final-tryprotect')
     const tabA = await Vault.open({ name })
     const tabB = await Vault.open({ name })
-    const k1 = await tabA.scope('app').generate('ed25519')
-    const k2 = await tabA.scope('app').generate('ed25519')
-    const k3 = await tabA.scope('app').generate('ed25519')
+    const k1 = await tabA.generate('ed25519')
+    const k2 = await tabA.generate('ed25519')
+    const k3 = await tabA.generate('ed25519')
     const keysToMutate = [k1, k2, k3]
 
     let rwAttempt = 0
@@ -2235,7 +2208,7 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
               const victim = keysToMutate[rwAttempt]
               rwAttempt += 1
               if (victim) {
-                store.delete(['app', victim.id])
+                store.delete(victim.id)
               }
               if (rwAttempt === 3) {
                 // Close after the last attempt found the keys changed, right before `protectVault()`
@@ -2277,10 +2250,10 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
 
     // Capture two real unprotected headers, so every readwrite attempt finds another one than it
     // sealed the key to.
-    await tabA.scope('app').generate('ed25519')
+    await tabA.generate('ed25519')
     const hdr1 = await readRawHeader(name)
     await tabA.wipe()
-    await tabA.scope('app').generate('ed25519')
+    await tabA.generate('ed25519')
     const hdr2 = await readRawHeader(name)
     const alternatingHeaders = [hdr1, hdr2, hdr1]
 
@@ -2322,7 +2295,7 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     }
 
     try {
-      await expect(tabB.scope('app').generate('ed25519')).rejects.toMatchObject({
+      await expect(tabB.generate('ed25519')).rejects.toMatchObject({
         name: 'InvalidStateError',
       })
       expect(rwAttempt).toBe(3)

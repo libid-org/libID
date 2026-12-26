@@ -8,6 +8,7 @@ import { P256_SPKI_PREFIX, p256PointToSpki } from './p256-spki.js'
 import {
   FakeWebAuthn,
   installFakeIndexedDb,
+  openOnNewDevice,
   putRawKey,
   readRawKey,
   toHex,
@@ -28,26 +29,25 @@ describe('Passkey keys: multi-passkey, UV verification, and fresh-device recover
     webauthn.uninstall()
   })
 
-  it('supports adding multiple passkey keys to one scope and signing with independent P-256 verification', async () => {
+  it('supports adding multiple passkey keys to one vault and signing with independent P-256 verification', async () => {
     const vault = await Vault.open({ name: uniqueDbName('multi-passkey') })
-    const scope = vault.scope('https://app.example')
 
     // Prompt starts synchronously before first await
-    const p1 = scope.generate('passkey', { label: 'Laptop' })
+    const p1 = vault.generate('passkey', { label: 'Laptop' })
     expect(webauthn.createCalls).toBe(1)
     const pk1 = await p1
 
-    const pk2 = await scope.generate('passkey', { label: 'YubiKey 1' })
-    const pk3 = await scope.generate('passkey', { label: 'YubiKey 2' })
+    const pk2 = await vault.generate('passkey', { label: 'YubiKey 1' })
+    const pk3 = await vault.generate('passkey', { label: 'YubiKey 2' })
 
     expect(webauthn.credentials).toHaveLength(3)
     expect(new Set([pk1.id, pk2.id, pk3.id]).size).toBe(3)
-    expect((await scope.list()).keys).toHaveLength(3)
+    expect((await vault.list()).keys).toHaveLength(3)
 
     // Sign with pk2 (prompt starts before first await)
     const data = new TextEncoder().encode('authorize transfer')
     const getsBefore = webauthn.getCalls
-    const sigPromise = scope.sign(pk2, data)
+    const sigPromise = vault.sign(pk2, data)
     expect(webauthn.getCalls).toBe(getsBefore + 1)
     const assertion = await sigPromise
 
@@ -69,11 +69,10 @@ describe('Passkey keys: multi-passkey, UV verification, and fresh-device recover
 
   it('signs a prehashed digest as the challenge itself', async () => {
     const vault = await Vault.open({ name: uniqueDbName('passkey-prehashed') })
-    const scope = vault.scope('app')
-    const key = await scope.generate('passkey')
+    const key = await vault.generate('passkey')
     const digest = sha256(new TextEncoder().encode('user operation'))
     const challenge = async (options?: { prehashed: boolean }) => {
-      const { clientDataJSON } = await scope.sign(key, digest, options)
+      const { clientDataJSON } = await vault.sign(key, digest, options)
       return JSON.parse(new TextDecoder().decode(clientDataJSON)).challenge
     }
     expect(await challenge({ prehashed: true })).toBe(toBase64Url(digest))
@@ -88,25 +87,24 @@ describe('Passkey keys: multi-passkey, UV verification, and fresh-device recover
       [digest, { prehash: true }],
       [digest, null],
     ] as unknown as [Uint8Array, { prehashed: boolean }][]) {
-      await expect(scope.sign(key, data, options)).rejects.toThrow(TypeError)
+      await expect(vault.sign(key, data, options)).rejects.toThrow(TypeError)
     }
     expect(webauthn.getCalls).toBe(gets)
     vault.close()
   })
 
   it('adopts an existing passkey on a fresh device via 2-signature key recovery with identical id and publicKey', async () => {
-    const scopeName = 'https://wallet.example'
-    const device1 = await Vault.open({ name: uniqueDbName('device-1') })
-    const original = await device1.scope(scopeName).generate('passkey', { label: 'Roaming Key' })
+    const name = uniqueDbName('two-devices')
+    const device1 = await Vault.open({ name })
+    const original = await device1.generate('passkey', { label: 'Roaming Key' })
     device1.close()
 
     // Fresh device with a completely empty IndexedDB
-    const device2 = await Vault.open({ name: uniqueDbName('device-2') })
-    const scope2 = device2.scope(scopeName)
-    expect((await scope2.list()).keys).toEqual([])
+    const device2 = await openOnNewDevice({ name })
+    expect((await device2.list()).keys).toEqual([])
 
     const getsBefore = webauthn.getCalls
-    const addPromise = scope2.add('passkey', { label: 'Recovered' })
+    const addPromise = device2.add('passkey', { label: 'Recovered' })
     // Prompt starts synchronously before first await
     expect(webauthn.getCalls).toBe(getsBefore + 1)
     const adopted = await addPromise
@@ -118,43 +116,45 @@ describe('Passkey keys: multi-passkey, UV verification, and fresh-device recover
     expect(equalBytes(adopted.credentialId, original.credentialId)).toBe(true)
     expect(adopted.label).toBe('Recovered')
 
-    // Calling add() again when the scope already holds the key takes only 1 prompt and preserves stored label
-    const again = await scope2.add('passkey', { label: 'Ignored' })
+    // Calling add() again when the vault already holds the key takes only 1 prompt and preserves stored label
+    const again = await device2.add('passkey', { label: 'Ignored' })
     expect(webauthn.getCalls).toBe(getsBefore + 3)
     expect(again.id).toBe(original.id)
     expect(again.label).toBe('Recovered')
 
-    // Presenting a passkey belonging to another scope fails with `not-found`
-    await expect(device2.scope('https://other.example').add('passkey')).rejects.toMatchObject({
+    // Presenting a passkey belonging to another vault fails with `not-found`
+    const elsewhere = await Vault.open({ name: uniqueDbName('elsewhere') })
+    await expect(elsewhere.add('passkey')).rejects.toMatchObject({
       code: 'not-found',
       retryable: false,
     })
 
+    elsewhere.close()
+
     // Can sign on the fresh device immediately
-    const assertion = await scope2.sign(adopted, new TextEncoder().encode('fresh device sign'))
+    const assertion = await device2.sign(adopted, new TextEncoder().encode('fresh device sign'))
     expect(assertion.type).toBe('passkey')
     device2.close()
   })
 
   it('converges cleanly when two contexts call add("passkey") concurrently for the same credential', async () => {
     const dbName = uniqueDbName('concurrent-add')
-    const scopeName = 'https://app.example'
-    const seedVault = await Vault.open({ name: uniqueDbName('seed') })
-    const original = await seedVault.scope(scopeName).generate('passkey')
+    const seedVault = await Vault.open({ name: dbName })
+    const original = await seedVault.generate('passkey')
     seedVault.close()
 
-    const tab1 = await Vault.open({ name: dbName })
+    const tab1 = await openOnNewDevice({ name: dbName })
     const tab2 = await Vault.open({ name: dbName })
     const [a, b] = await Promise.all([
-      tab1.scope(scopeName).add('passkey', { label: 'Tab 1' }),
-      tab2.scope(scopeName).add('passkey', { label: 'Tab 2' }),
+      tab1.add('passkey', { label: 'Tab 1' }),
+      tab2.add('passkey', { label: 'Tab 2' }),
     ])
 
     expect(a.id).toBe(original.id)
     expect(b.id).toBe(original.id)
     expect(equalBytes(a.publicKey, original.publicKey)).toBe(true)
     expect(equalBytes(b.publicKey, original.publicKey)).toBe(true)
-    expect((await tab1.scope(scopeName).list()).keys).toHaveLength(1)
+    expect((await tab1.list()).keys).toHaveLength(1)
 
     tab1.close()
     tab2.close()
@@ -163,11 +163,10 @@ describe('Passkey keys: multi-passkey, UV verification, and fresh-device recover
   it('enforces user verification on create and sign, catches swapped passkey publicKey on add, and classifies lost passkeys', async () => {
     const dbName = uniqueDbName('uv-check')
     const vault = await Vault.open({ name: dbName })
-    const scope = vault.scope('app')
 
     // Missing UV on generate('passkey') -> unsupported
     webauthn.config.userVerified = false
-    await expect(scope.generate('passkey')).rejects.toMatchObject({
+    await expect(vault.generate('passkey')).rejects.toMatchObject({
       code: 'unsupported',
       retryable: false,
     })
@@ -175,60 +174,60 @@ describe('Passkey keys: multi-passkey, UV verification, and fresh-device recover
 
     // Missing getAuthenticatorData() on create() -> fail closed as unsupported for both passkey and protect()
     webauthn.config.omitAuthenticatorDataOnCreate = true
-    await expect(scope.generate('passkey')).rejects.toMatchObject({ code: 'unsupported' })
+    await expect(vault.generate('passkey')).rejects.toMatchObject({ code: 'unsupported' })
     await expect(vault.protect()).rejects.toMatchObject({ code: 'unsupported' })
     webauthn.config.omitAuthenticatorDataOnCreate = false
 
-    const pk = await scope.generate('passkey')
-    const pk2 = await scope.generate('passkey')
+    const pk = await vault.generate('passkey')
+    const pk2 = await vault.generate('passkey')
 
     // Mismatched { id: pk.id, credentialId: pk2.credentialId } fails with TypeError BEFORE prompting!
     const getsBeforeMismatch = webauthn.getCalls
     await expect(
-      scope.sign({ ...pk, credentialId: pk2.credentialId }, new Uint8Array([1])),
+      vault.sign({ ...pk, credentialId: pk2.credentialId }, new Uint8Array([1])),
     ).rejects.toThrow(TypeError)
     expect(webauthn.getCalls).toBe(getsBeforeMismatch)
 
     // Synchronous NotSupportedError, SecurityError, and TypeError from credentials.{create,get}() classify cleanly
     webauthn.config.nextGetSyncThrow = new DOMException('No support', 'NotSupportedError')
-    await expect(scope.sign(pk, new Uint8Array([1]))).rejects.toMatchObject({
+    await expect(vault.sign(pk, new Uint8Array([1]))).rejects.toMatchObject({
       code: 'unsupported',
       retryable: false,
     })
     webauthn.config.nextGetSyncThrow = new DOMException('Invalid domain', 'SecurityError')
-    await expect(scope.sign(pk, new Uint8Array([1]))).rejects.toMatchObject({
+    await expect(vault.sign(pk, new Uint8Array([1]))).rejects.toMatchObject({
       code: 'unsupported',
       retryable: false,
     })
     webauthn.config.nextGetSyncThrow = new TypeError('Invalid request options')
-    await expect(scope.sign(pk, new Uint8Array([1]))).rejects.toThrow(TypeError)
+    await expect(vault.sign(pk, new Uint8Array([1]))).rejects.toThrow(TypeError)
     webauthn.config.nextCreateSyncThrow = new TypeError('Invalid creation options')
-    await expect(scope.generate('passkey')).rejects.toThrow(TypeError)
+    await expect(vault.generate('passkey')).rejects.toThrow(TypeError)
 
     // Mismatched rpIdHash fails closed on create, protect, sign, and add
     webauthn.config.rpIdOverride = 'evil.example'
-    await expect(scope.generate('passkey')).rejects.toMatchObject({ code: 'unavailable' })
+    await expect(vault.generate('passkey')).rejects.toMatchObject({ code: 'unavailable' })
     await expect(vault.protect()).rejects.toMatchObject({ code: 'unavailable' })
-    await expect(scope.sign(pk, new Uint8Array([1]))).rejects.toMatchObject({ code: 'corrupted' })
+    await expect(vault.sign(pk, new Uint8Array([1]))).rejects.toMatchObject({ code: 'corrupted' })
     webauthn.config.forceCredentialId = pk.credentialId
-    await expect(scope.add('passkey')).rejects.toMatchObject({ code: 'unavailable' })
+    await expect(vault.add('passkey')).rejects.toMatchObject({ code: 'unavailable' })
     webauthn.config.rpIdOverride = undefined
 
     // Empty and >1023-byte credential rawId rejected before persisting on create, protect, AND add
     for (const badId of [new Uint8Array(0), new Uint8Array(1024)]) {
       webauthn.config.rawIdOverride = badId
-      await expect(scope.generate('passkey')).rejects.toMatchObject({ code: 'unavailable' })
+      await expect(vault.generate('passkey')).rejects.toMatchObject({ code: 'unavailable' })
       await expect(vault.protect()).rejects.toMatchObject({ code: 'unavailable' })
       webauthn.config.rawIdOverride = undefined
       // The simulated authenticator still holds the bad credential from the rejected create;
       // add('passkey') must ALSO reject it instead of persisting an unparseable record!
       webauthn.config.forceCredentialId = badId
-      await expect(scope.add('passkey')).rejects.toMatchObject({ code: 'unavailable' })
+      await expect(vault.add('passkey')).rejects.toMatchObject({ code: 'unavailable' })
     }
 
     // Authenticator responds without UV flag on sign -> unsupported
     webauthn.config.userVerified = false
-    await expect(scope.sign(pk, new Uint8Array([1]))).rejects.toMatchObject({
+    await expect(vault.sign(pk, new Uint8Array([1]))).rejects.toMatchObject({
       code: 'unsupported',
       retryable: false,
     })
@@ -241,21 +240,21 @@ describe('Passkey keys: multi-passkey, UV verification, and fresh-device recover
       { challenge: 'AAAA' },
     ]) {
       webauthn.config.clientData = clientData
-      await expect(scope.sign(pk, new Uint8Array([1]))).rejects.toMatchObject({ code: 'corrupted' })
+      await expect(vault.sign(pk, new Uint8Array([1]))).rejects.toMatchObject({ code: 'corrupted' })
     }
     webauthn.config.clientData = undefined
 
     // Tampered stored publicKey for passkey is caught by add('passkey') instead of silently returning it
-    const raw = (await readRawKey(dbName, 'app', pk.id)) as Record<string, unknown>
+    const raw = (await readRawKey(dbName, pk.id)) as Record<string, unknown>
     const decoy = p256.keygen()
     const decoySpki = p256PointToSpki(p256.getPublicKey(decoy.secretKey, false))
     await putRawKey(dbName, { ...raw, publicKey: decoySpki })
     webauthn.config.forceCredentialId = pk.credentialId
-    await expect(scope.add('passkey')).rejects.toMatchObject({ code: 'corrupted' })
+    await expect(vault.add('passkey')).rejects.toMatchObject({ code: 'corrupted' })
     // Nor does sign() return a signature that this public key does not verify
-    await expect(scope.sign(pk, new Uint8Array([1]))).rejects.toMatchObject({ code: 'corrupted' })
+    await expect(vault.sign(pk, new Uint8Array([1]))).rejects.toMatchObject({ code: 'corrupted' })
     // Nor does add() accept such a record that appears during its second prompt
-    await scope.delete(pk)
+    await vault.delete(pk)
     const { get } = navigator.credentials
     let prompts = 0
     navigator.credentials.get = async (options) => {
@@ -264,15 +263,15 @@ describe('Passkey keys: multi-passkey, UV verification, and fresh-device recover
       return credential
     }
     webauthn.config.forceCredentialId = pk.credentialId
-    await expect(scope.add('passkey')).rejects.toMatchObject({ code: 'corrupted' })
+    await expect(vault.add('passkey')).rejects.toMatchObject({ code: 'corrupted' })
     expect(prompts).toBe(2)
     navigator.credentials.get = get
     await putRawKey(dbName, raw)
 
     // Deleted/lost passkey at provider -> stays listed, sign fails with cancelled
     webauthn.deleteCredential(pk.credentialId)
-    expect((await scope.list()).keys).toHaveLength(2)
-    await expect(scope.sign(pk, new Uint8Array([1]))).rejects.toMatchObject({
+    expect((await vault.list()).keys).toHaveLength(2)
+    await expect(vault.sign(pk, new Uint8Array([1]))).rejects.toMatchObject({
       code: 'cancelled',
       retryable: false,
     })
@@ -280,26 +279,25 @@ describe('Passkey keys: multi-passkey, UV verification, and fresh-device recover
   })
 
   it('requires user verification and a fresh challenge in every prompt, and names passkeys by label', async () => {
-    const vault = await Vault.open({ name: uniqueDbName('prompt-options') })
-    const scope = vault.scope('app')
+    const vault = await Vault.open({ name: 'app' })
     const create = vi.spyOn(navigator.credentials, 'create')
     const get = vi.spyOn(navigator.credentials, 'get')
     webauthn.config.prfMode = 'two-step'
     await vault.protect()
     vault.lock()
     await vault.unlock()
-    const key = await scope.generate('passkey', { label: 'Laptop' })
-    await scope.sign(key, new Uint8Array([1]))
-    await scope.delete(key)
-    await scope.add('passkey')
+    const key = await vault.generate('passkey', { label: 'Laptop' })
+    await vault.sign(key, new Uint8Array([1]))
+    await vault.delete(key)
+    await vault.add('passkey')
 
     const creations = create.mock.calls.map(([options]) => options!.publicKey!)
     const requests = get.mock.calls.map(([options]) => options!.publicKey!)
     expect([creations.length, requests.length]).toEqual([2, 5])
     expect(creations[1]!.user.name).toBe('Laptop')
-    // How `add()` recognizes this scope's passkeys. Authenticators keep it, so it can never change.
+    // How `add()` recognizes this vault's passkeys. Authenticators keep it, so it can never change.
     const userId = new Uint8Array(creations[1]!.user.id as ArrayBuffer)
-    expect(toHex(userId.subarray(0, 16))).toBe('d0bbc217a994f0d401ecbefe56086501')
+    expect(toHex(userId.subarray(0, 16))).toBe('4266c8f34b67a078c746c34ca9bf7720')
     for (const { authenticatorSelection } of creations) {
       expect(authenticatorSelection?.userVerification).toBe('required')
     }
@@ -312,8 +310,8 @@ describe('Passkey keys: multi-passkey, UV verification, and fresh-device recover
   it('refuses to generate a passkey whose credential id is taken', async () => {
     const vault = await Vault.open({ name: uniqueDbName('id-taken') })
     webauthn.config.rawIdOverride = new Uint8Array(16).fill(3)
-    await vault.scope('app').generate('passkey')
-    await expect(vault.scope('app').generate('passkey')).rejects.toMatchObject({
+    await vault.generate('passkey')
+    await expect(vault.generate('passkey')).rejects.toMatchObject({
       code: 'unavailable',
     })
     vault.close()

@@ -57,39 +57,37 @@ describe('Unlock methods', { timeout: 30_000 }, () => {
 
   it('signs with no stored key until the vault is protected', async () => {
     const vault = await Vault.open({ name: uniqueDbName('sign-unprotected') })
-    const scope = vault.scope('app')
     const keys = [
-      await scope.generate('ed25519'),
-      await scope.generate('secp256k1'),
-      await scope.generate('ml-dsa-65'),
+      await vault.generate('ed25519'),
+      await vault.generate('secp256k1'),
+      await vault.generate('ml-dsa-65'),
     ]
     for (const key of keys) {
-      await expect(scope.sign(key, MESSAGE)).rejects.toMatchObject({
+      await expect(vault.sign(key, MESSAGE)).rejects.toMatchObject({
         code: 'unprotected',
         retryable: false,
       })
     }
     // A passkey asks the user itself, and nothing of it is stored here
-    await scope.sign(await scope.generate('passkey'), MESSAGE)
+    await vault.sign(await vault.generate('passkey'), MESSAGE)
 
     await vault.protect()
-    for (const key of keys) await scope.sign(key, MESSAGE)
+    for (const key of keys) await vault.sign(key, MESSAGE)
     vault.close()
   })
 
   it('protects and unlocks with a password, without any prompt', async () => {
     const name = uniqueDbName('password')
     const vault = await Vault.open({ name })
-    const key = await vault.scope('app').generate('ed25519')
+    const key = await vault.generate('ed25519')
     expect(await vault.unlockMethods()).toEqual([])
     await vault.protect(HORSE)
     expect(await vault.state()).toBe('unlocked')
     expect(await types(vault)).toEqual(['password'])
-    await vault.scope('app').sign(key, MESSAGE)
+    await vault.sign(key, MESSAGE)
 
     const other = await Vault.open({ name })
-    const scope = other.scope('app')
-    const whileLocked = await scope.generate('secp256k1')
+    const whileLocked = await other.generate('secp256k1')
     await expect(other.unlock(password('correct house'))).rejects.toMatchObject({
       code: 'wrong-password',
       retryable: false,
@@ -97,9 +95,9 @@ describe('Unlock methods', { timeout: 30_000 }, () => {
     // There is no passkey to ask for
     await expect(other.unlock()).rejects.toMatchObject({ code: 'not-found' })
     expect(await other.state()).toBe('locked')
-    await expect(scope.sign(key, MESSAGE)).rejects.toMatchObject({ code: 'locked' })
+    await expect(other.sign(key, MESSAGE)).rejects.toMatchObject({ code: 'locked' })
     await other.unlock(HORSE)
-    for (const stored of [key, whileLocked]) await scope.sign(stored, MESSAGE)
+    for (const stored of [key, whileLocked]) await other.sign(stored, MESSAGE)
     expect(prompts()).toBe(0)
 
     await expect(vault.protect(HORSE)).rejects.toMatchObject({ code: 'protected' })
@@ -166,7 +164,7 @@ describe('Unlock methods', { timeout: 30_000 }, () => {
       await vault.protect(method)
       expect(webauthn.attachments.at(-1)).toBe(attachment)
       // Passkeys used as keys are left to the browser
-      await vault.scope('app').generate('passkey')
+      await vault.generate('passkey')
       expect(webauthn.attachments.at(-1)).toBeUndefined()
       vault.close()
     }
@@ -201,7 +199,7 @@ describe('Unlock methods', { timeout: 30_000 }, () => {
   it('adds unlock methods that each open the same vault, in every tab', async () => {
     const name = uniqueDbName('add-method')
     const vault = await Vault.open({ name })
-    const key = await vault.scope('app').generate('ed25519')
+    const key = await vault.generate('ed25519')
     await vault.protect()
     vault.lock()
     const other = await Vault.open({ name })
@@ -214,15 +212,15 @@ describe('Unlock methods', { timeout: 30_000 }, () => {
     await vault.addUnlockMethod(HORSE, { type: 'passkey', external: true })
     expect(await vault.state()).toBe('unlocked')
     expect(await types(vault)).toEqual(['passkey', 'password', 'passkey'])
-    await vault.scope('app').sign(key, MESSAGE)
+    await vault.sign(key, MESSAGE)
 
     // The other tab opened the vault before, and it is still the same vault
-    await other.scope('app').generate('ed25519')
+    await other.generate('ed25519')
     const [first, second] = webauthn.credentials
     for (const credential of [first!, second!]) {
       webauthn.config.forceCredentialId = credential.id
       await other.unlock()
-      await other.scope('app').sign(key, MESSAGE)
+      await other.sign(key, MESSAGE)
       other.lock()
     }
     await other.unlock(HORSE)
@@ -317,7 +315,7 @@ describe('Unlock methods', { timeout: 30_000 }, () => {
     const vault = await Vault.open({ name })
     await vault.protect()
     const own = lastPasskey()
-    const key = await vault.scope('app').generate('passkey')
+    const key = await vault.generate('passkey')
     const header = (await readRawHeader(name)) as ProtectedHeader
     const real = passkeyOf(header)
     const salt = real.salt.map((byte) => byte ^ 0xff)
@@ -414,10 +412,7 @@ describe('Unlock methods', { timeout: 30_000 }, () => {
       ]),
       [PASSKEY, { ...passkey, credentialId: flip(passkeyOf(header).credentialId) }],
       // Another passkey of the user's
-      [
-        PASSKEY,
-        { ...passkey, credentialId: (await vault.scope('app').generate('passkey')).credentialId },
-      ],
+      [PASSKEY, { ...passkey, credentialId: (await vault.generate('passkey')).credentialId }],
       ...wrapped.map((field): [UnlockMethod, unknown] => [
         HORSE,
         { ...stored, [field]: flip(stored[field]) },
@@ -445,10 +440,10 @@ describe('Unlock methods', { timeout: 30_000 }, () => {
       expect(await opens(name, method), `edit ${i}`).toBe(false)
     }
     // Generated while an edited method was stored
-    const key = await vault.scope('app').generate('ed25519')
+    const key = await vault.generate('ed25519')
     await putRawHeader(name, header)
     await vault.unlock(HORSE)
-    await vault.scope('app').sign(key, MESSAGE)
+    await vault.sign(key, MESSAGE)
     vault.close()
   })
 

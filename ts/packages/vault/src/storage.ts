@@ -24,8 +24,8 @@ export async function readHeader(tx: IDBTransaction): Promise<HeaderRecord | und
   return undefined
 }
 
-export function getKeyRecord(tx: IDBTransaction, scope: string, id: string): Promise<unknown> {
-  return request(tx.objectStore(KEYS_STORE).get([scope, id]))
+export function getKeyRecord(tx: IDBTransaction, id: string): Promise<unknown> {
+  return request(tx.objectStore(KEYS_STORE).get(id))
 }
 
 export interface StoredRecords {
@@ -33,13 +33,12 @@ export interface StoredRecords {
   readonly values: unknown[]
 }
 
-/** Reads the raw records of `scope`, or of every scope, with their primary keys. */
-export async function listKeyRecords(tx: IDBTransaction, scope?: string): Promise<StoredRecords> {
+/** Reads every raw key record with its primary key. */
+export async function listKeyRecords(tx: IDBTransaction): Promise<StoredRecords> {
   const store = tx.objectStore(KEYS_STORE)
-  const range = scope === undefined ? undefined : scopeRange(scope)
   const [keys, values] = await Promise.all([
-    request(store.getAllKeys(range)),
-    request<unknown[]>(store.getAll(range)),
+    request(store.getAllKeys()),
+    request<unknown[]>(store.getAll()),
   ])
   return { keys, values }
 }
@@ -52,17 +51,18 @@ export function addKeyRecord(tx: IDBTransaction, record: KeyRecord): void {
   tx.objectStore(KEYS_STORE).add(record)
 }
 
-/** Adds the record of a passkey, or keeps the one its scope already has, and returns what is stored. */
+/** Adds the record of a passkey, or keeps the one already there, and returns what is stored. */
 export async function keepOrAddKeyRecord(
   tx: IDBTransaction,
   record: KeyRecord<KeyTypeName>,
+  vaultName: string,
 ): Promise<KeyRecord<KeyTypeName>> {
-  const value = await getKeyRecord(tx, record.scope, record.id)
+  const value = await getKeyRecord(tx, record.id)
   if (value === undefined) {
     addKeyRecord(tx, record)
     return record
   }
-  return parseSameKey(value, record)
+  return parseSameKey(value, record, vaultName)
 }
 
 /**
@@ -72,8 +72,9 @@ export async function keepOrAddKeyRecord(
 export function parseSameKey(
   value: unknown,
   record: KeyRecord<KeyTypeName>,
+  vaultName: string,
 ): KeyRecord<KeyTypeName> {
-  const stored = parseKeyRecord(value)
+  const stored = parseKeyRecord(value, vaultName)
   for (const field of ['publicKey', ...keyType(record.type).fields]) {
     if (indexedDB.cmp(stored[field] ?? '', record[field] ?? '') !== 0) {
       throw corrupted(`${field} of stored key ${record.id} does not match the passkey`)
@@ -97,11 +98,4 @@ export async function deleteKeyRecord(tx: IDBTransaction, record: IDBKeyRange): 
 export function clearAll(tx: IDBTransaction): void {
   tx.objectStore(META_STORE).clear()
   tx.objectStore(KEYS_STORE).clear()
-}
-
-// `scope + '\0'` is the smallest UTF-16 string strictly greater than `scope`, so the half-open
-// bound `[[scope], [scope + '\0'])` matches every compound key `[scope, id]` for ANY valid IDB
-// key type (including malformed array-valued IDs) while excluding all other scopes.
-function scopeRange(scope: string): IDBKeyRange {
-  return IDBKeyRange.bound([scope], [`${scope}\0`], false, true)
 }

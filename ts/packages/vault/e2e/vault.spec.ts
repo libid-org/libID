@@ -20,18 +20,17 @@ test.describe('Cross-engine Vault E2E (Chromium, Firefox, WebKit)', () => {
         .__verify
 
       const vault = await Vault.open({ name })
-      const scope = vault.scope('https://app.example')
 
-      const edKey = await scope.generate('ed25519', { label: 'Ed25519' })
-      const secpKey = await scope.generate('secp256k1', { label: 'EVM Session' })
-      const pqKey = await scope.generate('ml-dsa-65', { label: 'PQ Root' })
+      const edKey = await vault.generate('ed25519', { label: 'Ed25519' })
+      const secpKey = await vault.generate('secp256k1', { label: 'EVM Session' })
+      const pqKey = await vault.generate('ml-dsa-65', { label: 'PQ Root' })
       const state = await vault.state()
       await vault.protect({ type: 'password', password: 'correct horse' })
 
       const msg = new TextEncoder().encode('cross-browser libid vault test')
 
       // 1. Ed25519 verified both via native WebCrypto AND @noble/curves strict RFC 8032
-      const edSig = await scope.sign(edKey, msg)
+      const edSig = await vault.sign(edKey, msg)
       const edWebKey = await crypto.subtle.importKey('raw', edKey.publicKey, 'Ed25519', false, [
         'verify',
       ])
@@ -39,7 +38,7 @@ test.describe('Cross-engine Vault E2E (Chromium, Firefox, WebKit)', () => {
       const edNobleOk = verify.ed25519.verify(edSig.bytes, msg, edKey.publicKey, { zip215: false })
 
       // 2. secp256k1 default SHA-256 AND prehashed Ethereum keccak256 + ecrecover
-      const secpDefaultSig = await scope.sign(secpKey, msg)
+      const secpDefaultSig = await vault.sign(secpKey, msg)
       const secpDefaultOk = verify.secp256k1.verify(secpDefaultSig.bytes, msg, secpKey.publicKey, {
         prehash: true,
         lowS: true,
@@ -47,7 +46,7 @@ test.describe('Cross-engine Vault E2E (Chromium, Firefox, WebKit)', () => {
       })
 
       const keccakDigest = verify.keccak_256(msg)
-      const secpEthSig = await scope.sign(secpKey, keccakDigest, { prehashed: true })
+      const secpEthSig = await vault.sign(secpKey, keccakDigest, { prehashed: true })
       const secpEthOk = verify.secp256k1.verify(secpEthSig.bytes, keccakDigest, secpKey.publicKey, {
         prehash: false,
         lowS: true,
@@ -62,15 +61,15 @@ test.describe('Cross-engine Vault E2E (Chromium, Firefox, WebKit)', () => {
         recoveredCompressed.every((b, i) => b === secpKey.publicKey[i])
 
       // 3. Post-quantum ML-DSA-65 (with and without FIPS 204 context)
-      const pqSig = await scope.sign(pqKey, msg)
+      const pqSig = await vault.sign(pqKey, msg)
       const pqOk = verify.ml_dsa65.verify(pqSig.bytes, msg, pqKey.publicKey)
       const ctx = new TextEncoder().encode('libid.e2e')
-      const pqCtxSig = await scope.sign(pqKey, msg, { context: ctx })
+      const pqCtxSig = await vault.sign(pqKey, msg, { context: ctx })
       const pqCtxOk =
         verify.ml_dsa65.verify(pqCtxSig.bytes, msg, pqKey.publicKey, { context: ctx }) &&
         !verify.ml_dsa65.verify(pqCtxSig.bytes, msg, pqKey.publicKey)
 
-      const listedCount = (await scope.list()).keys.length
+      const listedCount = (await vault.list()).keys.length
 
       await vault.wipe()
       const wipedState = await vault.state()
@@ -113,8 +112,7 @@ test.describe('Cross-engine Vault E2E (Chromium, Firefox, WebKit)', () => {
     const codes = await page.evaluate(async (name) => {
       const { Vault } = (window as unknown as { __vault: typeof import('../src/index.js') }).__vault
       const vault = await Vault.open({ name })
-      const scope = vault.scope('app')
-      const key = await scope.generate('ml-dsa-65', { label: 'Original' })
+      const key = await vault.generate('ml-dsa-65', { label: 'Original' })
       // Every record is opened to be re-sealed
       const protect = () => vault.protect({ type: 'password', password: 'x' })
 
@@ -153,7 +151,7 @@ test.describe('Cross-engine Vault E2E (Chromium, Firefox, WebKit)', () => {
       }
 
       const rawKey = await withStore<Record<string, unknown>>('keys', 'readonly', (s) =>
-        s.get(['app', key.id]),
+        s.get(key.id),
       )
       const rawHeader = await withStore<Record<string, unknown>>('meta', 'readonly', (s) =>
         s.get('header'),
@@ -250,32 +248,30 @@ test.describe('Cross-engine Vault E2E (Chromium, Firefox, WebKit)', () => {
       })
 
       const vault = await Vault.open({ name })
-      const scope = vault.scope('app')
       const msg = new TextEncoder().encode('hybrid')
       const before = {
-        ed: await scope.generate('ed25519'),
-        secp: await scope.generate('secp256k1'),
-        pq: await scope.generate('ml-dsa-65'),
+        ed: await vault.generate('ed25519'),
+        secp: await vault.generate('secp256k1'),
+        pq: await vault.generate('ml-dsa-65'),
       }
       await vault.protect()
       vault.close()
 
       const reopened = await Vault.open({ name, requireProtection: true })
-      const again = reopened.scope('app')
-      const sealedWhileLocked = await again.generate('ed25519')
-      const locked = await again.sign(before.ed, msg).then(
+      const sealedWhileLocked = await reopened.generate('ed25519')
+      const locked = await reopened.sign(before.ed, msg).then(
         () => 'signed',
         (error: { code?: string }) => error.code,
       )
       await reopened.unlock()
 
       const ed = async (key: typeof before.ed) =>
-        ed25519.verify((await again.sign(key, msg)).bytes, msg, key.publicKey, { zip215: false })
+        ed25519.verify((await reopened.sign(key, msg)).bytes, msg, key.publicKey, { zip215: false })
       const verified = [
         await ed(before.ed),
         await ed(sealedWhileLocked),
-        secp256k1.verify((await again.sign(before.secp, msg)).bytes, msg, before.secp.publicKey),
-        ml_dsa65.verify((await again.sign(before.pq, msg)).bytes, msg, before.pq.publicKey),
+        secp256k1.verify((await reopened.sign(before.secp, msg)).bytes, msg, before.secp.publicKey),
+        ml_dsa65.verify((await reopened.sign(before.pq, msg)).bytes, msg, before.pq.publicKey),
       ]
 
       const kemSizes = await new Promise<number[]>((resolve, reject) => {
@@ -307,9 +303,8 @@ test.describe('Cross-engine Vault E2E (Chromium, Firefox, WebKit)', () => {
     const before = await page.evaluate(async (name) => {
       const { Vault } = (window as unknown as { __vault: typeof import('../src/index.js') }).__vault
       const vault = await Vault.open({ name })
-      const scope = vault.scope('app')
-      const key = await scope.generate('ed25519')
-      const refused = await scope.sign(key, new Uint8Array([1])).then(
+      const key = await vault.generate('ed25519')
+      const refused = await vault.sign(key, new Uint8Array([1])).then(
         () => 'signed',
         (error: { code?: string }) => error.code,
       )
@@ -322,7 +317,7 @@ test.describe('Cross-engine Vault E2E (Chromium, Firefox, WebKit)', () => {
       let drawing = requestAnimationFrame(frame)
       await vault.protect({ type: 'password', password: 'caf\u00e9' })
       cancelAnimationFrame(drawing)
-      await scope.sign(key, new Uint8Array([1]))
+      await vault.sign(key, new Uint8Array([1]))
       return { refused, drew: frames > 1 }
     }, dbName)
     expect(before).toEqual({ refused: 'unprotected', drew: true })
@@ -332,17 +327,16 @@ test.describe('Cross-engine Vault E2E (Chromium, Firefox, WebKit)', () => {
     const after = await page.evaluate(async (name) => {
       const { Vault } = (window as unknown as { __vault: typeof import('../src/index.js') }).__vault
       const vault = await Vault.open({ name })
-      const scope = vault.scope('app')
       const code = (work: Promise<unknown>) =>
         work.then(
           () => 'ok',
           (error: { code?: string }) => error.code,
         )
-      const { keys } = await scope.list()
+      const { keys } = await vault.list()
       const state = await vault.state()
       const wrong = await code(vault.unlock({ type: 'password', password: 'cafe' }))
       await vault.unlock({ type: 'password', password: 'cafe\u0301' })
-      const signed = await code(scope.sign(keys[0]!, new Uint8Array([1])))
+      const signed = await code(vault.sign(keys[0]!, new Uint8Array([1])))
       await vault.addUnlockMethod(
         { type: 'password', password: 'caf\u00e9' },
         { type: 'password', password: 'next' },
@@ -374,8 +368,7 @@ test.describe('Cross-engine Vault E2E (Chromium, Firefox, WebKit)', () => {
       const { Vault } = (window as unknown as { __vault: typeof import('../src/index.js') }).__vault
       const pause = () => new Promise((resolve) => setTimeout(resolve, 50))
       const vault = await Vault.open({ name })
-      const scope = vault.scope('app')
-      await scope.generate('ed25519')
+      await vault.generate('ed25519')
       const db = await new Promise<IDBDatabase>((resolve, reject) => {
         const open = indexedDB.open(name)
         open.onsuccess = () => resolve(open.result)
@@ -396,7 +389,7 @@ test.describe('Cross-engine Vault E2E (Chromium, Firefox, WebKit)', () => {
         hold()
         return sealed
       }
-      const calls: Promise<unknown>[] = [scope.generate('secp256k1')]
+      const calls: Promise<unknown>[] = [vault.generate('secp256k1')]
       await pause()
       calls.push(vault.state(), vault.wipe())
       await pause()
@@ -418,7 +411,7 @@ test.describe('Cross-engine Vault E2E (Chromium, Firefox, WebKit)', () => {
       db.close()
 
       const reopened = await Vault.open({ name })
-      const stored = (await reopened.scope('app').list()).keys.map((key) => key.type)
+      const stored = (await reopened.list()).keys.map((key) => key.type)
       reopened.close()
       return { outcomes, secretBefore, secretAfter, stored }
     }, dbName)
@@ -459,12 +452,12 @@ test.describe('Cross-engine Vault E2E (Chromium, Firefox, WebKit)', () => {
           .__vault
         const v = await Vault.open({ name })
         ;(window as unknown as { __v1: typeof v }).__v1 = v
-        const key = await v.scope('shared').generate('ed25519', { label: 'Tab 1' })
+        const key = await v.generate('ed25519', { label: 'Tab 1' })
         return key.id
       }, dbName),
       page2.evaluate(async () => {
         const v = (window as unknown as { __v2: import('../src/index.js').Vault }).__v2
-        const key = await v.scope('shared').generate('ml-dsa-65', { label: 'Tab 2' })
+        const key = await v.generate('ml-dsa-65', { label: 'Tab 2' })
         return key.id
       }),
     ])
@@ -475,8 +468,7 @@ test.describe('Cross-engine Vault E2E (Chromium, Firefox, WebKit)', () => {
     // Tab 2 sees BOTH keys
     const tab2Summary = await page2.evaluate(async () => {
       const v = (window as unknown as { __v2: import('../src/index.js').Vault }).__v2
-      const scope = v.scope('shared')
-      const { keys } = await scope.list()
+      const { keys } = await v.list()
       return {
         ids: keys.map((k) => k.id).sort(),
         changes: (window as unknown as { __changes: number }).__changes,
@@ -491,10 +483,9 @@ test.describe('Cross-engine Vault E2E (Chromium, Firefox, WebKit)', () => {
     const changesBeforeWipe = tab2Summary.changes
     await page1.evaluate(async () => {
       const v = (window as unknown as { __v1: import('../src/index.js').Vault }).__v1
-      const scope = v.scope('shared')
       await v.protect({ type: 'password', password: 'x' })
-      for (const key of (await scope.list()).keys) {
-        await scope.sign(key, new TextEncoder().encode('cross-tab sign'))
+      for (const key of (await v.list()).keys) {
+        await v.sign(key, new TextEncoder().encode('cross-tab sign'))
       }
       await v.wipe()
       v.close()
@@ -506,7 +497,7 @@ test.describe('Cross-engine Vault E2E (Chromium, Firefox, WebKit)', () => {
     const afterWipe = await page2.evaluate(async () => {
       const v = (window as unknown as { __v2: import('../src/index.js').Vault }).__v2
       const state = await v.state()
-      const { keys } = await v.scope('shared').list()
+      const { keys } = await v.list()
       v.close()
       return { state, count: keys.length }
     })

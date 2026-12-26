@@ -24,13 +24,12 @@ test.describe('ACID crash & tab-close atomicity (Chromium)', () => {
     await setupPage.evaluate(async (name) => {
       const { Vault } = (window as unknown as { __vault: typeof import('../src/index.js') }).__vault
       const v = await Vault.open({ name })
-      const scope = v.scope('crash-scope')
       for (let i = 0; i < 3; i++) {
-        await scope.generate('ed25519', { label: `ed-${i}` })
-        await scope.generate('secp256k1', { label: `secp-${i}` })
+        await v.generate('ed25519', { label: `ed-${i}` })
+        await v.generate('secp256k1', { label: `secp-${i}` })
       }
-      await scope.generate('ml-dsa-65', { label: 'pq-0' })
-      await scope.generate('ml-dsa-65', { label: 'pq-1' })
+      await v.generate('ml-dsa-65', { label: 'pq-0' })
+      await v.generate('ml-dsa-65', { label: 'pq-1' })
       v.close()
     }, dbName)
     await setupPage.close()
@@ -101,12 +100,11 @@ test.describe('ACID crash & tab-close atomicity (Chromium)', () => {
       const { Vault } = (window as unknown as { __vault: typeof import('../src/index.js') }).__vault
       const v = await Vault.open({ name })
       const state = await v.state()
-      const scope = v.scope('crash-scope')
-      const keys = (await scope.list()).keys
+      const keys = (await v.list()).keys
       await (state === 'locked' ? v.unlock() : v.protect())
       const msg = new TextEncoder().encode('surviving')
       for (const k of keys) {
-        await scope.sign(k, msg)
+        await v.sign(k, msg)
       }
       await v.wipe()
       v.close()

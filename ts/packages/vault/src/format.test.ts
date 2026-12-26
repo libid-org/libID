@@ -7,11 +7,11 @@ import { keyTypes } from './key-types.js'
 import {
   FakeWebAuthn,
   installFakeIndexedDb,
+  openOnNewDevice,
   putRawHeader,
   putRawKey,
   readRawHeader,
   readRawKey,
-  uniqueDbName,
 } from './test-helpers.js'
 
 // Vaults that an earlier build stored. If a test here fails, this build no longer opens what users
@@ -22,7 +22,7 @@ import {
 const FILE = fileURLToPath(new URL('./format-v1.json', import.meta.url))
 // Text that another encoding, normalization, or limit would change
 const PASSWORD: UnlockMethod = { type: 'password', password: 'correct \ufb01ne ho\u0308rse' }
-const SCOPE = 'https://app.example/\u00fc\u{1f511}'
+const NAME = 'https://app.example/\u00fc\u{1f511}'
 const LABEL = '\u00fc'.repeat(256)
 const APP_DATA = new Uint8Array(40).fill(7)
 
@@ -56,27 +56,25 @@ async function revive(value: unknown): Promise<unknown> {
   return crypto.subtle.importKey('raw', object.raw, object.algorithm, false, object.usages)
 }
 
-/** Has this build store a vault, and returns what is in storage. */
+/** Has this build store a vault on a new device, and returns what is in storage. */
 async function store(protect: boolean): Promise<Fixture['vaults']['protected']> {
-  const name = uniqueDbName('fixture')
-  const vault = await Vault.open({ name })
-  const scope = vault.scope(SCOPE)
+  const vault = await openOnNewDevice({ name: NAME })
   for (const type of Object.keys(keyTypes) as (keyof typeof keyTypes)[]) {
     await (type === 'passkey'
-      ? scope.generate(type, { label: type, appData: APP_DATA })
-      : scope.generate(type, { label: type }))
+      ? vault.generate(type, { label: type, appData: APP_DATA })
+      : vault.generate(type, { label: type }))
   }
-  await scope.generate('ed25519')
-  await scope.generate('ed25519', { label: LABEL })
+  await vault.generate('ed25519')
+  await vault.generate('ed25519', { label: LABEL })
   if (protect) {
-    await vault.protect({ type: 'passkey', key: { scope: SCOPE, existing: true } })
+    await vault.protect({ type: 'passkey', key: { existing: true } })
     await vault.addUnlockMethod({ type: 'passkey' }, PASSWORD)
     await vault.addUnlockMethod(PASSWORD, { type: 'passkey' })
   }
-  const { keys } = await scope.list()
+  const { keys } = await vault.list()
   vault.close()
-  const records = await Promise.all(keys.map(({ id }) => readRawKey(name, SCOPE, id)))
-  return JSON.parse(JSON.stringify({ header: await readRawHeader(name), keys: records }, toJson))
+  const records = await Promise.all(keys.map(({ id }) => readRawKey(NAME, id)))
+  return JSON.parse(JSON.stringify({ header: await readRawHeader(NAME), keys: records }, toJson))
 }
 
 /** What two vaults with the same keys and methods have in common: all but random bytes and times. */
@@ -138,33 +136,32 @@ describe('Vaults stored by earlier builds', { timeout: 30_000 }, () => {
 
     const vault = await Vault.open()
     expect(await indexedDB.databases()).toContainEqual({ name: 'vault', version: 1 })
-    vault.scope('\u00fc'.repeat(1024))
     vault.close()
+    ;(await Vault.open({ name: '\u00fc'.repeat(1024) })).close()
   })
 
   /** Puts a vault of the file into storage, and its passkeys into the authenticator. */
   async function restore(which: keyof Fixture['vaults']): Promise<StoredKey[]> {
     const fixture = (await revive(JSON.parse(readFileSync(FILE, 'utf8')))) as Fixture
     webauthn.credentials.push(...fixture.passkeys)
-    ;(await Vault.open({ name: which })).close()
+    ;(await Vault.open({ name: NAME })).close()
     const { header, keys } = fixture.vaults[which]
-    await putRawHeader(which, header)
-    for (const key of keys) await putRawKey(which, key)
+    await putRawHeader(NAME, header)
+    for (const key of keys) await putRawKey(NAME, key)
     return keys
   }
 
   /** Signs with every key there is, which also verifies that it is still the same key. */
   async function expectAllSign(vault: Vault, stored: StoredKey[]): Promise<void> {
-    const scope = vault.scope(SCOPE)
-    const { keys, unreadable } = await scope.list()
+    const { keys, unreadable } = await vault.list()
     expect(unreadable).toEqual([])
     expect(keys.map(({ id }) => id).sort()).toEqual(stored.map(({ id }) => id).sort())
-    for (const key of keys) await scope.sign(key, new Uint8Array([1, 2, 3]))
+    for (const key of keys) await vault.sign(key, new Uint8Array([1, 2, 3]))
   }
 
   it('protects an unprotected one', async () => {
     const stored = await restore('unprotected')
-    const vault = await Vault.open({ name: 'unprotected' })
+    const vault = await Vault.open({ name: NAME })
     await vault.protect(PASSWORD)
     await expectAllSign(vault, stored)
     vault.close()
@@ -172,7 +169,7 @@ describe('Vaults stored by earlier builds', { timeout: 30_000 }, () => {
 
   it('opens a protected one by password', async () => {
     const stored = await restore('protected')
-    const vault = await Vault.open({ name: 'protected' })
+    const vault = await Vault.open({ name: NAME })
     await vault.unlock(PASSWORD)
     await expectAllSign(vault, stored)
     vault.close()
@@ -182,7 +179,7 @@ describe('Vaults stored by earlier builds', { timeout: 30_000 }, () => {
     const stored = await restore('protected')
     const passkeys = webauthn.credentials.slice(-2)
     for (const { id } of passkeys) {
-      const vault = await Vault.open({ name: 'protected' })
+      const vault = await Vault.open({ name: NAME })
       webauthn.config.forceCredentialId = id
       await vault.unlock()
       webauthn.config.forceCredentialId = undefined
@@ -196,8 +193,8 @@ describe('Vaults stored by earlier builds', { timeout: 30_000 }, () => {
   it('finds its passkey again on another device', async () => {
     const stored = await restore('protected')
     webauthn.config.forceCredentialId = webauthn.credentials.at(-2)!.id
-    const vault = await Vault.open({ name: 'another-device' })
-    const key = await vault.scope(SCOPE).add('passkey')
+    const vault = await openOnNewDevice({ name: NAME })
+    const key = await vault.add('passkey')
     expect(stored.map(({ id }) => id)).toContain(key.id)
     expect(toBase64Url(key.appData!)).toBe(toBase64Url(APP_DATA))
     vault.close()

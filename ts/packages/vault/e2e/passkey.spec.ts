@@ -40,7 +40,7 @@ async function addVirtualAuthenticator(
 test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)', () => {
   test.skip(({ browserName }) => browserName !== 'chromium', 'CDP WebAuthn requires Chromium')
 
-  test('supports multiple passkey keys per scope, independent ES256 verification, and UV enforcement', async ({
+  test('supports multiple passkey keys per vault, independent ES256 verification, and UV enforcement', async ({
     page,
   }) => {
     await openHarness(page)
@@ -52,15 +52,14 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
       const v = await Vault.open({ name })
       const w = window as unknown as Record<string, unknown>
       w.__v = v
-      w.__scope = v.scope('https://wallet.example')
     }, dbName)
 
-    // Create two distinct passkeys in the same scope (random user handles never overwrite each other)
+    // Create two distinct passkeys in the same vault (random user handles never overwrite each other)
     await page.evaluate(() => {
       const w = window as unknown as Record<string, unknown>
-      const scope = w.__scope as import('../src/index.js').Scope
+      const vault = w.__v as import('../src/index.js').Vault
       w.__gestureAction = () =>
-        scope.generate('passkey', { label: 'Laptop' }).then((k) => {
+        vault.generate('passkey', { label: 'Laptop' }).then((k) => {
           w.__pk1 = k
           return { id: k.id, pkLen: k.publicKey.byteLength }
         })
@@ -70,9 +69,9 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
 
     await page.evaluate(() => {
       const w = window as unknown as Record<string, unknown>
-      const scope = w.__scope as import('../src/index.js').Scope
+      const vault = w.__v as import('../src/index.js').Vault
       w.__gestureAction = () =>
-        scope.generate('passkey', { label: 'Hardware Key' }).then((k) => {
+        vault.generate('passkey', { label: 'Hardware Key' }).then((k) => {
           w.__pk2 = k
           return k.id
         })
@@ -83,11 +82,11 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
     // Sign with pk2 and verify independently with @noble/curves P-256
     await page.evaluate(() => {
       const w = window as unknown as Record<string, unknown>
-      const scope = w.__scope as import('../src/index.js').Scope
+      const vault = w.__v as import('../src/index.js').Vault
       const pk2 = w.__pk2 as import('../src/index.js').KeyInfo<'passkey'>
       const verify = w.__verify as typeof import('./verify-entry.js')
       w.__gestureAction = async () => {
-        const assertion = await scope.sign(pk2, new TextEncoder().encode('real webauthn assertion'))
+        const assertion = await vault.sign(pk2, new TextEncoder().encode('real webauthn assertion'))
         const clientDataHash = verify.sha256(assertion.clientDataJSON)
         const signed = new Uint8Array(assertion.authenticatorData.length + clientDataHash.length)
         signed.set(assertion.authenticatorData)
@@ -105,11 +104,11 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
     await cdp.send('WebAuthn.setUserVerified', { authenticatorId, isUserVerified: false })
     await page.evaluate(() => {
       const w = window as unknown as Record<string, unknown>
-      const scope = w.__scope as import('../src/index.js').Scope
+      const vault = w.__v as import('../src/index.js').Vault
       const pk1Key = w.__pk1 as import('../src/index.js').KeyInfo<'passkey'>
       w.__gestureAction = async () => {
         try {
-          await scope.sign(pk1Key, new TextEncoder().encode('no uv'))
+          await vault.sign(pk1Key, new TextEncoder().encode('no uv'))
           return 'ok'
         } catch (err) {
           return (err as { code?: string }).code ?? 'other'
@@ -130,8 +129,8 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
   }) => {
     await openHarness(page)
     await addVirtualAuthenticator(page)
-    const db1 = `e2e-fresh-1-${Date.now()}`
-    const db2 = `e2e-fresh-2-${Date.now()}`
+    // One database for both: the first device wipes it before the second opens it
+    const name = `e2e-fresh-${Date.now()}`
 
     // Create passkey on Device 1
     await page.evaluate(async (name) => {
@@ -140,16 +139,16 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
       const w = window as unknown as Record<string, unknown>
       w.__v1 = v
       w.__gestureAction = async () => {
-        const k = await v.scope('https://wallet.example').generate('passkey', { label: 'Roaming' })
+        const k = await v.generate('passkey', { label: 'Roaming' })
         w.__orig = k
         await v.wipe()
         v.close()
         return k.id
       }
-    }, db1)
+    }, name)
     const origId = await clickWithGesture<string>(page)
 
-    // Open fresh empty Device 2 and adopt the passkey via scope.add('passkey')
+    // Open fresh empty Device 2 and adopt the passkey via add('passkey')
     await page.evaluate(async (name) => {
       const { Vault } = (window as unknown as { __vault: typeof import('../src/index.js') }).__vault
       const v = await Vault.open({ name })
@@ -157,18 +156,17 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
       const orig = w.__orig as import('../src/index.js').KeyInfo<'passkey'>
       w.__v2 = v
       w.__gestureAction = async () => {
-        const scope = v.scope('https://wallet.example')
-        const adopted = await scope.add('passkey', { label: 'Recovered' })
+        const adopted = await v.add('passkey', { label: 'Recovered' })
         const sameId = adopted.id === orig.id
         const samePk =
           adopted.publicKey.length === orig.publicKey.length &&
           adopted.publicKey.every((b, i) => b === orig.publicKey[i])
-        const assertion = await scope.sign(adopted, new TextEncoder().encode('post-adopt'))
+        const assertion = await v.sign(adopted, new TextEncoder().encode('post-adopt'))
         await v.wipe()
         v.close()
         return { sameId, samePk, sigLen: assertion.signature.byteLength }
       }
-    }, db2)
+    }, name)
 
     const adopted = await clickWithGesture<{ sameId: boolean; samePk: boolean; sigLen: number }>(
       page,
@@ -191,14 +189,13 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
     await page1.evaluate(async (name) => {
       const { Vault } = (window as unknown as { __vault: typeof import('../src/index.js') }).__vault
       const v = await Vault.open({ name })
-      const scope = v.scope('https://wallet.example')
-      await scope.generate('ed25519', { label: 'Ed' })
-      await scope.generate('secp256k1', { label: 'Secp' })
-      await scope.generate('ml-dsa-65', { label: 'PQ' })
+      await v.generate('ed25519', { label: 'Ed' })
+      await v.generate('secp256k1', { label: 'Secp' })
+      await v.generate('ml-dsa-65', { label: 'PQ' })
       const w = window as unknown as Record<string, unknown>
       w.__v1 = v
       w.__gestureAction = async () => {
-        await scope.generate('passkey', { label: 'Signer' })
+        await v.generate('passkey', { label: 'Signer' })
       }
     }, dbName)
     await clickWithGesture<void>(page1)
@@ -221,15 +218,14 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
       const { Vault } = (window as unknown as { __vault: typeof import('../src/index.js') }).__vault
       const v = await Vault.open({ name })
       const stateBefore = await v.state()
-      const scope = v.scope('https://wallet.example')
-      const added = await scope.generate('ml-dsa-65', { label: 'Added While Locked' })
+      const added = await v.generate('ml-dsa-65', { label: 'Added While Locked' })
       let lockedCode = 'ok'
       try {
-        await scope.sign(added, new TextEncoder().encode('locked'))
+        await v.sign(added, new TextEncoder().encode('locked'))
       } catch (err) {
         lockedCode = (err as { code?: string }).code ?? 'other'
       }
-      const count = (await scope.list()).keys.length
+      const count = (await v.list()).keys.length
       v.close()
       return { stateBefore, lockedCode, count }
     }, dbName)
@@ -248,13 +244,12 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
         const stateBefore = await vOther.state()
         await vOther.unlock()
         const stateAfter = await vOther.state()
-        const scope = vOther.scope('https://wallet.example')
-        const { keys } = await scope.list()
+        const { keys } = await vOther.list()
         const msg = new TextEncoder().encode('post-unlock')
         let sealedSigned = 0
         for (const k of keys) {
           if (k.type !== 'passkey') {
-            await scope.sign(k, msg)
+            await vOther.sign(k, msg)
             sealedSigned += 1
           }
         }
@@ -306,7 +301,7 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
       })
       let code = 'ok'
       try {
-        await v.scope('https://wallet.example').generate('secp256k1')
+        await v.generate('secp256k1')
       } catch (err) {
         code = (err as { code?: string }).code ?? 'other'
       }
@@ -423,11 +418,10 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
       run(async (v) => {
         const verify = (window as unknown as { __verify: typeof import('./verify-entry.js') })
           .__verify
-        const scope = v.scope('passkeys')
-        const [key] = (await scope.list()).keys
+        const [key] = (await v.list()).keys
         if (key?.type !== 'passkey') throw new Error('No passkey is stored')
         const digest = verify.sha256(new Uint8Array([1, 2, 3]))
-        const assertion = await scope.sign(key, digest, { prehashed: true })
+        const assertion = await v.sign(key, digest, { prehashed: true })
         const clientDataHash = verify.sha256(assertion.clientDataJSON)
         const signed = new Uint8Array([...assertion.authenticatorData, ...clientDataHash])
         const valid = verify.p256.verify(assertion.signature, signed, key.publicKey.subarray(26), {
@@ -442,21 +436,21 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
     await run((v) =>
       v.protect({
         type: 'passkey',
-        key: { scope: 'passkeys', label: '@alice', appData: new Uint8Array(40).fill(7) },
+        key: { label: '@alice', appData: new Uint8Array(40).fill(7) },
       }),
     )
     const original = await signs()
     expect(original).toMatchObject({ valid: true, appData: Array(40).fill(7) })
 
     await open('b.wallet.localhost')
-    await run((v) => v.protect({ type: 'passkey', key: { scope: 'passkeys', existing: true } }))
+    await run((v) => v.protect({ type: 'passkey', key: { existing: true } }))
     expect(await signs()).toEqual(original)
     const states = await run(async (v) => {
-      const key = await v.scope('device').generate('ed25519')
+      const key = await v.generate('ed25519')
       v.lock()
       const locked = await v.state()
       await v.unlock()
-      const { bytes } = await v.scope('device').sign(key, new Uint8Array([1]))
+      const { bytes } = await v.sign(key, new Uint8Array([1]))
       const methods = (await v.unlockMethods()).length
       await v.wipe()
       return { locked, bytes: bytes.length, methods }
@@ -478,8 +472,7 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
     await page.evaluate(async (name) => {
       const { Vault } = (window as unknown as { __vault: typeof import('../src/index.js') }).__vault
       const v = await Vault.open({ name })
-      const scope = v.scope('app')
-      const key = await scope.generate('ed25519', { label: 'Keep Me' })
+      const key = await v.generate('ed25519', { label: 'Keep Me' })
       const w = window as unknown as Record<string, unknown>
       w.__gestureAction = async () => {
         let code = 'ok'
@@ -490,7 +483,7 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
         }
         const stateAfter = await v.state()
         await v.protect({ type: 'password', password: 'correct horse' })
-        const sig = await scope.sign(key, new TextEncoder().encode('still works'))
+        const sig = await v.sign(key, new TextEncoder().encode('still works'))
         await v.wipe()
         v.close()
         return { code, stateAfter, sigLen: sig.bytes.byteLength }

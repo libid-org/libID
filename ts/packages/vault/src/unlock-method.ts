@@ -1,18 +1,16 @@
 import { type Bytes, copyBytes, encodeUtf8, isUint8Array } from './bytes.js'
-import { isScopeName } from './records.js'
-import { type AddOptions, type GenerateOptions, readKeyOptions } from './scope.js'
+import { type AddOptions, type GenerateOptions, readKeyOptions } from './keys.js'
 
-/** Which scope an unlock passkey is a signing key in. */
-export type UnlockPasskeyKey = { readonly scope: string } & (
+/** What an unlock passkey is as a signing key. */
+export type UnlockPasskeyKey =
   | (GenerateOptions<'passkey'> & { readonly existing?: false })
   | (AddOptions & {
       /**
-       * Have the user pick a passkey this scope had before, on this device or another one, instead
-       * of creating one. Takes a second prompt unless the scope already stores it.
+       * Have the user pick a passkey this vault had before, on this device or another one, instead
+       * of creating one. Takes a second prompt unless the vault already stores it.
        */
       readonly existing: true
     })
-)
 
 /**
  * A way to unlock a vault: what `protect()` and `addUnlockMethod()` set up, and `unlock()` asks for.
@@ -48,7 +46,6 @@ export type UnlockRequest =
       readonly type: 'passkey'
       readonly external: boolean
       readonly key?: {
-        readonly scope: string
         readonly label?: string
         readonly appData?: Bytes
         readonly existing: boolean
@@ -86,8 +83,7 @@ function readPasskeyKey(value: unknown): NonNullable<(UnlockRequest & { type: 'p
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new TypeError('key must be an object')
   }
-  const { scope, existing = false, ...options } = value as Record<string, unknown>
-  if (!isScopeName(scope)) throw new TypeError('key.scope must be a valid scope name')
+  const { existing = false, ...options } = value as Record<string, unknown>
   if (typeof existing !== 'boolean') throw new TypeError('key.existing must be a boolean')
-  return { scope, existing, ...readKeyOptions(options, !existing) }
+  return { existing, ...readKeyOptions(options, !existing) }
 }

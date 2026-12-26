@@ -20,20 +20,19 @@ import { keccak_256 } from '@noble/hashes/sha3.js'
 import { Vault } from '@libid/vault'
 
 const vault = await Vault.open()
-const scope = vault.scope('https://app.example')
 
 // Check once on load (outside click handlers so user gestures stay intact) whether to offer a
 // passkey first. Offer a password either way: the user can decline the passkey.
 const hasDevicePasskey = await Vault.hasDevicePasskey()
 
 // Generate classical & post-quantum keys (no prompt, no unlock)
-const edKey = await scope.generate('ed25519', { label: 'Primary' })
-const secpKey = await scope.generate('secp256k1', { label: 'EVM Session' })
-const pqKey = await scope.generate('ml-dsa-65', { label: 'PQ Root' })
+const edKey = await vault.generate('ed25519', { label: 'Primary' })
+const secpKey = await vault.generate('secp256k1', { label: 'EVM Session' })
+const pqKey = await vault.generate('ml-dsa-65', { label: 'PQ Root' })
 
-// Records this version cannot read are listed apart. `scope.delete()` accepts them, but delete only
+// Records this version cannot read are listed apart. `delete()` accepts them, but delete only
 // those whose `error.code` is `corrupted`: an `incompatible` one is a good key of a newer version.
-const { keys, unreadable } = await scope.list()
+const { keys, unreadable } = await vault.list()
 
 // Protect before the first signature: `sign()` throws `unprotected` until then. Start a passkey
 // prompt from its own user gesture (click handler) with no preceding await.
@@ -43,9 +42,9 @@ onPasswordSubmit((password) => vault.protect({ type: 'password', password }))
 
 // Sign (private key material never leaves the vault)
 const msg = new TextEncoder().encode('hello')
-const edSig = await scope.sign(edKey, msg)
-const pqSig = await scope.sign(pqKey, msg, { context: new TextEncoder().encode('app.v1') })
-const ethSig = await scope.sign(secpKey, keccak_256(msg), { prehashed: true })
+const edSig = await vault.sign(edKey, msg)
+const pqSig = await vault.sign(pqKey, msg, { context: new TextEncoder().encode('app.v1') })
+const ethSig = await vault.sign(secpKey, keccak_256(msg), { prehashed: true })
 // ethSig = { type: 'secp256k1', bytes: Uint8Array(64), recovery: 0 | 1 }
 
 // Unlock when vault.state() === 'locked', by a method in `await vault.unlockMethods()`
@@ -59,20 +58,21 @@ onAddPasswordSubmit((password) =>
 onRemoveClick((method) => vault.removeUnlockMethod(method.id))
 
 // Passkeys as keys, which work without protection
-onCreatePasskeyClick(() => scope.generate('passkey', { label: 'Laptop' }))
-onSignPasskeyClick((passkey) => scope.sign(passkey, msg))
-onRecoverPasskeyClick(() => scope.add('passkey')) // fresh device recovery
+onCreatePasskeyClick(() => vault.generate('passkey', { label: 'Laptop' }))
+onSignPasskeyClick((passkey) => vault.sign(passkey, msg))
+onRecoverPasskeyClick(() => vault.add('passkey')) // fresh device recovery
 
 // Or one passkey that also unlocks. It carries up to 40 bytes of yours, such as an account address.
 // `protect()` and `addUnlockMethod()` return its `KeyInfo`.
-const key = { scope: 'https://app.example', label: '@alice', appData: address }
+const key = { label: '@alice', appData: address }
 onProtectClick(() => vault.protect({ type: 'passkey', key }))
 // On a new device, with the one the user has: 2 prompts, and `appData` comes back from the passkey
-const existing = { scope: 'https://app.example', existing: true }
-onNewDeviceClick(() => vault.protect({ type: 'passkey', key: existing }))
+onNewDeviceClick(() => vault.protect({ type: 'passkey', key: { existing: true } }))
 ```
 
-Passkeys belong to the host name of the page. To use them on several subdomains, open each vault with their common domain, `Vault.open({ rpId: 'wallet.example' })`: every origin under it can then ask for them, so host nothing untrusted there. It cannot be changed for passkeys that exist: a vault remembers it with each, so keys go on signing if you change it, as long as the page may use both. One prompt only covers one domain, though. `unlock()` asks for passkeys of the current one, and for older ones only if the vault has none of it; `add()` and `existing` never find older ones. To use those, open the vault with their `rpId`, which `unlockMethods()` lists. Scope names are for good too, as passkeys carry a mark of theirs.
+Passkeys belong to the host name of the page. To use them on several subdomains, open each vault with their common domain, `Vault.open({ rpId: 'wallet.example' })`: every origin under it can then ask for them, so host nothing untrusted there. It cannot be changed for passkeys that exist: a vault remembers it with each, so keys go on signing if you change it, as long as the page may use both. One prompt only covers one domain, though. `unlock()` asks for passkeys of the current one, and for older ones only if the vault has none of it; `add()` and `existing` never find older ones. To use those, open the vault with their `rpId`, which `unlockMethods()` lists.
+
+`Vault.open({ name })` opens another vault, with its own keys and its own ways to unlock. Choose a name for good, the same on every device: keys and passkeys carry a hash of it, so under another name `add()` finds none of them.
 
 **Keys can be lost for good.** They exist only in this browser profile, and Vault has no export or backup. Losing the last way to unlock loses every key sealed in the vault, so offer a second one. A user who clears the site's data, or a browser that evicts it, deletes all keys at once: ask for `navigator.storage.persist()`, which not every browser grants, and do not take an empty vault as proof of a new user. Never let such a key be the only way to something valuable. A passkey used as a key lives with its provider instead, and `add()` finds it again.
 

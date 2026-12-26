@@ -1,5 +1,5 @@
 // The tab protocol of `@libid/vault`, as pure functions over one tab and one database
-// (`unlock.ts`, `scope.ts`, `protect.ts`, `vault.ts` in `ts/packages/vault/src`).
+// (`unlock.ts`, `protect.ts`, `vault.ts` in `ts/packages/vault/src`).
 //
 // Checked in two environments that import this file, so both check the same protocol:
 //   - `vault.qnt`     : two honest tabs racing each other
@@ -146,7 +146,7 @@ module protocol {
       unlock: UIdle,
     }, db)
 
-  // ---- `Scope.#store()`: read the header and seal, then commit if it is still the header ----
+  // ---- `Vault.#store()`: read the header and seal, then commit if it is still the header ----
   // `freshHeader` is only used in an empty vault.
   pure def seal(t: Tab, db: Db, id: int, kind: Kind, freshHeader: int): Tab = {
     val t1 = read(t, db)
@@ -310,7 +310,7 @@ module protocol {
     else { tab: t1, db: { ...db, header: HProt({ wp: t1.pinned, methods: left }) }, ok: true }
   }
 
-  // ---- `Scope.delete()`, `Vault.wipe()`, `Vault.close()` ----
+  // ---- `Vault.delete()`, `Vault.wipe()`, `Vault.close()` ----
   pure def delete(t: Tab, db: Db, id: int): Step = {
     tab: read(t, db),
     db: if (accepts(t, db)) { ...db, keys: db.keys.keys().exclude(Set(id)).mapBy(k => db.keys.get(k)) } else db,

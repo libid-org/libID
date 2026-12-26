@@ -44,7 +44,7 @@ interface Presented {
 }
 
 /**
- * What one `Vault` object knows about the header, shared by all of its `Scope`s.
+ * What one `Vault` object knows about the header.
  *
  * The first protected vault seen is pinned by its wrapping public key: from then on every read and
  * write checks, inside its own transaction, that storage still holds that vault, and throws
@@ -52,6 +52,8 @@ interface Presented {
  * key belongs to the pinned vault and lives only in memory.
  */
 export class Unlock {
+  /** A part of every key id, and of the mark in every passkey that is a key. */
+  readonly vaultName: string
   /** Relying party ID for passkeys that are created or picked. The others name their own. */
   readonly rpId: string
   readonly #connection: Connection
@@ -64,9 +66,10 @@ export class Unlock {
   /** Passkeys that only unlock, and that this object created or that opened the vault. */
   readonly #ownPasskeys = new Set<string>()
 
-  constructor(connection: Connection, rpId: string, requireProtection = false) {
-    this.rpId = rpId
+  constructor(connection: Connection, vaultName: string, rpId: string, requireProtection = false) {
     this.#connection = connection
+    this.vaultName = vaultName
+    this.rpId = rpId
     this.#requireProtection = requireProtection
   }
 
@@ -306,6 +309,7 @@ export class Unlock {
     const ids = passkeyIds(passkeys.filter((method) => method.rpId === rpId))
     try {
       const { credentialId, unlockOnly, secret } = await presentUnlockPasskey(ids, pinned.id, {
+        vaultName: this.vaultName,
         rpId,
         signal,
       })
@@ -362,7 +366,7 @@ export class Unlock {
       if (header?.kind !== PROTECTED_KIND) throw notProtected()
       const next = { ...header, methods: change(header) }
       putHeader(tx, next)
-      return { next, stored: key && (await keepOrAddKeyRecord(tx, key)) }
+      return { next, stored: key && (await keepOrAddKeyRecord(tx, key, this.vaultName)) }
     })
     // Unless this object wiped the vault right after the commit.
     if (sameVault(this.#pinned, next)) this.#pinned = next

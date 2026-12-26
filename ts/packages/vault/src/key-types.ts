@@ -15,7 +15,7 @@ export const keyTypes = {
 
 export type KeyTypeName = keyof typeof keyTypes
 
-/** Key types that can adopt an existing external key on a fresh device via `Scope.add()`. */
+/** Key types that can adopt an existing external key on a fresh device via `Vault.add()`. */
 export type AddableKeyTypeName = {
   [T in KeyTypeName]: (typeof keyTypes)[T]['canAdd'] extends true ? T : never
 }[KeyTypeName]

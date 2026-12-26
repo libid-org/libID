@@ -32,15 +32,15 @@ import {
 import { parsePrehashed } from './prehashed.js'
 
 // Storage format v1 passkey key constants.
-const DOMAIN_SCOPE_MARK = 'vault/v1/passkey-scope'
-const SCOPE_MARK_LENGTH = 16
-/** Keeps two passkeys of a scope from replacing each other at the authenticator. */
+const DOMAIN_KEY_MARK = 'vault/v1/passkey-key'
+const KEY_MARK_LENGTH = 16
+/** Keeps two passkeys of a vault from replacing each other at the authenticator. */
 const USER_ID_RANDOM_LENGTH = 8
 const ADD_CHALLENGE_LENGTH = 32
 /** What a passkey is called at its provider unless the app labels it. */
 export const DEFAULT_PASSKEY_NAME = 'Vault key'
 /** What is left of the 64 bytes that WebAuthn §5.4.3 allows a user handle. */
-export const MAX_APP_DATA_LENGTH = 64 - SCOPE_MARK_LENGTH - USER_ID_RANDOM_LENGTH
+export const MAX_APP_DATA_LENGTH = 64 - KEY_MARK_LENGTH - USER_ID_RANDOM_LENGTH
 // Authenticators may emit high-S ECDSA signatures; ES256 hashes the signed bytes with SHA-256.
 const VERIFY_OPTIONS = { prehash: true, lowS: false, format: 'der' } as const
 
@@ -111,10 +111,10 @@ export const passkey: PasskeyKeyType = {
   info: passkeyPart,
   parseSignOptions: (options, data) => parsePrehashed('passkey', options, data),
 
-  async generate({ scope, label = DEFAULT_PASSKEY_NAME, appData, rpId, signal }) {
+  async generate({ vaultName, label = DEFAULT_PASSKEY_NAME, appData, rpId, signal }) {
     const publicKey = creationOptions({
       rpId,
-      userId: passkeyUserId(scope, appData),
+      userId: passkeyUserId(vaultName, appData),
       name: label,
     })
     const created = readCreatedCredential(
@@ -167,17 +167,16 @@ export const passkey: PasskeyKeyType = {
 
   reseal: async () => undefined,
 
-  add: (scope, context) => presentPasskey(scope, context),
+  add: (context) => presentPasskey(context),
 }
 
 /**
- * Has the user pick a passkey of `scope`, which `credentials.get()` finds without knowing its id.
+ * Has the user pick a passkey that is a key of the vault, which `credentials.get()` finds without knowing its id.
  * `prf` is the PRF output if `extensions` ask for it, for the caller to wipe. `ask` is
  * `secondPrompt` when another passkey prompt came right before.
  */
 export async function presentPasskey(
-  scope: string,
-  { rpId, signal: closing }: PromptContext,
+  { vaultName, rpId, signal: closing }: PromptContext,
   extensions?: PrfExtensionInput,
   ask: typeof prompt = prompt,
 ): Promise<PresentedKey<PasskeyPart> & { readonly prf: unknown }> {
@@ -204,8 +203,8 @@ export async function presentPasskey(
   try {
     first = readAssertion(answer)
     userHandle = first.userHandle ?? new Uint8Array()
-    if (!equalBytes(userHandle.subarray(0, SCOPE_MARK_LENGTH), scopeMark(scope))) {
-      throw new VaultError('not-found', 'The presented passkey does not belong to this scope')
+    if (!equalBytes(userHandle.subarray(0, KEY_MARK_LENGTH), keyMark(vaultName))) {
+      throw new VaultError('not-found', 'The presented passkey is no key of this vault')
     }
     failAdd(checkAssertion(first, first.credentialId, challenge, rpId, 'The presented passkey'))
   } catch (error) {
@@ -287,21 +286,21 @@ function randomChallenge(): Bytes {
   return randomBytes(ADD_CHALLENGE_LENGTH)
 }
 
-/** User handle of a passkey of `scope`. It never changes, so the passkey stays in that scope. */
-export function passkeyUserId(scope: string, appData: Bytes = new Uint8Array()): Bytes {
-  return concatBytes(scopeMark(scope), randomBytes(USER_ID_RANDOM_LENGTH), appData)
+/** User handle of a passkey that is a key. It never changes, so the passkey stays in that vault. */
+export function passkeyUserId(vaultName: string, appData: Bytes = new Uint8Array()): Bytes {
+  return concatBytes(keyMark(vaultName), randomBytes(USER_ID_RANDOM_LENGTH), appData)
 }
 
 function readAppData(userHandle: Bytes): Bytes {
-  return copyBytes(userHandle.subarray(SCOPE_MARK_LENGTH + USER_ID_RANDOM_LENGTH))
+  return copyBytes(userHandle.subarray(KEY_MARK_LENGTH + USER_ID_RANDOM_LENGTH))
 }
 
 function carries(userHandle: Bytes, appData: Bytes = new Uint8Array()): boolean {
   return equalBytes(readAppData(userHandle), appData)
 }
 
-function scopeMark(scope: string): Uint8Array {
-  return sha256(encode(DOMAIN_SCOPE_MARK, scope)).subarray(0, SCOPE_MARK_LENGTH)
+function keyMark(vaultName: string): Uint8Array {
+  return sha256(encode(DOMAIN_KEY_MARK, vaultName)).subarray(0, KEY_MARK_LENGTH)
 }
 
 interface Assertion extends PasskeySignature {

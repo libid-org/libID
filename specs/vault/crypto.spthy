@@ -43,7 +43,7 @@ builtins: diffie-hellman, hashing, signing, symmetric-encryption
 functions:
   /* Domain-separated public encoding constructors (`encode(...)` in `src/bytes.ts`). */
   prot_aad/6,
-  key_aad/7,
+  key_aad/6,
   seal_tr/4,
   /* AES-256-GCM key-nonce-AAD binding: senc(pt, aead_k(key, iv, aad)).
    * Built-in `sdec` allows the Dolev-Yao adversary to decrypt iff it knows key, iv, and exact aad.
@@ -61,7 +61,7 @@ functions:
   hkdf_seal/3,
   /* Domain-separated HKDF-SHA-256 KEK derivation: hkdf_kek(prf_secret, salt, domain) */
   hkdf_kek/3,
-  /* Deterministic key id: key_id(scope, type, publicKey) (`src/records.ts`) */
+  /* Deterministic key id: key_id(vault name, type, publicKey) (`src/records.ts`) */
   key_id/3,
   /* Optional AAD label encoding (`src/key-types/sealed.ts:keyAad`) */
   no_label/0,
@@ -278,8 +278,8 @@ rule Begin_Unprotected_Vault:
 rule Generate_Key_Unprotected:
   let
     pub = pk(~sk)
-    kid = key_id($scope, $ktype, pub)
-    aad = key_aad('v1', $scope, kid, $ktype, pub, ~ts, opt_label)
+    kid = key_id($name, $ktype, pub)
+    aad = key_aad('v1', kid, $ktype, pub, ~ts, opt_label)
     ct_sk = senc(~sk, aead_k(~u_key, ~iv, aad))
   in
   [ VaultState(~vid, 'unprot', ~ue, 'none')
@@ -291,7 +291,7 @@ rule Generate_Key_Unprotected:
   ]
   --[ UnprotectedKeyGenerated(~vid, ~ue, ~sk)
     , UnprotKeyOrigin(~vid, ~ue, ~u_key)
-    , HonestKeyCreated(~vid, ~sk, pub, $scope, kid, $ktype, ~ts, opt_label)
+    , HonestKeyCreated(~vid, ~sk, pub, $name, kid, $ktype, ~ts, opt_label)
     , VaultStep(~vid, 'unprot', ~ue)
     ]->
   [ VaultState(~vid, 'unprot', ~ue, 'none')
@@ -335,8 +335,8 @@ rule Begin_Protect_Vault:
  */
 rule Storage_Reseal_Key:
   let
-    kid = key_id($scope, $ktype, pub)
-    aad = key_aad('v1', $scope, kid, $ktype, pub, ts, opt_label)
+    kid = key_id($name, $ktype, pub)
+    aad = key_aad('v1', kid, $ktype, pub, ts, opt_label)
     u_ct_sk = senc(~sk_rec, aead_k(~u_key, u_iv, aad))
     p_wp_p256 = 'g'^~p_p256
     p_wp_mlkem = kem_pk(~p_mlkem)
@@ -436,8 +436,8 @@ rule Generate_Key_Protected:
     p_wp_p256 = 'g'^~p_p256
     p_wp_mlkem = kem_pk(~p_mlkem)
     pub = pk(~sk)
-    kid = key_id($scope, $ktype, pub)
-    aad = key_aad('v1', $scope, kid, $ktype, pub, ~ts, opt_label)
+    kid = key_id($name, $ktype, pub)
+    aad = key_aad('v1', kid, $ktype, pub, ~ts, opt_label)
     eph_pk = 'g'^~eph
     ecdh_ss = p_wp_p256^~eph
     kem_c = kem_encap(p_wp_mlkem, ~pq_ss)
@@ -455,7 +455,7 @@ rule Generate_Key_Protected:
   , Fr(~iv)
   ]
   --[ PostUpgradeKeyGenerated(~vid, ~rot, ~sk)
-    , HonestKeyCreated(~vid, ~sk, pub, $scope, kid, $ktype, ~ts, opt_label)
+    , HonestKeyCreated(~vid, ~sk, pub, $name, kid, $ktype, ~ts, opt_label)
     , KeySealedProtected(~vid, ~rot, ~sk)
     , KeySealedPq(~vid, ~rot, ~pq_ss)
     , KeySealedEphemeral(~vid, ~rot, ~eph)
@@ -496,8 +496,8 @@ rule Unlock_Oracle:
 
 rule Sign_Oracle:
   let
-    kid = key_id($scope, $ktype, pub)
-    aad = key_aad('v1', $scope, kid, $ktype, pub, ts, opt_label)
+    kid = key_id($name, $ktype, pub)
+    aad = key_aad('v1', kid, $ktype, pub, ts, opt_label)
     kem_c = kem_encap(kem_pk(~seed_mlkem), pq_ss)
     ecdh_ss = eph_pk^~sk_p256
     tr = h(seal_tr(wp_p256, eph_pk, wp_mlkem, kem_c))
@@ -510,7 +510,7 @@ rule Sign_Oracle:
   , In(eph_pk), In(kem_c), In(iv), In(ct_sk), In(msg)
   ]
   --[ Eq(pub, pk(~sk_rec))
-    , SignedWithKey(~vid, ~rot, ~sk_rec, pub, $scope, kid, $ktype, ts, opt_label, msg, sig)
+    , SignedWithKey(~vid, ~rot, ~sk_rec, pub, $name, kid, $ktype, ts, opt_label, msg, sig)
     ]->
   [ Out(sig) ]
 
@@ -676,10 +676,10 @@ lemma secrecy_resealed_preupgrade_key_hybrid [reuse, heuristic={vault_secrecy}]:
 
 /* S6: Unconditional post-sign key-substitution resistance for protected-session signing (`verify(sig, msg, pub) = true`) */
 lemma key_substitution_resistance [reuse]:
-  "All vid rot sk_rec sk_h pub scope id ktype ts opt_lbl
-       scope_h id_h ktype_h ts_h opt_lbl_h msg sig #i #j.
-    HonestKeyCreated(vid, sk_h, pub, scope_h, id_h, ktype_h, ts_h, opt_lbl_h) @ #j
-    & SignedWithKey(vid, rot, sk_rec, pub, scope, id, ktype, ts, opt_lbl, msg, sig) @ #i
+  "All vid rot sk_rec sk_h pub name id ktype ts opt_lbl
+       name_h id_h ktype_h ts_h opt_lbl_h msg sig #i #j.
+    HonestKeyCreated(vid, sk_h, pub, name_h, id_h, ktype_h, ts_h, opt_lbl_h) @ #j
+    & SignedWithKey(vid, rot, sk_rec, pub, name, id, ktype, ts, opt_lbl, msg, sig) @ #i
     ==> sk_rec = sk_h"
 
 /* S7: Full key metadata AAD integrity for protected-session signing (scoped strictly to the key's
@@ -687,12 +687,12 @@ lemma key_substitution_resistance [reuse]:
  * NEVER discharges integrity).
  */
 lemma key_metadata_aad_integrity [heuristic={vault_key}]:
-  "All vid rot sk_rec sk_h pub scope id ktype ts opt_lbl
-       scope_h id_h ktype_h ts_h opt_lbl_h msg sig #i #j.
-    HonestKeyCreated(vid, sk_h, pub, scope_h, id_h, ktype_h, ts_h, opt_lbl_h) @ #j
-    & SignedWithKey(vid, rot, sk_rec, pub, scope, id, ktype, ts, opt_lbl, msg, sig) @ #i
+  "All vid rot sk_rec sk_h pub name id ktype ts opt_lbl
+       name_h id_h ktype_h ts_h opt_lbl_h msg sig #i #j.
+    HonestKeyCreated(vid, sk_h, pub, name_h, id_h, ktype_h, ts_h, opt_lbl_h) @ #j
+    & SignedWithKey(vid, rot, sk_rec, pub, name, id, ktype, ts, opt_lbl, msg, sig) @ #i
     ==> (sk_rec = sk_h
-         & scope = scope_h
+         & name = name_h
          & id = id_h
          & ktype = ktype_h
          & ts = ts_h
@@ -741,11 +741,11 @@ lemma reach_unlock_added_method [heuristic={vault_reach}]:
 
 lemma reach_resealed_key_sign_no_label [heuristic={vault_reach}]:
   exists-trace
-  "Ex vid ue rot sk pub scope id ktype ts msg sig #i1 #i2 #i4.
+  "Ex vid ue rot sk pub name id ktype ts msg sig #i1 #i2 #i4.
     UnprotectedKeyGenerated(vid, ue, sk) @ #i1
-    & HonestKeyCreated(vid, sk, pub, scope, id, ktype, ts, no_label()) @ #i1
+    & HonestKeyCreated(vid, sk, pub, name, id, ktype, ts, no_label()) @ #i1
     & PreUpgradeKeyResealed(vid, ue, rot, sk) @ #i2
-    & SignedWithKey(vid, rot, sk, pub, scope, id, ktype, ts, no_label(), msg, sig) @ #i4
+    & SignedWithKey(vid, rot, sk, pub, name, id, ktype, ts, no_label(), msg, sig) @ #i4
     & #i1 < #i2 & #i2 < #i4
     & (All v u k #a. UnprotectedKeyGenerated(v, u, k) @ #a ==> #a = #i1)
     & (All v u r k #a. PreUpgradeKeyResealed(v, u, r, k) @ #a ==> #a = #i2)
@@ -760,10 +760,10 @@ lemma reach_resealed_key_sign_no_label [heuristic={vault_reach}]:
 
 lemma reach_post_upgrade_key_sign_tagged_label [heuristic={vault_reach}]:
   exists-trace
-  "Ex vid rot sk pub scope id ktype ts lbl msg sig #i2 #i3.
+  "Ex vid rot sk pub name id ktype ts lbl msg sig #i2 #i3.
     PostUpgradeKeyGenerated(vid, rot, sk) @ #i2
-    & HonestKeyCreated(vid, sk, pub, scope, id, ktype, ts, tagged_label(lbl)) @ #i2
-    & SignedWithKey(vid, rot, sk, pub, scope, id, ktype, ts, tagged_label(lbl), msg, sig) @ #i3
+    & HonestKeyCreated(vid, sk, pub, name, id, ktype, ts, tagged_label(lbl)) @ #i2
+    & SignedWithKey(vid, rot, sk, pub, name, id, ktype, ts, tagged_label(lbl), msg, sig) @ #i3
     & #i2 < #i3
     & (All v r k #a. PostUpgradeKeyGenerated(v, r, k) @ #a ==> #a = #i2)
     & not(Ex v r c a b s #m. UnlockMethodAdded(v, r, c, a, b, s) @ #m)
@@ -841,11 +841,11 @@ lemma reach_prf_leak_recovers_key [heuristic={vault_reach}]:
 /* Witnesses legitimate post-wipe unprotected key generation followed by independent re-protection */
 lemma reach_wipe_unprotected_and_reprotect [heuristic={vault_reach}]:
   exists-trace
-  "Ex vid rot1 rot2 ue2 sk_u sk_p pub scope kid ktype ts opt_lbl msg sig #i2 #i3 #i5 #i6.
+  "Ex vid rot1 rot2 ue2 sk_u sk_p pub name kid ktype ts opt_lbl msg sig #i2 #i3 #i5 #i6.
     VaultWiped(vid, rot1) @ #i2
     & UnprotectedKeyGenerated(vid, ue2, sk_u) @ #i3
     & PostUpgradeKeyGenerated(vid, rot2, sk_p) @ #i5
-    & SignedWithKey(vid, rot2, sk_p, pub, scope, kid, ktype, ts, opt_lbl, msg, sig) @ #i6
+    & SignedWithKey(vid, rot2, sk_p, pub, name, kid, ktype, ts, opt_lbl, msg, sig) @ #i6
     & #i2 < #i3 & #i3 < #i5 & #i5 < #i6
     & (All v r #a. VaultWiped(v, r) @ #a ==> #a = #i2)
     & (All v u k #a. UnprotectedKeyGenerated(v, u, k) @ #a ==> #a = #i3)

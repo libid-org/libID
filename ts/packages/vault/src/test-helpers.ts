@@ -3,7 +3,7 @@ import { hmac } from '@noble/hashes/hmac.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { IDBDatabase, IDBFactory, IDBKeyRange } from 'fake-indexeddb'
 import { type Bytes, concatBytes, copyBytes, equalBytes, toBase64Url } from './bytes.js'
-import { Vault } from './index.js'
+import { type OpenOptions, Vault } from './index.js'
 import { p256PointToSpki } from './p256-spki.js'
 import { HEADER_KEY, KEYS_STORE, META_STORE } from './storage.js'
 import type { PasskeyIdentity, ProtectedHeader, WrappedPrivateKey } from './types.js'
@@ -88,8 +88,8 @@ export function deleteRawHeader(dbName: string): Promise<void> {
   })
 }
 
-export function readRawKey(dbName: string, scope: string, id: string): Promise<unknown> {
-  return withRawStore(dbName, KEYS_STORE, 'readonly', (store) => store.get([scope, id]))
+export function readRawKey(dbName: string, id: string): Promise<unknown> {
+  return withRawStore(dbName, KEYS_STORE, 'readonly', (store) => store.get(id))
 }
 
 export function putRawKey(dbName: string, value: unknown): Promise<void> {
@@ -97,6 +97,15 @@ export function putRawKey(dbName: string, value: unknown): Promise<void> {
     store.put(value)
     return undefined
   })
+}
+
+/**
+ * Opens a vault as another device would, with nothing in storage yet. Vaults opened before go on using
+ * the storage they have.
+ */
+export function openOnNewDevice(options: OpenOptions): Promise<Vault> {
+  installFakeIndexedDb()
+  return Vault.open(options)
 }
 
 /** Opens a vault and protects it with a throwaway fake authenticator. */

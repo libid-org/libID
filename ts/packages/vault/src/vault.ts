@@ -1,9 +1,21 @@
-import { type Bytes, copyBytes, equalBytes, toBase64Url, wipeBytes } from './bytes.js'
+import { type Bytes, copyBytes, equalBytes, isUint8Array, toBase64Url, wipeBytes } from './bytes.js'
 import { Changes } from './changes.js'
 import { Connection } from './connection.js'
-import { VaultError } from './errors.js'
+import { VaultError, webCryptoError } from './errors.js'
 import { newPasskeyKey, type PasskeyPart, presentPasskey } from './key-types/passkey.js'
-import type { KeyTypeName } from './key-types.js'
+import { type AddableKeyTypeName, isKeyTypeName, type KeyTypeName, keyType } from './key-types.js'
+import {
+  type AddOptions,
+  type GenerateOptions,
+  type KeyInfo,
+  type KeyList,
+  keyInfo,
+  readKeyOptions,
+  readPresented,
+  type SignArgs,
+  type Signature,
+  type UnreadableKey,
+} from './keys.js'
 import { protectedError, protectVault } from './protect.js'
 import {
   createUnlockPasskey,
@@ -17,17 +29,48 @@ import {
   type UnlockSecret,
   VAULT_ID_LENGTH,
 } from './protection.js'
-import { createKeyRecord, isScopeName, MAX_SCOPE_NAME_LENGTH, passkeyIds } from './records.js'
-import { type KeyInfo, keyInfo, readPresented, Scope } from './scope.js'
-import { randomBytes } from './seal.js'
-import { getKeyRecord } from './storage.js'
-import type { KeyRecord, PasskeyIdentity, StoredUnlockMethod } from './types.js'
+import type { Fields } from './readers.js'
+import {
+  createKeyRecord,
+  createUnprotectedHeader,
+  isVaultName,
+  keyId,
+  MAX_VAULT_NAME_LENGTH,
+  parseKeyRecord,
+  passkeyIds,
+  sameVault,
+} from './records.js'
+import { MAX_ATTEMPTS, untilUnchanged } from './retry.js'
+import { randomBytes, sealDirect, sealHybrid } from './seal.js'
+import {
+  addKeyRecord,
+  deleteKeyRecord,
+  getKeyRecord,
+  listKeyRecords,
+  parseSameKey,
+  putHeader,
+} from './storage.js'
+import type {
+  KeyRecord,
+  NewKey,
+  PasskeyIdentity,
+  PromptContext,
+  StoredKey,
+  StoredUnlockMethod,
+} from './types.js'
 import { Unlock } from './unlock.js'
 import { readUnlockMethod, type UnlockMethod, type UnlockRequest } from './unlock-method.js'
 import { forgetCredential, isRpId, prompt, secondPrompt } from './webauthn.js'
 
+const ADD_FAILED = 'The browser failed to add the presented key'
+
 export interface OpenOptions {
-  /** IndexedDB database name. Default: `'vault'`. */
+  /**
+   * Which vault to open: each has keys, unlock methods, and an IndexedDB database of its own. A
+   * well-formed string of 1 to 1024 UTF-16 code units, chosen for good, as key ids and passkeys carry
+   * a hash of it. Vaults that share an `rpId` need different names, on other origins too, or `add()`
+   * takes a passkey of one for a key of the other. Default: `'vault'`.
+   */
   readonly name?: string
   /**
    * Refuse to store keys, with `unprotected`, until the vault is protected. Set it wherever
@@ -102,7 +145,7 @@ export class Vault {
     const vault = new Vault(
       connection,
       new Changes(name),
-      new Unlock(connection, rpId, requireProtection),
+      new Unlock(connection, name, rpId, requireProtection),
     )
     try {
       await vault.#unlock.header()
@@ -125,15 +168,137 @@ export class Vault {
     return hasDevicePasskey()
   }
 
-  /** Returns a handle to the named key scope. Synchronous: performs no I/O. */
-  scope(name: string): Scope {
-    if (!isScopeName(name)) {
-      throw new TypeError(
-        `A scope name must be a well-formed string of 1 to ${MAX_SCOPE_NAME_LENGTH} UTF-16 code units`,
-      )
+  /** What a passkey prompt needs to know. */
+  get #promptContext(): PromptContext {
+    const { vaultName, rpId } = this.#unlock
+    return { vaultName, rpId, signal: this.#connection.signal }
+  }
+
+  /**
+   * Generates a key. Sealed key types (`ed25519`, `secp256k1`, `ml-dsa-65`) never unlock or prompt;
+   * prompting key types (`passkey`) start their prompt before any await, except that
+   * `requireProtection` reads storage first until this vault object has seen a protected vault.
+   */
+  async generate<T extends KeyTypeName>(
+    type: T,
+    options?: GenerateOptions<T>,
+  ): Promise<KeyInfo<T>> {
+    if (!isKeyTypeName(type)) throw new TypeError(`Unknown key type: ${String(type)}`)
+    const kind = keyType(type)
+    const { label, appData } = readKeyOptions(options, kind.takesAppData)
+    const { signal } = this.#connection
+    signal.throwIfAborted()
+    const check = this.#unlock.checkMayStore()
+    if (check) await check
+    const key = await this.#fromKeyType(
+      kind.generate({
+        ...this.#promptContext,
+        ...(label !== undefined && { label }),
+        ...(appData && { appData }),
+      }),
+      'The browser failed to generate a key',
+    )
+    const { record } = await this.#store(type, label, key, false)
+    this.#changes.notify()
+    return keyInfo(record) as KeyInfo<T>
+  }
+
+  /**
+   * Adopts an existing external key (such as a passkey on a fresh device) into this vault.
+   * Starts its prompt before any await, with the same exception as `generate()`. If the vault
+   * already holds this key, verifies the stored public key against the presented assertion and
+   * returns it without a second prompt.
+   */
+  async add<T extends AddableKeyTypeName>(type: T, options?: AddOptions): Promise<KeyInfo<T>> {
+    if (!isKeyTypeName(type)) throw new TypeError(`Unknown key type: ${String(type)}`)
+    const kind = keyType(type)
+    if (!kind.canAdd) {
+      throw new TypeError(`A key of type ${type} cannot be added, only generated`)
     }
-    this.#connection.signal.throwIfAborted()
-    return new Scope(name, this.#connection, this.#changes, this.#unlock)
+    const { label } = readKeyOptions(options, false)
+    const { signal } = this.#connection
+    signal.throwIfAborted()
+    const check = this.#unlock.checkMayStore()
+    if (check) await check
+    const presented = await this.#fromKeyType(kind.add(this.#promptContext), ADD_FAILED)
+    const stored = await readPresented(this.#unlock, type, presented)
+    if (stored) return keyInfo(stored) as KeyInfo<T>
+    const key = await this.#fromKeyType(presented.complete(), ADD_FAILED)
+    const { record, created } = await this.#store(type, label, key, true)
+    if (created) this.#changes.notify()
+    return keyInfo(record) as KeyInfo<T>
+  }
+
+  /**
+   * Lists every key, oldest first (tie-broken by key id), apart from records this build cannot read.
+   * Never prompts or unlocks.
+   */
+  async list(): Promise<KeyList> {
+    const stored = await this.#unlock.transact('readonly', (tx) => listKeyRecords(tx))
+    const records: KeyRecord<KeyTypeName>[] = []
+    const unreadable: UnreadableKey[] = []
+    for (const [i, value] of stored.values.entries()) {
+      try {
+        records.push(parseKeyRecord(value, this.#unlock.vaultName))
+      } catch (error) {
+        if (!(error instanceof VaultError)) throw error
+        unreadable.push({ id: stored.keys[i]!, error })
+      }
+    }
+    records.sort((a, b) => a.createdAt - b.createdAt)
+    return { keys: records.map(keyInfo), unreadable }
+  }
+
+  /**
+   * Signs `data` with `key`. Private key material never leaves the vault; the produced
+   * signature is verified under the stored public key before being returned. A key stored in the
+   * vault signs only once the vault is protected (`unprotected`) and unlocked (`locked`); a passkey
+   * asks the user itself.
+   */
+  async sign<K extends KeyInfo>(
+    key: K,
+    data: Uint8Array,
+    ...args: SignArgs<K['type']>
+  ): Promise<Signature<K['type']>> {
+    const fields = readKeyRef(key)
+    const { id, type } = fields
+    if (typeof id !== 'string') throw new TypeError('key.id must be a string')
+    if (!isKeyTypeName(type)) throw new TypeError(`Unknown key type: ${String(type)}`)
+    if (!isUint8Array(data)) throw new TypeError('data must be a Uint8Array')
+    const message: Bytes = copyBytes(data)
+    const kind = keyType(type)
+    const parsedOptions = kind.parseSignOptions(args[0], message)
+    const ref = kind.readRef?.(fields)
+    if (ref && keyId(this.#unlock.vaultName, type, ref.identity) !== id) {
+      throw new TypeError(`Key ${id} does not match the supplied key reference`)
+    }
+    const { signal } = this.#connection
+    signal.throwIfAborted()
+    const load = async (): Promise<StoredKey> => {
+      const stored = await this.#readKey(id)
+      if (!stored) throw new VaultError('not-found', `No key ${id}`)
+      if (stored.record.type !== type) {
+        throw new TypeError(`Key ${id} is of type ${stored.record.type}, not the type given`)
+      }
+      return stored
+    }
+    const signature = await kind.sign(message, load, parsedOptions, this.#promptContext, ref)
+    signal.throwIfAborted()
+    return { ...signature, type } as Signature<K['type']>
+  }
+
+  /** Deletes `key`, whether or not its record is readable. Deleting a missing key is a no-op. */
+  async delete(key: Pick<KeyInfo | UnreadableKey, 'id'>): Promise<void> {
+    const { id } = readKeyRef(key)
+    let record: IDBKeyRange
+    try {
+      // Also copies the id, which may be an array or a date that the caller changes meanwhile.
+      record = IDBKeyRange.only(id)
+    } catch {
+      throw new TypeError('key.id must be a valid IndexedDB key')
+    }
+    const deleted = await this.#unlock.transact('readwrite', (tx) => deleteKeyRecord(tx, record))
+    if (deleted) this.#changes.notify()
   }
 
   /** Returns the current protection and lock state of the vault without prompting. */
@@ -239,15 +404,13 @@ export class Vault {
       key: KeyRecord<KeyTypeName> | undefined,
     ) => Promise<KeyRecord<KeyTypeName> | undefined>,
   ): Promise<KeyInfo<'passkey'> | undefined> {
-    const { signal } = this.#connection
-    const context = { rpId: this.#unlock.rpId, signal }
     const key = request.type === 'passkey' ? request.key : undefined
     const created: NewUnlockMethod =
       request.type === 'password'
         ? await createUnlockPassword(request.password)
         : key?.existing
-          ? await this.#useExisting(key.scope, vaultId, ask)
-          : await createUnlockPasskey(request, vaultId, context, ask)
+          ? await this.#useExisting(vaultId, ask)
+          : await createUnlockPasskey(request, vaultId, this.#promptContext, ask)
     const { identity } = created
     let stored: KeyRecord<KeyTypeName> | undefined
     let record: KeyRecord<KeyTypeName> | undefined
@@ -255,13 +418,19 @@ export class Vault {
       record =
         key &&
         created.key &&
-        (await createKeyRecord('passkey', key.scope, key.label, created.key, sealNothing))
+        (await createKeyRecord(
+          'passkey',
+          this.#unlock.vaultName,
+          key.label,
+          created.key,
+          sealNothing,
+        ))
       stored = await store(created, record)
     } catch (error) {
       if (identity.type === 'passkey' && !key?.existing) {
         await this.#forgetUnused(identity, record)
       }
-      signal.throwIfAborted()
+      this.#connection.signal.throwIfAborted()
       throw error
     }
     if (!key) this.#unlock.own(identity)
@@ -269,17 +438,85 @@ export class Vault {
     return stored && (keyInfo(stored) as KeyInfo<'passkey'>)
   }
 
-  /** Has the user pick a passkey of `scope`, to unlock with and to store as a key. */
-  async #useExisting(scope: string, vaultId: Bytes, ask: typeof prompt): Promise<NewUnlockMethod> {
-    const { rpId } = this.#unlock
-    const context = { rpId, signal: this.#connection.signal }
-    const presented = await presentPasskey(scope, context, prfExtension(vaultId), ask)
-    const secret = await passkeySecret(presented.identity, rpId, presented.prf)
-    const stored = await readPresented(this.#unlock, scope, 'passkey', presented)
+  /** Has the user pick a passkey that is a key of this vault, to unlock with and to store. */
+  async #useExisting(vaultId: Bytes, ask: typeof prompt): Promise<NewUnlockMethod> {
+    const context = this.#promptContext
+    const presented = await presentPasskey(context, prfExtension(vaultId), ask)
+    const secret = await passkeySecret(presented.identity, context.rpId, presented.prf)
+    const stored = await readPresented(this.#unlock, 'passkey', presented)
     const key = stored
       ? newPasskeyKey(stored.publicKey, stored as KeyRecord<'passkey'> & PasskeyPart)
       : await presented.complete()
     return { ...secret, key }
+  }
+
+  /** Reads a key with the header of the same transaction, or `undefined` if there is no such key. */
+  async #readKey(id: string) {
+    const { header, value } = await this.#unlock.transact('readonly', async (tx, header) => ({
+      header,
+      value: await getKeyRecord(tx, id),
+    }))
+    if (!header || value === undefined) return undefined
+    return {
+      record: parseKeyRecord(value, this.#unlock.vaultName),
+      open: this.#unlock.openFor(header),
+    }
+  }
+
+  /**
+   * Stores a generated or recovered key, sealed to the header read just before and re-sealed if
+   * another context changed it meanwhile. With `reuseExisting`, a record another context stored
+   * for the same key is returned if it matches.
+   */
+  async #store(
+    type: KeyTypeName,
+    label: string | undefined,
+    key: NewKey,
+    reuseExisting: boolean,
+  ): Promise<{ record: KeyRecord<KeyTypeName>; created: boolean }> {
+    try {
+      const outcome = await untilUnchanged(MAX_ATTEMPTS, async () => {
+        const before = await this.#unlock.header()
+        this.#unlock.assertMayStore(before)
+        const header = before ?? (await createUnprotectedHeader())
+        const seal =
+          header.kind === 'none' ? sealDirect(header.key) : sealHybrid(header.wrappingPublicKey)
+        const record = await createKeyRecord(type, this.#unlock.vaultName, label, key, seal)
+        return this.#unlock.transact('readwrite', async (tx, current) => {
+          if (reuseExisting && current) {
+            const existing = await getKeyRecord(tx, record.id)
+            if (existing !== undefined) {
+              return {
+                record: parseSameKey(existing, record, this.#unlock.vaultName),
+                created: false,
+              }
+            }
+          }
+          if (!sameVault(current, before)) return undefined
+          if (!current) putHeader(tx, header)
+          addKeyRecord(tx, record)
+          return { record, created: true }
+        })
+      })
+      if (!outcome) {
+        this.#connection.signal.throwIfAborted()
+        throw new VaultError('unavailable', 'The vault kept changing while storing the key')
+      }
+      return outcome
+    } finally {
+      key.erase()
+    }
+  }
+
+  /** Awaits a key type's work, passing on `TypeError`s and `close()`, and classifying the rest. */
+  async #fromKeyType<T>(pending: Promise<T>, message: string): Promise<T> {
+    try {
+      return await pending
+    } catch (cause) {
+      this.#connection.signal.throwIfAborted()
+      if (cause instanceof TypeError) throw cause
+      throw webCryptoError(message, cause)
+    }
   }
 
   /** Has the browser forget the passkeys among `methods` that are known to be of no use now. */
@@ -303,7 +540,7 @@ export class Vault {
         const methods = header?.kind === PROTECTED_KIND ? header.methods : []
         return (
           passkeyIds(methods).some((id) => equalBytes(id, credentialId)) ||
-          (key !== undefined && (await getKeyRecord(tx, key.scope, key.id)) !== undefined)
+          (key !== undefined && (await getKeyRecord(tx, key.id)) !== undefined)
         )
       })
       if (named) return
@@ -341,7 +578,7 @@ export class Vault {
   }
 
   /**
-   * Atomically removes every key of every scope and the vault header. Works in any state, including
+   * Atomically removes every key and the vault header. Works in any state, including
    * locked or corrupted. Once bound to a protected vault, throws `replaced` rather than wipe a
    * different one, and `incompatible` for one that only a newer build can open. Keys that only a
    * newer build can read (`unreadable` in `list()`) go with the rest.
@@ -387,8 +624,10 @@ function readOpenOptions(options: OpenOptions): Required<OpenOptions> {
     requireProtection = false,
     rpId = globalThis.location?.hostname ?? '',
   } = options
-  if (typeof name !== 'string' || name.length === 0) {
-    throw new TypeError('Vault name must be a non-empty string')
+  if (!isVaultName(name)) {
+    throw new TypeError(
+      `A vault name must be a well-formed string of 1 to ${MAX_VAULT_NAME_LENGTH} UTF-16 code units`,
+    )
   }
   if (typeof requireProtection !== 'boolean') {
     throw new TypeError('requireProtection must be a boolean')
@@ -402,6 +641,13 @@ function readOpenOptions(options: OpenOptions): Required<OpenOptions> {
 /** A passkey keeps its private key to itself. */
 async function sealNothing(): Promise<never> {
   throw new Error('A passkey has nothing to seal')
+}
+
+function readKeyRef(key: unknown): Fields {
+  if (typeof key !== 'object' || key === null || Array.isArray(key)) {
+    throw new TypeError('key must be an object')
+  }
+  return key as Fields
 }
 
 function methodId({ salt }: StoredUnlockMethod): string {

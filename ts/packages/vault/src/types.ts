@@ -74,7 +74,6 @@ export type HeaderRecord = UnprotectedHeader | ProtectedHeader
 /** Common fields present on every key record regardless of key type. */
 export interface KeyFields<T extends string = string> {
   readonly v: typeof KEY_VERSION
-  readonly scope: string
   readonly id: string
   readonly type: T
   readonly publicKey: Bytes
@@ -89,6 +88,8 @@ export type KeyRecord<T extends string = string> = KeyFields<T> & Readonly<Field
 
 /** What a key type needs to prompt the user. */
 export interface PromptContext {
+  /** Name of the vault, which marks its passkeys. */
+  readonly vaultName: string
   /** Relying party ID for passkeys that are created or picked. */
   readonly rpId: string
   /** Aborted by `Vault.close()`; cancels an open prompt. */
@@ -97,7 +98,6 @@ export interface PromptContext {
 
 /** Request passed to `KeyType.generate`. */
 export interface NewKeyRequest extends PromptContext {
-  readonly scope: string
   readonly label?: string
   /** Only for a key type with `takesAppData`. */
   readonly appData?: Bytes
@@ -106,7 +106,7 @@ export interface NewKeyRequest extends PromptContext {
 /** Freshly generated key material ready to be serialized into its stored record part. */
 export interface NewKey<Part extends object = object> {
   readonly publicKey: Bytes
-  /** Canonical identity bytes hashed with `(scope, type)` to derive the deterministic key id. */
+  /** Canonical identity bytes hashed with the vault's name and `type` to derive the deterministic key id. */
   readonly identity: Bytes
   /** Produces the key type's own stored fields for `fields`, sealing private material with `seal`. */
   part(fields: KeyFields, seal: Seal): Promise<Part>
@@ -120,12 +120,12 @@ export interface KeyRef {
   readonly rpId: string
 }
 
-/** Existing external key presented by the user during `Scope.add`. */
+/** Existing external key presented by the user during `Vault.add`. */
 export interface PresentedKey<Part extends object = object> {
   readonly identity: Bytes
   /** Verifies that an already-stored record matches the presented credential (e.g. its live assertion). */
   verifyStored(record: KeyFields & Part): boolean
-  /** Completes public-key recovery when the scope does not already store this key. */
+  /** Completes public-key recovery when the vault does not already store this key. */
   complete(): Promise<NewKey<Part>>
 }
 
@@ -150,8 +150,8 @@ export type KeyType<
     | { readonly canAdd: false }
     | {
         readonly canAdd: true
-        /** Starts a prompt before any await to discover an existing external key in `scope`. */
-        add(scope: string, context: PromptContext): Promise<PresentedKey<Part>>
+        /** Starts a prompt before any await to discover an existing external key of the vault. */
+        add(context: PromptContext): Promise<PresentedKey<Part>>
       }
   )
 

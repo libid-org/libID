@@ -52,7 +52,7 @@ export function openDatabase(
         db.createObjectStore('meta')
       }
       if (!db.objectStoreNames.contains('keys')) {
-        db.createObjectStore('keys', { keyPath: ['scope', 'id'] })
+        db.createObjectStore('keys', { keyPath: 'id' })
       }
     }
     request.onsuccess = () => {
@@ -106,12 +106,7 @@ function validateDatabaseSchema(db: IDBDatabase): void {
   const meta = tx.objectStore('meta')
   const keys = tx.objectStore('keys')
   const validMeta = meta.keyPath === null && meta.autoIncrement === false
-  const validKeys =
-    Array.isArray(keys.keyPath) &&
-    keys.keyPath.length === 2 &&
-    keys.keyPath[0] === 'scope' &&
-    keys.keyPath[1] === 'id' &&
-    keys.autoIncrement === false
+  const validKeys = keys.keyPath === 'id' && keys.autoIncrement === false
   if (!validMeta || !validKeys) {
     try {
       tx.abort()

@@ -17,7 +17,6 @@ const elSupport = document.getElementById('protection-support')!
 const elMethods = document.getElementById('unlock-methods')!
 const elPassword = document.getElementById('password') as HTMLInputElement
 const elExternal = document.getElementById('external') as HTMLInputElement
-const elScope = document.getElementById('scope-input') as HTMLInputElement
 const elKeyType = document.getElementById('key-type') as HTMLSelectElement
 const elKeyLabel = document.getElementById('key-label') as HTMLInputElement
 const elMessage = document.getElementById('sign-message') as HTMLInputElement
@@ -59,20 +58,15 @@ function chosenMethod(): UnlockMethod {
   return { type: 'password', password }
 }
 
-function currentScope() {
-  return vault.scope(elScope.value.trim() || 'https://app.example')
-}
-
 let refreshToken = 0
 
 async function refresh(): Promise<void> {
   const token = ++refreshToken
   try {
-    const scope = currentScope()
     const [state, methods, { keys, unreadable }] = await Promise.all([
       vault.state(),
       vault.unlockMethods(),
-      scope.list(),
+      vault.list(),
     ])
     if (token !== refreshToken) return
     elState.textContent = state
@@ -86,7 +80,7 @@ async function refresh(): Promise<void> {
     renderErrorState(
       replaced
         ? 'The protected vault this page opened is gone. Reload the page to open what is stored now.'
-        : 'Unable to load keys for this scope.',
+        : 'Unable to load the keys of this vault.',
     )
     log(describeError(error))
   }
@@ -105,7 +99,7 @@ function renderKeys(keys: KeyInfo[]): void {
   if (keys.length === 0) {
     const empty = document.createElement('li')
     empty.className = 'key-item'
-    empty.textContent = 'No keys in this scope.'
+    empty.textContent = 'No keys in this vault.'
     elKeyList.append(empty)
     return
   }
@@ -140,7 +134,7 @@ function renderKeys(keys: KeyInfo[]): void {
     btnDelete.textContent = 'Delete'
     btnDelete.addEventListener('click', async () => {
       try {
-        await vault.scope(key.scope).delete(key)
+        await vault.delete(key)
         log(`Deleted ${key.type} key ${key.id}`)
       } catch (error) {
         log(describeError(error))
@@ -154,17 +148,16 @@ function renderKeys(keys: KeyInfo[]): void {
 }
 
 async function handleSign(key: KeyInfo): Promise<void> {
-  const scope = vault.scope(key.scope)
   const rawMessage = utf8.encode(elMessage.value)
   try {
     if (key.type === 'ed25519') {
-      const sig = await scope.sign(key, rawMessage)
+      const sig = await vault.sign(key, rawMessage)
       const ok = ed25519.verify(sig.bytes, rawMessage, key.publicKey, { zip215: false })
       log(`Signed ed25519 (${hex(sig.bytes)}) -> independent verify=${String(ok)}`)
     } else if (key.type === 'secp256k1') {
       if (elSecpPrehashed.checked) {
         const digest = keccak_256(rawMessage)
-        const sig = await scope.sign(key, digest, { prehashed: true })
+        const sig = await vault.sign(key, digest, { prehashed: true })
         const ok = secp256k1.verify(sig.bytes, digest, key.publicKey, {
           prehash: false,
           lowS: true,
@@ -181,7 +174,7 @@ async function handleSign(key: KeyInfo): Promise<void> {
           `Signed secp256k1 prehashed keccak256 (recovery=${sig.recovery}, v=${27 + sig.recovery}, ${hex(sig.bytes)}) -> verify=${String(ok)}, ecrecover=${ethAddress}`,
         )
       } else {
-        const sig = await scope.sign(key, rawMessage)
+        const sig = await vault.sign(key, rawMessage)
         const ok = secp256k1.verify(sig.bytes, rawMessage, key.publicKey, {
           prehash: true,
           lowS: true,
@@ -194,7 +187,7 @@ async function handleSign(key: KeyInfo): Promise<void> {
     } else if (key.type === 'ml-dsa-65') {
       const ctxText = elContext.value
       const context = ctxText.length > 0 ? utf8.encode(ctxText) : undefined
-      const sig = await scope.sign(key, rawMessage, context ? { context } : undefined)
+      const sig = await vault.sign(key, rawMessage, context ? { context } : undefined)
       const ok = ml_dsa65.verify(
         sig.bytes,
         rawMessage,
@@ -203,7 +196,7 @@ async function handleSign(key: KeyInfo): Promise<void> {
       )
       log(`Signed ml-dsa-65 (${hex(sig.bytes)}) -> independent FIPS 204 verify=${String(ok)}`)
     } else if (key.type === 'passkey') {
-      const sig = await scope.sign(key, rawMessage)
+      const sig = await vault.sign(key, rawMessage)
       const hash = sha256(sig.clientDataJSON)
       const signed = new Uint8Array(sig.authenticatorData.byteLength + hash.byteLength)
       signed.set(sig.authenticatorData)
@@ -221,7 +214,7 @@ async function handleSign(key: KeyInfo): Promise<void> {
       log(`Signed passkey (${hex(sig.signature)}) -> independent ES256 verify=${String(ok)}`)
     } else {
       const genericKey = key as KeyInfo
-      const sig = await scope.sign(genericKey, rawMessage)
+      const sig = await vault.sign(genericKey, rawMessage)
       log(`Signed ${sig.type} key ${genericKey.id}`)
     }
   } catch (error) {
@@ -233,7 +226,7 @@ document.getElementById('btn-generate')!.addEventListener('click', () => {
   try {
     const type = elKeyType.value as KeyTypeName
     const label = elKeyLabel.value.trim()
-    const pending = currentScope().generate(type, label ? { label } : undefined)
+    const pending = vault.generate(type, label ? { label } : undefined)
     void pending.then(
       (key) => {
         log(`Generated ${key.type} key ${key.id}`)
@@ -249,7 +242,7 @@ document.getElementById('btn-generate')!.addEventListener('click', () => {
 document.getElementById('btn-add-passkey')!.addEventListener('click', () => {
   try {
     const label = elKeyLabel.value.trim()
-    const pending = currentScope().add('passkey', label ? { label } : undefined)
+    const pending = vault.add('passkey', label ? { label } : undefined)
     void pending.then(
       (key) => {
         log(`Adopted passkey ${key.id} (${hex(key.publicKey)})`)
@@ -305,11 +298,6 @@ document.getElementById('btn-wipe')!.addEventListener('click', () => {
     () => log('Vault wiped.'),
     (error) => log(describeError(error)),
   )
-})
-
-elScope.addEventListener('change', () => {
-  elKeyList.replaceChildren()
-  void refresh()
 })
 
 vault.onChange(() => {

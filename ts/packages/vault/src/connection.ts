@@ -3,7 +3,7 @@ import { VaultError } from './errors.js'
 
 const STORES: readonly Store[] = ['meta', 'keys']
 
-/** Shared IndexedDB connection owned by one Vault instance and all of its Scopes. */
+/** Shared IndexedDB connection owned by one Vault instance. */
 export class Connection {
   readonly #name: string
   readonly #closing = new AbortController()

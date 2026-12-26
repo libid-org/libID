@@ -11,10 +11,9 @@ export type {
   GenerateOptions,
   KeyInfo,
   KeyList,
-  Scope,
   Signature,
   SignOptions,
   UnreadableKey,
-} from './scope.js'
+} from './keys.js'
 export type { UnlockMethod, UnlockPasskeyKey } from './unlock-method.js'
 export { type OpenOptions, type UnlockMethodInfo, Vault, type VaultState } from './vault.js'

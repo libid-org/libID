@@ -7,7 +7,6 @@ import { MAX_ATTEMPTS, untilUnchanged } from './retry.js'
 import {
   type GeneratedWrappingKeyPair,
   generateWrappingKeyPair,
-  type Open,
   sealHybrid,
   type WrappingPrivateKey,
 } from './seal.js'
@@ -18,7 +17,7 @@ import {
   putKeyRecord,
   type StoredRecords,
 } from './storage.js'
-import type { KeyRecord, ProtectedHeader } from './types.js'
+import type { KeyRecord, ProtectedHeader, UnprotectedHeader } from './types.js'
 import type { Unlock } from './unlock.js'
 
 /**
@@ -63,9 +62,7 @@ async function tryProtect(
   let created: { header: ProtectedHeader; privateKey: WrappingPrivateKey }
   let resealed: KeyRecord[]
   try {
-    resealed = before.header
-      ? await resealAll(before, unlock.openUnprotected(before.header), pair)
-      : []
+    resealed = before.header ? await resealAll(before, unlock, before.header, pair) : []
     created = await createProtectedHeader(secret, id, pair)
   } finally {
     wipeBytes(pair.mlKemSeed)
@@ -81,10 +78,10 @@ async function tryProtect(
       // same keys. What another writer edits meanwhile, it could as well edit right after.
       if (!sameKeys(now.keys, before.keys)) return undefined
       // A newer build may have rewritten one: never put the old version back over it.
-      now.values.forEach(parseKeyRecord)
+      for (const value of now.values) parseKeyRecord(value, unlock.vaultName)
       putHeader(tx, created.header)
       for (const record of resealed) putKeyRecord(tx, record)
-      return { ...created, key: key && (await keepOrAddKeyRecord(tx, key)) }
+      return { ...created, key: key && (await keepOrAddKeyRecord(tx, key, unlock.vaultName)) }
     })
   } finally {
     if (!committed) wipeBytes(created.privateKey.mlKemSecretKey)
@@ -94,19 +91,20 @@ async function tryProtect(
 
 async function resealAll(
   { keys, values }: StoredRecords,
-  open: Open,
+  unlock: Unlock,
+  header: UnprotectedHeader,
   pair: GeneratedWrappingKeyPair,
 ): Promise<KeyRecord[]> {
+  const open = unlock.openUnprotected(header)
   const seal = sealHybrid(pair.publicKey)
   const resealed: KeyRecord[] = []
   for (const [i, value] of values.entries()) {
     try {
-      const record = parseKeyRecord(value)
+      const record = parseKeyRecord(value, unlock.vaultName)
       const part = await keyType(record.type).reseal({ record, open }, seal)
       if (part) resealed.push({ ...record, ...part })
     } catch (error) {
       if (!(error instanceof VaultError)) throw error
-      // The record may be in any scope, so say which one it is.
       const message = `Key ${JSON.stringify(keys[i])} cannot be protected: ${error.message}`
       throw new VaultError(error.code, message, { cause: error })
     }
