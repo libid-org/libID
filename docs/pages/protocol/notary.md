@@ -76,8 +76,9 @@ covers those.
 - **The token stays off chain.** The published proof hides the
   access token, the id and the handle behind commitments, and the token and
   the commitment openings go into no submission, log or published artifact
-  ([REQ-PLAT-55](/specs/platform-ceremonies/#63-browser-notarization)). In
-  Proxy mode the notary sees the token
+  ([REQ-PLAT-55](/specs/platform-ceremonies/#63-browser-notarization)). The
+  notary never sees it either: it relays the session encrypted, and gets
+  only a commitment to the token
   ([Security Considerations](/specs/platform-ceremonies/#9-security-considerations)). Only the hashes of the id and handle
   reach the chain, and the handle itself only from a bind call that
   discloses it
@@ -98,8 +99,8 @@ covers those.
   ([Security Considerations](/specs/platform-ceremonies/#9-security-considerations)).
 - **The path from the notary to the platform is not adversarial.** In the
   launch Proxy profile the notary connects to the pinned endpoint, and the
-  platform sees the notary's address, not the user's. Session traffic, the
-  access token included, passes through the notary
+  platform sees the notary's address, not the user's. Session traffic passes
+  through the notary encrypted, under keys only the browser holds
   ([platform ceremonies §4](/specs/platform-ceremonies/#4-browser-tlsnotary-launch-transport)).
 - **The platform answers in its fixed format**, each field once where the
   profile expects it
@@ -131,8 +132,8 @@ covers those.
 - **A compromised key is removed by its owner.** Nothing on chain detects
   it; once the owner removes the key, no record it signs counts.
 - **No promise on retention.** The protocol does not promise that the
-  notary keeps session traffic, the access token included, confidential or
-  for any bounded time
+  notary keeps what the browser reveals to it confidential or for any
+  bounded time
   ([Security Considerations](/specs/platform-ceremonies/#9-security-considerations)).
 
 [How libID protects a binding](/docs/protocol/protections/#the-notary) says
