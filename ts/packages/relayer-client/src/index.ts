@@ -86,8 +86,6 @@ export type RelayerConfig = {
   queueWaitSeconds: number
   /// The most surcharge a quote may add, in percent of `minRefund`.
   feePercent: number
-  /// The most logins a batch may carry.
-  maxLogins: number
   /// The most gas of a session batch, and of a repay batch.
   sessionGasLimit: number
   repayGasLimit: number
@@ -207,7 +205,8 @@ export class RegistryWithoutFactory extends Error {
 
 /// `wallet` takes logins of `threshold` platforms, and these give `counted`:
 /// `needed` more, of other platforms linked to it, come in `Connect.more`, in a
-/// call before `until`, in Unix seconds, for these logins to land unexpired.
+/// call that starts before `until`, in Unix seconds, or one of these expires
+/// first. `linked` is how many platforms the wallet has: it does not say which.
 export class MoreSignersNeeded extends Error {
   override readonly name = 'MoreSignersNeeded'
   readonly needed: number
@@ -215,28 +214,14 @@ export class MoreSignersNeeded extends Error {
     readonly wallet: Address,
     readonly threshold: number,
     readonly counted: Hex[],
+    readonly linked: number,
     readonly until?: number,
   ) {
     super(
-      `the wallet ${wallet} takes logins of ${threshold} platforms, these give ${counted.length}: ` +
-        'logins of one platform count once',
+      `the wallet ${wallet} takes logins of ${threshold} of its ${linked} platforms, ` +
+        `these give ${counted.length}: logins of one platform count once`,
     )
     this.needed = threshold - counted.length
-  }
-}
-
-/// `wallet` takes logins of `threshold` platforms, more than the `maxLogins` the
-/// relayer takes in one batch: no login connects a new key to it here.
-export class ThresholdTooHigh extends Error {
-  override readonly name = 'ThresholdTooHigh'
-  constructor(
-    readonly wallet: Address,
-    readonly threshold: number,
-    readonly maxLogins: number,
-  ) {
-    super(
-      `the wallet ${wallet} takes logins of ${threshold} platforms, the relayer at most ${maxLogins} a batch`,
-    )
   }
 }
 
@@ -561,8 +546,7 @@ export type Connected = {
 /// quoting it throws `DifferentWallets` for logins that do not share a wallet,
 /// `IdentityElsewhere` for one that is no factory wallet, `WalletUnconfirmed`
 /// for one the page must confirm, `AlreadyConnected`, `LoginExpired`, and
-/// `MoreSignersNeeded` or `ThresholdTooHigh` when the logins' keys cannot sign
-/// for it. It throws
+/// `MoreSignersNeeded` when the logins' keys cannot sign for it. It throws
 /// `BalanceTooLow` when the wallet's ETH and what it claims cannot repay the
 /// relayer; and `QuoteOutOfBounds`, before signing, for a quote outside `bounds`.
 export async function connect(o: Connect): Promise<Connected> {
@@ -584,8 +568,7 @@ export async function connect(o: Connect): Promise<Connected> {
     : await walletState(o.client, chainId, wallet)
   const lands = deadlineOf(config, { validUntil: at + config.quoteValiditySeconds })
   landUnexpired(given, lands)
-  const limits = { landing: lands - at, maxLogins: config.maxLogins }
-  if (!created) await reachesThreshold(o.client, wallet, given, limits)
+  if (!created) await reachesThreshold(o.client, wallet, given, lands - at)
   // The first to see a payload is the node that answers this.
   const fees = await Promise.all(given.map((l) => feeOf(o.client, registry, l)))
   const routes = (o.routes ?? SWAP_ROUTES)[chainId] ?? []
@@ -805,23 +788,22 @@ function landUnexpired(logins: readonly Login[], deadline: number) {
 }
 
 /// Throws `MoreSignersNeeded` unless the keys of `logins` may sign `wallet`'s
-/// batch: keys of as many platforms as its threshold, or `ThresholdTooHigh`
-/// where no batch takes so many logins. A batch lands within `landing` seconds
-/// of the call.
+/// batch: keys of as many platforms as its threshold. A batch lands within
+/// `landing` seconds of the call.
 async function reachesThreshold(
   client: PublicClient,
   wallet: Address,
   logins: readonly Login[],
-  { landing, maxLogins }: { landing: number; maxLogins: number },
+  landing: number,
 ) {
-  const read = { address: wallet, abi: webWalletAbi, functionName: 'threshold' } as const
-  const threshold = await client.readContract(read)
-  if (threshold > maxLogins) throw new ThresholdTooHigh(wallet, threshold, maxLogins)
+  const read = { address: wallet, abi: webWalletAbi } as const
+  const threshold = await client.readContract({ ...read, functionName: 'threshold' })
   const counted = [...new Set(logins.map((l) => l.proof.platformId))]
   if (counted.length >= threshold) return
+  const linked = await client.readContract({ ...read, functionName: 'linkedPlatforms' })
   const expiries = logins.flatMap((l) => l.expiresAt ?? [])
   const until = expiries.length > 0 ? Math.min(...expiries) - landing : undefined
-  throw new MoreSignersNeeded(wallet, threshold, counted, until)
+  throw new MoreSignersNeeded(wallet, threshold, counted, linked, until)
 }
 
 /// Where the identity's handle goes, and whether the batch links it to `wallet`.

@@ -125,38 +125,43 @@ once, before another phished link enters.
 ### A wallet that takes several logins
 
 A wallet's `threshold` is how many platforms must sign for it. One login is
-enough until the user raises it; above that `connect` throws
-`MoreSignersNeeded { wallet, threshold, needed, counted, until }` before it
-quotes. The page then asks for a login of another platform linked to that
-wallet, with a new key of its own, and calls again with both:
+enough until the user raises it; above that `connect` throws `MoreSignersNeeded
+{ wallet, threshold, needed, counted, linked, until }` before it quotes. The page
+then asks for a login of another platform linked to that wallet, with a new key
+of its own, and calls again with all it has:
 
 ```ts
-const first = { proof, expiresAt, idNode, handleNode, signer, policy }
-try {
-  return await connect({ ...network, ...first })
-} catch (e) {
-  if (!(e instanceof MoreSignersNeeded)) throw e
-  // e.needed more, of platforms not in e.counted.
-  const more = [await logIn(anotherPlatform)]
-  return await connect({ ...network, ...first, more })
+const logins = [{ proof, expiresAt, idNode, handleNode, signer, policy }]
+for (;;) {
+  const [first, ...more] = logins
+  try {
+    return await connect({ ...network, ...first, more })
+  } catch (e) {
+    if (!(e instanceof MoreSignersNeeded)) throw e
+    // e.needed more, each of a platform not in e.counted.
+    logins.push(await logIn(anotherPlatform(e)))
+  }
 }
 ```
 
 Every login goes in one batch, which every new key signs. A further login
-commits its own `connectTransactionData`, of its own key and policy.
+commits its own `connectTransactionData`, of its own key and policy, so the page
+may also ask for all of them before it calls again.
 
 - For a wallet the page has yet to confirm, `WalletUnconfirmed` comes first.
 - Logins of one platform count once.
-- `ThresholdTooHigh { wallet, threshold, maxLogins }`: the relayer takes at most
-  `maxLogins` logins a batch, so no login connects a new key to a wallet with a
-  higher `threshold`. Its own keys can add one. Do not ask for another login.
+- The wallet does not say which platforms it has, only how many: `linked`. When
+  that is the `threshold`, the user needs every one of them.
 - `DifferentWallets { logins }`: they do not share a wallet. An account linked
-  to no wallet is one of them, with the address it would start.
+  to no wallet is one of them, with the address it would start. Drop that login
+  and keep the others.
 - `LoginExpired { platformId, expiresAt }`: a login ends before the batch must
-  have landed. `expiresAt` is the ceremony result's `oauthProof.expiresAt`,
-  about an hour after the login; without it an expired login is the relayer's
-  refusal, `ProofExpired`. A second call made before `until` still has time to
-  land.
+  have landed. Ask for that one again and keep the others. `expiresAt` is the
+  ceremony result's `oauthProof.expiresAt`, about an hour after the login;
+  without it an expired login is the relayer's refusal, `ProofExpired`.
+- `until` is when the last call has to start for the first of the logins to
+  expire, about a minute and a half before it does. The seconds that the call
+  itself takes count too, so do not wait for the last moment.
 
 `more` in the result has each further key and where its handle goes.
 `loginFee` is the sum of the logins' fees.

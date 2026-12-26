@@ -64,7 +64,6 @@ import {
   releasable,
   replacementWallet,
   swapAbi,
-  ThresholdTooHigh,
   waitFor,
   WalletUnconfirmed,
   walletsOf,
@@ -87,7 +86,6 @@ const config = {
   quoteValiditySeconds: 10,
   queueWaitSeconds: 60,
   feePercent: 10,
-  maxLogins: 2,
   sessionGasLimit: 1_000_000,
   repayGasLimit: 300_000,
 }
@@ -348,6 +346,7 @@ const existingWallet = (held: bigint, nonce = 5n) =>
         eip712Domain: ['0x0f', 'WebWallet', '3', 31337n, WALLET, SALT, []],
         getNonce: nonce,
         threshold: 1,
+        linkedPlatforms: 4,
         sessionOf: { identity: zeroHash },
       }
       const linked = { idBinding: [WALLET, 1n], handleBinding: [WALLET, 1n] }
@@ -1336,8 +1335,10 @@ describe('releasable', () => {
 })
 
 describe('connect with several logins', () => {
-  const [k1, k2, k3] = [0, 1, 2].map(() => privateKeyToAccount(generatePrivateKey()))
-  const [X, GITHUB, TELEGRAM] = ['aa', 'bb', 'cc'].map((b) => `0x${b.repeat(32)}` as Hex)
+  const [k1, k2, k3, k4] = [0, 1, 2, 3].map(() => privateKeyToAccount(generatePrivateKey()))
+  const [X, GITHUB, TELEGRAM, GOOGLE] = ['aa', 'bb', 'cc', 'dd'].map(
+    (b) => `0x${b.repeat(32)}` as Hex,
+  )
   const node = (platformId: Hex, of: 'id' | 'handle') => keccak256(concat([platformId, toHex(of)]))
   const HOUR = NOW + 3600
   const login = (platformId: Hex, k: typeof k1, expiresAt?: number): Login =>
@@ -1381,6 +1382,7 @@ describe('connect with several logins', () => {
       threshold: 2,
       needed: 1,
       counted: [X],
+      linked: 4,
       until: HOUR - 75,
     })
     const unknown = await refused(at2(login(X, k1), []))
@@ -1481,23 +1483,51 @@ describe('connect with several logins', () => {
     expect(done.more.map((l) => l.handle)).toEqual(['unlinked'])
   })
 
-  test('a wallet of more platforms than the relayer takes in a batch asks for no login', async () => {
-    const asked = async (maxLogins: number, threshold: number, more: Login[] = []) => {
-      const sent = relayer({ '/v1/config': [[200, { ...config, maxLogins }]] })
-      const e = await connect(at2(x, more, { threshold })).catch((e) => e)
-      expect(sent['/v1/quote']).toBeUndefined()
-      return e
-    }
-    for (const [maxLogins, threshold, more] of [
-      [2, 3, []],
-      [2, 3, [github]],
-      [1, 2, []],
-    ] as const) {
-      const e = await asked(maxLogins, threshold, [...more])
-      expect(e).toBeInstanceOf(ThresholdTooHigh)
-      expect(e).toMatchObject({ wallet: WALLET, threshold, maxLogins })
-    }
-    expect(await asked(3, 3, [github])).toBeInstanceOf(MoreSignersNeeded)
+  test.each([3, 4])(
+    '%i platforms: asks for each, then sends all in one batch',
+    async (threshold) => {
+      // The second login expires first, and only the first one's handle is unlinked.
+      const all = [
+        login(X, k1, HOUR + 120),
+        login(GITHUB, k2, HOUR),
+        login(TELEGRAM, k3, HOUR + 60),
+        login(GOOGLE, k4, HOUR + 180),
+      ].slice(0, threshold)
+      const [first, ...others] = all
+      const idBinding = (idNode: Hex) => [idNode === first.idNode ? zeroAddress : WALLET, 0n]
+      const reads = { threshold, idBinding }
+      for (let n = 1; n < threshold; n++) {
+        const e = await refused(at2(first, others.slice(0, n - 1), reads))
+        expect(e).toBeInstanceOf(MoreSignersNeeded)
+        expect(e).toMatchObject({ threshold, needed: threshold - n, linked: 4 })
+        expect(e.counted).toEqual(all.slice(0, n).map((l) => l.proof.platformId))
+        expect(e.until).toBe((n === 1 ? HOUR + 120 : HOUR) - 75)
+      }
+      const { done, signed } = await relayed(at2(first, others, reads))
+      const { payload } = first.proof
+      const bind = calls.identityRegistry.bindPrivately(a(5), 0n, X, 1, payload, 0n, zeroAddress)
+      const fees = BigInt(threshold) * FEE
+      expect(signed.executions).toEqual([
+        ...others.map(loginOf),
+        loginOf(first),
+        { target: bind.to, value: 0n, callData: bind.data },
+        { target: RELAYER, value: fees + 1000n, callData: '0x' },
+      ])
+      expect(signed.value).toBe(fees)
+      const signers = signed.signatures.map(({ signature }) =>
+        recoverAddress({ hash: signed.digest, signature }),
+      )
+      expect(await Promise.all(signers)).toEqual(all.map((l) => l.signer.key))
+      expect(done).toMatchObject({ handle: 'linked', loginFee: fees })
+      expect(done.more.map((l) => l.key)).toEqual(others.map((l) => l.signer.key))
+    },
+  )
+
+  test('of three logins, the one that ran out while the others were made is named', async () => {
+    const out = login(GITHUB, k2, NOW + 75)
+    const e = await refused(at2(x, [out, login(TELEGRAM, k3, HOUR)], { threshold: 3 }))
+    expect(e).toBeInstanceOf(LoginExpired)
+    expect(e).toMatchObject({ platformId: GITHUB, expiresAt: NOW + 75 })
   })
 
   test('what waits for either handle repays the relayer', async () => {
