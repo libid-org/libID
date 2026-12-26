@@ -361,11 +361,12 @@ describe('Unlock methods', { timeout: 30_000 }, () => {
       await next
       return credential
     }
-    await expect(lock.addUnlockMethod(HORSE, PASSKEY)).rejects.toMatchObject({ code: 'not-found' })
+    await expect(lock.addUnlockMethod(HORSE, PASSKEY)).rejects.toMatchObject({ code: 'cancelled' })
     navigator.credentials.create = create
     expect(await types(lock)).toEqual(['password'])
     expect(await lock.state()).toBe('unlocked')
-    expect(webauthn.forgotten).toEqual([lastPasskey()])
+    // As with `close()`: once the prompt is of no interest, nor is what it made
+    expect(webauthn.forgotten).toEqual([])
     lock.close()
   })
 

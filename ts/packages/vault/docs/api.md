@@ -177,7 +177,8 @@ A passkey used as a key lives with its provider instead, and `add()` finds it
 again.
 
 `lock.wipe()` deletes every key and the lock itself, but no passkey: those stay
-with their providers.
+with their providers. Calls still in progress on that `Lock` end with
+`cancelled`.
 
 ## Errors
 
@@ -188,7 +189,7 @@ Whatever goes wrong in storage, WebCrypto, or a prompt is a `VaultError` with a
 | `code` | What to do |
 |---|---|
 | `unavailable` | Try again. The only one with `retryable: true` |
-| `cancelled` | The user declined, or the passkey is not there. Offer another way |
+| `cancelled` | The user declined, or the passkey is not there: offer another way. Or your own `lock()` or `wipe()` ended the call |
 | `wrong-password`, `not-found` | Ask again |
 | `locked`, `unprotected`, `protected`, `last-method` | The call does not fit the state of the lock |
 | `unsupported` | Offer a password, or another browser |

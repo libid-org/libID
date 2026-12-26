@@ -1,6 +1,5 @@
 import { type Bytes, copyBytes, isUint8Array } from './bytes.js'
 import type { Changes } from './changes.js'
-import type { Connection } from './connection.js'
 import { VaultError, webCryptoError } from './errors.js'
 import { type AddableKeyTypeName, isKeyTypeName, type KeyTypeName, keyType } from './key-types.js'
 import {
@@ -47,7 +46,6 @@ const ADD_FAILED = 'The browser failed to add the presented key'
  */
 export class Vault {
   readonly #name: string
-  readonly #connection: Connection
   readonly #changes: Changes
   readonly #unlock: Unlock
 
@@ -64,10 +62,9 @@ export class Vault {
         `A vault name must be a well-formed string of 1 to ${MAX_VAULT_NAME_LENGTH} UTF-16 code units`,
       )
     }
-    const { connection, changes, unlock } = internalsOf(lock)
-    connection.signal.throwIfAborted()
+    const { changes, unlock } = internalsOf(lock)
+    unlock.signal.throwIfAborted()
     this.#name = name
-    this.#connection = connection
     this.#changes = changes
     this.#unlock = unlock
   }
@@ -88,7 +85,7 @@ export class Vault {
     if (!isKeyTypeName(type)) throw new TypeError(`Unknown key type: ${String(type)}`)
     const kind = keyType(type)
     const { label, appData } = readKeyOptions(options, kind.takesAppData && 'appData')
-    const { signal } = this.#connection
+    const { signal } = this.#unlock
     signal.throwIfAborted()
     const key = await this.#fromKeyType(
       kind.generate({
@@ -100,7 +97,7 @@ export class Vault {
       }),
       'The browser failed to generate a key',
     )
-    const { record } = await this.#store(type, label, key, false)
+    const { record } = await this.#store(type, label, key, false, signal)
     this.#changes.notify()
     return keyInfo(record) as KeyInfo<T>
   }
@@ -120,7 +117,7 @@ export class Vault {
     }
     const { label, unlock } = readKeyOptions(options, 'unlock')
     if (unlock !== undefined) this.#checkLock(unlock)
-    const { signal } = this.#connection
+    const { signal } = this.#unlock
     signal.throwIfAborted()
     const addSeen = unlock !== undefined
     // What is added is the passkey of this very lock, so `lock()` and `wipe()` cancel it.
@@ -186,7 +183,7 @@ export class Vault {
     if (ref && keyId(this.#name, type, ref.identity) !== id) {
       throw new TypeError(`Key ${id} does not match the supplied key reference`)
     }
-    const { signal } = this.#connection
+    const { signal } = this.#unlock
     signal.throwIfAborted()
     const load = async (): Promise<StoredKey> => {
       const stored = await this.#read(id)
@@ -263,7 +260,7 @@ export class Vault {
     label: string | undefined,
     key: NewKey,
     reuseExisting: boolean,
-    session: AbortSignal = this.#connection.signal,
+    session: AbortSignal,
   ): Promise<{ record: KeyRecord<KeyTypeName>; created: boolean }> {
     try {
       const outcome = await untilUnchanged(MAX_ATTEMPTS, async () => {
@@ -287,7 +284,7 @@ export class Vault {
         })
       })
       if (!outcome) {
-        this.#connection.signal.throwIfAborted()
+        session.throwIfAborted()
         throw new VaultError('unavailable', 'The lock kept changing while storing the key')
       }
       return outcome
@@ -301,7 +298,7 @@ export class Vault {
     try {
       return await pending
     } catch (cause) {
-      this.#connection.signal.throwIfAborted()
+      this.#unlock.signal.throwIfAborted()
       if (cause instanceof TypeError) throw cause
       throw webCryptoError(message, cause)
     }

@@ -59,6 +59,8 @@ here, and `unlocked_lock_is_the_users` for a password.
 
 ## Not covered
 
+- That `wipe()` ends calls in progress. In the models they go on, which allows more
+  than the code does.
 - Adding passkeys as keys: their marks, the stored `publicKeys`, and what a
   `Lock` remembers of a passkey between two calls.
 - Several vaults: no model tells them apart, as a lock treats all keys alike.

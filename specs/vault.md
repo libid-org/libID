@@ -262,7 +262,9 @@ stateDiagram-v2
   evicted lock, and equally one that another tab wiped and set up again: the
   two cannot be told apart, so the app tells the user and calls `Lock.open()`
   again. If the pinned lock comes back, the object works again but stays
-  locked. Only the object's own `wipe()` clears the pin. Unlock methods are not
+  locked. Only the object's own `wipe()` clears the pin, and ends with
+  `cancelled` what the object and its vaults have in progress, so that nothing is
+  stored or asked for afterwards. Unlock methods are not
   part of it, so tabs keep working while another one changes them.
 - **Unlock methods:** `protect()` sets up the first one.
   `addUnlockMethod(current, added)` opens the private key with `current`, wraps

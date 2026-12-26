@@ -62,7 +62,6 @@ export type UnlockMethodInfo = {
 export type LockState = 'empty' | 'unprotected' | 'locked' | 'unlocked'
 
 interface LockInternals {
-  readonly connection: Connection
   readonly changes: Changes
   readonly unlock: Unlock
 }
@@ -90,7 +89,6 @@ export class Lock {
 
   static {
     internalsOf = (lock) => ({
-      connection: lock.#connection,
       changes: lock.#changes,
       unlock: lock.#unlock,
     })
@@ -170,16 +168,15 @@ export class Lock {
   async protect(method: UnlockMethod = { type: 'passkey' }): Promise<void> {
     const request = readUnlockMethod(method)
     try {
-      const { signal } = this.#connection
+      const { session, signal } = this.#unlock
       signal.throwIfAborted()
-      const { session } = this.#unlock
       if (this.#unlock.pinned) {
         await this.#unlock.header()
         throw protectedError()
       }
       const id = randomBytes(LOCK_ID_LENGTH)
-      await this.#setUp(request, id, prompt, (secret) =>
-        protectLock(this.#unlock, id, secret, session),
+      await this.#setUp(request, id, prompt, signal, (secret) =>
+        protectLock(this.#unlock, id, secret, signal, session),
       )
     } finally {
       wipeRequest(request)
@@ -196,15 +193,16 @@ export class Lock {
     let to: UnlockRequest | undefined
     try {
       to = readUnlockMethod(added)
-      const { signal } = this.#connection
+      const { signal } = this.#unlock
       signal.throwIfAborted()
       const presented = await this.#unlock.present(from, signal)
       const { lock, method, secret } = presented
       // Before a passkey is created, or a password stretched, for nothing.
       wipeBytes((await this.#unlock.open(presented)).mlKemSecretKey)
+      signal.throwIfAborted()
       this.#unlock.remember(presented)
       const ask = from.type === 'passkey' ? secondPrompt : prompt
-      await this.#setUp(to, lock.id, ask, async (created) => {
+      await this.#setUp(to, lock.id, ask, signal, async (created) => {
         const rewrapped = await rewrapPrivateKey(secret, lock, method, created)
         await this.#unlock.addMethod(lock, rewrapped)
       })
@@ -229,9 +227,9 @@ export class Lock {
     request: UnlockRequest,
     lockId: Bytes,
     ask: typeof prompt,
+    signal: AbortSignal,
     store: (created: UnlockSecret) => Promise<void>,
   ): Promise<void> {
-    const { signal } = this.#connection
     const { rpId } = this.#unlock
     const use = request.type === 'passkey' ? request.use : undefined
     const created: UnlockSecret =
@@ -279,7 +277,7 @@ export class Lock {
   async unlock(method: UnlockMethod = { type: 'passkey' }): Promise<void> {
     const request = readUnlockMethod(method)
     try {
-      this.#connection.signal.throwIfAborted()
+      this.#unlock.signal.throwIfAborted()
       await this.#unlock.unlock(request)
     } finally {
       wipeRequest(request)
@@ -300,7 +298,8 @@ export class Lock {
    * Atomically removes every key of every vault and the lock itself. Works in any state, including
    * locked or corrupted. Once bound to a protected lock, throws `replaced` rather than wipe a
    * different one, and `incompatible` for one that only a newer build can open. Keys that only a
-   * newer build can read (`unreadable` in `list()`) go with the rest.
+   * newer build can read (`unreadable` in `list()`) go with the rest. Calls in progress on this
+   * object and its vaults end with `cancelled`, so that none stores anything afterwards.
    */
   async wipe(): Promise<void> {
     await this.#unlock.wipe()

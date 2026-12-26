@@ -24,9 +24,10 @@ export async function protectLock(
   unlock: Unlock,
   id: Bytes,
   secret: UnlockSecret,
+  signal: AbortSignal,
   session: AbortSignal,
 ): Promise<void> {
-  const done = await untilUnchanged(MAX_ATTEMPTS, () => tryProtect(unlock, id, secret))
+  const done = await untilUnchanged(MAX_ATTEMPTS, () => tryProtect(unlock, id, secret, signal))
   if (!done) {
     throw new VaultError('unavailable', 'The lock kept changing while enabling protection')
   }
@@ -42,6 +43,7 @@ async function tryProtect(
   unlock: Unlock,
   id: Bytes,
   secret: UnlockSecret,
+  signal: AbortSignal,
 ): Promise<Protected | undefined> {
   const before = await unlock.transact('readonly', async (tx, header) => {
     if (header?.kind === PROTECTED_KIND) throw protectedError()
@@ -71,6 +73,7 @@ async function tryProtect(
       if (!sameKeys(now.keys, before.keys)) return undefined
       // A newer build may have rewritten one: never put the old version back over it.
       now.values.forEach(parseKeyRecord)
+      signal.throwIfAborted()
       putHeader(tx, created.header)
       for (const record of resealed) putKeyRecord(tx, record)
       return created

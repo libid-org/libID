@@ -2,7 +2,7 @@ import { ed25519 } from '@noble/curves/ed25519.js'
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { toBase64Url } from './bytes.js'
-import { Lock, Vault } from './index.js'
+import { type KeyInfo, Lock, Vault } from './index.js'
 import { createUnprotectedHeader } from './records.js'
 import { KEYS_STORE, META_STORE } from './storage.js'
 import {
@@ -1166,18 +1166,65 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
   })
 
   it('stores no key unprotected when the lock is wiped while one is generated', async () => {
-    const lock = await Lock.open({ name: uniqueDbName('wipe-meanwhile'), requireProtection: true })
-    await lock.protect()
-    const wrapKey = crypto.subtle.wrapKey.bind(crypto.subtle)
-    vi.spyOn(crypto.subtle, 'wrapKey').mockImplementationOnce(async (...args) => {
-      await lock.wipe()
-      return wrapKey(...args)
-    })
-    await expect(new Vault(lock, 'app').generate('ed25519')).rejects.toMatchObject({
-      code: 'unprotected',
-    })
-    expect(await lock.state()).toBe('empty')
-    lock.close()
+    for (const requireProtection of [true, false]) {
+      const lock = await Lock.open({ name: uniqueDbName('wipe-meanwhile'), requireProtection })
+      await lock.protect()
+      const wrapKey = crypto.subtle.wrapKey.bind(crypto.subtle)
+      vi.spyOn(crypto.subtle, 'wrapKey').mockImplementationOnce(async (...args) => {
+        await lock.wipe()
+        return wrapKey(...args)
+      })
+      await expect(new Vault(lock, 'app').generate('ed25519')).rejects.toMatchObject({
+        code: 'cancelled',
+      })
+      expect(await lock.state()).toBe('empty')
+      lock.close()
+    }
+  })
+
+  it('ends every call whose prompt is open when the lock is wiped', async () => {
+    const PASSWORD = { type: 'password', password: 'correct horse' } as const
+    const calls: Record<string, (lock: Lock, vault: Vault) => Promise<unknown>> = {
+      protect: (lock) => lock.protect(),
+      generate: (_, vault) => vault.generate('passkey'),
+      add: (_, vault) => vault.add('passkey'),
+      addUnlockMethod: (lock) => lock.addUnlockMethod(PASSWORD, { type: 'passkey' }),
+      'addUnlockMethod by passkey': (lock) =>
+        lock.addUnlockMethod({ type: 'passkey' }, { type: 'passkey' }),
+      sign: async (_, vault) => {
+        const [key] = (await vault.list()).keys
+        return vault.sign(key as KeyInfo<'passkey'>, new Uint8Array(1))
+      },
+    }
+    for (const [call, run] of Object.entries(calls)) {
+      const lock = await Lock.open({ name: uniqueDbName(`wipe-prompt-${call}`) })
+      const vault = new Vault(lock, 'app')
+      await vault.generate('passkey')
+      if (call.startsWith('addUnlockMethod')) {
+        await lock.protect()
+        await lock.addUnlockMethod({ type: 'passkey' }, PASSWORD)
+      }
+      // The user answers the prompt right after the wipe
+      const { create, get } = navigator.credentials
+      let prompts = 0
+      const wipeFirst =
+        <T extends { signal?: AbortSignal }, R>(ask: (options?: T) => Promise<R>) =>
+        async (options?: T) => {
+          prompts++
+          if (prompts === 1) await lock.wipe()
+          return ask({ ...options, signal: undefined } as unknown as T)
+        }
+      navigator.credentials.create = wipeFirst(create.bind(navigator.credentials))
+      navigator.credentials.get = wipeFirst(get.bind(navigator.credentials))
+      await expect(run(lock, vault), call).rejects.toMatchObject({ code: 'cancelled' })
+      Object.assign(navigator.credentials, { create, get })
+      expect(prompts, call).toBe(1)
+      expect(await lock.state(), call).toBe('empty')
+      // The object can start over
+      await lock.protect()
+      expect(await lock.state(), call).toBe('unlocked')
+      lock.close()
+    }
   })
 
   it('names the record that keeps a lock from being protected', async () => {

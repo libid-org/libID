@@ -69,6 +69,8 @@ export class Unlock {
   #privateKey: WrappingPrivateKey | undefined
   /** Aborted by `lock()`: work started before it must not leave the lock unlocked. */
   #session = new AbortController()
+  /** Aborted by `wipe()` and `close()`: work started before it must not store or ask anything. */
+  #life = new AbortController()
   #unlocking: Promise<void> | undefined
   #seen: SeenPasskey | undefined
 
@@ -81,6 +83,11 @@ export class Unlock {
   /** Signal of the current session, to pass to `adopt()` once the key is ready. */
   get session(): AbortSignal {
     return this.#session.signal
+  }
+
+  /** Aborted once this object wiped the lock, and by `close()`. Not by `lock()`. */
+  get signal(): AbortSignal {
+    return this.#life.signal
   }
 
   get pinned(): ProtectedHeader | undefined {
@@ -287,7 +294,7 @@ export class Unlock {
     const is = isPasskey(credentialId)
     if (!this.#privateKey && !this.#pinned?.methods.some(is)) await this.header(session)
     session.throwIfAborted()
-    if (this.#privateKey) return ask(this.#connection.signal)
+    if (this.#privateKey) return ask(this.signal)
     if (!this.#pinned) throw notProtected()
     if (!this.#pinned.methods.some(is)) throw notUnlockedBy('passkey')
     const answer = await ask(session, {
@@ -424,11 +431,15 @@ export class Unlock {
     session.abort(reason)
   }
 
-  /** Forgets the pinned header, once this object itself wiped the lock, and on close. */
-  reset(reason?: unknown): void {
+  /** Forgets the lock once this object itself wiped it, and on close, and ends what is in flight. */
+  reset(reason: unknown = new VaultError('cancelled', 'wipe() was called meanwhile')): void {
     this.lock(reason)
     this.#pinned = undefined
     this.#seen = undefined
+    const life = this.#life
+    // A closed one stays aborted.
+    if (!this.#connection.closed) this.#life = new AbortController()
+    life.abort(reason)
   }
 }
 
