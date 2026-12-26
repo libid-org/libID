@@ -1,6 +1,6 @@
 // ============================================================================
 // libID 1B Popup Transport + CCDP Asynchronous Concurrency Model (Quint 0.35.1)
-// Target specifications (pinned at libid@4c6738e3):
+// Target specifications (pinned at libid@03390823, post-#401/#407):
 //   - specs/popup-transport.md (SP-POPUP-01..06, REQ-POPUP-ALLOW-01..04 exact-origin opener path,
 //                               REQ-POPUP-DELIVER-01..06, REQ-POPUP-CONT-01..07 excl. 05A/Fallback Carrier,
 //                               REQ-POPUP-CONTROL-01..02/04A/05..06/08 + direct-control refusal of 04,
@@ -10,27 +10,28 @@
 //                               Callback opener failures, REQ-CCDP-03A/03B UI copy excluded)
 //   - specs/ccdp-distribution.md (REQ-DIST-03)
 //   - specs/oauth-bridge.md    (REQ-BRIDGE-01..04)
-// Implementation references (libid@4c6738e3):
+// Implementation references (libid@03390823, post-#401/#407):
 //   - ts/packages/popup/src/port.ts        (lines 89-221, 293-309)
-//   - ts/packages/popup/src/worker.ts      (lines 40-46, 54-62, 83-86, 108-118)
-//   - ts/packages/popup/src/connection.ts  (lines 296-315, 326-360, 381-391,
-//                                           432-435, 465-468, 501-556, 625-678,
-//                                           741-744, 764-787, 843-871, 936-945,
-//                                           970-1041)
+//   - ts/packages/popup/src/keeper.ts      (lines 39-89, 240-277, 312-329)
+//   - ts/packages/popup/src/worker.ts      (lines 111-198)
+//   - ts/packages/popup/src/connection.ts  (lines 298-317, 328-362, 383-393,
+//                                           434-437, 467-470, 503-558, 627-680,
+//                                           748-751, 771-801, 865-893, 960-982,
+//                                           1016-1091)
 //   - ts/packages/ceremony/src/ccdp/client/ceremony.ts (lines 226-272, 301-310, 346-388)
 //   - ts/packages/ceremony/src/ccdp/client/sequence.ts (lines 37-118)
-//   - ts/packages/ceremony/src/ccdp/documents/prefetch.ts (lines 23-48, 77-84)
+//   - ts/packages/ceremony/src/ccdp/documents/prefetch.ts (lines 24-49, 78-85)
 //   - ts/packages/ceremony/src/ccdp/documents/callback.ts (lines 127-145)
-//   - ts/packages/ceremony/src/ccdp/documents/prover.ts   (lines 46-77, 94-172, 211-267)
+//   - ts/packages/ceremony/src/ccdp/documents/prover.ts   (lines 47-78, 95-173, 212-268)
 //
 // Deployment & profile scope:
 //   - Models the split-origin deployment (`bridgeOrigin != ccdpOrigin`,
-//     `specs/ccdp.md:1029-1034`), where Bridge ("bridge") and CCDP ("ccdp") are
+//     `specs/ccdp.md:1032-1037`), where Bridge ("bridge") and CCDP ("ccdp") are
 //     distinct browser origins; same-origin Bridge (`ceremony.ts:234-236`) is
 //     documented in `formal/README.md`.
 //   - Models the notarized proving profile (abstracting the six X/GitHub proving
-//     operations at `specs/ccdp.md:630`, `notarized/events.ts:6` into `"notary"` and
-//     `"zk"` buckets); OIDC `"zk"`-only profiles (`specs/ccdp.md:630-632`,
+//     operations at `specs/ccdp.md:632`, `notarized/events.ts:6` into `"notary"` and
+//     `"zk"` buckets); OIDC `"zk"`-only profiles (`specs/ccdp.md:632-634`,
 //     `google/1/events.ts:5`, `telegram/1/events.ts:5`), per-platform operation-set
 //     and dependency checking (`sequence.ts:107-108`), `navigate` control, destination
 //     validation (`REQ-POPUP-CONTROL-03`), origin patterns, native-anchor binding,
@@ -78,7 +79,7 @@ module popup_ccdp {
     | CtrlRefuse                  // Step 3 handshake refusal (terminal!)
     | CtrlClosePopup              // Remote close control
     | CtrlDocumentDeparted        // Popup document departure / close notification
-    | MsgMalformed                // Malformed / wrong-direction transport frame (`connection.ts:326-351`)
+    | MsgMalformed                // Malformed / wrong-direction transport frame (`connection.ts:328-353`)
     | MsgPrefetchDone             // Phase 1: Prefetch -> App
     | MsgAuthDone                 // Phase 2: Callback (Bridge) -> App
     | MsgProverFallback           // Phase 3a: Prover fallback retrospective notice
@@ -114,7 +115,25 @@ module popup_ccdp {
     ownerOrigin: Origin,
     portId: int,
     peerOrigin: Origin,
+    claimToken: int,
     backlog: List[PortMsg]
+  }
+
+  type KeeperClaimRecord = {
+    keptToken: int,
+    presentedToken: int,
+    isReplacementDoc: bool
+  }
+
+  // Tracks per-hop capability claims and non-evicting rogue-claim rejections
+  // (`REQ-POPUP-CONT-01`, `SP-POPUP-06`, `worker.ts:116-198`).
+  type KeeperClaimAudit = {
+    claims: List[KeeperClaimRecord],
+    lastRejectedToken: int,
+    rejectedCount: int,
+    justRejected: bool,
+    preKeeper: KeeperEntry,
+    prePortOpen: bool
   }
 
   type HandshakeReq = {
@@ -201,8 +220,11 @@ module popup_ccdp {
     popupStartedSent: bool,
     hsReq: HandshakeReq,
     nextPortId: int,
+    nextClaimToken: int,
+    popupClaimToken: int,
     ports: int -> PortState,
     swKeeper: KeeperEntry,
+    keeperClaimAudit: KeeperClaimAudit,
     phaseHistory: List[CcdpPhase],
     proverGateOrigin: Origin,
     terminalDeliveryOrigin: Origin,
@@ -341,7 +363,22 @@ module popup_ccdp {
     ownerOrigin: "",
     portId: -1,
     peerOrigin: "",
+    claimToken: 0,
     backlog: []
+  }
+
+  pure def emptyKeeperClaimAudit: KeeperClaimAudit = {
+    claims: [],
+    lastRejectedToken: 0,
+    rejectedCount: 0,
+    justRejected: false,
+    preKeeper: emptyKeeper,
+    prePortOpen: false
+  }
+
+  pure def clearJustRejected(a: KeeperClaimAudit): KeeperClaimAudit = {
+    ...a,
+    justRejected: false
   }
 
   pure def noHandshakeReq: HandshakeReq = {
@@ -351,7 +388,7 @@ module popup_ccdp {
     docGen: 0
   }
 
-  // Closes a port on the app side when retiring (`connection.ts:296, 354-360`)
+  // Closes a port on the app side when retiring (`connection.ts:298, 356-362`)
   pure def closePortAppSide(ps: int -> PortState, pid: int): int -> PortState =
     if (pid != -1 and ps.keys().contains(pid))
       ps.put(pid, { ...ps.get(pid), appOpen: false })
@@ -406,8 +443,11 @@ module popup_ccdp {
       popupStartedSent: false,
       hsReq: noHandshakeReq,
       nextPortId: 3,
+      nextClaimToken: 1,
+      popupClaimToken: 0,
       ports: Map(1 -> p1, 2 -> p2),
       swKeeper: emptyKeeper,
+      keeperClaimAudit: emptyKeeperClaimAudit,
       phaseHistory: [PhasePrefetch, PhaseAuth, PhaseAuth],
       proverGateOrigin: "",
       terminalDeliveryOrigin: "",
@@ -461,13 +501,13 @@ module popup_ccdp {
     }
   }
 
-  // --- State Variables (61 total, ALL represented in `FullSnapshot`) --------
+  // --- State Variables (65 total, ALL represented in `FullSnapshot`) --------
 
   // Application side
   var appOrigin: Origin              // starts "app"; may navigate to "evil_app" (TOCTOU)
   var appPhase: CcdpPhase
   var appOutcome: Outcome
-  var appConnClosed: bool            // independent transport lifecycle (`connection.ts:381-391`)
+  var appConnClosed: bool            // independent transport lifecycle (`connection.ts:383-393`)
   var appSettleCount: int
   var appActivePort: int             // -1 if no established carrier
   var appPendingPort: int            // -1 if no in-flight Step-2 handshake port
@@ -492,19 +532,22 @@ module popup_ccdp {
   var popupAllowedAppOrigin: Origin  // pinned by Callback in fragment (`REQ-CCDP-04`)
   var popupProverConsumedReturn: bool
   var popupProvingInFlight: bool     // async window between ProveIdentity admission & proof/fail
-  var popupEnded: bool               // exact mirror of `ProverDocument.ended` (`prover.ts:136`)
-  var popupOps: str -> str           // Prover's own required-operation completion state (`specs/ccdp.md:607-638`)
-  var popupKeeperChecked: bool       // enforces PortKeeper claim precedence (`connection.ts:764-784`)
+  var popupEnded: bool               // exact mirror of `ProverDocument.ended` (`prover.ts:137`)
+  var popupOps: str -> str           // Prover's own required-operation completion state (`specs/ccdp.md:609-640`)
+  var popupKeeperChecked: bool       // enforces PortKeeper claim precedence (`connection.ts:771-798`)
   var popupFallbackDone: bool        // prevents fallback loop if fallback arrives unisolated
-  var popupPrefetchWorkerReady: bool // `prefetch.ts:30-48` worker register+dispatch before done
+  var popupPrefetchWorkerReady: bool // `prefetch.ts:31-49` worker register+dispatch before done
   var popupPrefetchSent: bool        // Prefetch finishes/fails at most once per document
   var popupStartedSent: bool         // Prover emits prover.started at most once per load
   var hsReq: HandshakeReq            // Step-1 postMessage request in flight
 
   // Entangled MessagePorts & Service Worker PortKeeper (on "ccdp")
   var nextPortId: int
+  var nextClaimToken: int            // monotonic fresh per-hop continuity capability generator (`REQ-POPUP-CONT-01`)
+  var popupClaimToken: int           // transient per-hop capability carried ONLY by replacement document (`0` = absent)
   var ports: int -> PortState
   var swKeeper: KeeperEntry
+  var keeperClaimAudit: KeeperClaimAudit
 
   // Direct audit histories & reachability witnesses
   var phaseHistory: List[CcdpPhase]
@@ -569,8 +612,11 @@ module popup_ccdp {
     popupStartedSent: popupStartedSent,
     hsReq: hsReq,
     nextPortId: nextPortId,
+    nextClaimToken: nextClaimToken,
+    popupClaimToken: popupClaimToken,
     ports: ports,
     swKeeper: swKeeper,
+    keeperClaimAudit: keeperClaimAudit,
     phaseHistory: phaseHistory,
     proverGateOrigin: proverGateOrigin,
     terminalDeliveryOrigin: terminalDeliveryOrigin,
@@ -634,8 +680,11 @@ module popup_ccdp {
     popupStartedSent' = s.popupStartedSent,
     hsReq' = s.hsReq,
     nextPortId' = s.nextPortId,
+    nextClaimToken' = s.nextClaimToken,
+    popupClaimToken' = s.popupClaimToken,
     ports' = s.ports,
     swKeeper' = s.swKeeper,
+    keeperClaimAudit' = s.keeperClaimAudit,
     phaseHistory' = s.phaseHistory,
     proverGateOrigin' = s.proverGateOrigin,
     terminalDeliveryOrigin' = s.terminalDeliveryOrigin,
@@ -703,8 +752,11 @@ module popup_ccdp {
     hsReq' = noHandshakeReq,
 
     nextPortId' = 1,
+    nextClaimToken' = 1,
+    popupClaimToken' = 0,
     ports' = Map(),
     swKeeper' = emptyKeeper,
+    keeperClaimAudit' = emptyKeeperClaimAudit,
 
     phaseHistory' = [PhasePrefetch],
     proverGateOrigin' = "",
@@ -747,7 +799,7 @@ module popup_ccdp {
   }
 
   // Standalone `@libid/popup` generic started-port FIFO initializer (explicitly
-  // decoupled from live CCDP Prover state per `specs/ccdp.md:241-245, 852-860`!)
+  // decoupled from live CCDP Prover state per `specs/ccdp.md:241-245, 854-862`!)
   action initTransportFifo = {
     val p1 = { ...emptyPort(1, 1, "app", "ccdp"), handshakeAcked: true }
     loadSnapshot({
@@ -774,7 +826,7 @@ module popup_ccdp {
   // --- Step 1..3: Genuine 3-Step MessagePort Handshake (`port.ts:89-221`) ---
 
   // Step 1: Popup sends at most ONE handshake request per document generation
-  // (`port.ts:169-222`, `connection.ts:758-787`)
+  // (`port.ts:169-222`, `connection.ts:765-801`)
   action popupSendHandshakeReq: bool = all {
     popupDoc == DocPrefetch or popupDoc == DocCallback or isProverDoc(popupDoc),
     not(popupEnded),
@@ -827,11 +879,14 @@ module popup_ccdp {
     activeDupAbortedTriggered' = activeDupAbortedTriggered,
     postTerminalDupIgnoredTriggered' = postTerminalDupIgnoredTriggered,
     decoderClosedTriggered' = decoderClosedTriggered,
-    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
+    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered,
+    nextClaimToken' = nextClaimToken,
+    popupClaimToken' = popupClaimToken,
+    keeperClaimAudit' = clearJustRejected(keeperClaimAudit)
   }
 
   // Step 2: Opener answers handshake; gated strictly on transport lifetime
-  // `not(appConnClosed)` (NOT ceremony settlement, `specs/ccdp.md:372-378`)!
+  // `not(appConnClosed)` (NOT ceremony settlement, `specs/ccdp.md:374-380`)!
   action openerSendHandshakePort: bool = all {
     hsReq.pending,
     appOpenerHandleAlive,
@@ -893,11 +948,14 @@ module popup_ccdp {
       activeDupAbortedTriggered' = activeDupAbortedTriggered,
       postTerminalDupIgnoredTriggered' = postTerminalDupIgnoredTriggered,
       decoderClosedTriggered' = decoderClosedTriggered,
-      bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
+      bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered,
+      nextClaimToken' = nextClaimToken,
+      popupClaimToken' = popupClaimToken,
+      keeperClaimAudit' = clearJustRejected(keeperClaimAudit)
     }
   }
 
-  // Step 3a (Popup side, `port.ts:169-217`, `connection.ts:764-784`)
+  // Step 3a (Popup side, `port.ts:169-217`, `connection.ts:771-798`)
   action popupVerifyAndEchoPort: bool = {
     nondet pid = oneOf(ports.keys())
     val ch = ports.get(pid)
@@ -991,7 +1049,10 @@ module popup_ccdp {
       activeDupAbortedTriggered' = activeDupAbortedTriggered,
       postTerminalDupIgnoredTriggered' = postTerminalDupIgnoredTriggered,
       decoderClosedTriggered' = decoderClosedTriggered,
-      bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
+      bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered,
+      nextClaimToken' = nextClaimToken,
+      popupClaimToken' = popupClaimToken,
+      keeperClaimAudit' = clearJustRejected(keeperClaimAudit)
     }
   }
 
@@ -1062,10 +1123,13 @@ module popup_ccdp {
     activeDupAbortedTriggered' = activeDupAbortedTriggered,
     postTerminalDupIgnoredTriggered' = postTerminalDupIgnoredTriggered,
     decoderClosedTriggered' = decoderClosedTriggered,
-    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
+    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered,
+    nextClaimToken' = nextClaimToken,
+    popupClaimToken' = popupClaimToken,
+    keeperClaimAudit' = clearJustRejected(keeperClaimAudit)
   }
 
-  // Step 3b (App side, `port.ts:116-128`, `connection.ts:432-435`)
+  // Step 3b (App side, `port.ts:116-128`, `connection.ts:434-437`)
   action appCompleteHandshake: bool = {
     val pid = appPendingPort
     all {
@@ -1163,7 +1227,10 @@ module popup_ccdp {
       activeDupAbortedTriggered' = activeDupAbortedTriggered,
       postTerminalDupIgnoredTriggered' = postTerminalDupIgnoredTriggered,
       decoderClosedTriggered' = decoderClosedTriggered,
-      bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
+      bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered,
+      nextClaimToken' = nextClaimToken,
+      popupClaimToken' = popupClaimToken,
+      keeperClaimAudit' = clearJustRejected(keeperClaimAudit)
     }
   }
 
@@ -1222,7 +1289,10 @@ module popup_ccdp {
     activeDupAbortedTriggered' = activeDupAbortedTriggered,
     postTerminalDupIgnoredTriggered' = postTerminalDupIgnoredTriggered,
     decoderClosedTriggered' = decoderClosedTriggered,
-    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
+    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered,
+    nextClaimToken' = nextClaimToken,
+    popupClaimToken' = popupClaimToken,
+    keeperClaimAudit' = clearJustRejected(keeperClaimAudit)
   }
 
   action prefetchFinish: bool = all {
@@ -1279,10 +1349,13 @@ module popup_ccdp {
     activeDupAbortedTriggered' = activeDupAbortedTriggered,
     postTerminalDupIgnoredTriggered' = postTerminalDupIgnoredTriggered,
     decoderClosedTriggered' = decoderClosedTriggered,
-    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
+    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered,
+    nextClaimToken' = nextClaimToken,
+    popupClaimToken' = popupClaimToken,
+    keeperClaimAudit' = clearJustRejected(keeperClaimAudit)
   }
 
-  // Prefetch fails locally before connecting (`specs/ccdp.md:819-820`, `prefetch.ts:77-84`)
+  // Prefetch fails locally before connecting (`specs/ccdp.md:821-822`, `prefetch.ts:78-85`)
   // either because opener handle is lost OR because a live silent opener times out
   // after Prefetch sent its handshake request!
   action prefetchFailBeforeConnect(closeAccepted: bool): bool = all {
@@ -1338,10 +1411,13 @@ module popup_ccdp {
     activeDupAbortedTriggered' = activeDupAbortedTriggered,
     postTerminalDupIgnoredTriggered' = postTerminalDupIgnoredTriggered,
     decoderClosedTriggered' = decoderClosedTriggered,
-    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
+    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered,
+    nextClaimToken' = nextClaimToken,
+    popupClaimToken' = popupClaimToken,
+    keeperClaimAudit' = clearJustRejected(keeperClaimAudit)
   }
 
-  // Prefetch fails before authorization (`REQ-CCDP-08A`, `prefetch.ts:77-84`):
+  // Prefetch fails before authorization (`REQ-CCDP-08A`, `prefetch.ts:78-85`):
   // requests `window.close()` after sending `MsgCeremonyFailed`.
   //   - `closeAccepted == true` : pagehide emits `CtrlDocumentDeparted` & closes popup.
   //   - `closeAccepted == false`: browser refused closure (document stays open without departed).
@@ -1418,11 +1494,14 @@ module popup_ccdp {
     activeDupAbortedTriggered' = activeDupAbortedTriggered,
     postTerminalDupIgnoredTriggered' = postTerminalDupIgnoredTriggered,
     decoderClosedTriggered' = decoderClosedTriggered,
-    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
+    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered,
+    nextClaimToken' = nextClaimToken,
+    popupClaimToken' = popupClaimToken,
+    keeperClaimAudit' = clearJustRejected(keeperClaimAudit)
   }
 
   // Application Direct-Control `navigateAway(authorizationUrl)` (`REQ-POPUP-CONTROL-04A`,
-  // `specs/popup-transport.md:398-402`, `ceremony.ts:242-251`, `connection.ts:531-540, 625-641`):
+  // `specs/popup-transport.md:398-402`, `ceremony.ts:242-251`, `connection.ts:533-542, 627-643`):
   //   1. Handle lost/closed (`not(appOpenerHandleAlive)` or `popupDoc != DocPrefetch`):
   //      fails ceremony (`lostAtNavTriggered`) while keeping transport open (`REQ-POPUP-LIFE-07`).
   //   2. Handle usable & browser refuses `location.replace` (`navRefused == true`):
@@ -1465,7 +1544,7 @@ module popup_ccdp {
           closedApp
       }
     } else if (appOpenerHandleAlive and popupDoc == DocPrefetch and navRefused) {
-      // Browser refused `location.replace` after carrier retirement (`connection.ts:632-641`):
+      // Browser refused `location.replace` after carrier retirement (`connection.ts:634-643`):
       // fails logical connection and settles ceremony once without entering DocAuth!
       val closedPending = closePortAppSide(ports, appPendingPort)
       val closedBoth = closePortAppSide(closedPending, appActivePort)
@@ -1494,7 +1573,7 @@ module popup_ccdp {
         ports' = closedBoth
       }
     } else all {
-      // Handle closed/lost (`connection.ts:531-540`, `REQ-POPUP-LIFE-07`)
+      // Handle closed/lost (`connection.ts:533-542`, `REQ-POPUP-LIFE-07`)
       appPendingAuthNav' = false,
       appPhase' = PhaseTerminal,
       appOutcome' = OutcomeFailed,
@@ -1550,10 +1629,13 @@ module popup_ccdp {
     activeDupAbortedTriggered' = activeDupAbortedTriggered,
     postTerminalDupIgnoredTriggered' = postTerminalDupIgnoredTriggered,
     decoderClosedTriggered' = decoderClosedTriggered,
-    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
+    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered,
+    nextClaimToken' = nextClaimToken,
+    popupClaimToken' = popupClaimToken,
+    keeperClaimAudit' = clearJustRejected(keeperClaimAudit)
   }
 
-  // OAuth platform login page severs opener handle via COOP (`connection.ts:465-468`)
+  // OAuth platform login page severs opener handle via COOP (`connection.ts:467-470`)
   action oauthSeversOpenerHandle: bool = all {
     popupDoc == DocAuth,
     appOpenerHandleAlive,
@@ -1601,11 +1683,14 @@ module popup_ccdp {
     activeDupAbortedTriggered' = activeDupAbortedTriggered,
     postTerminalDupIgnoredTriggered' = postTerminalDupIgnoredTriggered,
     decoderClosedTriggered' = decoderClosedTriggered,
-    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
+    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered,
+    nextClaimToken' = nextClaimToken,
+    popupClaimToken' = popupClaimToken,
+    keeperClaimAudit' = clearJustRejected(keeperClaimAudit)
   }
 
   // Pending-handshake grace timer expires when popup handle was lost mid-handshake
-  // (`specs/popup-transport.md:527-529`, `connection.test.ts:470-495`)
+  // (`specs/popup-transport.md:527-529`, `connection.test.ts:489-514`)
   action appPendingHandshakeGraceExpire: bool = all {
     appOrigin == "app",
     not(appConnClosed),
@@ -1655,7 +1740,10 @@ module popup_ccdp {
     activeDupAbortedTriggered' = activeDupAbortedTriggered,
     postTerminalDupIgnoredTriggered' = postTerminalDupIgnoredTriggered,
     decoderClosedTriggered' = decoderClosedTriggered,
-    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
+    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered,
+    nextClaimToken' = nextClaimToken,
+    popupClaimToken' = popupClaimToken,
+    keeperClaimAudit' = clearJustRejected(keeperClaimAudit)
   }
 
   // Application 30-second pending-handshake lapse while popup handle is still alive
@@ -1716,10 +1804,13 @@ module popup_ccdp {
     activeDupAbortedTriggered' = activeDupAbortedTriggered,
     postTerminalDupIgnoredTriggered' = postTerminalDupIgnoredTriggered,
     decoderClosedTriggered' = decoderClosedTriggered,
-    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
+    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered,
+    nextClaimToken' = nextClaimToken,
+    popupClaimToken' = popupClaimToken,
+    keeperClaimAudit' = clearJustRejected(keeperClaimAudit)
   }
 
-  // Application window-loss poll (`connection.ts:501-519`, `connection.test.ts:470-495`):
+  // Application window-loss poll (`connection.ts:503-521`, `connection.test.ts:489-514`):
   // fires when no active carrier exists, popup handle is closed/lost, and either
   // no handshake is pending OR the pending handshake's grace window expired!
   action appDetectWindowLost: bool = all {
@@ -1784,7 +1875,10 @@ module popup_ccdp {
     activeDupAbortedTriggered' = activeDupAbortedTriggered,
     postTerminalDupIgnoredTriggered' = postTerminalDupIgnoredTriggered,
     decoderClosedTriggered' = decoderClosedTriggered,
-    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
+    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered,
+    nextClaimToken' = nextClaimToken,
+    popupClaimToken' = popupClaimToken,
+    keeperClaimAudit' = clearJustRejected(keeperClaimAudit)
   }
 
   action oauthRedirectToCallback(rk: ReturnKind): bool = all {
@@ -1836,12 +1930,15 @@ module popup_ccdp {
     activeDupAbortedTriggered' = activeDupAbortedTriggered,
     postTerminalDupIgnoredTriggered' = postTerminalDupIgnoredTriggered,
     decoderClosedTriggered' = decoderClosedTriggered,
-    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
+    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered,
+    nextClaimToken' = nextClaimToken,
+    popupClaimToken' = popupClaimToken,
+    keeperClaimAudit' = clearJustRejected(keeperClaimAudit)
   }
 
   // Callback fails locally when opener is lost OR live opener stays silent after
   // Callback sent its handshake request (`specs/popup-transport.md:364-370`,
-  // `specs/ccdp.md:234-239, 1024-1028`, `callback.ts:140-156`, `openerCause.ts:8-10`):
+  // `specs/ccdp.md:234-239, 1027-1031`, `callback.ts:140-156`, `openerCause.ts:8-10`):
   // drops the OAuth return and navigates to the opener-cause document (`DocOpenerCause`),
   // which then requests `window.close()` via `openerCauseClose`.
   action callbackFailNoOpener: bool = all {
@@ -1896,7 +1993,10 @@ module popup_ccdp {
     activeDupAbortedTriggered' = activeDupAbortedTriggered,
     postTerminalDupIgnoredTriggered' = postTerminalDupIgnoredTriggered,
     decoderClosedTriggered' = decoderClosedTriggered,
-    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
+    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered,
+    nextClaimToken' = nextClaimToken,
+    popupClaimToken' = popupClaimToken,
+    keeperClaimAudit' = clearJustRejected(keeperClaimAudit)
   }
 
   action callbackFailHandshakeTimeout: bool = all {
@@ -1952,10 +2052,13 @@ module popup_ccdp {
     activeDupAbortedTriggered' = activeDupAbortedTriggered,
     postTerminalDupIgnoredTriggered' = postTerminalDupIgnoredTriggered,
     decoderClosedTriggered' = decoderClosedTriggered,
-    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
+    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered,
+    nextClaimToken' = nextClaimToken,
+    popupClaimToken' = popupClaimToken,
+    keeperClaimAudit' = clearJustRejected(keeperClaimAudit)
   }
 
-  // Opener-cause document requests window closure (`specs/ccdp.md:891-894`,
+  // Opener-cause document requests window closure (`specs/ccdp.md:893-896`,
   // `openerCause.ts:8-10`): when accepted, clears `appOpenerHandleAlive` so
   // `appDetectWindowLost` settles the ceremony cleanly; when refused, stays open.
   action openerCauseClose(closeAccepted: bool): bool = all {
@@ -2005,10 +2108,13 @@ module popup_ccdp {
     activeDupAbortedTriggered' = activeDupAbortedTriggered,
     postTerminalDupIgnoredTriggered' = postTerminalDupIgnoredTriggered,
     decoderClosedTriggered' = decoderClosedTriggered,
-    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
+    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered,
+    nextClaimToken' = nextClaimToken,
+    popupClaimToken' = popupClaimToken,
+    keeperClaimAudit' = clearJustRejected(keeperClaimAudit)
   }
 
-  // Honest technical failure on Callback after connecting (`specs/ccdp.md:366, 964-966`,
+  // Honest technical failure on Callback after connecting (`specs/ccdp.md:368, 966-968`,
   // `callback.ts:127-145`, `callback.test.ts:232-239, 386-391`)
   action callbackSendCeremonyFailed(closeAccepted: bool): bool = all {
     popupDoc == DocCallback,
@@ -2071,7 +2177,10 @@ module popup_ccdp {
     activeDupAbortedTriggered' = activeDupAbortedTriggered,
     postTerminalDupIgnoredTriggered' = postTerminalDupIgnoredTriggered,
     decoderClosedTriggered' = decoderClosedTriggered,
-    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
+    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered,
+    nextClaimToken' = nextClaimToken,
+    popupClaimToken' = popupClaimToken,
+    keeperClaimAudit' = clearJustRejected(keeperClaimAudit)
   }
 
   // --- Phase 2: Callback -> Private Handoff to Prover (Single Handoff Record) ---
@@ -2141,18 +2250,28 @@ module popup_ccdp {
     activeDupAbortedTriggered' = activeDupAbortedTriggered,
     postTerminalDupIgnoredTriggered' = postTerminalDupIgnoredTriggered,
     decoderClosedTriggered' = decoderClosedTriggered,
-    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
+    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered,
+    nextClaimToken' = nextClaimToken,
+    popupClaimToken' = popupClaimToken,
+    keeperClaimAudit' = clearJustRejected(keeperClaimAudit)
   }
 
   // --- Phase 3: PortKeeper Precedence, Fallback, Expiry, Dup-Keep & Policy ---
 
+  // Prover skips or misses PortKeeper claim when it carries no capability (`0`),
+  // when `swKeeper` is empty, or when its capability does not match (`REQ-POPUP-CONT-01`,
+  // `connection.ts:777-788`, `worker.ts:116-188`); clears its single-use token and
+  // leaves any held `swKeeper` entry intact.
   action proverCheckKeeperEmpty: bool = all {
     isProverDoc(popupDoc),
     not(popupEnded),
     popupPort == -1,
     not(popupKeeperChecked),
-    not(swKeeper.present),
+    (popupClaimToken == 0 or not(swKeeper.present) or swKeeper.claimToken != popupClaimToken),
     popupKeeperChecked' = true,
+    popupClaimToken' = 0,
+    nextClaimToken' = nextClaimToken,
+    keeperClaimAudit' = clearJustRejected(keeperClaimAudit),
     // unchanged
     appOrigin' = appOrigin, appPhase' = appPhase, appOutcome' = appOutcome,
     appConnClosed' = appConnClosed, appSettleCount' = appSettleCount,
@@ -2200,12 +2319,12 @@ module popup_ccdp {
   }
 
   // Isolated/unisolated Prover with empty keeper and no fallback fails locally
-  // (`fallback-unavailable`, `connection.ts:774-787`, `specs/popup-transport.md:363-370, 484-488`)
+  // (`fallback-unavailable`, `connection.ts:788-801`, `specs/popup-transport.md:363-370, 484-488`)
   // either because the opener handle is lost OR because a live silent opener timed
-  // out after Prover sent its handshake request! Calls `closeWindow()` (`prover.ts:248-260`):
+  // out after Prover sent its handshake request! Calls `closeWindow()` (`prover.ts:249-261`):
   //   - `closeAccepted == true` : closes popup and clears `appOpenerHandleAlive` (so
   //     `appDetectWindowLost` settles the Application when no active carrier remains;
-  //     after silent keeper expiry, the selected carrier remains open per `connection.ts:507-508`).
+  //     after silent keeper expiry, the selected carrier remains open per `connection.ts:509-510`).
   //   - `closeAccepted == false`: browser refused closure (popup remains visible & ended).
   // Clears retained return and does NOT fabricate `CtrlDocumentDeparted`.
   action proverFailFallbackUnavailable(closeAccepted: bool): bool = all {
@@ -2213,9 +2332,12 @@ module popup_ccdp {
     not(popupEnded),
     popupPort == -1,
     popupKeeperChecked,
-    not(swKeeper.present),
+    (not(swKeeper.present) or popupClaimToken == 0),
     not(appOpenerHandleAlive) or docHasOutstandingHandshake(ports, hsReq, popupGen),
     popupDoc' = if (closeAccepted) DocClosed else popupDoc,
+    popupClaimToken' = 0,
+    nextClaimToken' = nextClaimToken,
+    keeperClaimAudit' = clearJustRejected(keeperClaimAudit),
     popupOrigin' = if (closeAccepted) "" else popupOrigin,
     popupGen' = if (closeAccepted) popupGen + 1 else popupGen,
     appOpenerHandleAlive' = if (closeAccepted) false else appOpenerHandleAlive,
@@ -2266,14 +2388,14 @@ module popup_ccdp {
     bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
   }
 
-  // REQ-POPUP-CONT-05 (`connection.ts:977-982, 997-1011`, `keeper.ts:149-163, 212-229`,
-  // `connection.test.ts:1991-2007`): PortKeeper handoff failure drops return, closes
+  // REQ-POPUP-CONT-05 (`connection.ts:1023-1028, 1043-1061`, `keeper.ts:247-262, 312-329`,
+  // `connection.test.ts:2195-2211`): PortKeeper handoff failure drops return, closes
   // endpoint, and NEVER navigates to fallback!
   //   - `beforeTransfer == true` : failure before transfer (e.g., missing worker) ->
   //     source still owns port and emits `CtrlDocumentDeparted`.
   //   - `beforeTransfer == false`: failure after transfer (e.g., silent keeper ack timeout) ->
   //     port was already transferred so source departure is a no-op (no `CtrlDocumentDeparted`);
-  //     closing the popup leaves the Application silently waiting on its selected carrier (`connection.ts:507-508`, `REQ-POPUP-DELIVER-05`) until local cancellation or a worker-sent departure!
+  //     closing the popup leaves the Application silently waiting on its selected carrier (`connection.ts:509-510`, `REQ-POPUP-DELIVER-05`) until local cancellation or a worker-sent departure!
   action proverUnisolatedKeepFail(beforeTransfer: bool): bool = all {
     popupDoc == DocProverUnisolated,
     popupPort != -1,
@@ -2297,7 +2419,10 @@ module popup_ccdp {
       popupProverConsumedReturn' = true,
       popupEnded' = true,
       popupOps' = Map(),
-      appOpenerHandleAlive' = false
+      appOpenerHandleAlive' = false,
+      popupClaimToken' = 0,
+      nextClaimToken' = nextClaimToken,
+      keeperClaimAudit' = clearJustRejected(keeperClaimAudit)
     },
     // unchanged
     appOrigin' = appOrigin, appPhase' = appPhase, appOutcome' = appOutcome,
@@ -2340,12 +2465,16 @@ module popup_ccdp {
     bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
   }
 
+  // Unisolated Prover keeps its port under a fresh per-hop capability `tok`
+  // (`REQ-POPUP-CONT-01`, `SP-POPUP-06`, `connection.ts:966-980`, `keeper.ts:39-46, 240-262`)
+  // carried ONLY in the same-origin replacement document's transient fragment.
   action proverUnisolatedKeepAndLeave: bool = all {
     popupDoc == DocProverUnisolated,
     popupPort != -1,
     not(popupPortStarted),
     not(swKeeper.present),
     val ch = ports.get(popupPort)
+    val tok = nextClaimToken
     all {
       ch.popupOpen,
       swKeeper' = {
@@ -2353,8 +2482,12 @@ module popup_ccdp {
         ownerOrigin: "ccdp",
         portId: popupPort,
         peerOrigin: ch.appOrigin,
+        claimToken: tok,
         backlog: []
       },
+      nextClaimToken' = nextClaimToken + 1,
+      popupClaimToken' = tok,
+      keeperClaimAudit' = clearJustRejected(keeperClaimAudit),
       popupDoc' = DocProverFallbackPending,
       popupOrigin' = "ccdp",
       popupGen' = popupGen + 1,
@@ -2406,7 +2539,7 @@ module popup_ccdp {
     bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
   }
 
-  // Competing same-origin KEEP while `swKeeper.present` (`worker.ts:54-62`)
+  // Competing same-origin KEEP colliding on `(connectionId, claimToken)` (`worker.ts:125-134`)
   action competingDuplicateKeep: bool = all {
     swKeeper.present,
     ports.keys().contains(swKeeper.portId),
@@ -2471,10 +2604,13 @@ module popup_ccdp {
     activeDupAbortedTriggered' = activeDupAbortedTriggered,
     postTerminalDupIgnoredTriggered' = postTerminalDupIgnoredTriggered,
     decoderClosedTriggered' = decoderClosedTriggered,
-    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
+    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered,
+    nextClaimToken' = nextClaimToken,
+    popupClaimToken' = popupClaimToken,
+    keeperClaimAudit' = clearJustRejected(keeperClaimAudit)
   }
 
-  // PortKeeper claim deadline expires (`worker.ts:83-86`, `REQ-POPUP-CONT-01/03`)
+  // PortKeeper claim deadline expires (`worker.ts:165-168`, `REQ-POPUP-CONT-01/03`)
   action swKeeperExpire: bool = all {
     swKeeper.present,
     ports.keys().contains(swKeeper.portId),
@@ -2526,10 +2662,13 @@ module popup_ccdp {
     activeDupAbortedTriggered' = activeDupAbortedTriggered,
     postTerminalDupIgnoredTriggered' = postTerminalDupIgnoredTriggered,
     decoderClosedTriggered' = decoderClosedTriggered,
-    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
+    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered,
+    nextClaimToken' = nextClaimToken,
+    popupClaimToken' = popupClaimToken,
+    keeperClaimAudit' = clearJustRejected(keeperClaimAudit)
   }
 
-  // Destination document loads with a different allowlist policy (`connection.test.ts:2639-2664`)
+  // Destination document loads with a different allowlist policy (`connection.test.ts:2856-2882`)
   action proverReloadWithDifferentPolicy: bool = all {
     popupDoc == DocProverIsolated,
     popupPort == -1,
@@ -2578,12 +2717,17 @@ module popup_ccdp {
     activeDupAbortedTriggered' = activeDupAbortedTriggered,
     postTerminalDupIgnoredTriggered' = postTerminalDupIgnoredTriggered,
     decoderClosedTriggered' = decoderClosedTriggered,
-    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
+    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered,
+    nextClaimToken' = nextClaimToken,
+    popupClaimToken' = popupClaimToken,
+    keeperClaimAudit' = clearJustRejected(keeperClaimAudit)
   }
 
-  // `/prover/fallback` loads (`connection.ts:843-851`, `REQ-DIST-03`)
+  // `/prover/fallback` loads (`connection.ts:865-874`, `REQ-DIST-03`, `REQ-POPUP-CONT-01`):
+  // receives the replacement document's transient `popupClaimToken`.
   action proverFallbackLoad(becameIsolated: bool): bool = all {
     popupDoc == DocProverFallbackPending,
+    nextClaimToken' = nextClaimToken,
     if (becameIsolated) all {
       popupDoc' = DocProverIsolated,
       popupOrigin' = "ccdp",
@@ -2592,6 +2736,7 @@ module popup_ccdp {
       popupFallbackDone' = true,
       appOpenerHandleAlive' = false,
       popupKeeperChecked' = false,
+      popupClaimToken' = popupClaimToken,
       popupReturnKind' = popupReturnKind,
       popupProverConsumedReturn' = popupProverConsumedReturn,
       popupStartedSent' = false,
@@ -2599,30 +2744,43 @@ module popup_ccdp {
       popupEnded' = false,
       popupOps' = Map(),
       swKeeper' = swKeeper,
+      keeperClaimAudit' = clearJustRejected(keeperClaimAudit),
       ports' = ports
     } else all {
-      popupDoc' = DocClosed,
-      popupOrigin' = "",
-      popupGen' = popupGen + 1,
-      popupIsolated' = false,
-      popupFallbackDone' = true,
-      appOpenerHandleAlive' = false,
-      popupKeeperChecked' = true,
-      popupReturnKind' = RetNone,
-      popupProverConsumedReturn' = true,
-      popupStartedSent' = popupStartedSent,
-      popupSawProveRequest' = false,
-      popupEnded' = true,
-      popupOps' = Map(),
-      swKeeper' = emptyKeeper,
-      ports' = if (swKeeper.present and ports.keys().contains(swKeeper.portId))
-        val kch = ports.get(swKeeper.portId)
-        ports.put(swKeeper.portId, {
-          ...sendFromPopup(kch, CtrlDocumentDeparted),
-          popupOpen: false
-        })
-      else
-        ports
+      val canClaim = swKeeper.present and popupClaimToken > 0 and swKeeper.claimToken == popupClaimToken and ports.keys().contains(swKeeper.portId)
+      all {
+        popupDoc' = DocClosed,
+        popupOrigin' = "",
+        popupGen' = popupGen + 1,
+        popupIsolated' = false,
+        popupFallbackDone' = true,
+        appOpenerHandleAlive' = false,
+        popupKeeperChecked' = true,
+        popupClaimToken' = 0,
+        popupReturnKind' = RetNone,
+        popupProverConsumedReturn' = true,
+        popupStartedSent' = popupStartedSent,
+        popupSawProveRequest' = false,
+        popupEnded' = true,
+        popupOps' = Map(),
+        swKeeper' = if (canClaim) emptyKeeper else swKeeper,
+        keeperClaimAudit' = if (canClaim) {
+          ...clearJustRejected(keeperClaimAudit),
+          claims: keeperClaimAudit.claims.append({
+            keptToken: swKeeper.claimToken,
+            presentedToken: popupClaimToken,
+            isReplacementDoc: true
+          })
+        } else clearJustRejected(keeperClaimAudit),
+        ports' = if (canClaim)
+          val kch = ports.get(swKeeper.portId)
+          ports.put(swKeeper.portId, {
+            ...sendFromPopup(kch, CtrlDocumentDeparted),
+            popupOpen: false
+          })
+        else
+          ports
+      }
     },
     // unchanged
     appOrigin' = appOrigin, appPhase' = appPhase, appOutcome' = appOutcome,
@@ -2663,21 +2821,33 @@ module popup_ccdp {
     bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
   }
 
-  // Isolated Prover claims held port (`connection.ts:306-315`, `prover.ts:109-129`):
+  // Isolated Prover claims held port (`connection.ts:308-317`, `prover.ts:110-130`):
   // starts the claimed port WITHOUT emitting `prover.started` yet so queued inbound
   // requests can exercise the before-ready window (`proverEmitStarted` emits notices next!).
   action proverIsolatedClaimFromKeeper: bool = all {
     popupDoc == DocProverIsolated,
     popupIsolated,
     popupPort == -1,
+    popupClaimToken > 0,
     swKeeper.present,
     swKeeper.ownerOrigin == "ccdp",
+    swKeeper.claimToken == popupClaimToken,
     val pid = swKeeper.portId
     val ch = ports.get(pid)
     val recheckOk = (swKeeper.peerOrigin == popupAllowedAppOrigin) and (popupAllowedAppOrigin != "")
     all {
       swKeeper' = emptyKeeper,
       popupKeeperChecked' = true,
+      popupClaimToken' = 0,
+      nextClaimToken' = nextClaimToken,
+      keeperClaimAudit' = {
+        ...clearJustRejected(keeperClaimAudit),
+        claims: keeperClaimAudit.claims.append({
+          keptToken: swKeeper.claimToken,
+          presentedToken: popupClaimToken,
+          isReplacementDoc: true
+        })
+      },
       if (recheckOk and ch.popupOpen) all {
         popupDoc' = popupDoc,
         popupOrigin' = popupOrigin,
@@ -2752,7 +2922,74 @@ module popup_ccdp {
     bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
   }
 
-  // Isolated Prover readiness emission (`prover.ts:117-129`) on BOTH DIP and
+  // Active rogue same-origin `'ccdp'` tab attempting `PortKeeper.claim` with no
+  // capability (`0`) or a wrong capability (`presentedTok != swKeeper.claimToken`,
+  // `REQ-POPUP-CONT-01`, `SP-POPUP-06`, `worker.ts:116-188`): the worker MUST
+  // return empty without mutating or deleting `swKeeper`, leaving the kept port
+  // open and intact for the genuine replacement document.
+  action rogueSameOriginClaimWithoutCapability(presentedTok: int): bool = all {
+    swKeeper.present,
+    swKeeper.ownerOrigin == "ccdp",
+    swKeeper.claimToken > 0,
+    ports.keys().contains(swKeeper.portId),
+    presentedTok != swKeeper.claimToken,
+    keeperClaimAudit.lastRejectedToken != swKeeper.claimToken,
+    keeperClaimAudit' = {
+      ...keeperClaimAudit,
+      lastRejectedToken: swKeeper.claimToken,
+      rejectedCount: keeperClaimAudit.rejectedCount + 1,
+      justRejected: true,
+      preKeeper: swKeeper,
+      prePortOpen: ports.get(swKeeper.portId).popupOpen
+    },
+    // unchanged (entry & kept port remain completely intact)
+    appOrigin' = appOrigin, appPhase' = appPhase, appOutcome' = appOutcome,
+    appConnClosed' = appConnClosed, appSettleCount' = appSettleCount,
+    appActivePort' = appActivePort, appPendingPort' = appPendingPort,
+    appPendingGraceExpired' = appPendingGraceExpired,
+    appRetiredPorts' = appRetiredPorts, appOpenerHandleAlive' = appOpenerHandleAlive,
+    appPendingAuthNav' = appPendingAuthNav, appAuthDoneSeen' = appAuthDoneSeen,
+    appProverFallbackSeen' = appProverFallbackSeen,
+    appProvingObs' = appProvingObs,
+    appProveSentCount' = appProveSentCount, nextAppSeq' = nextAppSeq,
+    popupDoc' = popupDoc, popupOrigin' = popupOrigin, popupGen' = popupGen,
+    popupIsolated' = popupIsolated,
+    popupPort' = popupPort, popupPortStarted' = popupPortStarted,
+    popupReturnKind' = popupReturnKind,
+    popupAllowedAppOrigin' = popupAllowedAppOrigin,
+    popupProverConsumedReturn' = popupProverConsumedReturn,
+    popupProvingInFlight' = popupProvingInFlight,
+    popupEnded' = popupEnded, popupOps' = popupOps,
+    popupKeeperChecked' = popupKeeperChecked, popupFallbackDone' = popupFallbackDone,
+    popupPrefetchWorkerReady' = popupPrefetchWorkerReady,
+    popupPrefetchSent' = popupPrefetchSent, popupStartedSent' = popupStartedSent,
+    hsReq' = hsReq, nextPortId' = nextPortId, nextClaimToken' = nextClaimToken,
+    popupClaimToken' = popupClaimToken, ports' = ports, swKeeper' = swKeeper,
+    phaseHistory' = phaseHistory, proverGateOrigin' = proverGateOrigin,
+    terminalDeliveryOrigin' = terminalDeliveryOrigin,
+    appProveSentOrigins' = appProveSentOrigins,
+    lastRetiredPreState' = noRetiredPreState,
+    retiredDeliveryCount' = retiredDeliveryCount,
+    popupSawProveRequest' = popupSawProveRequest,
+    proverReturnAdmittedTriggered' = proverReturnAdmittedTriggered,
+    proverProofPort' = proverProofPort,
+    proverProofOps' = proverProofOps,
+    credentialHandoffs' = credentialHandoffs, proverDeliveries' = proverDeliveries,
+    outcomeHistory' = outcomeHistory, dupKeepTriggered' = dupKeepTriggered,
+    keeperExpiredTriggered' = keeperExpiredTriggered,
+    keeperPolicyMismatchTriggered' = keeperPolicyMismatchTriggered,
+    fallbackUnavailableTriggered' = fallbackUnavailableTriggered,
+    refusalTerminatedTriggered' = refusalTerminatedTriggered,
+    lostAtNavTriggered' = lostAtNavTriggered,
+    navRefusedTriggered' = navRefusedTriggered,
+    windowLossDetectedTriggered' = windowLossDetectedTriggered,
+    activeDupAbortedTriggered' = activeDupAbortedTriggered,
+    postTerminalDupIgnoredTriggered' = postTerminalDupIgnoredTriggered,
+    decoderClosedTriggered' = decoderClosedTriggered,
+    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
+  }
+
+  // Isolated Prover readiness emission (`prover.ts:118-130`) on BOTH DIP and
   // claimed-fallback paths (emitting retrospective `MsgProverFallback` first if fallback).
   action proverEmitStarted: bool = all {
     popupDoc == DocProverIsolated,
@@ -2815,7 +3052,10 @@ module popup_ccdp {
     activeDupAbortedTriggered' = activeDupAbortedTriggered,
     postTerminalDupIgnoredTriggered' = postTerminalDupIgnoredTriggered,
     decoderClosedTriggered' = decoderClosedTriggered,
-    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
+    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered,
+    nextClaimToken' = nextClaimToken,
+    popupClaimToken' = popupClaimToken,
+    keeperClaimAudit' = clearJustRejected(keeperClaimAudit)
   }
 
   // Honest Prover technical failure before `prover.started` (`prover.ts:107-114, 130-132`)
@@ -2883,16 +3123,19 @@ module popup_ccdp {
     activeDupAbortedTriggered' = activeDupAbortedTriggered,
     postTerminalDupIgnoredTriggered' = postTerminalDupIgnoredTriggered,
     decoderClosedTriggered' = decoderClosedTriggered,
-    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
+    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered,
+    nextClaimToken' = nextClaimToken,
+    popupClaimToken' = popupClaimToken,
+    keeperClaimAudit' = clearJustRejected(keeperClaimAudit)
   }
 
-  // --- Unified Application Receive Dispatcher (`connection.ts:299-351`,
+  // --- Unified Application Receive Dispatcher (`connection.ts:301-353`,
   //     `ceremony.ts:226-272`, `sequence.ts:37-118`) -------------------------
   // Checks:
   //   1. Non-active / retired carriers -> completely inert (audited on ALL fields
   //      including `appConnClosed` and `appPendingPort`!).
   //   2. Transport-layer frames (`CtrlDocumentDeparted`, `MsgMalformed`) ->
-  //      validated BEFORE ceremony settlement (`connection.ts:326-351, 553-556`)!
+  //      validated BEFORE ceremony settlement (`connection.ts:328-353, 553-556`)!
   //   3. Post-settlement valid CCDP messages -> ignored cleanly without closing transport.
   //   4. Unsettled valid CCDP messages -> `sequence.ts:37-118` + `REQ-CCDP-05`
   //      (sequencing violations fail ONLY the ceremony, keeping transport open!).
@@ -3095,7 +3338,7 @@ module popup_ccdp {
               decClosed: decoderClosedTriggered, brRej: bridgeResultRejectedTriggered
             }
         | _ =>
-            // Any other unexpected non-CCDP frame fails transport decoder (`connection.ts:339-351`)
+            // Any other unexpected non-CCDP frame fails transport decoder (`connection.ts:341-353`)
             {
               phase: PhaseTerminal, outcome: OutcomeFailed, closeConn: true,
               active: -1, pending: -1, graceExp: false,
@@ -3120,7 +3363,7 @@ module popup_ccdp {
             decClosed: decoderClosedTriggered, brRej: bridgeResultRejectedTriggered
           }
         else if (msg == CtrlDocumentDeparted)
-          // Transport departure runs BEFORE ceremony settlement check (`connection.ts:553-556`)!
+          // Transport departure runs BEFORE ceremony settlement check (`connection.ts:555-558`)!
           {
             phase: if (didSettleNow) PhaseTerminal else appPhase,
             outcome: if (didSettleNow) OutcomeFailed else appOutcome,
@@ -3137,7 +3380,7 @@ module popup_ccdp {
             decClosed: decoderClosedTriggered, brRej: bridgeResultRejectedTriggered
           }
         else if (msg == MsgMalformed)
-          // Transport decoder validation runs BEFORE ceremony settlement check (`connection.ts:326-351`)!
+          // Transport decoder validation runs BEFORE ceremony settlement check (`connection.ts:328-353`)!
           {
             phase: if (didSettleNow) PhaseTerminal else appPhase,
             outcome: if (didSettleNow) OutcomeFailed else appOutcome,
@@ -3173,7 +3416,7 @@ module popup_ccdp {
         { ...sendFromApp(ch, MsgProveIdentity(seq)), appSentSeq: ch.appSentSeq.append(seq) }
       else
         ch
-      // Close detached closing port on retired departure (`connection.ts:184-194, 653-656`);
+      // Close detached closing port on retired departure (`connection.ts:186-196, 655-658`);
       // active/pending port openness is audited against actual committed state in `inv_retired_carriers_inert`!
       val closeThisPort = rx.closeAppPort or ((not(isActive) or isRetired) and msg == CtrlDocumentDeparted)
       val portsAfter = basePorts.put(pid, {
@@ -3229,6 +3472,9 @@ module popup_ccdp {
         outcomeHistory' = if (rx.appendOutcome) outcomeHistory.append(rx.outcome) else outcomeHistory,
         decoderClosedTriggered' = rx.decClosed,
         bridgeResultRejectedTriggered' = rx.brRej,
+        nextClaimToken' = nextClaimToken,
+        popupClaimToken' = popupClaimToken,
+        keeperClaimAudit' = clearJustRejected(keeperClaimAudit),
         // unchanged
         appOrigin' = appOrigin, appOpenerHandleAlive' = appOpenerHandleAlive,
         popupDoc' = popupDoc, popupOrigin' = popupOrigin, popupGen' = popupGen,
@@ -3323,7 +3569,10 @@ module popup_ccdp {
     activeDupAbortedTriggered' = activeDupAbortedTriggered,
     postTerminalDupIgnoredTriggered' = postTerminalDupIgnoredTriggered,
     decoderClosedTriggered' = decoderClosedTriggered,
-    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
+    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered,
+    nextClaimToken' = nextClaimToken,
+    popupClaimToken' = popupClaimToken,
+    keeperClaimAudit' = clearJustRejected(keeperClaimAudit)
   }
 
   action transportStartedPortKeep(splitAt: int): bool = all {
@@ -3335,6 +3584,7 @@ module popup_ccdp {
     val ch = ports.get(popupPort)
     val len = ch.appToPopup.length()
     val k = if (splitAt <= len) splitAt else len
+    val tok = nextClaimToken
     all {
       ch.popupOpen,
       swKeeper' = {
@@ -3342,8 +3592,12 @@ module popup_ccdp {
         ownerOrigin: "ccdp",
         portId: popupPort,
         peerOrigin: ch.appOrigin,
+        claimToken: tok,
         backlog: ch.appToPopup.slice(0, k)
       },
+      nextClaimToken' = nextClaimToken + 1,
+      popupClaimToken' = tok,
+      keeperClaimAudit' = clearJustRejected(keeperClaimAudit),
       ports' = ports.put(popupPort, {
         ...ch,
         appToPopup: ch.appToPopup.slice(k, len)
@@ -3400,14 +3654,26 @@ module popup_ccdp {
   action transportClaimFromKeeper: bool = all {
     popupDoc == DocTransportGeneric,
     popupPort == -1,
+    popupClaimToken > 0,
     swKeeper.present,
     swKeeper.ownerOrigin == "ccdp",
+    swKeeper.claimToken == popupClaimToken,
     val pid = swKeeper.portId
     val ch = ports.get(pid)
     all {
       ch.popupOpen,
       swKeeper' = emptyKeeper,
       popupKeeperChecked' = true,
+      popupClaimToken' = 0,
+      nextClaimToken' = nextClaimToken,
+      keeperClaimAudit' = {
+        ...clearJustRejected(keeperClaimAudit),
+        claims: keeperClaimAudit.claims.append({
+          keptToken: swKeeper.claimToken,
+          presentedToken: popupClaimToken,
+          isReplacementDoc: true
+        })
+      },
       popupPort' = pid,
       popupPortStarted' = true,
       ports' = ports.put(pid, {
@@ -3524,7 +3790,10 @@ module popup_ccdp {
     activeDupAbortedTriggered' = activeDupAbortedTriggered,
     postTerminalDupIgnoredTriggered' = postTerminalDupIgnoredTriggered,
     decoderClosedTriggered' = decoderClosedTriggered,
-    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
+    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered,
+    nextClaimToken' = nextClaimToken,
+    popupClaimToken' = popupClaimToken,
+    keeperClaimAudit' = clearJustRejected(keeperClaimAudit)
   }
 
   // --- Phase 4: Prover One-Shot Return Admission, Duplicate Handling & Proving ---
@@ -3597,10 +3866,13 @@ module popup_ccdp {
     activeDupAbortedTriggered' = activeDupAbortedTriggered,
     postTerminalDupIgnoredTriggered' = postTerminalDupIgnoredTriggered,
     decoderClosedTriggered' = decoderClosedTriggered,
-    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
+    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered,
+    nextClaimToken' = nextClaimToken,
+    popupClaimToken' = popupClaimToken,
+    keeperClaimAudit' = clearJustRejected(keeperClaimAudit)
   }
 
-  // `proverReceiveMsg(closeAccepted: bool)` (`prover.ts:135-172, 211-267`,
+  // `proverReceiveMsg(closeAccepted: bool)` (`prover.ts:136-173, 212-268`,
   // `prover.test.ts:461-487`, `REQ-CCDP-08A`):
   //   - `closeAccepted == true` : terminal `UserDenied`/`CeremonyFailed` closes
   //     the popup window and emits `CtrlDocumentDeparted` on `pagehide`.
@@ -3625,7 +3897,7 @@ module popup_ccdp {
       if (isProveIdentityMsg(msg))
         val s = proveIdentitySeq(msg)
         if (popupEnded) all {
-              // Post-terminal ProveIdentity (`prover.ts:136`, `prover.test.ts:479-487`):
+              // Post-terminal ProveIdentity (`prover.ts:137`, `prover.test.ts:488-496`):
               // silently ignored with ZERO additional `MsgCeremonyFailed`; only marks
               // `postTerminalDupIgnoredTriggered` when an earlier `MsgProveIdentity`
               // was genuinely seen (`popupSawProveRequest`)!
@@ -3649,7 +3921,7 @@ module popup_ccdp {
                 popupReceivedMsgs: ch.popupReceivedMsgs.append(msg)
               })
             } else if (not(popupStartedSent)) all {
-              // Premature before-ready request (`prover.ts:138`, `prover.test.ts:461-467`):
+              // Premature before-ready request (`prover.ts:139`, `prover.test.ts:470-476`):
               // fails run immediately, drops return, never emits `prover.started`!
               proverDeliveries' = proverDeliveries.append(rec),
               popupReturnKind' = RetNone,
@@ -3678,7 +3950,7 @@ module popup_ccdp {
                 popupReceivedMsgs: ch.popupReceivedMsgs.append(msg)
               })
             } else if (popupProvingInFlight) all {
-              // Active duplicate during in-flight proving (`prover.ts:138`, `prover.test.ts:468-478`):
+              // Active duplicate during in-flight proving (`prover.ts:139`, `prover.test.ts:477-487`):
               // aborts proof work, clears ops, sends one `MsgCeremonyFailed`, marks `popupEnded`!
               proverDeliveries' = proverDeliveries.append(rec),
               popupReturnKind' = RetNone,
@@ -3728,7 +4000,7 @@ module popup_ccdp {
                 popupReceivedMsgs: ch.popupReceivedMsgs.append(msg)
               })
             } else if (not(popupProverConsumedReturn) and popupReturnKind == RetDenied) all {
-              // REQ-CCDP-08A (`prover.ts:211-214`): UserDenied + `closeWindow()`
+              // REQ-CCDP-08A (`prover.ts:212-215`): UserDenied + `closeWindow()`
               proverDeliveries' = proverDeliveries.append(rec),
               popupReturnKind' = RetNone,
               popupProverConsumedReturn' = true,
@@ -3861,11 +4133,14 @@ module popup_ccdp {
     navRefusedTriggered' = navRefusedTriggered,
     windowLossDetectedTriggered' = windowLossDetectedTriggered,
     decoderClosedTriggered' = decoderClosedTriggered,
-    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
+    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered,
+    nextClaimToken' = nextClaimToken,
+    popupClaimToken' = popupClaimToken,
+    keeperClaimAudit' = clearJustRejected(keeperClaimAudit)
   }
 
   // Honest Prover tracks its own required operations (`"notary"` and `"zk"`,
-  // `specs/ccdp.md:607-613, 628-638, 873-882`), allowing overlap between distinct
+  // `specs/ccdp.md:609-615, 630-640, 875-884`), allowing overlap between distinct
   // operations while enforcing started -> finished per operation!
   action proverEmitOperationEvent(op: str, ph: str): bool = all {
     popupDoc == DocProverIsolated,
@@ -3924,7 +4199,10 @@ module popup_ccdp {
     activeDupAbortedTriggered' = activeDupAbortedTriggered,
     postTerminalDupIgnoredTriggered' = postTerminalDupIgnoredTriggered,
     decoderClosedTriggered' = decoderClosedTriggered,
-    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
+    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered,
+    nextClaimToken' = nextClaimToken,
+    popupClaimToken' = popupClaimToken,
+    keeperClaimAudit' = clearJustRejected(keeperClaimAudit)
   }
 
   // Adversarial / buggy CCDP Prover injects out-of-sequence message (e.g.,
@@ -3982,17 +4260,20 @@ module popup_ccdp {
     activeDupAbortedTriggered' = activeDupAbortedTriggered,
     postTerminalDupIgnoredTriggered' = postTerminalDupIgnoredTriggered,
     decoderClosedTriggered' = decoderClosedTriggered,
-    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
+    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered,
+    nextClaimToken' = nextClaimToken,
+    popupClaimToken' = popupClaimToken,
+    keeperClaimAudit' = clearJustRejected(keeperClaimAudit)
   }
 
   // Honest Prover completes proving:
-  //   - `succeeded == true`  (`REQ-CCDP-08B`, `TEST-CCDP-08B`, `specs/ccdp.md:607-638, 873-882, 1082-1085`,
-  //     `prover.ts:225-230`): requires BOTH `"notary"` and `"zk"` operations `"finished"`
+  //   - `succeeded == true`  (`REQ-CCDP-08B`, `TEST-CCDP-08B`, `specs/ccdp.md:609-640, 875-884, 1085-1088`,
+  //     `prover.ts:226-231`): requires BOTH `"notary"` and `"zk"` operations `"finished"`
   //     (notarized profile); sends `MsgIdentityProof`, then calls `connection.close()`
   //     retiring the Prover endpoint and emitting `CtrlDocumentDeparted` EVEN WHEN the
   //     browser refuses `window.close()` (`closeAccepted == false` keeps the delivered
   //     popup window open while the Prover endpoint itself is retired!).
-  //   - `succeeded == false` (`REQ-CCDP-08A`, `prover.ts:248-260`):
+  //   - `succeeded == false` (`REQ-CCDP-08A`, `prover.ts:249-261`):
   //     sends `MsgCeremonyFailed` and requests `window.close()` (`closeAccepted == true`
   //     emits `CtrlDocumentDeparted` & closes popup; `closeAccepted == false` keeps
   //     popup open and endpoint alive when browser refuses closure).
@@ -4083,7 +4364,10 @@ module popup_ccdp {
     activeDupAbortedTriggered' = activeDupAbortedTriggered,
     postTerminalDupIgnoredTriggered' = postTerminalDupIgnoredTriggered,
     decoderClosedTriggered' = decoderClosedTriggered,
-    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
+    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered,
+    nextClaimToken' = nextClaimToken,
+    popupClaimToken' = popupClaimToken,
+    keeperClaimAudit' = clearJustRejected(keeperClaimAudit)
   }
 
   // --- Adversarial & Asynchronous Race Actions ------------------------------
@@ -4136,7 +4420,10 @@ module popup_ccdp {
     activeDupAbortedTriggered' = activeDupAbortedTriggered,
     postTerminalDupIgnoredTriggered' = postTerminalDupIgnoredTriggered,
     decoderClosedTriggered' = decoderClosedTriggered,
-    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
+    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered,
+    nextClaimToken' = nextClaimToken,
+    popupClaimToken' = popupClaimToken,
+    keeperClaimAudit' = clearJustRejected(keeperClaimAudit)
   }
 
   // Adversarial Bridge re-entry during `PhaseProving` (modeling the lost-`pagehide`
@@ -4152,6 +4439,9 @@ module popup_ccdp {
     appOpenerHandleAlive,
     popupDoc == DocProverIsolated,
     popupDoc' = DocCallback,
+    popupClaimToken' = 0,
+    nextClaimToken' = nextClaimToken,
+    keeperClaimAudit' = clearJustRejected(keeperClaimAudit),
     popupOrigin' = "bridge",
     popupGen' = popupGen + 1,
     popupIsolated' = false,
@@ -4260,13 +4550,16 @@ module popup_ccdp {
     activeDupAbortedTriggered' = activeDupAbortedTriggered,
     postTerminalDupIgnoredTriggered' = postTerminalDupIgnoredTriggered,
     decoderClosedTriggered' = decoderClosedTriggered,
-    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
+    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered,
+    nextClaimToken' = nextClaimToken,
+    popupClaimToken' = popupClaimToken,
+    keeperClaimAudit' = clearJustRejected(keeperClaimAudit)
   }
 
   // Malformed / wrong-direction frame on an open active carrier currently owned by
   // the loaded popup document (`popupPort == appActivePort`, ensuring neither a
   // departed document nor the Service Worker `PortKeeper` at `worker.ts:4-6` emits
-  // frames; exercised BOTH before AND after ceremony settlement per `connection.ts:326-351`)!
+  // frames; exercised BOTH before AND after ceremony settlement per `connection.ts:328-353`)!
   action popupSendMalformedMsg: bool = all {
     not(appConnClosed),
     appActivePort != -1,
@@ -4322,7 +4615,10 @@ module popup_ccdp {
     activeDupAbortedTriggered' = activeDupAbortedTriggered,
     postTerminalDupIgnoredTriggered' = postTerminalDupIgnoredTriggered,
     decoderClosedTriggered' = decoderClosedTriggered,
-    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
+    bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered,
+    nextClaimToken' = nextClaimToken,
+    popupClaimToken' = popupClaimToken,
+    keeperClaimAudit' = clearJustRejected(keeperClaimAudit)
   }
 
   action retiredCarrierEmitsLateMessage(lateMsg: PortMsg): bool = {
@@ -4374,11 +4670,14 @@ module popup_ccdp {
       activeDupAbortedTriggered' = activeDupAbortedTriggered,
       postTerminalDupIgnoredTriggered' = postTerminalDupIgnoredTriggered,
       decoderClosedTriggered' = decoderClosedTriggered,
-      bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
+      bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered,
+      nextClaimToken' = nextClaimToken,
+      popupClaimToken' = popupClaimToken,
+      keeperClaimAudit' = clearJustRejected(keeperClaimAudit)
     }
   }
 
-  // Application cancels locally (`ceremony.ts:301-310`, `connection.ts:649-665`)
+  // Application cancels locally (`ceremony.ts:301-310`, `connection.ts:651-667`)
   action appLocalCancel: bool = all {
     appOrigin == "app",
     appOutcome == OutcomeNone,
@@ -4398,12 +4697,15 @@ module popup_ccdp {
       appPendingAuthNav' = false,
       phaseHistory' = phaseHistory.append(PhaseTerminal),
       outcomeHistory' = outcomeHistory.append(OutcomeFailed),
+      nextClaimToken' = nextClaimToken,
+      keeperClaimAudit' = clearJustRejected(keeperClaimAudit),
       if (appOpenerHandleAlive) all {
         popupDoc' = DocClosed,
         popupOrigin' = "",
         popupGen' = popupGen + 1,
         popupPort' = -1,
         popupPortStarted' = false,
+        popupClaimToken' = 0,
         popupReturnKind' = RetNone,
         popupProvingInFlight' = false,
         popupEnded' = true,
@@ -4420,13 +4722,14 @@ module popup_ccdp {
         popupGen' = popupGen,
         popupPort' = popupPort,
         popupPortStarted' = popupPortStarted,
+        popupClaimToken' = popupClaimToken,
         popupReturnKind' = popupReturnKind,
         popupProvingInFlight' = popupProvingInFlight,
         popupEnded' = popupEnded,
         popupOps' = popupOps,
         appOpenerHandleAlive' = appOpenerHandleAlive,
         // Detached active port stays `appOpen: true` while `CtrlClosePopup` is in
-        // flight (`connection.ts:184-194, 653-656`, `connection.test.ts:1413-1435`)
+        // flight (`connection.ts:186-196, 655-658`, `connection.test.ts:1442-1464`)
         // until departure closes it cleanly!
         ports' = if (appActivePort != -1 and closedPending.keys().contains(appActivePort))
           val ch = closedPending.get(appActivePort)
@@ -4472,7 +4775,7 @@ module popup_ccdp {
     bridgeResultRejectedTriggered' = bridgeResultRejectedTriggered
   }
 
-  // User closes popup abruptly (`onPageHide` -> `connection.ts:741-744`, `prover.ts:94-99`)
+  // User closes popup abruptly (`onPageHide` -> `connection.ts:748-751`, `prover.ts:95-100`)
   action popupUserClose: bool = all {
     popupDoc != DocClosed,
     popupDoc' = DocClosed,
@@ -4480,6 +4783,9 @@ module popup_ccdp {
     popupGen' = popupGen + 1,
     popupPort' = -1,
     popupPortStarted' = false,
+    popupClaimToken' = 0,
+    nextClaimToken' = nextClaimToken,
+    keeperClaimAudit' = clearJustRejected(keeperClaimAudit),
     popupReturnKind' = RetNone,
     popupProvingInFlight' = false,
     popupEnded' = true,
@@ -4576,6 +4882,8 @@ module popup_ccdp {
     proverReloadWithDifferentPolicy,
     proverFallbackLoad(true),
     proverFallbackLoad(false),
+    rogueSameOriginClaimWithoutCapability(0),
+    rogueSameOriginClaimWithoutCapability(999),
     proverIsolatedClaimFromKeeper,
     proverEmitStarted,
     proverFailBeforeStarted(true),
@@ -4635,6 +4943,8 @@ module popup_ccdp {
     proverReloadWithDifferentPolicy,
     proverFallbackLoad(true),
     proverFallbackLoad(false),
+    rogueSameOriginClaimWithoutCapability(0),
+    rogueSameOriginClaimWithoutCapability(999),
     proverIsolatedClaimFromKeeper,
     proverEmitStarted,
     proverFailBeforeStarted(true),
@@ -4676,6 +4986,8 @@ module popup_ccdp {
     transportStartedPortKeep(4),
     transportStartedPortKeep(5),
     transportStartedPortKeep(6),
+    rogueSameOriginClaimWithoutCapability(0),
+    rogueSameOriginClaimWithoutCapability(999),
     transportClaimFromKeeper,
     transportDeliverAux
   }
@@ -4797,7 +5109,7 @@ module popup_ccdp {
     ((appOutcome == OutcomeProof or appOutcome == OutcomeDenied) implies terminalDeliveryOrigin == "ccdp") and
     (appOutcome == OutcomeDenied implies appProvingObs.keys().size() == 0)
 
-  // 9. REQ-CCDP-06 / REQ-CCDP-08B / TEST-CCDP-08B (`specs/ccdp.md:873-882, 904-908, 1082-1085`):
+  // 9. REQ-CCDP-06 / REQ-CCDP-08B / TEST-CCDP-08B (`specs/ccdp.md:875-884, 906-910, 1085-1088`):
   //    (a) `OutcomeProof` requires BOTH required notarized buckets (`"notary"` & `"zk"`)
   //        to have been observed `"finished"` on the CCDP channel.
   //    (b) Once Prover emits `MsgIdentityProof` on `proverProofPort`, BOTH required
@@ -4818,6 +5130,38 @@ module popup_ccdp {
       popupPort != proverProofPort
     ))
 
+  // 10. REQ-POPUP-CONT-01 / SP-POPUP-06 (`specs/popup-transport.md`):
+  //     Every kept carrier binds a fresh positive per-hop capability; only the
+  //     same-origin replacement document carries that capability; every claim
+  //     presents the exact matching capability; and any rogue same-origin claim
+  //     without the capability fails without mutating/evicting `swKeeper` or
+  //     closing the kept port.
+  val inv_keeper_claim_capability =
+    (swKeeper.present implies (
+      swKeeper.claimToken > 0 and
+      swKeeper.claimToken < nextClaimToken
+    )) and
+    (popupClaimToken > 0 implies (
+      popupClaimToken < nextClaimToken and
+      (popupDoc == DocProverFallbackPending or
+       popupDoc == DocProverIsolated or
+       popupDoc == DocTransportGeneric) and
+      (swKeeper.present implies popupClaimToken == swKeeper.claimToken)
+    )) and
+    keeperClaimAudit.claims.indices().forall(i =>
+      val rec = keeperClaimAudit.claims[i]
+      rec.keptToken > 0 and
+      rec.presentedToken == rec.keptToken and
+      rec.isReplacementDoc
+    ) and
+    (keeperClaimAudit.justRejected implies (
+      swKeeper.present and
+      swKeeper == keeperClaimAudit.preKeeper and
+      ports.keys().contains(swKeeper.portId) and
+      ports.get(swKeeper.portId).popupOpen == keeperClaimAudit.prePortOpen and
+      popupPort != swKeeper.portId
+    ))
+
   val inv_all = and(
     inv_single_terminal_settlement,
     inv_no_delivery_before_isolation,
@@ -4827,10 +5171,11 @@ module popup_ccdp {
     inv_fifo_delivery_order,
     inv_retired_carriers_inert,
     inv_no_bridge_forging_prover,
-    inv_proof_completion_and_retirement
+    inv_proof_completion_and_retirement,
+    inv_keeper_claim_capability
   )
 
-  // --- Scripted Regression & Reachability Tests (53 total) ------------------
+  // --- Scripted Regression & Reachability Tests (55 total) ------------------
 
   // Test 1: Happy DIP path with worker dispatch, direct navigateAway, ignored
   // Prefetch departure, overlapping notary+zk ops, and REQ-CCDP-08B Proof + close
@@ -4977,7 +5322,7 @@ module popup_ccdp {
 
   // Test 8: Standalone `@libid/popup` generic started-port FIFO & zero-loss conservation:
   // pre-keep backlog `[1, 2]` ++ pre-keep native `[3]` ++ in-keeper send `[4]` while
-  // `swKeeper.present` (cf. `connection.test.ts:1231-1245`, which sends right after
+  // `swKeeper.present` (cf. `connection.test.ts:1253-1271`, which sends right after
   // navigation initiation) = `[1, 2, 3, 4]`!
   run transportFifoStartedPortKeepTest =
     initTransportFifo
@@ -4994,7 +5339,7 @@ module popup_ccdp {
       .then(transportDeliverAux) // 4
       .expect(ports.get(1).proverReceivedSeq == [1, 2, 3, 4] and inv_all)
 
-  // Test 9: Duplicate-keep teardown (`worker.ts:54-62`) departs BOTH ports
+  // Test 9: Duplicate-keep teardown (`worker.ts:125-134`) departs BOTH ports
   run duplicateKeepTeardownTest =
     init
       .then(popupSendHandshakeReq).then(openerSendHandshakePort).then(popupVerifyAndEchoPort).then(appCompleteHandshake)
@@ -5009,7 +5354,7 @@ module popup_ccdp {
       .then(appReceive).then(appReceive)
       .expect(dupKeepTriggered and not(swKeeper.present) and appOutcome == OutcomeFailed and appConnClosed and inv_all)
 
-  // Test 10: Honest-side CtrlRefuse terminates connection cleanly (`port.ts:122-128`, `connection.ts:432-435`)
+  // Test 10: Honest-side CtrlRefuse terminates connection cleanly (`port.ts:122-128`, `connection.ts:434-437`)
   run honestHandshakeRefusalTerminatesTest =
     init
       .then(popupSendHandshakeReq).then(openerSendHandshakePort).then(popupVerifyAndEchoPort).then(appCompleteHandshake)
@@ -5020,7 +5365,7 @@ module popup_ccdp {
       .then(appCompleteHandshake)
       .expect(refusalTerminatedTriggered and popupEnded and popupReturnKind == RetNone and appConnClosed and appOutcome == OutcomeFailed and inv_all)
 
-  // Test 11: PortKeeper origin-revalidation mismatch terminates endpoint (`connection.ts:306-311`)
+  // Test 11: PortKeeper origin-revalidation mismatch terminates endpoint (`connection.ts:308-313`)
   run keeperPolicyMismatchTerminatesTest =
     init
       .then(popupSendHandshakeReq).then(openerSendHandshakePort).then(popupVerifyAndEchoPort).then(appCompleteHandshake)
@@ -5037,7 +5382,7 @@ module popup_ccdp {
       .then(appReceive)
       .expect(keeperPolicyMismatchTriggered and popupDoc == DocClosed and popupEnded and popupReturnKind == RetNone and appConnClosed and appOutcome == OutcomeFailed and inv_all)
 
-  // Test 12: Keeper expiry -> replacement fails locally (`fallback-unavailable`, `connection.ts:774-787`)
+  // Test 12: Keeper expiry -> replacement fails locally (`fallback-unavailable`, `connection.ts:788-801`)
   // without fabricating `CtrlDocumentDeparted`!
   run keeperExpiryFallbackUnavailableTest =
     init
@@ -5056,7 +5401,7 @@ module popup_ccdp {
       .expect(fallbackUnavailableTriggered and not(proverReturnAdmittedTriggered) and popupDoc == DocClosed and popupReturnKind == RetNone and ports.get(3).popupToApp == [] and inv_all)
 
   // Test 13: Mid-handshake popup close -> pending grace expiry -> window-loss detection
-  // (`specs/popup-transport.md:527-529`, `connection.test.ts:470-495`)
+  // (`specs/popup-transport.md:527-529`, `connection.test.ts:489-514`)
   run midHandshakePopupCloseLossTest =
     init
       .then(popupSendHandshakeReq)
@@ -5067,7 +5412,7 @@ module popup_ccdp {
       .then(appDetectWindowLost)
       .expect(windowLossDetectedTriggered and appConnClosed and appPendingPort == -1 and appOutcome == OutcomeFailed and inv_all)
 
-  // Test 14: Direct-navigation browser refusal with usable handle closes connection (`connection.ts:632-641`)
+  // Test 14: Direct-navigation browser refusal with usable handle closes connection (`connection.ts:634-643`)
   run directNavRefusalClosesConnectionTest =
     init
       .then(popupSendHandshakeReq).then(openerSendHandshakePort).then(popupVerifyAndEchoPort).then(appCompleteHandshake)
@@ -5095,7 +5440,7 @@ module popup_ccdp {
       .then(appCompleteHandshake) // Prover carrier 3 establishes cleanly!
       .expect(appActivePort == 3 and appPendingPort == -1 and not(appConnClosed) and inv_all)
 
-  // Test 16: Prover before-ready request fails run immediately (`prover.test.ts:461-467`)
+  // Test 16: Prover before-ready request fails run immediately (`prover.test.ts:470-476`)
   run proverBeforeReadyRequestRejectedTest =
     init
       .then(popupSendHandshakeReq).then(openerSendHandshakePort).then(popupVerifyAndEchoPort).then(appCompleteHandshake)
@@ -5113,7 +5458,7 @@ module popup_ccdp {
       .then(appReceive) // CtrlDocumentDeparted -> closes transport
       .expect(not(popupStartedSent) and popupEnded and appOutcome == OutcomeFailed and appConnClosed and inv_all)
 
-  // Test 17: Active duplicate ProveIdentity during proving aborts proof work (`prover.test.ts:468-478`)
+  // Test 17: Active duplicate ProveIdentity during proving aborts proof work (`prover.test.ts:477-487`)
   run proverActiveDuplicateAbortsTest =
     init
       .then(popupSendHandshakeReq).then(openerSendHandshakePort).then(popupVerifyAndEchoPort).then(appCompleteHandshake)
@@ -5134,7 +5479,7 @@ module popup_ccdp {
       .expect(activeDupAbortedTriggered and not(popupProvingInFlight) and popupEnded and appOutcome == OutcomeFailed and appConnClosed and inv_all)
 
   // Test 18: Post-denial duplicate ProveIdentity (when browser refused close) is silently ignored
-  // with ZERO extra MsgCeremonyFailed (`prover.test.ts:479-487`, `REQ-CCDP-08A`!)
+  // with ZERO extra MsgCeremonyFailed (`prover.test.ts:488-496`, `REQ-CCDP-08A`!)
   run proverPostDenialDuplicateIgnoredTest =
     init
       .then(popupSendHandshakeReq).then(openerSendHandshakePort).then(popupVerifyAndEchoPort).then(appCompleteHandshake)
@@ -5215,7 +5560,7 @@ module popup_ccdp {
       .then(appReceive) // MUST reject -> OutcomeFailed (NOT OutcomeDenied!)
       .expect(appOutcome == OutcomeFailed and not(appConnClosed) and inv_all)
 
-  // Test 23: TEST-CCDP-08B (`specs/ccdp.md:1082-1085`, `prover.ts:225-230`):
+  // Test 23: TEST-CCDP-08B (`specs/ccdp.md:1085-1088`, `prover.ts:226-231`):
   // Proof sent + browser refuses `window.close()` STILL retires the Prover endpoint
   // (`not(ports.get(3).popupOpen)` & `popupPort == -1`) and emits `MsgIdentityProof`
   // BEFORE `CtrlDocumentDeparted`, while the popup window stays open!
@@ -5244,7 +5589,7 @@ module popup_ccdp {
       )
 
   // Test 24: Direct-control `navigateAway` with lost handle settles OutcomeFailed
-  // while keeping logical transport open (`REQ-POPUP-LIFE-07`, `connection.ts:531-540`)
+  // while keeping logical transport open (`REQ-POPUP-LIFE-07`, `connection.ts:533-542`)
   run directNavLostHandleKeepsTransportOpenTest =
     init
       .then(popupSendHandshakeReq).then(openerSendHandshakePort).then(popupVerifyAndEchoPort).then(appCompleteHandshake)
@@ -5271,7 +5616,7 @@ module popup_ccdp {
       .then(appReceive) // MsgCeremonyFailed only
       .expect(popupDoc == DocPrefetch and popupEnded and appOutcome == OutcomeFailed and not(appConnClosed) and inv_all)
 
-  // Test 27: Prefetch pre-connect failure (`specs/ccdp.md:819-820`, `prefetch.ts:77-84`):
+  // Test 27: Prefetch pre-connect failure (`specs/ccdp.md:821-822`, `prefetch.ts:78-85`):
   // Prefetch sends handshake request, live opener stays silent -> closes popup -> Application detects window loss
   run prefetchFailBeforeConnectTest =
     init
@@ -5316,7 +5661,7 @@ module popup_ccdp {
 
   // Test 30: OAuth COOP severs opener handle -> Callback transitions to `DocOpenerCause`
   // without credential release -> opener-cause closes -> Application detects window loss
-  // (`specs/ccdp.md:234-239, 1024-1028, 1068-1069`, `callback.ts:140-156`, `connection.ts:465-468`)
+  // (`specs/ccdp.md:234-239, 1027-1031, 1071-1072`, `callback.ts:140-156`, `connection.ts:467-470`)
   run oauthCoopCallbackFailNoOpenerTest =
     init
       .then(popupSendHandshakeReq).then(openerSendHandshakePort).then(popupVerifyAndEchoPort).then(appCompleteHandshake)
@@ -5367,7 +5712,7 @@ module popup_ccdp {
         appConnClosed and appOutcome == OutcomeFailed and credentialHandoffs.length() == 0 and inv_all
       )
 
-  // Test 33: Honest technical failure on Callback after connecting (`specs/ccdp.md:366, 891-894, 964-966`,
+  // Test 33: Honest technical failure on Callback after connecting (`specs/ccdp.md:368, 893-896, 966-968`,
   // `callback.ts:127-145`, `callback.test.ts:232-239, 386-391`) — asserts MsgCeremonyFailed BEFORE departure!
   run callbackTechnicalFailureTest =
     init
@@ -5381,8 +5726,8 @@ module popup_ccdp {
       .then(appReceive) // CtrlDocumentDeparted
       .expect(popupDoc == DocClosed and popupReturnKind == RetNone and popupEnded and credentialHandoffs.length() == 0 and appOutcome == OutcomeFailed and appConnClosed and inv_all)
 
-  // Test 34: PortKeeper handoff failure BEFORE transfer (`REQ-POPUP-CONT-05`, `connection.ts:977-982`,
-  // `connection.test.ts:1991-2007`): source emits `CtrlDocumentDeparted`, drops return, never navigates!
+  // Test 34: PortKeeper handoff failure BEFORE transfer (`REQ-POPUP-CONT-05`, `connection.ts:1023-1028`,
+  // `connection.test.ts:2195-2211`): source emits `CtrlDocumentDeparted`, drops return, never navigates!
   run proverUnisolatedKeepFailBeforeTransferTest =
     init
       .then(popupSendHandshakeReq).then(openerSendHandshakePort).then(popupVerifyAndEchoPort).then(appCompleteHandshake)
@@ -5396,8 +5741,8 @@ module popup_ccdp {
       .then(appReceive) // CtrlDocumentDeparted
       .expect(popupDoc == DocClosed and popupReturnKind == RetNone and popupEnded and not(swKeeper.present) and appOutcome == OutcomeFailed and appConnClosed and inv_all)
 
-  // Test 35: PortKeeper handoff failure AFTER transfer (`REQ-POPUP-CONT-05`, `connection.ts:997-1011`,
-  // `keeper.ts:149-163, 212-229`): port already transferred so source sends NO `CtrlDocumentDeparted`;
+  // Test 35: PortKeeper handoff failure AFTER transfer (`REQ-POPUP-CONT-05`, `connection.ts:1043-1061`,
+  // `keeper.ts:247-262, 312-329`): port already transferred so source sends NO `CtrlDocumentDeparted`;
   // never navigates to fallback, drops return, and closes popup!
   run proverUnisolatedKeepFailAfterTransferTest =
     init
@@ -5450,7 +5795,7 @@ module popup_ccdp {
       .expect(not(popupStartedSent) and popupEnded and appOutcome == OutcomeFailed and appConnClosed and inv_all)
 
   // Test 38: Application local cancellation with live handle closes popup immediately
-  // (`ceremony.ts:301-310`, `connection.ts:649-665`)
+  // (`ceremony.ts:301-310`, `connection.ts:651-667`)
   run appLocalCancelHandleAliveTest =
     init
       .then(popupSendHandshakeReq).then(openerSendHandshakePort).then(popupVerifyAndEchoPort).then(appCompleteHandshake)
@@ -5458,7 +5803,7 @@ module popup_ccdp {
       .expect(popupDoc == DocClosed and popupEnded and not(appOpenerHandleAlive) and appConnClosed and appOutcome == OutcomeFailed and inv_all)
 
   // Test 39: Application local cancellation with severed handle retains the detached
-  // closing port (`appOpen: true`, `connection.ts:184-194, 653-656`, `connection.test.ts:1413-1435`)
+  // closing port (`appOpen: true`, `connection.ts:186-196, 655-658`, `connection.test.ts:1442-1464`)
   // while `CtrlClosePopup` travels in FIFO order, closing it only on departure!
   run appLocalCancelHandleLostTest =
     init
@@ -5523,9 +5868,9 @@ module popup_ccdp {
       .expect(not(postTerminalDupIgnoredTriggered) and not(proverReturnAdmittedTriggered) and ports.get(3).popupToApp == [] and inv_all)
 
   // Test 42: Live-opener handshake timeout on Prover (`specs/popup-transport.md:364-370`,
-  // `connection.ts:775-787`; silent-opener timeout at `connection.test.ts:2553-2562` and
+  // `connection.ts:775-787`; silent-opener timeout at `connection.test.ts:2770-2779` and
   // `fallback-unavailable` at `:2327-2338`): Prover sends handshake request, live opener
-  // stays silent -> fails locally, closes popup (`prover.ts:248-260`) -> Application detects loss!
+  // stays silent -> fails locally, closes popup (`prover.ts:249-261`) -> Application detects loss!
   run proverLiveOpenerTimeoutFallbackUnavailableTest =
     init
       .then(popupSendHandshakeReq).then(openerSendHandshakePort).then(popupVerifyAndEchoPort).then(appCompleteHandshake)
@@ -5546,7 +5891,7 @@ module popup_ccdp {
 
   // --- Tests 43..50: 100% ALL-Variable Reachability & Direct Initializer Checks! ---
   // Tests 43..48 verify EVERY SINGLE ONE of the 6 `initAtProver` (dip x rk) variants
-  // AND EVERY SINGLE ONE of the 3 `initAtProverReady` (rk) variants against ALL 62
+  // AND EVERY SINGLE ONE of the 3 `initAtProverReady` (rk) variants against ALL 65
   // state variables via `FullSnapshot`; Tests 49..50 exercise `initAtProver` and
   // `initAtProverReady` directly through `loadSnapshot`!
 
@@ -5630,7 +5975,7 @@ module popup_ccdp {
       .expect(currentSnapshot == mkAtProverReadySnapshot(popupReturnKind) and inv_all)
 
   // Test 51: Invalid OAuth return fails ceremony (`OutcomeFailed`, NOT `OutcomeDenied`)
-  // without setting `proverReturnAdmittedTriggered` (`specs/ccdp.md:864-869`)!
+  // without setting `proverReturnAdmittedTriggered` (`specs/ccdp.md:866-871`)!
   run invalidReturnFailsCeremonyTest =
     init
       .then(popupSendHandshakeReq).then(openerSendHandshakePort).then(popupVerifyAndEchoPort).then(appCompleteHandshake)
@@ -5694,5 +6039,62 @@ module popup_ccdp {
       .expect(fallbackUnavailableTriggered and popupEnded and popupDoc == DocProverIsolated and popupPort == -1 and inv_all)
       .then(popupVerifyAndEchoPort)
       .fail()
+
+  // Test 54: Post-#401 per-hop capability non-eviction (`REQ-POPUP-CONT-01`, `SP-POPUP-06`,
+  // `worker.ts:116-198`): rogue same-origin tab attempting to claim without the capability
+  // is rejected and leaves `swKeeper` intact so the genuine replacement still claims and
+  // completes `OutcomeProof`.
+  run rogueClaimWithoutCapabilityRejectedAndHonestClaimsTest =
+    init
+      .then(popupSendHandshakeReq).then(openerSendHandshakePort).then(popupVerifyAndEchoPort).then(appCompleteHandshake)
+      .then(prefetchRegisterAndDispatch).then(prefetchFinish).then(appReceive).then(appNavigateAwayToOAuth(false))
+      .then(oauthRedirectToCallback(RetAccepted))
+      .then(popupSendHandshakeReq).then(openerSendHandshakePort).then(popupVerifyAndEchoPort).then(appCompleteHandshake)
+      .then(callbackHandoffToProver(false))
+      .then(appReceive)
+      .then(proverCheckKeeperEmpty)
+      .then(popupSendHandshakeReq).then(openerSendHandshakePort).then(popupVerifyAndEchoPort).then(appCompleteHandshake)
+      .then(proverUnisolatedKeepAndLeave)
+      .expect(swKeeper.present and swKeeper.claimToken == 1 and popupClaimToken == 1 and inv_all)
+      .then(rogueSameOriginClaimWithoutCapability(0))
+      .expect(swKeeper.present and swKeeper.claimToken == 1 and keeperClaimAudit.justRejected and keeperClaimAudit.rejectedCount == 1 and inv_all)
+      .then(proverFallbackLoad(true))
+      .then(proverIsolatedClaimFromKeeper)
+      .expect(not(swKeeper.present) and popupClaimToken == 0 and keeperClaimAudit.claims.length() == 1 and inv_all)
+      .then(proverEmitStarted)
+      .then(appReceive) // MsgProverFallback
+      .then(appReceive) // MsgProverStarted
+      .then(proverReceiveMsg(true))
+      .then(proverEmitOperationEvent("notary", "started")).then(proverEmitOperationEvent("notary", "finished"))
+      .then(proverEmitOperationEvent("zk", "started")).then(proverEmitOperationEvent("zk", "finished"))
+      .then(appReceive).then(appReceive).then(appReceive).then(appReceive)
+      .then(proverFinishProving(true, true))
+      .then(appReceive)
+      .then(appReceive)
+      .expect(appOutcome == OutcomeProof and appConnClosed and keeperClaimAudit.claims.length() == 1 and keeperClaimAudit.rejectedCount == 1 and inv_all)
+
+  // Test 55: Standalone `@libid/popup` started-port FIFO with rogue wrong-capability
+  // claim rejection (non-eviction) + fresh rotated capability on a second keep hop
+  // (`REQ-POPUP-CONT-01`, `SP-POPUP-06`, `REQ-POPUP-CONT-06`).
+  run transportFifoRogueClaimRejectedThenHonestClaimsTest =
+    initTransportFifo
+      .then(transportEnqueueAuxMessage) // seq 1
+      .then(transportEnqueueAuxMessage) // seq 2
+      .then(transportEnqueueAuxMessage) // seq 3
+      .then(transportStartedPortKeep(2))
+      .expect(swKeeper.present and swKeeper.claimToken == 1 and popupClaimToken == 1 and swKeeper.backlog.length() == 2 and inv_all)
+      .then(rogueSameOriginClaimWithoutCapability(999))
+      .expect(swKeeper.present and swKeeper.claimToken == 1 and swKeeper.backlog.length() == 2 and keeperClaimAudit.justRejected and inv_all)
+      .then(transportEnqueueAuxMessage) // seq 4 while held
+      .then(transportClaimFromKeeper)
+      .expect(not(swKeeper.present) and popupClaimToken == 0 and keeperClaimAudit.claims.length() == 1 and inv_all)
+      .then(transportDeliverAux).then(transportDeliverAux) // 1, 2
+      .then(transportStartedPortKeep(1)) // second hop rotates to fresh claimToken == 2!
+      .expect(swKeeper.present and swKeeper.claimToken == 2 and popupClaimToken == 2 and inv_all)
+      .then(rogueSameOriginClaimWithoutCapability(1)) // stale spent token 1 MUST fail and leave entry held!
+      .expect(swKeeper.present and swKeeper.claimToken == 2 and keeperClaimAudit.rejectedCount == 2 and inv_all)
+      .then(transportClaimFromKeeper)
+      .then(transportDeliverAux).then(transportDeliverAux) // 3, 4
+      .expect(ports.get(1).proverReceivedSeq == [1, 2, 3, 4] and nextClaimToken == 3 and keeperClaimAudit.claims.length() == 2 and inv_all)
 
 }

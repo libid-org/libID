@@ -1,5 +1,5 @@
 // Bounded-depth exhaustive TLC verification wrapper for `popup_ccdp.qnt`.
-// Keeps `popup_ccdp`'s 62-variable state and 53 scripted tests untouched while
+// Keeps `popup_ccdp`'s 65-variable state and 55 scripted tests untouched while
 // letting `quint verify --backend=tlc` exhaustively check `inv_all` over every
 // interleaving up to a fixed step depth across all four entry points.
 //
@@ -37,7 +37,9 @@ module popup_ccdp_bmc {
       popupFallbackDone' = s.popupFallbackDone,
       popupPrefetchWorkerReady' = s.popupPrefetchWorkerReady,
       popupPrefetchSent' = s.popupPrefetchSent, popupStartedSent' = s.popupStartedSent,
-      hsReq' = s.hsReq, nextPortId' = s.nextPortId, ports' = s.ports, swKeeper' = s.swKeeper,
+      hsReq' = s.hsReq, nextPortId' = s.nextPortId,
+      nextClaimToken' = s.nextClaimToken, popupClaimToken' = s.popupClaimToken,
+      ports' = s.ports, swKeeper' = s.swKeeper, keeperClaimAudit' = s.keeperClaimAudit,
       phaseHistory' = s.phaseHistory, proverGateOrigin' = s.proverGateOrigin,
       terminalDeliveryOrigin' = s.terminalDeliveryOrigin,
       appProveSentOrigins' = s.appProveSentOrigins,
@@ -84,7 +86,9 @@ module popup_ccdp_bmc {
       popupFallbackDone' = s.popupFallbackDone,
       popupPrefetchWorkerReady' = s.popupPrefetchWorkerReady,
       popupPrefetchSent' = s.popupPrefetchSent, popupStartedSent' = s.popupStartedSent,
-      hsReq' = s.hsReq, nextPortId' = s.nextPortId, ports' = s.ports, swKeeper' = s.swKeeper,
+      hsReq' = s.hsReq, nextPortId' = s.nextPortId,
+      nextClaimToken' = s.nextClaimToken, popupClaimToken' = s.popupClaimToken,
+      ports' = s.ports, swKeeper' = s.swKeeper, keeperClaimAudit' = s.keeperClaimAudit,
       phaseHistory' = s.phaseHistory, proverGateOrigin' = s.proverGateOrigin,
       terminalDeliveryOrigin' = s.terminalDeliveryOrigin,
       appProveSentOrigins' = s.appProveSentOrigins,
@@ -149,7 +153,9 @@ module popup_ccdp_bmc {
       popupFallbackDone' = s.popupFallbackDone,
       popupPrefetchWorkerReady' = s.popupPrefetchWorkerReady,
       popupPrefetchSent' = s.popupPrefetchSent, popupStartedSent' = s.popupStartedSent,
-      hsReq' = s.hsReq, nextPortId' = s.nextPortId, ports' = s.ports, swKeeper' = s.swKeeper,
+      hsReq' = s.hsReq, nextPortId' = s.nextPortId,
+      nextClaimToken' = s.nextClaimToken, popupClaimToken' = s.popupClaimToken,
+      ports' = s.ports, swKeeper' = s.swKeeper, keeperClaimAudit' = s.keeperClaimAudit,
       phaseHistory' = s.phaseHistory, proverGateOrigin' = s.proverGateOrigin,
       terminalDeliveryOrigin' = s.terminalDeliveryOrigin,
       appProveSentOrigins' = s.appProveSentOrigins,
