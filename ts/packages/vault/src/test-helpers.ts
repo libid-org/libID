@@ -149,6 +149,8 @@ export interface FakeAuthenticatorConfig {
   attestedData?: ((data: Bytes) => Uint8Array) | undefined
   /** Leaves out the user handle where a passkey was asked for by id, as an authenticator may. */
   omitUserHandle?: boolean | 'empty' | undefined
+  /** Signs the same data the same way every time: RFC 6979, and no counter. */
+  deterministic?: boolean | undefined
   /** Override `PublicKeyCredential.getClientCapabilities()['extension:prf']`. */
   clientCapabilityPrf: boolean | undefined
   /** `PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()`; `undefined` lacks it. */
@@ -460,7 +462,7 @@ export class FakeWebAuthn {
       return Promise.reject(new DOMException('No matching credential', 'NotAllowedError'))
     }
 
-    selected.signCount += 1
+    selected.signCount = this.config.deterministic ? 0 : selected.signCount + 1
     const challenge = toBytes(pk.challenge)
     const clientDataJSON = new TextEncoder().encode(
       JSON.stringify({
@@ -482,7 +484,7 @@ export class FakeWebAuthn {
       prehash: true,
       lowS: false,
       format: 'der',
-      extraEntropy: true,
+      extraEntropy: !this.config.deterministic,
     })
 
     const prfInput = extractPrfInput(pk.extensions)

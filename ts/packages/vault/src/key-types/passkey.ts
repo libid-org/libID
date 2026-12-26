@@ -189,7 +189,8 @@ export const passkey: PasskeyKeyType = {
         if (userHandle && !carries(userHandle, record.appData)) {
           throw corrupted(`key ${record.id} does not match the app data in its passkey`)
         }
-        const publicKeys = () => [record.publicKey]
+        // Not that of the record, which may have been edited to fit a signature that repeats.
+        const publicKeys = () => publicKeyCandidates(signedBytes(assertion))
         await also?.unlock(prf, { credentialId, rpId, userHandle, publicKeys })
         return { authenticatorData, clientDataJSON, signature }
       } finally {

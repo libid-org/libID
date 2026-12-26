@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { concatBytes, copyBytes, equalBytes, toBase64Url } from './bytes.js'
 import { type KeyInfo, Lock, type Signature, type UnlockMethod, Vault } from './index.js'
 import { internalsOf } from './lock.js'
+import { publicKeyCandidates, signedBytes } from './key-types/passkey.js'
 import { P256_SPKI_PREFIX } from './p256-spki.js'
 import {
   FakeWebAuthn,
@@ -547,13 +548,16 @@ describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
     const id = copyBytes(added.credentialId)
     added.credentialId.fill(0)
     added.publicKey.fill(0)
+    await vault.delete(added)
     lock.lock()
     await lock.unlock()
     const first = await vault.add('passkey', { unlock: lock })
     first.credentialId.fill(0)
     first.publicKey.fill(0)
     await vault.delete(first)
+    const before = prompts()
     const again = await vault.add('passkey', { unlock: lock })
+    expect(prompts() - before).toBe(0)
     expect(again.credentialId).toEqual(id)
     expect(await signs(lock, again)).toBe(true)
     lock.lock()
@@ -729,6 +733,30 @@ describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
     expect(added.publicKey).toEqual(key.publicKey)
     lock.close()
     device.close()
+  })
+
+  it('takes no word of a stored key for the public key of the passkey', async () => {
+    const name = uniqueDbName('edited-key')
+    const lock = await Lock.open({ name })
+    const vault = new Vault(lock, VAULT)
+    await lock.protect()
+    const key = await vault.add('passkey', { unlock: lock })
+    // A signature that repeats fits the other key it could be from just as well
+    webauthn.config.deterministic = true
+    const candidates = publicKeyCandidates(signedBytes(await vault.sign(key, DIGEST)))
+    const wrong = candidates.find((other) => !equalBytes(other, key.publicKey))
+    await putRawKey(name, {
+      ...((await readRawKey(name, VAULT, key.id)) as object),
+      publicKey: wrong,
+    })
+    lock.lock()
+    await vault.sign(key, DIGEST, { unlock: lock })
+    const elsewhere = await new Vault(lock, 'elsewhere').add('passkey', { unlock: lock })
+    expect(elsewhere.publicKey).toEqual(key.publicKey)
+    await expect(vault.add('passkey', { unlock: lock })).rejects.toMatchObject({
+      code: 'corrupted',
+    })
+    lock.close()
   })
 
   it('says that adding was cancelled, whenever the lock is locked', async () => {
