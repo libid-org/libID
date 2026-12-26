@@ -528,14 +528,16 @@ lists differently go in a separate ceremony.
   Consumer; and an entry under `libid.operations` selects no effect
   (REQ-COMMON-01A). Chain profiles make two exceptions: the EVM WebWallet's
   `WalletRegistry` selects its entry by chain (REQ-CHAIN-07E), and the
-  candidates of the EVM bind call are under two domains (REQ-CHAIN-07M).
+  candidates of the EVM bind call are under two domains, one of them
+  selected by chain (REQ-CHAIN-07M).
 - REQ-COMMON-01J (upholds SP-BIND-01):
   The Consumer MUST apply only its own entry. The Consumer decodes the
   whole list only to check its encoding under REQ-COMMON-01H and to read
   the domains that REQ-COMMON-01I needs. The
   Consumer MUST NOT interpret or act on any other entry. Necessity: an entry's `data` and its meaning belong to the
-  Consumer that owns its domain. Chain profiles REQ-CHAIN-07E makes one
-  exception: `WalletRegistry` reads the chain in each candidate's `data`.
+  Consumer that owns its domain. Chain profiles REQ-CHAIN-07E and
+  REQ-CHAIN-07M make one exception: `WalletRegistry` and the EVM bind call
+  read the chain in the `data` of the entries they select by chain.
 - REQ-COMMON-01K (upholds SP-BIND-01):
   The Consumer MUST accept both its own domain with its data and an
   Operation List. Every Consumer fixes `libid.operations`. The Consumer
@@ -555,8 +557,9 @@ lists differently go in a separate ceremony.
   apply under the same domain makes it reject the list, and one under
   another of its domains never runs once the first spends the digest; and
   every entry's `data` becomes public, and appliable by others, wherever
-  any entry is submitted. Chain profiles REQ-CHAIN-07E makes one exception:
-  one entry for `WalletRegistry` for each Consumer Chain.
+  any entry is submitted. Chain profiles REQ-CHAIN-07E and REQ-CHAIN-07M
+  make one exception: one entry for `WalletRegistry`, and one under
+  `libid.bind-wallet`, for each Consumer Chain.
 - REQ-COMMON-01M (upholds SP-BIND-01):
   The Application that composes an Operation List MUST show the user every
   entry, naming the Consumer it is for and the effect its `data`

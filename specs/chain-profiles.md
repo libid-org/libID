@@ -484,95 +484,107 @@ a record right.
 ### 3.6 Binding a handle to the identity's wallet
 
 `libid.bind-wallet` is a second transaction kind of the bind calls of
-[platform ceremonies](platform-ceremonies.md) §2.1b: it binds the proven
-identity to its current wallet, whichever that is. Its Authorized
-Transaction Data names the `WalletRegistry` that says so:
+[platform ceremonies](platform-ceremonies.md) §2.1b: on one Consumer Chain,
+it binds the proven identity to its current wallet there, whichever that is.
+Its Authorized Transaction Data names the chain and the `WalletRegistry`
+that says so:
 
 ```text
-data = abi.encode(address walletRegistry)
+data = abi.encode(uint256 chainId, address walletRegistry)
 ```
 
 - REQ-CHAIN-07L (upholds SP-BIND-01, SP-REPLAY-01):
   A Consumer that owns `libid.bind-identity` and is configured with a
   `WalletRegistry` MUST also accept a bind call under `libid.bind-wallet`,
   as an exception to platform REQ-PLAT-08P. The Consumer MUST reject the
-  call unless `walletRegistry` is the address it is configured with; without
-  one, it MUST reject every such call. The Consumer MUST let anyone read the
-  address it is configured with. The Consumer MUST take as the target the
+  call unless `chainId` is its own chain (REQ-CHAIN-07A) and
+  `walletRegistry` is the address it is configured with; without one, it
+  MUST reject every such call. The Consumer MUST take as the target the
   identity's current wallet, read from that `WalletRegistry` in the same
   call, and MUST reject the call unless the Transaction Author is the
   target. The Consumer MUST reject the call when the id node has an owner
   other than the Transaction Author. Every other rule of a bind call applies
   unchanged. Necessity: an Application that asks for a login before it knows
-  who signs in cannot name the target. The address in the data keeps a
-  Consumer configured with another registry from choosing another target,
-  and an Application that can read it knows on which chains an entry binds
-  (REQ-CHAIN-07N). An id node that has an owner moves only under an entry
-  that names the new address, so a wallet that entered the record by a link
-  the user was tricked into cannot take an identity that is bound.
+  who signs in cannot name the target. An identity can have a different
+  wallet on each chain, and they can have different controllers, so a proof
+  for one chain must not bind on another (common REQ-COMMON-01C). The
+  address in the data keeps a Consumer configured with another registry from
+  choosing another target. An id node that has an owner moves only under an
+  entry that names the new address, so a wallet that entered the record by a
+  link the user was tricked into cannot take an identity that is bound.
 - REQ-CHAIN-07M (upholds SP-BIND-01, SP-REPLAY-01):
   In an Operation List, the candidates of a bind call are the entries under
-  `libid.bind-identity` and `libid.bind-wallet` together, as an exception to
-  common REQ-COMMON-01I. The Consumer MUST reject the list unless it holds
-  exactly one. Necessity: both entries bind the same identity and spend the
-  same digest, so whoever submits first would choose between them.
+  `libid.bind-identity`, and the entries under `libid.bind-wallet` whose
+  `data` starts with the Consumer's own chain identifier, as an exception to
+  common REQ-COMMON-01I. The Consumer reads that first word to find them, as
+  an exception to common REQ-COMMON-01J. The Consumer MUST reject the list
+  unless it holds exactly one candidate. The Application MAY place one entry
+  under `libid.bind-wallet` for each Consumer Chain, as an exception to
+  common REQ-COMMON-01L. The Application MUST NOT place two that name the
+  same chain. An entry under `libid.bind-identity` names no chain, so it is
+  a candidate on every chain, and a list that also has an entry under
+  `libid.bind-wallet` is rejected on the chain that entry names. Necessity:
+  one login can bind an identity on several chains, and each Consumer
+  applies only the entry for its own. Two candidates would bind the same
+  identity and spend the same digest, so whoever submits first would choose
+  between them.
 - REQ-CHAIN-07N (upholds SP-BIND-01):
   Before the Application gives any other party a Submission with an entry
   that names no wallet (REQ-CHAIN-07F) or an entry under
-  `libid.bind-wallet`, it MUST read the identity's current wallet on the
-  Consumer Chain it submits to. For an entry under `libid.bind-wallet`, the
-  Application MUST also read it on every other Consumer Chain where the
-  entry can bind: each chain whose Consumer of `libid.bind-identity` is
-  configured with a `WalletRegistry` at the address the entry names, and
-  each chain that does not answer which address that is. The Application
-  MUST NOT give the Submission to any other party unless it has read each of
-  these wallets, and each is the identity's factory wallet at salt 0 on its
-  chain, or one the user confirms as theirs.
+  `libid.bind-wallet`, it MUST read the identity's current wallet on every
+  Consumer Chain that such an entry names, not only on the one where the
+  Submission is used first. The Application MUST NOT give the Submission to
+  any other party unless it has read each of these wallets, and each is the
+  identity's factory wallet at salt 0 on its chain, or one the user confirms
+  as theirs.
 
   The Application MUST NOT place an entry under `libid.bind-wallet` beside
-  an `add-session` entry that names a wallet other than the identity's
-  current one on that entry's chain. The Application MUST NOT give any other
-  party a Submission that has both. To bind to the wallet such a login
-  names, the Application names it under `libid.bind-identity`.
+  an entry for the same chain that is under `libid.webwallet.link-identity`
+  or `libid.webwallet.remove-sessions`, or that is under
+  `libid.webwallet.add-session` and names a wallet other than the identity's
+  current one there. The Application MUST NOT give any other party a
+  Submission that has such a pair. To bind to the wallet that the link or
+  the login names, the Application names it under `libid.bind-identity`.
+  After a removal, it binds in a second ceremony, once the removal has
+  landed. The sessions that the removal ends can also use an entry under
+  `libid.bind-identity` that names their wallet, so common REQ-COMMON-01L
+  keeps that one out of the list too.
 
   These rules bind the Application operator, as platform REQ-PLAT-03A does.
   Necessity: what the user approved before the ceremony (common
   REQ-COMMON-01M) could not name the wallet, a link the user was tricked
-  into can have made it someone else's, and no Consumer can tell. An entry
-  under `libid.bind-wallet` names no chain, so the current wallet on any of
-  those chains can use it once it is public. And until a login that moves
-  the identity lands, that entry binds to the wallet the person is leaving,
-  which can be the one at salt 0 and can have a session of someone else.
+  into can have made it someone else's, and no Consumer can tell. The first
+  use on one chain makes every entry public, so the current wallet on each
+  other chain can use its own at once. An entry under `libid.bind-wallet`
+  binds to the wallet that is current when it is used, which can be the one
+  at salt 0 and can have a session of someone else. Beside a login that
+  moves the identity, that is the wallet the person is leaving, until the
+  login lands. Beside a link, it is any other wallet in the record, and the
+  link is then rejected; when the record has none, whoever has an unused
+  login of the identity can open the wallet at salt 0 and use the entry
+  there. Beside a removal, it is the wallet whose sessions the removal ends,
+  and until it lands they still sign. A pair for two different chains adds
+  no gap: a link, a login or a removal on one chain leaves the record and
+  the sessions on another as they are.
 
-A `libid.bind-wallet` entry names no chain. On each chain where it can bind,
-it binds the identity to the current wallet the identity has there. The
-premise of common REQ-COMMON-01C, one controller on every chain, does not
-hold for those wallets. What limits the entry instead is that on each chain
-only the current wallet can submit it, and that it takes no id node another
-address owns.
-
-To know which chains count, the Application operator goes through the
-Consumer Chains where that Consumer is deployed and reads its
-`WalletRegistry` address on each (REQ-CHAIN-07L). A chain counts when it is
-the address in the entry. A Consumer configured with another one, or with
-none, does not count, and neither does one that has no such read, because it
-accepts no entry under `libid.bind-wallet`. A chain that does not answer is
-unknown, and until it does the Submission stays with the Application. An
-operator that cannot read every chain leaves the entry out: the Application
-asks for the login alone, and then binds in a second ceremony under
-`libid.bind-identity`, which names the wallet.
-
-A record or a configuration can still change between these reads and the end
-of the proof's validity. The risks that this section and §3.5 leave to the
-user are in libID-contracts `solidity/contracts/wallet/README.md`, "Accepted
-risks".
+A record can still change between these reads and the end of the proof's
+validity. The risks that this section and §3.5 leave to the user are in
+libID-contracts `solidity/contracts/wallet/README.md`, "Accepted risks".
 
 Conformance vector:
 
 ```text
 libid.bind-wallet = 0x9d9d9a9d80111c2012adacfe41c36b343047224ce9be0f5bbe63572590a6280f
-data              = entry 0 data of the §3.3 vector, for walletRegistry 0x1111…1111
+chainId           = 8453
+walletRegistry    = 0x0000000000000000000000000000000000009abc
+
+data =
+  w0  0000000000000000000000000000000000000000000000000000000000002105
+  w1  0000000000000000000000000000000000000000000000000000000000009abc
 ```
+
+The same vector is in libID-contracts
+`solidity/contracts/wallet/test/fixtures/direct-execute-vector.json`.
 
 ## 4. Conformance tests
 
@@ -654,28 +666,37 @@ data              = entry 0 data of the §3.3 vector, for walletRegistry 0x1111�
   A bind call under `libid.bind-wallet` from the identity's current wallet
   binds the identity to it, alone and from an Operation List that also
   carries an `add-session` entry naming no wallet. From another address it
-  is rejected. It is rejected when the data names another registry or the
-  zero address, when the Consumer is configured with none, and when another
-  address owns the id node; a `libid.bind-identity` entry then binds. A list
-  with an entry under each bind domain, or two under `libid.bind-wallet`, is
-  rejected. Anyone can read the registry address a Consumer is configured
-  with. The §3.6 vector's domain and data reproduce.
+  is rejected. It is rejected when the data names another chain, another
+  registry or the zero address, when the data is not exactly a chain
+  identifier and an address, when the Consumer is configured with no
+  registry, and when another address owns the id node; a
+  `libid.bind-identity` entry then binds.
+
+  The Consumer is deployed on Consumer Chains A and B. A list with an entry
+  under `libid.bind-wallet` for each binds once at each. At A, a list whose
+  only bind entry is under `libid.bind-wallet` and names B is rejected, and
+  so is a list with two such entries naming A. A list with an entry under
+  `libid.bind-identity` and one under `libid.bind-wallet` naming B is
+  rejected at B, and at A it binds the address it names. The §3.6 vector's
+  domain and data reproduce.
 - TEST-CHAIN-14 (exercises REQ-CHAIN-07D, REQ-CHAIN-07K, REQ-CHAIN-07N):
   An Application whose login resolves to a wallet other than the identity's
   factory wallet at salt 0 gives the Submission to no other party until the
   user confirms that wallet, and names no submitter that relays calls from
   any caller. It puts no other entry beside a release.
 
-  With an entry under `libid.bind-wallet`, the Application also gives the
-  Submission to no other party while, on a second Consumer Chain whose
-  Consumer is configured with the `WalletRegistry` the entry names, the
-  identity's current wallet cannot be read, or is neither its factory wallet
-  at salt 0 there nor one the user confirmed. The same holds while that
-  chain does not answer which registry its Consumer has. A second chain
-  whose Consumer is configured with another registry, or with none, does not
-  hold the Submission back.
+  With an entry for each of two Consumer Chains that names no wallet or is
+  under `libid.bind-wallet`, the Application gives the Submission to no
+  other party, for use on either chain, while the identity's current wallet
+  on either chain cannot be read, or is neither its factory wallet at salt 0
+  there nor one the user confirmed. A chain that no such entry names does
+  not hold the Submission back.
 
-  An Application whose login names a wallet other than the identity's
-  current one puts no entry under `libid.bind-wallet` in the list, and gives
-  no other party a Submission that has both. Verification: Application
-  tests.
+  An Application puts no entry under `libid.bind-wallet` in a list with a
+  link, with a removal, or with a login that names a wallet other than the
+  identity's current one, when both are for the same chain, and gives no
+  other party a Submission that has such a pair. A list can carry a link, a
+  removal or such a login for one chain and an entry under
+  `libid.bind-wallet` for another. In a list with a removal it puts no entry
+  under `libid.bind-identity` that names the removal's wallet. Verification:
+  Application tests.
