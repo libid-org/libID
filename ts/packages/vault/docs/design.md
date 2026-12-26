@@ -115,11 +115,12 @@ independently audited):
 | **Protected storage sealing** | Hybrid `ECDH P-256 + ML-KEM-768` | Pure P-256 ECIES; or symmetric key + staging queue | Pure P-256 is vulnerable to harvest-now-decrypt-later quantum attacks on stored `ml-dsa-65` keys. A symmetric-only key cannot seal new keys while locked without an unencrypted or differently keyed staging area. Hybrid KEM gives quantum resistance + classical hardening + lock-free generation; trade-off is ~1.1 KB per key ciphertext and re-sealing on `protect()`. |
 | **secp256k1 digest & recovery** | Default SHA-256 + optional `{ prehashed: true }` (32B); always returns `{ bytes, recovery }` | Always SHA-256 without recovery id; or always requiring 32B digest | Supports Ethereum `keccak256` + `ecrecover` without Vault knowing about keccak/Ethereum, while preserving polymorphic `vault.sign(anyKey, arbitraryBytes)`. |
 | **Replaced lock** | Pin one lock per `Lock` object by its `id` and wrapping public key; reopen if it changes | Adopt a new lock; or pin the whole header | A new lock may as well be an attacker's. Pinning the whole header would make every other tab reopen whenever an unlock method is added, and gains nothing: an edited method unlocks nothing. Trade-off: after another tab wipes and re-protects, this tab has to be reopened. |
-| **Before protection** | Generate and store keys, but sign nothing | Store nothing before `protect()` (`requireProtection` does that); or sign as well | An app can register a key without a prompt, before the user has decided to stay. Refusing to sign keeps it from becoming a way of working. Trade-off: that first key was readable in the profile until `protect()`. |
+| **Before protection** | Generate and store keys, but sign nothing | Store no private key before `protect()` (`requireProtection` does that); or sign as well | An app can register a key without a prompt, before the user has decided to stay. Refusing to sign keeps it from becoming a way of working. Trade-off: that first key was readable in the profile until `protect()`. |
 | **Unlocking without a passkey** | Password, stretched with Argon2id and an HMAC under a browser-held key | PBKDF2 from WebCrypto | PBKDF2 needs no JavaScript hash, but is far cheaper to guess on GPUs. Trade-off: about half a second per unlock, and longer on slow phones. |
 | **Password strength** | Any password that is not empty | Minimum length or a strength estimate | Rules belong where the user is asked, with the wording and the reason. |
 | **Concurrency** | Optimistic retry over single IndexedDB transactions | Web Locks API | IndexedDB transactions already serialize storage mutations and avoid holding locks across user-interactive WebAuthn prompts. Trade-off: wasted crypto work under rare concurrent races. |
-| **Vaults and locks** | A `Lock` with any number of vaults, in one database | A database for each vault, which refers to a lock in another | IndexedDB has no transaction across databases, so `protect()`, `wipe()`, and storing a passkey that is a key and an unlock method could stop halfway, and a vault could be left with a lock that is gone. Trade-off: a vault cannot move to another lock. |
+| **Vaults and locks** | A `Lock` with any number of vaults, in one database | A database for each vault, which refers to a lock in another | IndexedDB has no transaction across databases, so `protect()` and `wipe()` could stop halfway, and a vault could be left with a lock that is gone. Trade-off: a vault cannot move to another lock. |
+| **One passkey that unlocks and signs** | `generate()` it in a vault, then give it to `protect()` | `protect()` that also stores its passkey as a key | Protecting a lock and adding a key are different things, which a user may want apart, and the lock knows nothing of keys this way. Trade-off: one more prompt for who wants both. |
 | **Key types** | Registry in `key-types.ts` (`KeyType` contract) | Core `switch (type)` | Adding `ml-dsa-44`, `ml-dsa-87`, or another scheme is a local addition with zero core edits (enforced by unit test in `src/vault.test.ts`). |
 
 ## Known limits
@@ -133,8 +134,8 @@ independently audited):
   the only way to start over.
 - **Not tried on real devices:** how long Argon2id takes on phones, and whether
   Safari still accepts the click after it when `addUnlockMethod()` creates a
-  passkey from a password, or a third prompt when it proves one passkey and adds
-  an existing one. If not, it fails with `cancelled` and changes nothing.
+  passkey from a password, or a third prompt when it proves one
+  passkey and creates another on a security key. If not, it fails with `cancelled` and changes nothing.
 - **Orphan credentials at passkey providers:** `vault.delete()` on a passkey
   key, `wipe()` while locked, wiping the lock or removing an unlock passkey
   through a `Lock` object that neither created that passkey nor unlocked with
@@ -142,8 +143,7 @@ independently audited):
   created, or a `generate('passkey')` that fails after its prompt, leave a
   credential at the user's authenticator/provider (relevant to YubiKey
   resident-key slot limits). So does everything done with a passkey that also
-  signs (§2.3), but for the `protect()` or `addUnlockMethod()` that failed to
-  store it. Otherwise, after a failed `protect()`, `removeUnlockMethod()`, or a
+  signs (§2.3). Otherwise, after a failed `protect()`, `removeUnlockMethod()`, or a
   `wipe()` while unlocked, Vault asks for its removal through the WebAuthn
   Signal API where the browser has it. Unlock passkeys include their creation
   date to help users distinguish active from stale credentials.

@@ -22,7 +22,7 @@ export type VaultErrorCode =
   | 'protected'
   /**
    * The lock is not protected yet: there is nothing to unlock, and its vaults sign nothing with the
-   * keys they store. With `requireProtection` they store none either.
+   * keys they store. With `requireProtection` they store none either, but for passkeys.
    */
   | 'unprotected'
   /** The only unlock method left cannot be removed. */

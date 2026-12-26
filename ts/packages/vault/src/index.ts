@@ -16,5 +16,5 @@ export type {
   UnreadableKey,
 } from './keys.js'
 export { Lock, type LockState, type OpenOptions, type UnlockMethodInfo } from './lock.js'
-export type { UnlockMethod, UnlockPasskeyKey } from './unlock-method.js'
+export type { UnlockMethod } from './unlock-method.js'
 export { Vault } from './vault.js'

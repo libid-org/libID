@@ -1,22 +1,10 @@
 import { type Bytes, copyBytes, encodeUtf8, isUint8Array } from './bytes.js'
-import { type AddOptions, type GenerateOptions, readKeyOptions } from './keys.js'
-import { isVaultName } from './records.js'
-
-/** Which vault an unlock passkey is a signing key in. */
-export type UnlockPasskeyKey = { readonly vault: string } & (
-  | (GenerateOptions<'passkey'> & { readonly existing?: false })
-  | (AddOptions & {
-      /**
-       * Have the user pick a passkey this vault had before, on this device or another one, instead
-       * of creating one. Takes a second prompt unless the vault already stores it.
-       */
-      readonly existing: true
-    })
-)
+import type { PasskeyPart } from './key-types/passkey.js'
+import { isRpId } from './webauthn.js'
 
 /**
  * A way to open a lock: what `protect()` and `addUnlockMethod()` set up, and `unlock()` asks for.
- * `external` and `key` only matter when it is set up.
+ * `external` and `use` only matter when it is set up.
  */
 export type UnlockMethod =
   | {
@@ -27,10 +15,10 @@ export type UnlockMethod =
        */
       readonly external?: boolean
       /**
-       * Also store the passkey as a signing key, so that one passkey does both. Without it the
-       * passkey only unlocks, and can never become a key.
+       * Unlock with this passkey, which a vault has as a key, instead of creating one that only
+       * unlocks and can never be a key. Both uses go on without the other.
        */
-      readonly key?: UnlockPasskeyKey
+      readonly use?: Pick<PasskeyPart, 'credentialId' | 'rpId'>
     }
   | {
       readonly type: 'password'
@@ -47,12 +35,7 @@ export type UnlockRequest =
   | {
       readonly type: 'passkey'
       readonly external: boolean
-      readonly key?: {
-        readonly vault: string
-        readonly label?: string
-        readonly appData?: Bytes
-        readonly existing: boolean
-      }
+      readonly use?: { readonly credentialId: Bytes; readonly rpId: string }
     }
   | { readonly type: 'password'; readonly password: Bytes }
 
@@ -64,14 +47,16 @@ export function readUnlockMethod(value: unknown): UnlockRequest {
   if (type !== 'passkey' && type !== 'password') {
     throw new TypeError(`Unknown unlock method: ${String(type)}`)
   }
-  const allowed = type === 'passkey' ? ['external', 'key'] : ['password']
+  const allowed = type === 'passkey' ? ['external', 'use'] : ['password']
   for (const key of Object.keys(options)) {
     if (!allowed.includes(key)) throw new TypeError(`Unknown option of a ${type}: ${key}`)
   }
   if (type === 'passkey') {
-    const { external = false, key } = options
+    const { external = false, use } = options
     if (typeof external !== 'boolean') throw new TypeError('external must be a boolean')
-    return { type, external, ...(key !== undefined && { key: readPasskeyKey(key) }) }
+    if (use === undefined) return { type, external }
+    if (external) throw new TypeError('external is only for a new passkey')
+    return { type, external, use: readUse(use) }
   }
   const { password } = options
   let bytes: Bytes
@@ -82,12 +67,10 @@ export function readUnlockMethod(value: unknown): UnlockRequest {
   return { type, password: bytes }
 }
 
-function readPasskeyKey(value: unknown): NonNullable<(UnlockRequest & { type: 'passkey' })['key']> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new TypeError('key must be an object')
+function readUse(value: unknown): NonNullable<(UnlockRequest & { type: 'passkey' })['use']> {
+  const { credentialId, rpId } = (value ?? {}) as Record<string, unknown>
+  if (!isUint8Array(credentialId) || !isRpId(rpId)) {
+    throw new TypeError('use must be the KeyInfo of a passkey')
   }
-  const { vault, existing = false, ...options } = value as Record<string, unknown>
-  if (!isVaultName(vault)) throw new TypeError('key.vault must be a valid vault name')
-  if (typeof existing !== 'boolean') throw new TypeError('key.existing must be a boolean')
-  return { vault, existing, ...readKeyOptions(options, !existing) }
+  return { credentialId: copyBytes(credentialId), rpId }
 }

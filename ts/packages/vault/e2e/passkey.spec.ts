@@ -453,17 +453,27 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
       })
 
     await open('a.wallet.localhost')
-    await run((v) =>
-      v.protect({
-        type: 'passkey',
-        key: { vault: 'passkeys', label: '@alice', appData: new Uint8Array(40).fill(7) },
+    await run((v, Vault) =>
+      new Vault(v, 'passkeys').generate('passkey', {
+        label: '@alice',
+        appData: new Uint8Array(40).fill(7),
       }),
     )
     const original = await signs()
     expect(original).toMatchObject({ valid: true, appData: Array(40).fill(7) })
+    const protect = () =>
+      run(async (v, Vault) => {
+        const [use] = (await new Vault(v, 'passkeys').list()).keys
+        if (use?.type !== 'passkey') throw new Error('No passkey is stored')
+        await v.protect({ type: 'passkey', use })
+        v.lock()
+        await v.unlock()
+      })
+    await protect()
 
     await open('b.wallet.localhost')
-    await run((v) => v.protect({ type: 'passkey', key: { vault: 'passkeys', existing: true } }))
+    await run((v, Vault) => new Vault(v, 'passkeys').add('passkey'))
+    await protect()
     expect(await signs()).toEqual(original)
     const states = await run(async (v, Vault) => {
       const key = await new Vault(v, 'device').generate('ed25519')

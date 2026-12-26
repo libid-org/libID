@@ -2,7 +2,6 @@ import { argon2idAsync } from '@noble/hashes/argon2.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { type Bytes, concatBytes, copyBytes, encode, equalBytes, wipeBytes } from './bytes.js'
 import { VaultError, webCryptoError } from './errors.js'
-import { DEFAULT_PASSKEY_NAME, newPasskeyKey, passkeyUserId } from './key-types/passkey.js'
 import { P256_ECDH } from './p256-spki.js'
 import {
   AES_GCM_256,
@@ -14,7 +13,6 @@ import {
   type WrappingPrivateKey,
 } from './seal.js'
 import type {
-  NewKey,
   PasskeyIdentity,
   PasswordIdentity,
   PromptContext,
@@ -22,7 +20,6 @@ import type {
   StoredUnlockMethod,
   UnlockIdentity,
 } from './types.js'
-import type { UnlockRequest } from './unlock-method.js'
 import { HEADER_VERSION, UNLOCK_METHOD_VERSION } from './versions.js'
 import {
   creationOptions,
@@ -67,7 +64,7 @@ const KEK_P256_INFO = encode(DOMAIN_KEK_P256)
 const KEK_MLKEM_INFO = encode(DOMAIN_KEK_MLKEM)
 
 /** Has a passkey return its secret for the lock `lockId`. */
-export function prfExtension(lockId: Bytes): PrfExtensionInput {
+function prfExtension(lockId: Bytes): PrfExtensionInput {
   return { prf: { eval: { first: encode(DOMAIN_UNLOCK, lockId) } } }
 }
 
@@ -75,11 +72,6 @@ export function prfExtension(lockId: Bytes): PrfExtensionInput {
 export interface UnlockSecret<Identity extends UnlockIdentity = UnlockIdentity> {
   readonly identity: Identity
   readonly secret: CryptoKey
-}
-
-/** A new unlock method, and the key to store with it if its passkey is one too. */
-export interface NewUnlockMethod extends UnlockSecret {
-  readonly key?: NewKey
 }
 
 /** Result of an unlock passkey assertion prompt. */
@@ -130,7 +122,7 @@ export async function presentUnlockPasskey(
 }
 
 /** Has a passkey with PRF output `result` unlock, and wipes that. */
-export async function passkeySecret(
+async function passkeySecret(
   credentialId: Bytes,
   rpId: string,
   result: unknown,
@@ -143,8 +135,7 @@ export async function passkeySecret(
       v: UNLOCK_METHOD_VERSION,
       type: 'passkey',
       salt: randomBytes(SALT_LENGTH),
-      // Copied, as the app gets these bytes too if the passkey is a key.
-      credentialId: copyBytes(credentialId),
+      credentialId,
       rpId,
     },
     secret: await importPrfSecret(result),
@@ -153,27 +144,23 @@ export async function passkeySecret(
 
 /**
  * Creates a new discoverable unlock passkey with PRF enabled, on this device or, with `external`,
- * on a phone or a security key. With `key` it is a signing key of that vault too.
+ * on a phone or a security key. Its user handle says for good that it does nothing else.
  * Starts `credentials.create()` before its first await; verifies UV in attestation data;
  * runs a follow-up assertion if the authenticator reports `prf.enabled === true` without an inline result.
  * A passkey that turns out unusable is reported to its provider as unknown. `ask` is
  * `secondPrompt` when another passkey prompt came right before.
  */
 export async function createUnlockPasskey(
-  { external, key }: UnlockRequest & { type: 'passkey' },
+  external: boolean,
   lockId: Bytes,
   context: PromptContext,
   ask: typeof prompt = prompt,
-): Promise<NewUnlockMethod> {
+): Promise<UnlockSecret<PasskeyIdentity>> {
   const { rpId, signal } = context
   const publicKey = creationOptions({
     rpId,
-    userId: key
-      ? passkeyUserId(key.vault, key.appData)
-      : concatBytes(UNLOCK_MARK, randomBytes(USER_ID_RANDOM_LENGTH)),
-    name: key
-      ? (key.label ?? DEFAULT_PASSKEY_NAME)
-      : `Vault unlock (${new Date().toISOString().slice(0, 10)})`,
+    userId: concatBytes(UNLOCK_MARK, randomBytes(USER_ID_RANDOM_LENGTH)),
+    name: `Vault unlock (${new Date().toISOString().slice(0, 10)})`,
     extensions: prfExtension(lockId),
     authenticatorAttachment: external ? 'cross-platform' : 'platform',
   })
@@ -182,30 +169,36 @@ export async function createUnlockPasskey(
     signal,
   )
   const prf = credential instanceof PublicKeyCredential ? readPrfExtension(credential) : undefined
-  let result: unknown = prf?.results?.first
+  const result: unknown = prf?.results?.first
   // Read ahead of the checks, so that a passkey failing them can be forgotten.
   const created =
     credential instanceof PublicKeyCredential ? new Uint8Array(credential.rawId) : undefined
   try {
-    const { credentialId, publicKey } = readCreatedCredential(
-      credential,
-      rpId,
-      'The unlock passkey',
-    )
-    const newKey = key && newPasskeyKey(publicKey(), { credentialId, rpId, appData: key.appData })
+    const { credentialId } = readCreatedCredential(credential, rpId, 'The unlock passkey')
     if (result === undefined && prf?.enabled === true) {
-      const second = await assertUnlock([credentialId], lockId, context, secondPrompt)
-      result = second.result
-      if (!equalBytes(second.credentialId, credentialId)) {
-        throw new VaultError('unavailable', 'The second prompt was answered by another passkey')
-      }
+      return await unlockWithPasskey(credentialId, lockId, context, secondPrompt)
     }
-    return { ...(await passkeySecret(credentialId, rpId, result)), ...(newKey && { key: newKey }) }
+    return await passkeySecret(credentialId, rpId, result)
   } catch (error) {
     wipePrfResult(result)
     if (created) forgetCredential(rpId, created)
     throw error
   }
+}
+
+/** Has the passkey `credentialId` unlock the lock `lockId`. Starts its prompt before any await. */
+export async function unlockWithPasskey(
+  credentialId: Bytes,
+  lockId: Bytes,
+  context: PromptContext,
+  ask: typeof prompt,
+): Promise<UnlockSecret<PasskeyIdentity>> {
+  const answer = await assertUnlock([credentialId], lockId, context, ask)
+  if (!equalBytes(answer.credentialId, credentialId)) {
+    wipePrfResult(answer.result)
+    throw new VaultError('unavailable', 'The prompt was answered by another passkey')
+  }
+  return passkeySecret(credentialId, context.rpId, answer.result)
 }
 
 /** Sets up `password` as a new unlock method. */

@@ -22,12 +22,9 @@ import {
   MIN_AUTHENTICATOR_DATA_LENGTH,
   matchesRpIdHash,
   noUserVerification,
-  type PrfExtensionInput,
   prompt,
   readCreatedCredential,
-  readPrfExtension,
   secondPrompt,
-  wipePrfResult,
 } from '../webauthn.js'
 import { parsePrehashed } from './prehashed.js'
 
@@ -38,7 +35,7 @@ const VAULT_MARK_LENGTH = 16
 const USER_ID_RANDOM_LENGTH = 8
 const ADD_CHALLENGE_LENGTH = 32
 /** What a passkey is called at its provider unless the app labels it. */
-export const DEFAULT_PASSKEY_NAME = 'Vault key'
+const DEFAULT_PASSKEY_NAME = 'Vault key'
 /** What is left of the 64 bytes that WebAuthn §5.4.3 allows a user handle. */
 export const MAX_APP_DATA_LENGTH = 64 - VAULT_MARK_LENGTH - USER_ID_RANDOM_LENGTH
 // Authenticators may emit high-S ECDSA signatures; ES256 hashes the signed bytes with SHA-256.
@@ -167,56 +164,33 @@ export const passkey: PasskeyKeyType = {
 
   reseal: async () => undefined,
 
-  add: (vault, context) => presentPasskey(vault, context),
+  add: presentPasskey,
 }
 
-/**
- * Has the user pick a passkey of `vault`, which `credentials.get()` finds without knowing its id.
- * `prf` is the PRF output if `extensions` ask for it, for the caller to wipe. `ask` is
- * `secondPrompt` when another passkey prompt came right before.
- */
-export async function presentPasskey(
+/** Has the user pick a passkey of `vault`, which `credentials.get()` finds without knowing its id. */
+async function presentPasskey(
   vault: string,
   { rpId, signal: closing }: PromptContext,
-  extensions?: PrfExtensionInput,
-  ask: typeof prompt = prompt,
-): Promise<PresentedKey<PasskeyPart> & { readonly prf: unknown }> {
+): Promise<PresentedKey<PasskeyPart>> {
   const challenge = randomChallenge()
-  const answer = await ask(
+  const answer = await prompt(
     (signal) =>
       navigator.credentials.get({
-        publicKey: {
-          rpId,
-          challenge,
-          userVerification: 'required',
-          ...(extensions && {
-            extensions: extensions as unknown as AuthenticationExtensionsClientInputs,
-          }),
-        },
+        publicKey: { rpId, challenge, userVerification: 'required' },
         signal,
       }),
     closing,
   )
-  const prf: unknown =
-    answer instanceof PublicKeyCredential ? readPrfExtension(answer)?.results?.first : undefined
-  let first: Assertion
-  let userHandle: Bytes
-  try {
-    first = readAssertion(answer)
-    userHandle = first.userHandle ?? new Uint8Array()
-    if (!equalBytes(userHandle.subarray(0, VAULT_MARK_LENGTH), vaultMark(vault))) {
-      throw new VaultError('not-found', 'The presented passkey does not belong to this vault')
-    }
-    failAdd(checkAssertion(first, first.credentialId, challenge, rpId, 'The presented passkey'))
-  } catch (error) {
-    wipePrfResult(prf)
-    throw error
+  const first = readAssertion(answer)
+  const userHandle = first.userHandle ?? new Uint8Array()
+  if (!equalBytes(userHandle.subarray(0, VAULT_MARK_LENGTH), vaultMark(vault))) {
+    throw new VaultError('not-found', 'The presented passkey does not belong to this vault')
   }
+  failAdd(checkAssertion(first, first.credentialId, challenge, rpId, 'The presented passkey'))
   const { credentialId } = first
   const carried = readAppData(userHandle)
   const appData = carried.byteLength > 0 ? carried : undefined
   return {
-    prf,
     identity: credentialId,
     // Authenticate an already-stored record against the live assertion we just received.
     verifyStored: (record) =>
@@ -255,7 +229,7 @@ export async function presentPasskey(
 }
 
 /** A passkey as a key to store. Nothing in it is secret. */
-export function newPasskeyKey(
+function newPasskeyKey(
   publicKey: Bytes,
   passkey: Omit<PasskeyPart, 'appData'> & { readonly appData?: Bytes | undefined },
 ): NewKey<PasskeyPart> {
@@ -288,7 +262,7 @@ function randomChallenge(): Bytes {
 }
 
 /** User handle of a passkey of `vault`. It never changes, so the passkey stays in that vault. */
-export function passkeyUserId(vault: string, appData: Bytes = new Uint8Array()): Bytes {
+function passkeyUserId(vault: string, appData: Bytes = new Uint8Array()): Bytes {
   return concatBytes(vaultMark(vault), randomBytes(USER_ID_RANDOM_LENGTH), appData)
 }
 

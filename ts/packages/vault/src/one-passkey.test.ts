@@ -2,7 +2,7 @@ import { p256 } from '@noble/curves/nist.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { concatBytes, copyBytes, equalBytes, toBase64Url } from './bytes.js'
-import { type KeyInfo, Lock, type UnlockMethod, type UnlockPasskeyKey, Vault } from './index.js'
+import { type KeyInfo, Lock, type UnlockMethod, Vault } from './index.js'
 import { P256_SPKI_PREFIX } from './p256-spki.js'
 import {
   FakeWebAuthn,
@@ -17,11 +17,7 @@ const VAULT = 'passkeys'
 const ACCOUNT = new Uint8Array(20).fill(0xac)
 const DIGEST = sha256(new Uint8Array([1, 2, 3]))
 const HORSE: UnlockMethod = { type: 'password', password: 'correct horse' }
-const asKey = (key: object = {}): UnlockMethod => ({
-  type: 'passkey',
-  key: { vault: VAULT, ...key } as UnlockPasskeyKey,
-})
-const EXISTING = asKey({ existing: true })
+const using = (use: KeyInfo<'passkey'>): UnlockMethod => ({ type: 'passkey', use })
 
 describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
   let webauthn: FakeWebAuthn
@@ -54,113 +50,101 @@ describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
     return p256.verify(signature, signed, point, { prehash: true, lowS: false, format: 'der' })
   }
 
-  it('creates the key and the unlock method from one prompt', async () => {
-    const lock = await Lock.open({ name: uniqueDbName('both') })
-    const device = await new Vault(lock, 'app').generate('ed25519')
-    const create = vi.spyOn(navigator.credentials, 'create')
-    const key = (await lock.protect(asKey({ label: '@alice', appData: ACCOUNT })))!
+  it('has a passkey that is a key unlock too, with a prompt of its own', async () => {
+    const lock = await Lock.open({ name: uniqueDbName('both'), requireProtection: true })
+    const vault = new Vault(lock, VAULT)
+    // The passkey comes first even so: it has nothing to seal
+    const key = await vault.generate('passkey', { label: '@alice', appData: ACCOUNT })
+    expect(await lock.state()).toBe('unprotected')
+    await expect(vault.generate('ed25519')).rejects.toMatchObject({ code: 'unprotected' })
     expect(prompts()).toBe(1)
-    expect(create.mock.calls[0]![0]!.publicKey!.user.name).toBe('@alice')
-    expect(key).toMatchObject({ type: 'passkey', vault: VAULT, label: '@alice', appData: ACCOUNT })
-    expect((await new Vault(lock, VAULT).list()).keys).toEqual([key])
+
+    const get = vi.spyOn(navigator.credentials, 'get')
+    const protecting = lock.protect(using(key))
+    expect(get).toHaveBeenCalledTimes(1) // Before any await, so within the user gesture
+    expect(await protecting).toBeUndefined()
+    expect(prompts()).toBe(2)
+    expect((await vault.list()).keys).toEqual([key])
     expect(await lock.unlockMethods()).toEqual([
-      {
-        id: expect.any(String),
-        type: 'passkey',
-        credentialId: key.credentialId,
-        rpId: key.rpId,
-      },
+      { id: expect.any(String), type: 'passkey', credentialId: key.credentialId, rpId: key.rpId },
     ])
 
+    const device = await vault.generate('ed25519')
     lock.lock()
     expect(await signs(lock, key)).toBe(true) // A passkey asks the user itself
+    await expect(vault.sign(device, DIGEST)).rejects.toMatchObject({ code: 'locked' })
     await lock.unlock()
-    await new Vault(lock, 'app').sign(device, DIGEST)
+    await vault.sign(device, DIGEST)
+
+    // Each goes on without the other
+    await vault.delete(key)
+    lock.lock()
+    await lock.unlock()
+    await vault.sign(device, DIGEST)
     lock.close()
   })
 
   it('protects the lock of a new device with the passkey of another one', async () => {
     const first = await Lock.open({ name: uniqueDbName('old-device') })
-    const original = (await first.protect(asKey({ appData: ACCOUNT })))!
+    const original = await new Vault(first, VAULT).generate('passkey', { appData: ACCOUNT })
     first.close()
 
     const lock = await Lock.open({ name: uniqueDbName('new-device'), requireProtection: true })
-    const before = prompts()
-    const key = (await lock.protect(asKey({ existing: true, label: '@alice' })))!
-    expect(prompts() - before).toBe(2)
-    const { createdAt } = key
-    expect(key).toEqual({ ...original, createdAt, label: '@alice' })
-    expect(await signs(lock, key)).toBe(true)
-    const device = await new Vault(lock, 'app').generate('ed25519')
+    const vault = new Vault(lock, VAULT)
+    const key = await vault.add('passkey', { label: '@alice' })
+    expect(key).toEqual({ ...original, createdAt: key.createdAt, label: '@alice' })
+    await lock.protect(using(key))
+    expect(webauthn.getCalls).toBe(3)
+    const device = await vault.generate('ed25519')
     lock.lock()
     await lock.unlock()
-    await new Vault(lock, 'app').sign(device, DIGEST)
+    await vault.sign(device, DIGEST)
     lock.close()
   })
 
-  it('leaves an empty lock empty if the presented passkey does not do', async () => {
+  it('leaves the lock as it was if the passkey does not do', async () => {
     const lock = await Lock.open({ name: uniqueDbName('unusable') })
+    const vault = new Vault(lock, VAULT)
+    const key = await vault.generate('passkey')
     const rejects = async (code: string) => {
-      await expect(lock.protect(EXISTING)).rejects.toMatchObject({ code })
-      expect(await lock.state()).toBe('empty')
+      await expect(lock.protect(using(key))).rejects.toMatchObject({ code })
+      expect(await lock.state()).toBe('unprotected')
+      expect((await vault.list()).keys).toEqual([key])
     }
-    await rejects('cancelled') // There is none
-
-    const other = await Lock.open({ name: uniqueDbName('other') })
-    await new Vault(other, 'elsewhere').generate('passkey')
-    await rejects('not-found')
-    await other.protect() // One that only unlocks
-    await rejects('not-found')
-    await new Vault(other, VAULT).generate('passkey')
     webauthn.config.prfMode = 'unsupported'
     await rejects('unsupported')
-    // It still signs, next to a password
-    await lock.protect(HORSE)
-    expect(await signs(lock, await new Vault(lock, VAULT).add('passkey'))).toBe(true)
-    expect(webauthn.forgotten).toEqual([])
-    lock.close()
-    other.close()
-  })
+    webauthn.config.prfMode = 'inline'
+    webauthn.config.rpIdOverride = 'elsewhere.example'
+    await rejects('unavailable')
+    webauthn.config.rpIdOverride = undefined
 
-  it('has a passkey key that is stored already unlock, with one prompt', async () => {
-    const lock = await Lock.open({ name: uniqueDbName('stored') })
-    const key = await new Vault(lock, VAULT).generate('passkey', {
-      label: 'mine',
-      appData: ACCOUNT,
+    // Another passkey answers than the one that was asked for
+    await new Vault(lock, 'elsewhere').generate('passkey')
+    const get = navigator.credentials.get.bind(navigator.credentials)
+    const answering = vi.spyOn(navigator.credentials, 'get').mockImplementation((options) => {
+      const allowCredentials = [{ type: 'public-key' as const, id: last().id }]
+      return get({ ...options, publicKey: { ...options!.publicKey!, allowCredentials } })
     })
-    const before = prompts()
-    expect(await lock.protect(EXISTING)).toEqual(key)
-    expect(prompts() - before).toBe(1)
-    lock.lock()
-    await lock.unlock()
-    expect(await signs(lock, key)).toBe(true)
+    await rejects('unavailable')
+    answering.mockRestore()
+
+    webauthn.deleteCredential(copyBytes(key.credentialId))
+    await rejects('cancelled')
+    expect(webauthn.forgotten).toEqual([])
     lock.close()
   })
 
   it('adds one next to a password, and does not add it twice', async () => {
-    const name = uniqueDbName('add-both')
-    const lock = await Lock.open({ name })
+    const lock = await Lock.open({ name: uniqueDbName('add-both') })
     await lock.protect(HORSE)
     lock.lock()
-    const key = (await lock.addUnlockMethod(HORSE, asKey()))!
+    const key = await new Vault(lock, VAULT).generate('passkey')
+    await lock.addUnlockMethod(HORSE, using(key))
     expect(await lock.state()).toBe('locked')
     const [password, passkey] = await lock.unlockMethods()
 
-    // Another tab stores the same passkey while it is being presented here
-    const fresh = await Lock.open({ name: uniqueDbName('add-both-fresh') })
-    await fresh.protect(HORSE)
-    let racing: Promise<KeyInfo<'passkey'>> | undefined
-    webauthn.config.onGet = () => {
-      webauthn.config.onGet = undefined
-      racing = new Vault(fresh, VAULT).add('passkey', { label: 'raced' })
-    }
-    const adopted = (await fresh.addUnlockMethod(HORSE, EXISTING))!
-    expect([adopted.id, (await racing!).id]).toEqual([key.id, key.id])
-    expect((await new Vault(fresh, VAULT).list()).keys).toHaveLength(1)
-    fresh.close()
-
     // The same passkey again replaces itself
-    await lock.addUnlockMethod({ type: 'passkey' }, EXISTING)
+    await lock.addUnlockMethod({ type: 'passkey' }, using(key))
     const methods = await lock.unlockMethods()
     expect(methods).toEqual([password, { ...passkey, id: expect.any(String) }])
     await lock.unlock()
@@ -175,17 +159,14 @@ describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
     const get = vi.spyOn(navigator.credentials, 'get')
     const lock = await Lock.open({ name: uniqueDbName('secrets') })
     const other = await Lock.open({ name: uniqueDbName('secrets-other') })
+    const key = await new Vault(lock, VAULT).generate('passkey')
     const inputs: string[] = []
-    // The first makes the passkey; the last is what `wipe()` and starting over gives
-    for (const [opened, method] of [
-      [lock, asKey()],
-      [other, EXISTING],
-      [lock, EXISTING],
-    ] as const) {
+    // The last is what `wipe()` and starting over gives
+    for (const opened of [lock, other, lock]) {
       await opened.wipe()
       create.mockClear()
       get.mockClear()
-      await opened.protect(method)
+      await opened.protect(using(key))
       opened.lock()
       await opened.unlock()
       const asked = [...create.mock.calls, ...get.mock.calls].flatMap(([options]) => {
@@ -205,6 +186,7 @@ describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
     const name = uniqueDbName('conflict')
     const lock = await Lock.open({ name })
     await lock.protect(HORSE)
+    const vault = new Vault(lock, VAULT)
     const donorName = uniqueDbName('conflict-donor')
     const donor = await Lock.open({ name: donorName })
     const key = await new Vault(donor, VAULT).generate('passkey')
@@ -213,23 +195,18 @@ describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
     const record = (await readRawKey(donorName, VAULT, key.id)) as object
     const header = await readRawHeader(name)
     for (const wrong of [{ publicKey }, { appData: ACCOUNT }, { rpId: 'other.example' }]) {
-      for (const use of [
-        () => lock.addUnlockMethod(HORSE, EXISTING),
-        () => new Vault(lock, VAULT).add('passkey'),
-      ]) {
-        await new Vault(lock, VAULT).delete(key)
-        // Planted after the lock looked for the key
-        let gets = 0
-        webauthn.config.onGet = () => {
-          gets += 1
-          if (gets === 2) void putRawKey(name, { ...record, ...wrong })
-        }
-        await expect(use()).rejects.toMatchObject({ code: 'corrupted' })
-        expect(gets).toBe(2)
-        expect(await readRawHeader(name)).toEqual(header)
-        // A bad key record breaks only itself
-        expect(await lock.state()).toBe('unlocked')
+      await vault.delete(key)
+      // Planted after the vault looked for the key
+      let gets = 0
+      webauthn.config.onGet = () => {
+        gets += 1
+        if (gets === 2) void putRawKey(name, { ...record, ...wrong })
       }
+      await expect(vault.add('passkey')).rejects.toMatchObject({ code: 'corrupted' })
+      expect(gets).toBe(2)
+      expect(await readRawHeader(name)).toEqual(header)
+      // A bad key record breaks only itself
+      expect(await lock.state()).toBe('unlocked')
     }
     lock.close()
     donor.close()
@@ -237,22 +214,21 @@ describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
 
   it('does not mind what the app does with the bytes it gets', async () => {
     const lock = await Lock.open({ name: uniqueDbName('shared-bytes') })
-    const key = (await lock.protect(asKey()))!
-    for (const given of [
-      async () => key,
-      async () => (await lock.unlockMethods())[0] as typeof key,
-    ]) {
-      const { credentialId } = await given()
-      credentialId.fill(0)
-      lock.lock()
-      await lock.unlock()
-    }
+    const key = await new Vault(lock, VAULT).generate('passkey')
+    const protecting = lock.protect(using(key))
+    key.credentialId.fill(0)
+    await protecting
+    const [method] = await lock.unlockMethods()
+    ;(method as typeof key).credentialId.fill(0)
+    lock.lock()
+    await lock.unlock()
     lock.close()
   })
 
   it('never has a passkey forgotten that may still sign elsewhere', async () => {
     const lock = await Lock.open({ name: uniqueDbName('keep') })
-    const key = (await lock.protect(asKey()))!
+    const key = await new Vault(lock, VAULT).generate('passkey')
+    await lock.protect(using(key))
     lock.lock()
     await lock.unlock()
     await lock.addUnlockMethod({ type: 'passkey' }, HORSE)
@@ -262,33 +238,15 @@ describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
     await lock.wipe()
     expect(webauthn.forgotten).toEqual([])
 
-    // Nor one it was only shown, when protecting fails
-    await new Vault(lock, VAULT).add('passkey')
+    // Nor when protecting fails
     const failing = vi.spyOn(crypto.subtle, 'wrapKey').mockRejectedValue(new Error('failed'))
-    await expect(lock.protect(EXISTING)).rejects.toMatchObject({ code: 'unavailable' })
+    await expect(lock.protect(using(key))).rejects.toMatchObject({ code: 'unavailable' })
     expect(webauthn.forgotten).toEqual([])
     // But the one it created for nothing
-    await expect(lock.protect(asKey())).rejects.toMatchObject({ code: 'unavailable' })
+    await expect(lock.protect()).rejects.toMatchObject({ code: 'unavailable' })
     failing.mockRestore()
     expect(webauthn.forgotten).toEqual([toBase64Url(last().id)])
     lock.close()
-  })
-
-  it('does not have one forgotten that another tab stored as a key before protect() failed', async () => {
-    const name = uniqueDbName('adopted-meanwhile')
-    const lock = await Lock.open({ name })
-    const other = await Lock.open({ name })
-    const failing = vi.spyOn(crypto.subtle, 'wrapKey').mockImplementation(async () => {
-      await new Vault(other, VAULT).add('passkey') // The passkey that was created just now
-      throw new Error('failed')
-    })
-    await expect(lock.protect(asKey())).rejects.toMatchObject({ code: 'unavailable' })
-    failing.mockRestore()
-    expect(webauthn.forgotten).toEqual([])
-    const { keys } = await new Vault(other, VAULT).list()
-    expect(await signs(other, keys[0] as KeyInfo<'passkey'>)).toBe(true)
-    lock.close()
-    other.close()
   })
 
   it('has one forgotten that only unlocks, if the authenticator says so', async () => {
@@ -320,7 +278,8 @@ describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
     const name = uniqueDbName('rp')
     const rpId = 'wallet.example'
     const lock = await Lock.open({ name, rpId })
-    const key = (await lock.protect(asKey()))!
+    const key = await new Vault(lock, VAULT).generate('passkey')
+    await lock.protect(using(key))
     expect(last().rpId).toBe(rpId)
     lock.lock()
     await lock.unlock()
@@ -355,6 +314,7 @@ describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
     await expect(new Vault(moved, VAULT).add('passkey')).rejects.toMatchObject({
       code: 'cancelled',
     })
+    await moved.addUnlockMethod({ type: 'passkey' }, using(key))
     await moved.addUnlockMethod({ type: 'passkey' }, { type: 'passkey' })
     const [before, after] = await moved.unlockMethods()
     expect([before, after]).toMatchObject([{ rpId }, { rpId: 'lock.example' }])
@@ -443,24 +403,22 @@ describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
     const bad = (value: unknown) => value as never
     for (const appData of [new Uint8Array(), new Uint8Array(41), 'text', null]) {
       await expect(vault.generate('passkey', bad({ appData }))).rejects.toThrow(TypeError)
-      await expect(lock.protect(asKey({ appData }))).rejects.toThrow(TypeError)
     }
     // @ts-expect-error only a passkey carries app data
     await expect(vault.generate('ed25519', { appData: ACCOUNT })).rejects.toThrow(TypeError)
     await expect(vault.add('passkey', bad({ appData: ACCOUNT }))).rejects.toThrow(TypeError)
-    for (const key of [
-      null,
-      [],
-      {},
-      { vault: '' },
-      { vault: VAULT, label: '' },
-      { vault: VAULT, existing: 1 },
-      { vault: VAULT, existing: true, appData: ACCOUNT },
-      { vault: VAULT, other: 1 },
+    const use = { credentialId: new Uint8Array(32), rpId: 'lock.example' }
+    for (const options of [
+      { use: null },
+      { use: [] },
+      { use: { ...use, credentialId: 'id' } },
+      { use: { ...use, rpId: '' } },
+      { use, external: true },
+      { key: { vault: VAULT } },
     ]) {
-      await expect(lock.protect(bad({ type: 'passkey', key }))).rejects.toThrow(TypeError)
+      await expect(lock.protect(bad({ type: 'passkey', ...options }))).rejects.toThrow(TypeError)
     }
-    await expect(lock.protect(bad({ ...HORSE, key: { vault: VAULT } }))).rejects.toThrow(TypeError)
+    await expect(lock.protect(bad({ ...HORSE, use }))).rejects.toThrow(TypeError)
     expect(prompts()).toBe(0)
     expect(await lock.state()).toBe('empty')
     lock.close()
@@ -483,11 +441,9 @@ describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
     ]
     for (const [i, attestedData] of edits.entries()) {
       webauthn.config.attestedData = attestedData
-      const code = 'unavailable'
       await expect(new Vault(lock, VAULT).generate('passkey'), `${i}`).rejects.toMatchObject({
-        code,
+        code: 'unavailable',
       })
-      await expect(lock.protect(asKey()), `${i}`).rejects.toMatchObject({ code })
     }
     // One that only unlocks does without
     await lock.protect()
@@ -498,23 +454,26 @@ describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
     lock.close()
   })
 
-  it('stores nothing when closed while an existing passkey is asked for', async () => {
+  it('stores nothing when closed while a passkey is asked for', async () => {
     const name = uniqueDbName('close-existing')
     const donor = await Lock.open({ name: uniqueDbName('close-donor') })
-    await new Vault(donor, VAULT).generate('passkey')
+    const key = await new Vault(donor, VAULT).generate('passkey')
     donor.close()
-    for (const closeAt of [1, 2]) {
+    for (const [closeAt, start] of [
+      [1, (lock: Lock) => lock.protect(using(key))],
+      [1, (lock: Lock) => new Vault(lock, VAULT).add('passkey')],
+      [2, (lock: Lock) => new Vault(lock, VAULT).add('passkey')],
+    ] as const) {
       const lock = await Lock.open({ name })
       let gets = 0
       webauthn.config.onGet = () => {
         gets += 1
         if (gets === closeAt) queueMicrotask(() => lock.close())
       }
-      await expect(lock.protect(EXISTING)).rejects.toMatchObject({ name: 'InvalidStateError' })
+      await expect(start(lock)).rejects.toMatchObject({ name: 'InvalidStateError' })
       expect(gets).toBe(closeAt)
       expect(await readRawHeader(name)).toBeUndefined()
     }
-    expect(copyBytes(last().id)).toHaveLength(32)
     expect(webauthn.forgotten).toEqual([])
   })
 })

@@ -27,7 +27,6 @@ import {
   sameLock,
 } from './records.js'
 import { MAX_ATTEMPTS, untilUnchanged } from './retry.js'
-import { sealDirect, sealHybrid } from './seal.js'
 import {
   addKeyRecord,
   deleteKeyRecord,
@@ -80,8 +79,7 @@ export class Vault {
   /**
    * Generates a key inside this vault.
    * Sealed key types (`ed25519`, `secp256k1`, `ml-dsa-65`) never unlock or prompt;
-   * prompting key types (`passkey`) start their prompt before any await, except that
-   * `requireProtection` reads storage first until this lock object has seen a protected lock.
+   * prompting key types (`passkey`) start their prompt before any await.
    */
   async generate<T extends KeyTypeName>(
     type: T,
@@ -92,8 +90,6 @@ export class Vault {
     const { label, appData } = readKeyOptions(options, kind.takesAppData)
     const { signal } = this.#connection
     signal.throwIfAborted()
-    const check = this.#unlock.checkMayStore()
-    if (check) await check
     const key = await this.#fromKeyType(
       kind.generate({
         vault: this.#name,
@@ -111,9 +107,8 @@ export class Vault {
 
   /**
    * Adopts an existing external key (such as a passkey on a fresh device) into this vault.
-   * Starts its prompt before any await, with the same exception as `generate()`. If the vault
-   * already holds this key, verifies the stored public key against the presented assertion and
-   * returns it without a second prompt.
+   * Starts its prompt before any await. If the vault already holds this key, verifies the stored
+   * public key against the presented assertion and returns it without a second prompt.
    */
   async add<T extends AddableKeyTypeName>(type: T, options?: AddOptions): Promise<KeyInfo<T>> {
     if (!isKeyTypeName(type)) throw new TypeError(`Unknown key type: ${String(type)}`)
@@ -124,8 +119,6 @@ export class Vault {
     const { label } = readKeyOptions(options, false)
     const { signal } = this.#connection
     signal.throwIfAborted()
-    const check = this.#unlock.checkMayStore()
-    if (check) await check
     const context = { rpId: this.#unlock.rpId, signal }
     const presented = await this.#fromKeyType(kind.add(this.#name, context), ADD_FAILED)
     const stored = await readPresented(this.#unlock, this.#name, type, presented)
@@ -246,10 +239,8 @@ export class Vault {
     try {
       const outcome = await untilUnchanged(MAX_ATTEMPTS, async () => {
         const before = await this.#unlock.header()
-        this.#unlock.assertMayStore(before)
         const header = before ?? (await createUnprotectedHeader())
-        const seal =
-          header.kind === 'none' ? sealDirect(header.key) : sealHybrid(header.wrappingPublicKey)
+        const seal = this.#unlock.sealTo(header)
         const record = await createKeyRecord(type, this.#name, label, key, seal)
         return this.#unlock.transact('readwrite', async (tx, current) => {
           if (reuseExisting && current) {

@@ -52,19 +52,6 @@ export function addKeyRecord(tx: IDBTransaction, record: KeyRecord): void {
   tx.objectStore(KEYS_STORE).add(record)
 }
 
-/** Adds the record of a passkey, or keeps the one its vault already has, and returns what is stored. */
-export async function keepOrAddKeyRecord(
-  tx: IDBTransaction,
-  record: KeyRecord<KeyTypeName>,
-): Promise<KeyRecord<KeyTypeName>> {
-  const value = await getKeyRecord(tx, record.vault, record.id)
-  if (value === undefined) {
-    addKeyRecord(tx, record)
-    return record
-  }
-  return parseSameKey(value, record)
-}
-
 /**
  * Parses the stored record of an external key, and throws `corrupted` unless it says of the key what
  * `record` does, which the user just presented.

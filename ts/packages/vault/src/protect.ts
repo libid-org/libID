@@ -1,6 +1,6 @@
 import { type Bytes, wipeBytes } from './bytes.js'
 import { VaultError, webCryptoError } from './errors.js'
-import { type KeyTypeName, keyType } from './key-types.js'
+import { keyType } from './key-types.js'
 import { createProtectedHeader, PROTECTED_KIND, type UnlockSecret } from './protection.js'
 import { parseKeyRecord, sameLock } from './records.js'
 import { MAX_ATTEMPTS, untilUnchanged } from './retry.js'
@@ -11,48 +11,37 @@ import {
   sealHybrid,
   type WrappingPrivateKey,
 } from './seal.js'
-import {
-  keepOrAddKeyRecord,
-  listKeyRecords,
-  putHeader,
-  putKeyRecord,
-  type StoredRecords,
-} from './storage.js'
+import { listKeyRecords, putHeader, putKeyRecord, type StoredRecords } from './storage.js'
 import type { KeyRecord, ProtectedHeader } from './types.js'
 import type { Unlock } from './unlock.js'
 
 /**
  * Atomically protects an empty or unprotected lock with its first unlock method: re-seals
  * every key to a fresh hybrid key pair outside any transaction, then commits the header and all keys
- * in one. The new lock gets the id `id`. Commits `key` with them, if the method comes with one, and
- * returns it as stored.
+ * in one. The new lock gets the id `id`.
  */
 export async function protectLock(
   unlock: Unlock,
   id: Bytes,
   secret: UnlockSecret,
   session: AbortSignal,
-  key?: KeyRecord<KeyTypeName>,
-): Promise<KeyRecord<KeyTypeName> | undefined> {
-  const done = await untilUnchanged(MAX_ATTEMPTS, () => tryProtect(unlock, id, secret, key))
+): Promise<void> {
+  const done = await untilUnchanged(MAX_ATTEMPTS, () => tryProtect(unlock, id, secret))
   if (!done) {
     throw new VaultError('unavailable', 'The lock kept changing while enabling protection')
   }
   unlock.adopt(done.header, done.privateKey, session)
-  return done.key
 }
 
 interface Protected {
   readonly header: ProtectedHeader
   readonly privateKey: WrappingPrivateKey
-  readonly key: KeyRecord<KeyTypeName> | undefined
 }
 
 async function tryProtect(
   unlock: Unlock,
   id: Bytes,
   secret: UnlockSecret,
-  key: KeyRecord<KeyTypeName> | undefined,
 ): Promise<Protected | undefined> {
   const before = await unlock.transact('readonly', async (tx, header) => {
     if (header?.kind === PROTECTED_KIND) throw protectedError()
@@ -60,7 +49,7 @@ async function tryProtect(
   })
 
   const pair = await generatePair()
-  let created: { header: ProtectedHeader; privateKey: WrappingPrivateKey }
+  let created: Protected
   let resealed: KeyRecord[]
   try {
     resealed = before.header
@@ -84,7 +73,7 @@ async function tryProtect(
       now.values.forEach(parseKeyRecord)
       putHeader(tx, created.header)
       for (const record of resealed) putKeyRecord(tx, record)
-      return { ...created, key: key && (await keepOrAddKeyRecord(tx, key)) }
+      return created
     })
   } finally {
     if (!committed) wipeBytes(created.privateKey.mlKemSecretKey)

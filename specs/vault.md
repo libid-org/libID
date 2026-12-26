@@ -50,7 +50,7 @@ inside the lock's own origin.
 |---|---|---|---|
 | **Offline copy of browser profile or disk** (including harvest-now-decrypt-later quantum adversary) | Unprotected | No private key bytes are stored in plaintext; the key that opens them is a non-extractable WebCrypto `CryptoKey`. | **Not protected against disk compromise:** the browser stores the `CryptoKey`'s bytes inside the profile, so a profile copy can open every key. This is what a key generated without any prompt costs. It cannot sign here before `protect()`, but a copy made earlier still opens it, so replace such a key with one generated afterwards. |
 | | Protected | Both wrapping private halves are encrypted at rest under `HKDF-SHA-256(unlock secret) -> AES-256-GCM`, and every sealed key is additionally encrypted under hybrid `P-256 + ML-KEM-768 -> AES-256-GCM`. `protect()` creates a new key pair, so what an unprotected lock leaked cannot open keys generated later. | **A quantum computer needs no sealed key to forge `ed25519`, `secp256k1`, or passkey signatures:** their public keys are stored in the clear, and it derives the private key from those. Post-quantum sealing protects `ml-dsa-65` keys. A profile copy **plus** an unlock passkey (or the cloud account syncing it) opens sealed keys. **With a password, a profile copy lets an attacker guess it offline:** the browser-held key is in the copy too, so only the password's strength and Argon2id (64 MiB, 3 passes per guess) stand in the way. IndexedDB overwrites (`protect()`, `delete()`, `wipe()`, `removeUnlockMethod()`) are logical, and a removed method or old password still opens copies made before: Chromium's LevelDB/SQLite files and SSD flash blocks may retain pre-upgrade unprotected headers or old records until compacted/overwritten. For maximum confidentiality, call `protect()` on an empty lock before generating sensitive keys. |
-| **Storage writer** (same-origin script or profile editor) adds, modifies, swaps, or deletes records | Both | Reads are strictly parsed (deterministic `id`, unknown fields, wrong `v`, out-of-range `createdAt`, wrong store schema, bad `CryptoKey` attributes, invalid public keys, impossible lengths, keys without a header) and fail closed with `corrupted`. A malformed key record breaks only itself: `list()` reports it as `unreadable`, `delete()` removes it, and `protect()` refuses to run while it exists, naming it in the error. `sign()` catches edits to `label`, `createdAt`, ciphertext, or the key itself through AAD and post-sign verification; `add('passkey')` verifies an existing record's `publicKey` and `appData` against the live assertion. **Header pinning (§3):** once a `Lock` object has seen a protected lock, it uses and stores no key while storage holds any other, whether swapped, downgraded, evicted, or set up again. Editing its unlock methods can only keep the user from unlocking: a method opens no lock but the one it was set up for, and Vault asks the browser to forget only passkeys that say they do nothing but unlock (§2.3) and that this object created or that opened the lock, never one that storage merely names. A new object pins what it finds, but a successful `unlock()` proves that the lock was made with the user's own passkey or password. With `requireProtection`, no key is ever stored in an unprotected lock, including after eviction. | **Before the first `unlock()`** of a new `Lock` object, a planted protected header is believed: keys generated then are sealed to whoever planted it, so unlock before generating keys that matter. With a password, that proves nothing against someone who knows it. `unlock()` does not prove the header is the *latest* one. An unprotected lock can be replaced unnoticed; `requireProtection` only keeps new keys out of one. A malformed record under a vault name no app can use blocks `protect()` until `wipe()`. `protect()` notices keys added or removed meanwhile, but not an existing record edited in place, which could as well be edited right after. A freshly synthesized, self-consistent key record looks like a legitimate one, and silent deletion of one is not detected. A passkey record's `publicKey` and `appData` are authenticated by `sign()` and `add()` but not by `list()`, `appData` by `sign()` only if the authenticator returns the user handle, and its `label`/`createdAt` never are. |
+| **Storage writer** (same-origin script or profile editor) adds, modifies, swaps, or deletes records | Both | Reads are strictly parsed (deterministic `id`, unknown fields, wrong `v`, out-of-range `createdAt`, wrong store schema, bad `CryptoKey` attributes, invalid public keys, impossible lengths, keys without a header) and fail closed with `corrupted`. A malformed key record breaks only itself: `list()` reports it as `unreadable`, `delete()` removes it, and `protect()` refuses to run while it exists, naming it in the error. `sign()` catches edits to `label`, `createdAt`, ciphertext, or the key itself through AAD and post-sign verification; `add('passkey')` verifies an existing record's `publicKey` and `appData` against the live assertion. **Header pinning (§3):** once a `Lock` object has seen a protected lock, it uses and stores no key while storage holds any other, whether swapped, downgraded, evicted, or set up again. Editing its unlock methods can only keep the user from unlocking: a method opens no lock but the one it was set up for, and Vault asks the browser to forget only passkeys that say they do nothing but unlock (§2.3) and that this object created or that opened the lock, never one that storage merely names. A new object pins what it finds, but a successful `unlock()` proves that the lock was made with the user's own passkey or password. With `requireProtection`, no private key is ever stored in an unprotected lock, including after eviction. That of a passkey never is stored. | **Before the first `unlock()`** of a new `Lock` object, a planted protected header is believed: keys generated then are sealed to whoever planted it, so unlock before generating keys that matter. With a password, that proves nothing against someone who knows it. `unlock()` does not prove the header is the *latest* one. An unprotected lock can be replaced unnoticed; `requireProtection` only keeps new keys out of one. A malformed record under a vault name no app can use blocks `protect()` until `wipe()`. `protect()` notices keys added or removed meanwhile, but not an existing record edited in place, which could as well be edited right after. A freshly synthesized, self-consistent key record looks like a legitimate one, and silent deletion of one is not detected. A passkey record's `publicKey` and `appData` are authenticated by `sign()` and `add()` but not by `list()`, `appData` by `sign()` only if the authenticator returns the user handle, and its `label`/`createdAt` never are. |
 | **Older consistent snapshot restored** | Both | — | **Not detected.** IndexedDB is the sole persistent store, so no external monotonic counter exists: deleted keys reappear and newer keys vanish. |
 | **Malicious same-origin script or untrusted subdomain** | Unprotected | No API returns private key bytes; `Vault` exposes no reference to `Lock` or sibling vaults. | **Not a same-origin sandbox:** `sign()` refuses, but same-origin code can read IndexedDB directly and use the key there. Cross-consumer isolation requires separate origins (e.g. hosting Vault in a dedicated origin behind `@libid/popup`). |
 | | Protected | While locked, same-origin code cannot sign with sealed keys. Adding an unlock method takes one the lock already has, even while unlocked. Passwords can be tried only in this browser, as the HMAC key next to them cannot be exported. While unlocked, the P-256 wrapping private key stays non-extractable inside WebCrypto and unlocked state lives only in private fields of one `Lock` instance until `lock()` or `close()`. | **Not protected against active same-origin XSS:** the PRF input is no secret, as the lock's `id` is stored in the clear, so malicious same-origin code that hooks or invokes `navigator.credentials.get()` during one user-approved prompt can capture the raw PRF output and decrypt current and future sealed keys offline or read a password as it is typed (and every origin that may use the `rpId`, by default `location.hostname`, can do so: subdomains of it and other ports; host Vault on a dedicated hostname with no untrusted subdomains, and set a parent domain as `rpId` only if all of it is trusted). With a passkey that also signs, the same prompt can sign anything else instead. Rotation requires `wipe()`. |
@@ -158,18 +158,16 @@ with 1 prompt). Otherwise it issues a second `get()` for that `credentialId`
 public key shared by both ECDSA assertions, reconstructing the exact `id`,
 `publicKey`, and `appData` that `generate('passkey')` originally stored.
 
-A passkey of a vault can unlock the lock as well. `protect()` and
-`addUnlockMethod()` with `key: { vault }` create one, reading the public key and
-the PRF output from the same prompt, and with `existing: true` they use one the
-user has, by the two assertions above, the first of which also returns the PRF
-output. The key record and the unlock method are committed in one transaction,
-or neither. The two stay independent afterwards: `delete()` removes the key, and
+A passkey of a vault can unlock the lock as well: `protect()` and
+`addUnlockMethod()` with `use` ask it for the PRF output, by its credential id,
+instead of creating one that only unlocks. That neither reads nor writes its key
+record, and the two stay independent: `delete()` removes the key, and
 `removeUnlockMethod()` the method. Vault asks for PRF whenever it creates a
 passkey, since some authenticators enable it only then.
 
-The browser is never asked to forget a passkey of a vault once it is stored:
-whoever accepts its signatures still does after a `wipe()`. This also holds for
-one that no longer does anything in this lock.
+The browser is never asked to forget a passkey of a vault: whoever accepts its
+signatures still does after a `wipe()`. This also holds for one that no longer
+does anything in this lock.
 
 ### 2.4 Versioning, Migration & Eviction
 
@@ -207,8 +205,8 @@ one that no longer does anything in this lock.
   evicted (or deleted while open), `onversionchange` drops the connection, and
   the next call sees an empty lock, or throws `replaced` if the object had
   pinned a protected one. Applications expecting protection set
-  `requireProtection`, so that `generate()` cannot quietly start an unprotected
-  lock in its place.
+  `requireProtection`, so that no private key ends up in an unprotected lock
+  that quietly took its place.
 
 ## 3. Lifecycle & State Transitions
 
@@ -268,9 +266,8 @@ stateDiagram-v2
   (`generate('passkey')`, `add('passkey')`, `sign(passkeyKey, ...)`, `protect()`
   on an unprotected lock, and `unlock()` and `addUnlockMethod()` with cached
   credential ids) calls `navigator.credentials.create/get` synchronously before
-  its first `await`. Two calls read storage first: `unlock()` while the object
-  has not yet seen a passkey that unlocks the lock, and creating or adding a
-  passkey with `requireProtection` while it has not seen a protected lock.
+  its first `await`. Only `unlock()` reads storage first, while the object has
+  not yet seen a passkey that unlocks the lock.
   `Lock.open()` sees what already exists, so this only concerns what another
   tab set up since; calling `state()` beforehand, for example from `onChange()`,
   avoids it.
@@ -301,9 +298,7 @@ preconditions:
 - **Concurrent `add('passkey')`:** Commits via optimistic header checks without
   re-prompting, and if another tab inserted the same `[vault, id]` concurrently,
   verifies that the stored record's `publicKey`, `rpId`, and `appData` are those
-  of the presented passkey before returning it. `protect()` and
-  `addUnlockMethod()` do the same for a passkey that is a key too, inside their
-  transaction.
+  of the presented passkey before returning it.
 - **Stale contexts & notifications:** `openDatabase` handles `onblocked`, aborts
   upgrades if closed mid-open, aborts transactions that have not committed when
   `close()` is called, and closes immediately on `onversionchange` so
@@ -326,8 +321,8 @@ records any violation.
 
 | Spec | Environment | Verified in every reachable state |
 |---|---|---|
-| [`adversary.qnt`](https://github.com/libid-org/libID/tree/main/specs/vault/adversary.qnt) | One tab, while a storage writer may put **any** header and key records in IndexedDB before every step: swaps, partial edits, downgrades, eviction, garbage, replays, and restoring the original, in any order | Nothing is sealed to, written next to, or deleted beside any lock but the pinned one; the pin changes only through the tab's own `wipe()`; `replaced`, `lock()`, and `close()` end the unlocked state and every `unlock()` in flight; `requireProtection` never stores a key unprotected; an unlocked lock, or one that gets another unlock method, is one the user made |
-| [`vault.qnt`](https://github.com/libid-org/libID/tree/main/specs/vault/vault.qnt) | Two honest tabs, each with one write, one `unlock()`, and one `addUnlockMethod()` in flight, over any number of wipes, re-protects, and reopens | All of the above for both tabs; no stored key is lost, resurrected, or sealed to another header, and a passkey that is both is stored as both or not at all; no keys without a header; no unlock method is lost, resurrected, or left opening another lock, and one always remains |
+| [`adversary.qnt`](https://github.com/libid-org/libID/tree/main/specs/vault/adversary.qnt) | One tab, while a storage writer may put **any** header and key records in IndexedDB before every step: swaps, partial edits, downgrades, eviction, garbage, replays, and restoring the original, in any order | Nothing is sealed to, written next to, or deleted beside any lock but the pinned one; the pin changes only through the tab's own `wipe()`; `replaced`, `lock()`, and `close()` end the unlocked state and every `unlock()` in flight; `requireProtection` never stores a private key unprotected; an unlocked lock, or one that gets another unlock method, is one the user made |
+| [`vault.qnt`](https://github.com/libid-org/libID/tree/main/specs/vault/vault.qnt) | Two honest tabs, each with one write, one `unlock()`, and one `addUnlockMethod()` in flight, over any number of wipes, re-protects, and reopens | All of the above for both tabs; no stored key is lost, resurrected, or sealed to another header; no keys without a header; no unlock method is lost, resurrected, or left opening another lock, and one always remains |
 | [`connection.qnt`](https://github.com/libid-org/libID/tree/main/specs/vault/connection.qnt) | `Connection` and `openDatabase` under blocked upgrades, version changes, forced closes, and `close()` | No open handle, new store, or waiting caller after `close()`; a transaction still running either commits, and its writer is told so, or is aborted, so a caller told the lock is closed has written nothing |
 
 None of them tells vaults apart: a lock treats the keys of all its vaults alike.

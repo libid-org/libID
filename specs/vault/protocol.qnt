@@ -150,7 +150,7 @@ module protocol {
   // `freshHeader` is only used in an empty lock.
   pure def seal(t: Tab, db: Db, id: int, kind: Kind, freshHeader: int): Tab = {
     val t1 = read(t, db)
-    if (not(accepts(t, db)) or (t.requireProtection and not(isProt(db.header)))) t1
+    if (not(accepts(t, db)) or (t.requireProtection and kind == Sealed and not(isProt(db.header)))) t1
     else {
       ...t1,
       write: WStore({
@@ -184,12 +184,6 @@ module protocol {
     }
   }
 
-  /** Whether `keepOrAddKeyRecord` refuses to store passkey `id`, which 0 stands for none of. */
-  pure def conflicts(db: Db, id: int): bool = id.in(db.keys.keys()) and db.keys.get(id).kind != Passkey
-  /** `stored` with passkey `id`, if there is one, which unlocks the lock that is committed with it. */
-  pure def withPasskey(stored: int -> KeyRec, id: int): int -> KeyRec =
-    if (id == 0) stored else stored.put(id, { kind: Passkey, to: 0 })
-
   // ---- `Lock.protect()`: snapshot and re-seal, commit, `Unlock.adopt()` ----
   pure def mayProtect(t: Tab): bool = match t.write { | WIdle => true | WRetry(_) => true | _ => false }
 
@@ -206,8 +200,7 @@ module protocol {
     else { ...t1, write: WProtect({ hdr: db.header, keys: db.keys, live: session }) }
   }
 
-  // `passkey` is the key that the unlock method is too, or 0.
-  pure def protectCommit(t: Tab, db: Db, fresh: int, passkey: int): Step = {
+  pure def protectCommit(t: Tab, db: Db, fresh: int): Step = {
     val unchanged = only({ ...read(t, db), write: WIdle }, db)
     match t.write {
       | WProtect(w) =>
@@ -215,15 +208,13 @@ module protocol {
         else if (not(accepts(t, db)) or isProt(db.header)) unchanged
         else if (db.header != w.hdr or db.keys.keys() != w.keys.keys())
           only({ ...read(t, db), write: WRetry({ live: w.live }) }, db)
-        else if (conflicts(db, passkey)) unchanged
         else {
           tab: { ...t, write: WProtected({ wp: fresh, live: w.live }) },
           db: {
             header: HProt({ wp: fresh, methods: Set({ opens: fresh, slot: 1 }) }),
             // `put()` of every key it re-sealed
             keys: w.keys.keys().filter(id => w.keys.get(id).kind == Sealed)
-              .fold(db.keys, (stored, id) => stored.put(id, { kind: Sealed, to: fresh }))
-              .withPasskey(passkey),
+              .fold(db.keys, (stored, id) => stored.put(id, { kind: Sealed, to: fresh })),
           },
           ok: true,
         }
@@ -289,16 +280,16 @@ module protocol {
   }
 
   // `replaced` is the password there was if the new method is one, the same passkey if it unlocked
-  // already, or a method that is not there. `passkey` is the key that the new one is too, or 0.
-  pure def addCommit(t: Tab, db: Db, slot: int, replaced: Method, passkey: int): Step =
+  // already, or a method that is not there.
+  pure def addCommit(t: Tab, db: Db, slot: int, replaced: Method): Step =
     if (t.closed) only({ ...t, adding: 0 }, db)
     else {
       val t1 = { ...read(t, db), adding: 0 }
-      if (not(accepts(t, db)) or not(holds(db, t.adding)) or conflicts(db, passkey)) only(t1, db)
+      if (not(accepts(t, db)) or not(holds(db, t.adding))) only(t1, db)
       else {
         val methods = methodsOf(db.header).exclude(Set(replaced)).union(Set({ opens: t.adding, slot: slot }))
         val header = HProt({ wp: t.adding, methods: methods })
-        { tab: t1, db: { header: header, keys: db.keys.withPasskey(passkey) }, ok: true }
+        { tab: t1, db: { ...db, header: header }, ok: true }
       }
     }
 
@@ -417,7 +408,8 @@ module protocol {
         }, "sealed a key outside the pinned header"))
         .union(fault(foreign and wrote and not(ev == EvWipe and malformed(before.db)),
           "wrote to a lock other than the pinned one"))
-        .union(fault(t0.requireProtection and newKeys != Set() and not(isProt(h1)),
+        .union(fault(t0.requireProtection and not(isProt(h1))
+            and newKeys.exists(id => after.db.keys.get(id).kind == Sealed),
           "stored a key unprotected despite requireProtection"))
         .union(fault(isProt(h0) and lockIn(h0) != lockIn(h1) and ev != EvWipe, "replaced a protected lock"))
         .union(fault(h0 != h1 and isProt(h1) and methodsOf(h1) == Set(), "left no way to unlock"))

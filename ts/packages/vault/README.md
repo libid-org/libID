@@ -6,10 +6,10 @@ Browser-native private-key vault over IndexedDB with passkey or password protect
 
 - **Vaults and a lock:** a `Vault` is a named set of keys. A `Lock` protects all the vaults behind it: unlocking it once opens every one. Code that is handed only a `Vault` cannot unlock or wipe anything, or reach other vaults.
 - **No plaintext keys at rest:** private keys (`ed25519`, `secp256k1`, `ml-dsa-65`) are encrypted under a non-extractable browser key, or, once protected, sealed to a hybrid **ECDH P-256 + FIPS 203 ML-KEM-768 → HKDF-SHA-256 → AES-256-GCM** key pair only the user's passkey or password opens.
-- **No signature without protection:** keys can be generated silently right away, but a stored key signs only once `lock.protect()` has sealed all of them to a passkey (WebAuthn PRF) or a password (Argon2id). It commits the new header and every key in one `durability: 'strict'` transaction. `Lock.open({ requireProtection: true })` stores no key before that either.
+- **No signature without protection:** keys can be generated silently right away, but a stored key signs only once `lock.protect()` has sealed all of them to a passkey (WebAuthn PRF) or a password (Argon2id). It commits the new header and every key in one `durability: 'strict'` transaction. `Lock.open({ requireProtection: true })` stores no private key before that either.
 - **Several ways to unlock:** add and remove passkeys, on this device or on a phone or security key, and one password, without touching the keys.
 - **Bound to the lock it opened:** once a `Lock` object has seen a protected lock, any other in storage (tampered with, evicted, or set up again) makes every call that reaches storage throw `replaced`, or `corrupted` or `incompatible` if it cannot be read, and nothing is written. Only `wipe()` still works, if the header is missing or damaged, but not if a newer version wrote it.
-- **One passkey for both:** a passkey can be a signing key and unlock the lock, from one prompt when it is created. On a new device, the one the user already has protects the empty lock there.
+- **One passkey for both:** `lock.protect()` creates a passkey that only unlocks, or uses one that a vault has as a key, so that the user needs no other. The two are set up apart, each with its own prompt.
 - **Cheap to add, gated to use:** generating sealed keys never prompts or unlocks, even while the lock is locked.
 - **Pluggable key types:** `ed25519` (RFC 8032), `secp256k1` (SHA-256 or prehashed 32-byte digest with `recovery` for EVM `ecrecover`), `ml-dsa-65` (FIPS 204 post-quantum), and `passkey` (WebAuthn ES256 over a message or, for on-chain verifiers, a prehashed 32-byte digest, with UV verification and fresh-device 2-assertion recovery).
 - **Fail-closed & multi-tab safe:** strict record validation, single-transaction ACID mutations, optimistic retry convergence, and `BroadcastChannel` change notifications.
@@ -59,23 +59,19 @@ onAddPasswordSubmit((password) =>
 )
 onRemoveClick((method) => lock.removeUnlockMethod(method.id))
 
-// Passkeys as keys, which work without protection
-onCreatePasskeyClick(() => vault.generate('passkey', { label: 'Laptop' }))
+// Passkeys as keys, which work without protection. One carries up to 40 bytes of yours, such as an
+// account address, which come back with `add()` on a new device.
+onCreatePasskeyClick(() => vault.generate('passkey', { label: '@alice', appData: address }))
 onSignPasskeyClick((passkey) => vault.sign(passkey, msg))
-onRecoverPasskeyClick(() => vault.add('passkey')) // fresh device recovery
+onNewDeviceClick(() => vault.add('passkey')) // 2 prompts
 
-// Or one passkey that also unlocks. It carries up to 40 bytes of yours, such as an account address.
-// `protect()` and `addUnlockMethod()` return its `KeyInfo`.
-const key = { vault: 'wallet', label: '@alice', appData: address }
-onProtectClick(() => lock.protect({ type: 'passkey', key }))
-// On a new device, with the one the user has: 2 prompts, and `appData` comes back from the passkey
-const existing = { vault: 'wallet', existing: true }
-onNewDeviceClick(() => lock.protect({ type: 'passkey', key: existing }))
+// Unlock with such a passkey too, instead of one that only unlocks
+onProtectWithKeyClick((passkey) => lock.protect({ type: 'passkey', use: passkey }))
 ```
 
-Passkeys belong to the host name of the page. To use them on several subdomains, open each lock with their common domain, `Lock.open({ rpId: 'wallet.example' })`: every origin under it can then ask for them, so host nothing untrusted there. It cannot be changed for passkeys that exist: Vault remembers it with each, so keys go on signing if you change it, as long as the page may use both. One prompt only covers one domain, though. `unlock()` asks for passkeys of the current one, and for older ones only if the lock has none of it; `add()` and `existing` never find older ones. To use those, open the lock with their `rpId`, which `unlockMethods()` lists.
+Passkeys belong to the host name of the page. To use them on several subdomains, open each lock with their common domain, `Lock.open({ rpId: 'wallet.example' })`: every origin under it can then ask for them, so host nothing untrusted there. It cannot be changed for passkeys that exist: Vault remembers it with each, so keys go on signing if you change it, as long as the page may use both. One prompt only covers one domain, though. `unlock()` asks for passkeys of the current one, and for older ones only if the lock has none of it; `add()` never finds older ones. To use those, open the lock with their `rpId`, which `unlockMethods()` lists.
 
-Choose the name of a vault for good, the same on every device: keys and passkeys carry a hash of it, so under another name `add()` and `existing` find none of them. The name of a lock, `Lock.open({ name })`, only names its database: another one has vaults and unlock methods of its own.
+Choose the name of a vault for good, the same on every device: keys and passkeys carry a hash of it, so under another name `add()` finds none of them. The name of a lock, `Lock.open({ name })`, only names its database: another one has vaults and unlock methods of its own.
 
 **Keys can be lost for good.** They exist only in this browser profile, and Vault has no export or backup. Losing the last way to unlock loses every key sealed in the lock, so offer a second one. A user who clears the site's data, or a browser that evicts it, deletes all keys at once: ask for `navigator.storage.persist()`, which not every browser grants, and do not take an empty lock as proof of a new user. Never let such a key be the only way to something valuable. A passkey used as a key lives with its provider instead, and `add()` finds it again.
 

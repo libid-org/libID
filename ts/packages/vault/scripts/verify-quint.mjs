@@ -50,18 +50,6 @@ const SPECS = [
     unreachable: ['obsUnlockedWithSealedKey', 'obsRequireProtectionSeals'],
   },
   {
-    file: '../../../specs/vault/adversary.qnt',
-    main: 'adversary_passkey_method',
-    observations: [
-      'obsUnlockedWithSealedKey',
-      'obsUnlockAskingForReplacedHeader',
-      'obsRequireProtectionSeals',
-      'obsPlantedHeaderPinned',
-      'obsUnlockMethodsLost',
-      'obsAddingUnlockMethodToReplacedHeader',
-    ],
-  },
-  {
     file: '../../../specs/vault/vault.qnt',
     main: 'vault',
     observations: [
@@ -77,13 +65,6 @@ const SPECS = [
     observations: ['obsBothTabsUnlocked', 'obsTabLeftOnReplacedLock', 'obsSeveralUnlockMethods'],
     // It has no keys.
     unreachable: ['obsBothKindsUnderProtection'],
-  },
-  {
-    file: '../../../specs/vault/vault.qnt',
-    main: 'vault_passkey_method',
-    observations: ['obsBothTabsUnlocked', 'obsSeveralUnlockMethods'],
-    // It has no generated keys, and no second lock.
-    unreachable: ['obsBothKindsUnderProtection', 'obsTabLeftOnReplacedLock'],
   },
 ]
 

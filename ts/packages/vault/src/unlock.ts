@@ -1,7 +1,6 @@
 import { type Bytes, equalBytes, toBase64Url, wipeBytes } from './bytes.js'
 import type { Connection } from './connection.js'
 import { VaultError, type VaultErrorCode } from './errors.js'
-import type { KeyTypeName } from './key-types.js'
 import {
   PROTECTED_KIND,
   presentUnlockPasskey,
@@ -9,11 +8,18 @@ import {
   unwrapWrappingKey,
 } from './protection.js'
 import { passkeyIds, sameLock } from './records.js'
-import { type Open, openDirect, openHybrid, type WrappingPrivateKey } from './seal.js'
-import { clearAll, keepOrAddKeyRecord, putHeader, readHeader } from './storage.js'
+import {
+  type Open,
+  openDirect,
+  openHybrid,
+  type Seal,
+  sealDirect,
+  sealHybrid,
+  type WrappingPrivateKey,
+} from './seal.js'
+import { clearAll, putHeader, readHeader } from './storage.js'
 import type {
   HeaderRecord,
-  KeyRecord,
   ProtectedHeader,
   StoredUnlockMethod,
   UnlockIdentity,
@@ -165,20 +171,16 @@ export class Unlock {
     if (header?.kind === PROTECTED_KIND) this.#pinned = header
   }
 
-  /** Throws `unprotected` if `requireProtection` forbids storing a key under `header`. */
-  assertMayStore(header: HeaderRecord | undefined): void {
-    if (this.#requireProtection && header?.kind !== PROTECTED_KIND) {
+  /**
+   * Seals a new key to `header`. Throws `unprotected` if `requireProtection` forbids that, which
+   * leaves alone a key type with nothing to seal.
+   */
+  sealTo(header: HeaderRecord): Seal {
+    if (header.kind !== 'none') return sealHybrid(header.wrappingPublicKey)
+    if (!this.#requireProtection) return sealDirect(header.key)
+    return async () => {
       throw new VaultError('unprotected', 'The lock must be protected before it stores keys')
     }
-  }
-
-  /**
-   * `assertMayStore()` ahead of any prompt. Returns `undefined` when no read is needed, so the
-   * caller can keep its user gesture by not awaiting.
-   */
-  checkMayStore(): Promise<void> | undefined {
-    if (!this.#requireProtection || this.#pinned) return undefined
-    return this.header().then((header) => this.assertMayStore(header))
   }
 
   /**
@@ -324,19 +326,15 @@ export class Unlock {
   }
 
   /**
-   * Commits `method`, which opens `lock`, and the key its passkey is, if any; returns that as
-   * stored. A new password replaces the one before, and a passkey itself.
+   * Commits `method`, which opens `lock`. A new password replaces the one before, and a passkey
+   * itself.
    */
-  addMethod(
-    lock: ProtectedHeader,
-    method: StoredUnlockMethod,
-    key?: KeyRecord<KeyTypeName>,
-  ): Promise<KeyRecord<KeyTypeName> | undefined> {
+  addMethod(lock: ProtectedHeader, method: StoredUnlockMethod): Promise<void> {
     return this.#changeMethods((current) => {
       // This object may have wiped the lock and protected another one meanwhile.
       if (!sameLock(lock, current)) throw notUnlockedBy(method.type)
       return [...current.methods.filter((other) => !isReplacedBy(other, method)), method]
-    }, key)
+    })
   }
 
   /** Removes the unlock method `is` picks, and returns it. */
@@ -356,17 +354,15 @@ export class Unlock {
 
   async #changeMethods(
     change: (current: ProtectedHeader) => readonly StoredUnlockMethod[],
-    key?: KeyRecord<KeyTypeName>,
-  ): Promise<KeyRecord<KeyTypeName> | undefined> {
-    const { next, stored } = await this.transact('readwrite', async (tx, header) => {
+  ): Promise<void> {
+    const next = await this.transact('readwrite', async (tx, header) => {
       if (header?.kind !== PROTECTED_KIND) throw notProtected()
       const next = { ...header, methods: change(header) }
       putHeader(tx, next)
-      return { next, stored: key && (await keepOrAddKeyRecord(tx, key)) }
+      return next
     })
     // Unless this object wiped the lock right after the commit.
     if (sameLock(this.#pinned, next)) this.#pinned = next
-    return stored
   }
 
   /** Zeroes the private key, closes an open unlock prompt, and rejects unlocks in flight with `reason`. */

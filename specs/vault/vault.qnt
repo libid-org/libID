@@ -62,14 +62,14 @@ module two_tabs {
   action commit(t: int, after: Step, stored: Set[int]): bool =
     if (tabs.get(t).closed) take(t, EvLocal, after, stored) else transaction(t, after, stored)
 
-  /** A step that changes the unlock methods to `ways`, and stores `added`, if it succeeds. */
-  action commitMethods(t: int, after: Step, ways: Set[Method], added: Set[int]): bool = all {
+  /** A step that changes the unlock methods to `ways` if it succeeds. */
+  action commitMethods(t: int, after: Step, ways: Set[Method]): bool = all {
     tabs.get(t).closed or mayTransact(tabs.get(t)),
     takeWith(
       t,
       if (tabs.get(t).closed) EvLocal else EvTransaction,
       after,
-      if (after.ok) expected.union(added) else expected,
+      expected,
       if (after.ok) ways else expectedMethods
     ),
   }
@@ -104,17 +104,10 @@ module two_tabs {
     mayProtect(tabs.get(t)),
     transaction(t, only(protectRead(tabs.get(t), db, live), db), expected),
   }
-  action doProtectCommit(t: int, header: int): bool = doProtectCommitWith(t, header, 0)
-  // `passkey` is the external passkey if it is the unlock method too, or 0.
-  action doProtectCommitWith(t: int, header: int, passkey: int): bool = all {
+  action doProtectCommit(t: int, header: int): bool = all {
     match tabs.get(t).write { | WProtect(_) => true | _ => false },
     freshHeader(header),
-    commitMethods(
-      t,
-      protectCommit(tabs.get(t), db, header, passkey),
-      Set({ opens: header, slot: 1 }),
-      Set(passkey).exclude(Set(0))
-    ),
+    commitMethods(t, protectCommit(tabs.get(t), db, header), Set({ opens: header, slot: 1 })),
   }
   action doAdopt(t: int): bool = all {
     match tabs.get(t).write { | WProtected(_) => true | _ => false },
@@ -133,22 +126,20 @@ module two_tabs {
     mayAdd(tabs.get(t)),
     transaction(t, only(addRead(tabs.get(t), db, method), db), expected),
   }
-  action doAddCommit(t: int, slot: int, replaced: Method): bool = doAddCommitWith(t, slot, replaced, 0)
-  action doAddCommitWith(t: int, slot: int, replaced: Method, passkey: int): bool = {
+  action doAddCommit(t: int, slot: int, replaced: Method): bool = {
     val added = { opens: tabs.get(t).adding, slot: slot }
     all {
       tabs.get(t).adding != 0,
       not(added.in(methodsOf(db.header))),
       commitMethods(
         t,
-        addCommit(tabs.get(t), db, slot, replaced, passkey),
-        expectedMethods.exclude(Set(replaced)).union(Set(added)),
-        Set(passkey).exclude(Set(0))
+        addCommit(tabs.get(t), db, slot, replaced),
+        expectedMethods.exclude(Set(replaced)).union(Set(added))
       ),
     }
   }
   action doRemoveMethod(t: int, method: Method): bool =
-    commitMethods(t, removeMethod(tabs.get(t), db, method), expectedMethods.exclude(Set(method)), Set())
+    commitMethods(t, removeMethod(tabs.get(t), db, method), expectedMethods.exclude(Set(method)))
   action doDelete(t: int, id: int): bool = {
     val after = delete(tabs.get(t), db, id)
     transaction(t, after, if (after.ok) expected.exclude(Set(id)) else expected)
@@ -186,11 +177,7 @@ module two_tabs {
       { nondet id = PASSKEYS.oneOf() nondet header = sealHeaderIds.oneOf() doAddPasskey(t, id, header) },
       doCommitKey(t),
       { nondet live = Set(true, false).oneOf() doProtectRead(t, live) },
-      {
-        nondet header = HEADER_IDS.oneOf()
-        nondet passkey = PASSKEYS.union(Set(0)).oneOf()
-        doProtectCommitWith(t, header, passkey)
-      },
+      { nondet header = HEADER_IDS.oneOf() doProtectCommit(t, header) },
       doAdopt(t),
       doUnlockStart(t),
       { nondet method = anyMethod.oneOf() doUnlockRead(t, method) },
@@ -200,8 +187,7 @@ module two_tabs {
       {
         nondet slot = SLOTS.oneOf()
         nondet replaced = anyMethod.oneOf()
-        nondet passkey = PASSKEYS.union(Set(0)).oneOf()
-        doAddCommitWith(t, slot, replaced, passkey)
+        doAddCommit(t, slot, replaced)
       },
       { nondet method = anyMethod.oneOf() doRemoveMethod(t, method) },
       { nondet id = KEY_IDS.union(PASSKEYS).oneOf() doDelete(t, id) },
@@ -325,29 +311,20 @@ module vault {
       .then(doUnlockStart(1)).then(doUnlockRead(1, { opens: 2, slot: 1 })).then(doUnlockHold(1))
       .expect(tabs.get(1).held == 2)
 
-  // `protect()` with a passkey that is a key too, which the other tab adds and deletes meanwhile.
-  run passkeyIsStoredWithTheHeaderOrNotAtAllTest =
-    start(Set())
-      .then(doProtectRead(0, true))
-      .then(doAddPasskey(1, 100, 1)).then(doCommitKey(1))
-      .then(doProtectCommitWith(0, 2, 100)).expect(db.header == HUnprot(1))
-      .then(doProtectRead(0, true))
-      .then(doDelete(1, 100))
-      .then(doProtectCommitWith(0, 2, 100)).expect(db.header == HUnprot(1) and expected == Set())
-      .then(doProtectRead(0, true)).then(doProtectCommitWith(0, 2, 100)).then(doAdopt(0))
-      .expect(holds(db, 2) and tabs.get(0).held == 2 and expected == Set(100))
+  // A passkey has nothing to seal, so it may come before protection, which it can then provide.
+  run requireProtectionStoresOnlyPasskeysTest =
+    start(Set(0))
+      .then(doGenerate(0, 1, 1)).expect(tabs.get(0).write == WIdle)
+      .then(doAddPasskey(0, 100, 1)).then(doCommitKey(0)).expect(expected == Set(100))
+      .then(doGenerate(0, 1, 0)).expect(tabs.get(0).write == WIdle)
+      .then(doProtectRead(0, true)).then(doProtectCommit(0, 2)).then(doAdopt(0))
+      .then(doGenerate(0, 1, 0)).then(doCommitKey(0))
+      .expect(expected == Set(1, 100) and db.keys.get(1).to == 2)
 
   run closeAfterCommitKeepsItTest =
     start(Set())
       .then(doProtectRead(0, true)).then(doProtectCommit(0, 1)).then(doClose(0)).then(doAdopt(0))
       .expect(isProt(db.header) and tabs.get(0).held == 0)
-}
-
-// A passkey added as a key and an unlock method at once, next to other methods. One header id keeps
-// this small, at the price of never leaving a tab on a lock that was replaced, as the other two do.
-// Exhaustively checked: `quint verify --backend=tlc --main=vault_passkey_method vault.qnt`.
-module vault_passkey_method {
-  import two_tabs(HEADER_IDS = Set(1), KEY_IDS = Set(), PASSKEYS = Set(100), SLOTS = Set(1, 2)).*
 }
 
 // Unlock methods race each other, and wipes, whatever keys there are, so this checks them without.

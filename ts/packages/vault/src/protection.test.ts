@@ -193,8 +193,7 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     const games = new Vault(lock, 'games')
     const before = [await wallet.generate('ed25519'), await games.generate('secp256k1')] as const
 
-    // One passkey, which is also a key of one of them
-    await lock.protect({ type: 'passkey', key: { vault: 'wallet' } })
+    await lock.protect()
     expect([webauthn.createCalls, webauthn.getCalls]).toEqual([1, 0])
     await wallet.sign(before[0], msg)
     await games.sign(before[1], msg)
@@ -426,9 +425,6 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     const vault = new Vault(lock, 'app')
     const refused = { code: 'unprotected', retryable: false }
     await expect(vault.generate('ed25519')).rejects.toMatchObject(refused)
-    await expect(vault.generate('passkey')).rejects.toMatchObject(refused)
-    await expect(vault.add('passkey')).rejects.toMatchObject(refused)
-    expect(webauthn.createCalls + webauthn.getCalls).toBe(0)
     expect(await lock.state()).toBe('empty')
 
     // Another context without the option may still create an unprotected lock
@@ -811,33 +807,17 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     lock.close()
   })
 
-  it('prompts before any await with requireProtection once the lock was seen protected', async () => {
+  it('prompts for a passkey before any await, also with requireProtection', async () => {
     const lock = await Lock.open({ name: uniqueDbName('gesture'), requireProtection: true })
-    await lock.protect()
     const vault = new Vault(lock, 'app')
-    const { createCalls, getCalls } = webauthn
     const generating = vault.generate('passkey')
-    expect(webauthn.createCalls).toBe(createCalls + 1)
+    expect(webauthn.createCalls).toBe(1)
     await generating
     const adding = vault.add('passkey')
-    expect(webauthn.getCalls).toBe(getCalls + 1)
+    expect(webauthn.getCalls).toBe(1)
     await adding
+    expect(await lock.state()).toBe('unprotected')
     lock.close()
-
-    // One that has not seen it yet reads first
-    const name = uniqueDbName('gesture-unseen')
-    for (const type of ['generate', 'add'] as const) {
-      const strict = await Lock.open({ name, requireProtection: true })
-      const other = await Lock.open({ name })
-      await other.protect()
-      if (type === 'add') await new Vault(other, 'app').generate('passkey')
-      const vault = new Vault(strict, 'app')
-      const key = await (type === 'add' ? vault.add('passkey') : vault.generate('passkey'))
-      expect((await vault.list()).keys).toEqual([key])
-      await other.wipe()
-      other.close()
-      strict.close()
-    }
   })
 
   it('locks when it finds the header unreadable, even if it then fails to wipe', async () => {
@@ -1189,20 +1169,17 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     lock.close()
   })
 
-  it('stores no key unprotected when the lock is wiped during a passkey prompt', async () => {
-    const lock = await Lock.open({
-      name: uniqueDbName('wipe-during-prompt'),
-      requireProtection: true,
-    })
+  it('stores no key unprotected when the lock is wiped while one is generated', async () => {
+    const lock = await Lock.open({ name: uniqueDbName('wipe-meanwhile'), requireProtection: true })
     await lock.protect()
-    let wiping: Promise<void> | undefined
-    webauthn.config.onCreate = () => {
-      wiping = lock.wipe()
-    }
-    await expect(new Vault(lock, 'app').generate('passkey')).rejects.toMatchObject({
+    const wrapKey = crypto.subtle.wrapKey.bind(crypto.subtle)
+    vi.spyOn(crypto.subtle, 'wrapKey').mockImplementationOnce(async (...args) => {
+      await lock.wipe()
+      return wrapKey(...args)
+    })
+    await expect(new Vault(lock, 'app').generate('ed25519')).rejects.toMatchObject({
       code: 'unprotected',
     })
-    await wiping
     expect(await lock.state()).toBe('empty')
     lock.close()
   })

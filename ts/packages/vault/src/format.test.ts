@@ -69,7 +69,9 @@ async function store(protect: boolean): Promise<Fixture['locks']['protected']> {
   await vault.generate('ed25519')
   await vault.generate('ed25519', { label: LABEL })
   if (protect) {
-    await lock.protect({ type: 'passkey', key: { vault: VAULT, existing: true } })
+    const { keys } = await vault.list()
+    const use = keys.find((key) => key.type === 'passkey')!
+    await lock.protect({ type: 'passkey', use })
     await lock.addUnlockMethod({ type: 'passkey' }, PASSWORD)
     await lock.addUnlockMethod(PASSWORD, { type: 'passkey' })
   }
