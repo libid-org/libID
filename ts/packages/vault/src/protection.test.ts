@@ -1182,6 +1182,39 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     }
   })
 
+  it('does not lock a newer session because an older call failed', async () => {
+    const PASSWORD = { type: 'password', password: 'correct horse' } as const
+    const name = uniqueDbName('older-call')
+    const lock = await Lock.open({ name })
+    const other = await Lock.open({ name })
+    await lock.protect(PASSWORD)
+    lock.lock()
+    const sign = crypto.subtle.sign.bind(crypto.subtle)
+    let resume = () => {}
+    const held = new Promise<void>((resolve) => {
+      vi.spyOn(crypto.subtle, 'sign').mockImplementationOnce(async (...args) => {
+        resolve()
+        await new Promise<void>((go) => {
+          resume = go
+        })
+        return sign(...args)
+      })
+    })
+    const unlocking = lock.unlock(PASSWORD)
+    const failed = expect(unlocking).rejects.toMatchObject({ code: 'replaced' })
+    await held
+    // The lock goes in another tab, and this one starts over
+    await other.wipe()
+    await expect(lock.state()).rejects.toMatchObject({ code: 'replaced' })
+    await lock.wipe()
+    await lock.protect()
+    resume()
+    await failed
+    expect(await lock.state()).toBe('unlocked')
+    lock.close()
+    other.close()
+  })
+
   it('leaves alone the lock that replaced the one it was started for', async () => {
     const name = uniqueDbName('wiped-then-replaced')
     const wrapKey = crypto.subtle.wrapKey.bind(crypto.subtle)
@@ -1192,6 +1225,7 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     for (const call of [
       () => new Vault(lock, 'app').generate('ed25519'),
       () => lock.protect({ type: 'password', password: 'correct horse' }),
+      () => lock.protect(),
     ]) {
       const replace = async () => {
         vi.restoreAllMocks()

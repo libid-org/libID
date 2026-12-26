@@ -34,7 +34,14 @@ import {
   parseSameKey,
   putHeader,
 } from './storage.js'
-import type { HeaderRecord, KeyRecord, NewKey, SignContext, StoredKey } from './types.js'
+import type {
+  HeaderRecord,
+  KeyRecord,
+  NewKey,
+  SeenPasskey,
+  SignContext,
+  StoredKey,
+} from './types.js'
 import type { Unlock } from './unlock.js'
 
 const ADD_FAILED = 'The browser failed to add the presented key'
@@ -125,7 +132,10 @@ export class Vault {
     if (addSeen && !this.#unlock.unlocked) await this.#unlock.unlockByPasskey()
     session.throwIfAborted()
     const { rpId, seen } = this.#unlock
-    const context = { rpId, signal: session, seen, addSeen }
+    const learn = (passkey: SeenPasskey) => {
+      if (!session.aborted) this.#unlock.seen = passkey
+    }
+    const context = { rpId, signal: session, seen, addSeen, learn }
     const presented = await this.#fromKeyType(kind.add(this.#name, context), ADD_FAILED)
     const mayAdd = () => {
       session.throwIfAborted()

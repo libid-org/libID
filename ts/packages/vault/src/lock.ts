@@ -171,7 +171,7 @@ export class Lock {
       const { session, signal } = this.#unlock
       signal.throwIfAborted()
       if (this.#unlock.pinned) {
-        await this.#unlock.header()
+        await this.#unlock.header(signal)
         throw protectedError()
       }
       const id = randomBytes(LOCK_ID_LENGTH)
@@ -244,7 +244,7 @@ export class Lock {
     try {
       await store(created)
     } catch (error) {
-      if (identity.type === 'passkey' && !use) await this.#forgetUnused(identity)
+      if (identity.type === 'passkey' && !use) await this.#forgetUnused(identity, signal)
       signal.throwIfAborted()
       throw error
     }
@@ -256,9 +256,9 @@ export class Lock {
    * Has the browser forget a new unlock passkey once storage is seen not to name it. A failed
    * commit is no proof of that: a browser that lost its storage process midway may have saved it.
    */
-  async #forgetUnused({ rpId, credentialId }: PasskeyIdentity): Promise<void> {
+  async #forgetUnused({ rpId, credentialId }: PasskeyIdentity, signal: AbortSignal): Promise<void> {
     try {
-      const header = await this.#unlock.header()
+      const header = await this.#unlock.header(signal)
       const methods = header?.kind === PROTECTED_KIND ? header.methods : []
       if (passkeyIds(methods).some((id) => equalBytes(id, credentialId))) return
     } catch {

@@ -784,6 +784,35 @@ describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
     lock.close()
   })
 
+  it('asks only once for what one prompt tells, however many vaults it is for', async () => {
+    const name = uniqueDbName('learned')
+    const made = await Lock.open({ name })
+    await made.protect({ type: 'passkey', appData: ACCOUNT })
+    made.close()
+    const count = async (lock: Lock, vault: string) => {
+      const before = prompts()
+      const key = await new Vault(lock, vault).add('passkey', { unlock: lock })
+      expect(equalBytes(key.publicKey, last().publicKeySpki)).toBe(true)
+      expect(key.appData).toEqual(ACCOUNT)
+      return prompts() - before
+    }
+
+    // The user handle, which an authenticator left out while it was asked for this passkey
+    webauthn.config.omitUserHandle = true
+    const lock = await Lock.open({ name })
+    await lock.unlock()
+    expect([await count(lock, 'a'), await count(lock, 'b')]).toEqual([1, 0])
+    webauthn.config.omitUserHandle = undefined
+    lock.close()
+
+    // The public key, which takes two signatures if the passkey was made elsewhere
+    webauthn.config.forceCredentialId = last().id
+    const device = await Lock.open({ name: uniqueDbName('learned-existing') })
+    await device.protect({ type: 'passkey', use: 'existing' })
+    expect([await count(device, 'a'), await count(device, 'b')]).toEqual([1, 0])
+    device.close()
+  })
+
   it('takes no word of a stored key for the public key of the passkey', async () => {
     const name = uniqueDbName('edited-key')
     const lock = await Lock.open({ name })

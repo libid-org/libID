@@ -135,11 +135,14 @@ export class Unlock {
     const check = async (tx: IDBTransaction) => {
       const header = await readHeader(tx)
       this.#connection.signal.throwIfAborted()
-      signal?.throwIfAborted()
-      this.#pin(header)
+      if (!signal?.aborted) this.#pin(header)
       return header
     }
-    return this.#lockOnFailure(mode, check, body)
+    return this.#lockOnFailure(mode, check, async (tx, header) => {
+      // Not in `check`: why an older call ended is no reason to lock a newer session.
+      signal?.throwIfAborted()
+      return body(tx, header)
+    })
   }
 
   /** Reads and checks the header in a transaction of its own. */

@@ -118,6 +118,8 @@ export interface AddContext extends PromptContext {
   readonly seen: SeenPasskey | undefined
   /** Whether to add that one, without a prompt if enough is known of it. */
   readonly addSeen: boolean
+  /** Keeps what a prompt tells of it, so that the next call need not ask for that again. */
+  learn(passkey: SeenPasskey): void
 }
 
 /** Has a prompt for a signature unlock the lock as well. */
