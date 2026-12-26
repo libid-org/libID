@@ -61,7 +61,7 @@ import {
   LoginExpired,
   MIN_FEE_CAP,
   MoreSignersNeeded,
-  OnboardingUnsponsored,
+  OnboardingClosed,
   type QuoteBounds,
   type Replacement,
   RegistryWithoutFactory,
@@ -874,13 +874,17 @@ describe('connect', () => {
     }
   })
 
-  test('OnboardingUnsponsored is its own RelayerError', async () => {
-    const unsponsored = { name: 'OnboardingUnsponsored', message: 'not on this network' }
-    relayer({ '/v1/quote': [[400, { error: unsponsored }]] })
-    const refused = await connect(ethOnly).catch((e) => e)
-    expect(refused).toBeInstanceOf(OnboardingUnsponsored)
+  test.each([
+    ['no wallet', client],
+    ['a wallet that never had a session', existingWallet(ETHER)],
+  ])('one login is enough for OnboardingClosed, with %s', async (_, on) => {
+    const closed = { name: 'OnboardingClosed', message: 'not on this network' }
+    const sent = relayer({ '/v1/quote': [[400, { error: closed }]] })
+    const refused = await connect({ ...ethOnly, client: on }).catch((e) => e)
+    expect(refused).toBeInstanceOf(OnboardingClosed)
     expect(refused).toBeInstanceOf(RelayerError)
-    expect(refused).toMatchObject({ status: 400, name: 'OnboardingUnsponsored' })
+    expect(refused).toMatchObject({ status: 400, name: 'OnboardingClosed' })
+    expect(Object.keys(sent)).toEqual(['/v1/quote'])
   })
 
   test('a refusal is a RelayerError with its status, name and args', async () => {

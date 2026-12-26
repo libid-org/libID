@@ -344,9 +344,10 @@ A refusal throws `RelayerError` with the HTTP `status` and the relayer's
 `args.max`, which `connect`'s deadline, `validUntil` plus the config's
 `queueWaitSeconds` and `inclusionWindowSeconds`, does not. `SignInMissing`
 means the batch is neither a login nor a session-only batch of an existing
-wallet. `OnboardingUnsponsored` (HTTP 400), its own subclass of `RelayerError`,
-means the relayer creates no wallet on its network, as on Ethereum. An identity
-with a debt may still connect: the quote's `debt` is part of `R`, so the batch
+wallet. `OnboardingClosed` (HTTP 400), its own subclass of `RelayerError`, means
+the relayer opens no new wallet on this network, as on Ethereum: offer another
+network, or a first transaction from an account with ETH. It comes with the
+first login, as only a wallet in use can require more. An identity with a debt may still connect: the quote's `debt` is part of `R`, so the batch
 repays it. `StaleProof` means the login is not newer than the account's last
 removal, or than the link or login that gave it its wallet: log in again. So a
 page asks for a login only once a link or a removal has landed. Two devices
@@ -512,8 +513,9 @@ the wallet would revert. A debt too large for a session is repaid by a
 wei throws `ZeroRefundLeaf`; `agentPolicy` refuses a `maxFeePerGas`,
 `maxGasLimit` or `sessionGasLimit` of 0.
 `waitFor(relayerUrl, sent.id)` follows either request; it has no chain
-fallback for them. A
-repay batch that fails ends the identity's sponsorship.
+fallback for them. After
+a repay batch that fails, the relayer refuses every batch of the identity as
+`RepayFailed`.
 
 ## Known limits
 

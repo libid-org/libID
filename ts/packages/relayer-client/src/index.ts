@@ -173,10 +173,11 @@ export class RelayerError extends Error {
   }
 }
 
-/// The relayer sponsors no onboarding on its network.
-export class OnboardingUnsponsored extends RelayerError {
+/// The relayer opens no new wallet on this network: offer another network, or a
+/// first transaction from an account with ETH.
+export class OnboardingClosed extends RelayerError {
   constructor(status: number, message: string, args?: Record<string, unknown>) {
-    super(status, 'OnboardingUnsponsored', message, args)
+    super(status, 'OnboardingClosed', message, args)
   }
 }
 
@@ -1553,7 +1554,7 @@ function parseQuote(q: unknown): Quote {
 export function refusal(status: number, error: unknown): RelayerError | IdentityElsewhere {
   const e = (error ?? {}) as { name?: string; message?: string; args?: Record<string, unknown> }
   const message = e.message ?? `HTTP ${status}`
-  if (e.name === 'OnboardingUnsponsored') return new OnboardingUnsponsored(status, message, e.args)
+  if (e.name === 'OnboardingClosed') return new OnboardingClosed(status, message, e.args)
   const wallet = elsewhereOf(e.args?.data)
   if (wallet) return new IdentityElsewhere(wallet)
   return new RelayerError(status, e.name ?? 'Unknown', message, e.args)

@@ -70,11 +70,11 @@ export type AgentPolicyOptions = {
   /// `maxGasLimit` sets it.
   relayer: { relayer: Address; feePercent: number; sessionGasLimit: number }
   feePercent?: number
-  /// The most a sponsored batch may pay a gas, in wei.
+  /// The most a relayed batch may pay a gas, in wei.
   maxFeePerGas: bigint
-  /// The most L1 fee bound a sponsored batch may carry, in wei; 0 on Ethereum.
+  /// The most L1 fee bound a relayed batch may carry, in wei; 0 on Ethereum.
   l1Fee: bigint
-  /// The most gas a sponsored batch may take; `relayer.sessionGasLimit`, at
+  /// The most gas a relayed batch may take; `relayer.sessionGasLimit`, at
   /// most `MAX_GAS_LIMIT`, by default.
   maxGasLimit?: number
   /// Unix seconds; the session ends `AGENT_DEFAULTS.lifetime` after it.
