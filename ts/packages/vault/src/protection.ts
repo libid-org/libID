@@ -402,7 +402,7 @@ async function openPrivateKey(
     throw webCryptoError('WebCrypto failed to derive unlock keys', cause)
   }
 
-  const failed = `The ${type} no longer gives the secret that it was set up with`
+  const failed = `The ${type} no longer opens the lock, though another method may`
   // Storage edited to look like this cannot be told from a mistyped password.
   const [code, message] =
     type === 'password'

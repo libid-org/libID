@@ -418,7 +418,7 @@ export class Unlock {
     signal: AbortSignal,
   ): Promise<void> {
     return this.#changeMethods(
-      (current) => {
+      async (current) => {
         // This object may have wiped the lock and protected another one meanwhile.
         if (!sameLock(lock, current)) throw notUnlockedBy(method.type)
         return [...current.methods.filter((other) => !isReplacedBy(other, method)), method]
@@ -430,19 +430,22 @@ export class Unlock {
 
   /** Removes the unlock method `is` picks. */
   removeMethod(is: (method: StoredUnlockMethod) => boolean): Promise<void> {
-    return this.#changeMethods(({ methods }) => {
+    return this.#changeMethods(async ({ methods }, tx) => {
       if (!this.#privateKey) throw new VaultError('locked', 'The lock has to be unlocked first')
       const removed = methods.find(is)
       if (!removed) throw new VaultError('not-found', 'The lock has no such unlock method')
       if (methods.length === 1) {
         throw new VaultError('last-method', 'The only unlock method cannot be removed')
       }
-      return methods.filter((method) => method !== removed)
+      const left = methods.filter((method) => method !== removed)
+      // A password whose key the browser lost opens nothing, so it cannot be all that is left.
+      if (left.every(({ type }) => type === 'password')) await getPasswordKey(tx)
+      return left
     })
   }
 
   async #changeMethods(
-    change: (current: ProtectedHeader) => readonly StoredUnlockMethod[],
+    change: (current: ProtectedHeader, tx: IDBTransaction) => Promise<StoredUnlockMethod[]>,
     signal?: AbortSignal,
     passwordKey?: CryptoKey,
   ): Promise<void> {
@@ -450,7 +453,7 @@ export class Unlock {
       'readwrite',
       async (tx, header) => {
         if (header?.kind !== PROTECTED_KIND) throw notProtected()
-        const next = { ...header, methods: change(header) }
+        const next = { ...header, methods: await change(header, tx) }
         putHeader(tx, next, passwordKey)
         return next
       },

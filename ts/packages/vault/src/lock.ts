@@ -214,7 +214,8 @@ export class Lock {
 
   /**
    * Removes an unlock method by its `id` from `unlockMethods()`. The lock must be unlocked. The last
-   * method stays (`last-method`). Copies of the lock made earlier can still be opened with it.
+   * method stays (`last-method`), and so does the last passkey next to a password that no longer works
+   * in this browser (`method-failed`). Copies of the lock made earlier can still be opened with it.
    */
   async removeUnlockMethod(id: string): Promise<void> {
     if (typeof id !== 'string') throw new TypeError('id must be a string')

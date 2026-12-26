@@ -461,6 +461,15 @@ describe('Unlock methods', { timeout: 30_000 }, () => {
       await vault.sign(key, MESSAGE)
       lock.lock()
     }
+    // The passkey is the only way left then, although the password is still listed
+    await putRawPasswordKey(name, null)
+    await lock.unlock()
+    const [{ id: passkeyId }] = (await lock.unlockMethods()) as [{ id: string }, unknown]
+    await expect(lock.removeUnlockMethod(passkeyId)).rejects.toMatchObject({
+      code: 'method-failed',
+    })
+    expect(await types(lock)).toEqual(['passkey', 'password'])
+    lock.lock()
     // It may be back after a restart
     await putRawPasswordKey(name, good)
     await lock.unlock(HORSE)
