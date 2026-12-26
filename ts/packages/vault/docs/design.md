@@ -94,9 +94,9 @@ returns the recovery bit. So it works with Ethereum's `keccak256` and
 
 P-256, AES-GCM, Ed25519, and HKDF keys stay in the browser as `CryptoKey`s that
 cannot be exported, but for a private key in the moment it is wrapped. A page can
-read the memory of a WebAssembly module as well as its own. It also saves loading a `.wasm` file and allowing
-`wasm-unsafe-eval`. The price: secrets handled in JavaScript can only be wiped
-as far as the engine lets it.
+read the memory of a WebAssembly module as well as its own. It also saves loading
+a `.wasm` file and allowing `wasm-unsafe-eval`. The price: secrets handled in
+JavaScript can only be wiped as far as the engine lets it.
 
 ## Dependencies
 

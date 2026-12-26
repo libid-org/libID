@@ -254,18 +254,18 @@ stateDiagram-v2
   Corrupted --> Empty: wipe
 ```
 
-- **Header pinning:** The first protected lock a `Lock` object reads or
-  creates is pinned in memory by its `id` and wrapping public key. Every later
+- **Header pinning:** The first protected lock a `Lock` object reads or creates
+  is pinned in memory by its `id` and wrapping public key. Every later
   transaction first compares storage with it; on any difference the call throws
   `replaced` (or `corrupted` or `incompatible`, if what is there cannot be
   read), the object locks, and nothing is written. That covers a tampered or
-  evicted lock, and equally one that another tab wiped and set up again: the
-  two cannot be told apart, so the app tells the user and calls `Lock.open()`
-  again. If the pinned lock comes back, the object works again but stays
-  locked. Only the object's own `wipe()` clears the pin, and ends with
-  `cancelled` what the object and its vaults have in progress, so that nothing is
-  stored or asked for afterwards. Unlock methods are not
-  part of it, so tabs keep working while another one changes them.
+  evicted lock, and equally one that another tab wiped and set up again: the two
+  cannot be told apart, so the app tells the user and calls `Lock.open()` again.
+  If the pinned lock comes back, the object works again but stays locked. Only
+  the object's own `wipe()` clears the pin. It also ends what the object and its
+  vaults have in progress, so that nothing is stored or asked for afterwards.
+  Unlock methods are not part of it, so tabs keep working while another one
+  changes them.
 - **Unlock methods:** `protect()` sets up the first one.
   `addUnlockMethod(current, added)` opens the private key with `current`, wraps
   it for `added`, and commits that only if storage still holds the same lock,

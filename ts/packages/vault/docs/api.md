@@ -16,7 +16,7 @@ A `Lock` is one IndexedDB database with any number of vaults. Code that is
 handed only a `Vault` cannot unlock or wipe anything, or reach other vaults.
 
 `lock.state()` is `'empty'`, `'unprotected'`, `'locked'`, or `'unlocked'`.
-`lock.onChange()` tells when another tab changed something, as far as the
+`lock.onChange()` tells when this or another tab changed something, as far as the
 browser delivers it. `lock.close()` ends everything that is still running.
 
 | Option of `Lock.open()` | Meaning |
@@ -158,9 +158,9 @@ Every origin under it can then ask for them, so host nothing untrusted there.
 
 A passkey keeps the domain it was created with. If you change `rpId`, keys go on
 signing as long as the page may use both, but `unlock()` asks for passkeys of
-the old domain only if the lock has none of the new one, and `add()` and
-`'existing'` never find them. To use those, open the lock with their `rpId`,
-which `unlockMethods()` lists.
+the old domain only if the lock has none of the new one, and `'existing'` and an
+`add()` without `unlock` never find them. To use those, open the lock with their
+`rpId`, which `unlockMethods()` lists.
 
 ## Keys can be lost
 
@@ -177,7 +177,7 @@ A passkey used as a key lives with its provider instead, and `add()` finds it
 again.
 
 `lock.wipe()` deletes every key and the lock itself, but no passkey: those stay
-with their providers. Calls still in progress on that `Lock` end with
+with their providers. Calls still in progress on that `Lock` fail, usually with
 `cancelled`.
 
 ## Errors
@@ -190,7 +190,8 @@ Whatever goes wrong in storage, WebCrypto, or a prompt is a `VaultError` with a
 |---|---|
 | `unavailable` | Try again. The only one with `retryable: true` |
 | `cancelled` | The user declined, or the passkey is not there: offer another way. Or your own `lock()` or `wipe()` ended the call |
-| `wrong-password`, `not-found` | Ask again |
+| `wrong-password` | Ask again |
+| `not-found` | There is no such key, or the lock has no such passkey or password. Offer another way, or list again |
 | `locked`, `unprotected`, `protected`, `last-method` | The call does not fit the state of the lock |
 | `unsupported` | Offer a password, or another browser |
 | `incompatible` | A newer version of Vault wrote this, for example in a tab opened after an update. Nothing is lost: have the user reload |

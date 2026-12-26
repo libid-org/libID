@@ -299,7 +299,7 @@ export class Lock {
    * locked or corrupted. Once bound to a protected lock, throws `replaced` rather than wipe a
    * different one, and `incompatible` for one that only a newer build can open. Keys that only a
    * newer build can read (`unreadable` in `list()`) go with the rest. Calls in progress on this
-   * object and its vaults end with `cancelled`, so that none stores anything afterwards.
+   * object and its vaults fail, so that none stores anything afterwards.
    */
   async wipe(): Promise<void> {
     await this.#unlock.wipe()
