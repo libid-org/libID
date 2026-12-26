@@ -44,6 +44,8 @@ Each unlock method wraps the same private key pair, so adding or removing one
 touches no key. Not every user has or wants a passkey, hence the password. It is
 stretched with Argon2id, and with an HMAC under a key the browser does not
 export, so that a script which reads the database cannot guess it elsewhere.
+That key is stored apart from the header: a browser that loses it, as Safari
+does without its entry in the Keychain, must not lose the passkeys with it.
 PBKDF2 would need no JavaScript, but is far cheaper to guess on GPUs. The price:
 about half a second for each unlock, and longer on slow phones.
 

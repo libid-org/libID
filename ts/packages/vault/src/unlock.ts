@@ -20,7 +20,7 @@ import {
   sealHybrid,
   type WrappingPrivateKey,
 } from './seal.js'
-import { clearAll, putHeader, readHeader } from './storage.js'
+import { clearAll, getPasswordKey, putHeader, readHeader } from './storage.js'
 import type {
   AlsoUnlock,
   HeaderRecord,
@@ -336,17 +336,26 @@ export class Unlock {
    * Starts a passkey prompt before any await when the pinned header has a passkey.
    */
   async present(request: UnlockRequest, signal: AbortSignal): Promise<PresentedMethod> {
-    // Without a passkey to ask for at once, go by the current header: it may have one by now.
-    const known = passkeyIds(this.#pinned?.methods ?? [])
-    if (request.type === 'password' || known.length === 0) await this.header(signal)
-    signal.throwIfAborted()
-    const pinned = this.#pinned
-    if (!pinned) throw notProtected()
     const presented =
       request.type === 'password'
-        ? await presentPassword(pinned, request.password)
-        : await this.#presentPasskey(pinned, signal)
+        ? await this.#presentPassword(request.password, signal)
+        : await this.#presentPasskey(signal)
     return this.#find(presented, request.type, signal)
+  }
+
+  async #presentPassword(password: Bytes, signal: AbortSignal): Promise<Presented> {
+    const read = async (tx: IDBTransaction, header: HeaderRecord | undefined) => {
+      if (header?.kind !== PROTECTED_KIND) throw notProtected()
+      const method = header.methods.find(({ type }) => type === 'password')
+      if (method?.type !== 'password') throw noSuchMethod('password')
+      return { method, key: await getPasswordKey(tx) }
+    }
+    const { method, key } = await this.transact('readonly', read, signal)
+    signal.throwIfAborted()
+    return {
+      is: ({ salt }) => equalBytes(salt, method.salt),
+      secret: await stretchPassword(password, method, key),
+    }
   }
 
   /** Finds what the user presented among the unlock methods there are by now. */
@@ -368,7 +377,12 @@ export class Unlock {
     return { lock, method, seen: presented.seen, secret: presented.secret }
   }
 
-  async #presentPasskey(pinned: ProtectedHeader, signal: AbortSignal): Promise<Presented> {
+  async #presentPasskey(signal: AbortSignal): Promise<Presented> {
+    // Without a passkey to ask for at once, go by the current header: it may have one by now.
+    if (passkeyIds(this.#pinned?.methods ?? []).length === 0) await this.header(signal)
+    signal.throwIfAborted()
+    const pinned = this.#pinned
+    if (!pinned) throw notProtected()
     const passkeys = pinned.methods.filter((method) => method.type === 'passkey')
     // One prompt asks for passkeys of one relying party.
     const { rpId } = passkeys.find((method) => method.rpId === this.rpId) ?? passkeys[0] ?? {}
@@ -397,12 +411,21 @@ export class Unlock {
    * Commits `method`, which opens `lock`. A new password replaces the one before, and a passkey
    * itself.
    */
-  addMethod(lock: ProtectedHeader, method: StoredUnlockMethod, signal: AbortSignal): Promise<void> {
-    return this.#changeMethods((current) => {
-      // This object may have wiped the lock and protected another one meanwhile.
-      if (!sameLock(lock, current)) throw notUnlockedBy(method.type)
-      return [...current.methods.filter((other) => !isReplacedBy(other, method)), method]
-    }, signal)
+  addMethod(
+    lock: ProtectedHeader,
+    method: StoredUnlockMethod,
+    passwordKey: CryptoKey | undefined,
+    signal: AbortSignal,
+  ): Promise<void> {
+    return this.#changeMethods(
+      (current) => {
+        // This object may have wiped the lock and protected another one meanwhile.
+        if (!sameLock(lock, current)) throw notUnlockedBy(method.type)
+        return [...current.methods.filter((other) => !isReplacedBy(other, method)), method]
+      },
+      signal,
+      passwordKey,
+    )
   }
 
   /** Removes the unlock method `is` picks. */
@@ -421,13 +444,14 @@ export class Unlock {
   async #changeMethods(
     change: (current: ProtectedHeader) => readonly StoredUnlockMethod[],
     signal?: AbortSignal,
+    passwordKey?: CryptoKey,
   ): Promise<void> {
     const next = await this.transact(
       'readwrite',
       async (tx, header) => {
         if (header?.kind !== PROTECTED_KIND) throw notProtected()
         const next = { ...header, methods: change(header) }
-        putHeader(tx, next)
+        putHeader(tx, next, passwordKey)
         return next
       },
       signal,
@@ -466,15 +490,6 @@ function isReplacedBy(old: StoredUnlockMethod, added: StoredUnlockMethod): boole
   return old.type === 'passkey'
     ? added.type === 'passkey' && equalBytes(old.credentialId, added.credentialId)
     : added.type === 'password'
-}
-
-async function presentPassword({ methods }: ProtectedHeader, password: Bytes): Promise<Presented> {
-  const method = methods.find(({ type }) => type === 'password')
-  if (method?.type !== 'password') throw noSuchMethod('password')
-  return {
-    is: ({ salt }) => equalBytes(salt, method.salt),
-    secret: await stretchPassword(password, method),
-  }
 }
 
 function notUnlockedBy(type: StoredUnlockMethod['type']): VaultError {

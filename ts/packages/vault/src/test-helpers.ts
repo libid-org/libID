@@ -5,7 +5,7 @@ import { IDBDatabase, IDBFactory, IDBKeyRange } from 'fake-indexeddb'
 import { type Bytes, concatBytes, copyBytes, equalBytes, toBase64Url } from './bytes.js'
 import { Lock } from './index.js'
 import { p256PointToSpki } from './p256-spki.js'
-import { HEADER_KEY, KEYS_STORE, META_STORE } from './storage.js'
+import { HEADER_KEY, KEYS_STORE, META_STORE, PASSWORD_KEY } from './storage.js'
 import type { PasskeyIdentity, ProtectedHeader, WrappedPrivateKey } from './types.js'
 
 /** Installs a fresh isolated `fake-indexeddb` global per test. */
@@ -77,6 +77,18 @@ export function readRawHeader(dbName: string): Promise<unknown> {
 export function putRawHeader(dbName: string, value: unknown): Promise<void> {
   return withRawStore(dbName, META_STORE, 'readwrite', (store) => {
     store.put(value, HEADER_KEY)
+    return undefined
+  })
+}
+
+/** The browser-held key next to the password. */
+export function readRawPasswordKey(dbName: string): Promise<unknown> {
+  return withRawStore(dbName, META_STORE, 'readonly', (store) => store.get(PASSWORD_KEY))
+}
+
+export function putRawPasswordKey(dbName: string, value: unknown): Promise<void> {
+  return withRawStore(dbName, META_STORE, 'readwrite', (store) => {
+    store.put(value, PASSWORD_KEY)
     return undefined
   })
 }

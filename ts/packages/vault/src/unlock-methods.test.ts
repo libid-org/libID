@@ -11,7 +11,9 @@ import {
   installFakeIndexedDb,
   passkeyOf,
   putRawHeader,
+  putRawPasswordKey,
   readRawHeader,
+  readRawPasswordKey,
   uniqueDbName,
 } from './test-helpers.js'
 import type { PasswordIdentity, ProtectedHeader, WrappedPrivateKey } from './types.js'
@@ -179,11 +181,13 @@ describe('Unlock methods', { timeout: 30_000 }, () => {
     const header = (await readRawHeader(name)) as ProtectedHeader
     const method = header.methods[0] as PasswordIdentity & WrappedPrivateKey
     expect(method).toMatchObject({ type: 'password', memory: 65536, passes: 3 })
-    expect(method.key.extractable).toBe(false)
+    // Not in the header, which a browser that cannot restore the key would lose with it
+    const passwordKey = (await readRawPasswordKey(name)) as CryptoKey
+    expect(passwordKey.extractable).toBe(false)
 
     const stretched = argon2id('correct horse', method.salt, { m: 65536, t: 3, p: 1, dkLen: 32 })
     const secret = new Uint8Array(
-      await crypto.subtle.sign('HMAC', method.key, copyBytes(stretched)),
+      await crypto.subtle.sign('HMAC', passwordKey, copyBytes(stretched)),
     )
     const kek = hkdf(sha256, secret, method.salt, encode('vault/v1/unlock/mlkem'), 32)
     const key = await crypto.subtle.importKey('raw', copyBytes(kek), 'AES-GCM', false, ['decrypt'])
@@ -410,22 +414,11 @@ describe('Unlock methods', { timeout: 30_000 }, () => {
       ]),
       [HORSE, { ...stored, passes: 1 }],
       [HORSE, { ...stored, memory: 1024 }],
-      [
-        HORSE,
-        {
-          ...stored,
-          key: await crypto.subtle.generateKey(
-            { name: 'HMAC', hash: 'SHA-256', length: 256 },
-            false,
-            ['sign'],
-          ),
-        },
-      ],
     ]
     for (const [i, [method, edited]] of edits.entries()) {
       await putRawHeader(name, { ...header, methods: [edited] })
       await expect(lock.unlock(method), `edit ${i}`).rejects.toMatchObject({
-        code: expect.stringMatching(/^(corrupted|cancelled|not-found|wrong-password)$/),
+        code: expect.stringMatching(/^(method-failed|cancelled|not-found|wrong-password)$/),
       })
       expect(await lock.state()).toBe('locked')
       expect(await opens(name, method), `edit ${i}`).toBe(false)
@@ -435,6 +428,73 @@ describe('Unlock methods', { timeout: 30_000 }, () => {
     await putRawHeader(name, header)
     await lock.unlock(HORSE)
     await new Vault(lock, 'app').sign(key, MESSAGE)
+    lock.close()
+  })
+
+  it('opens the lock with a passkey although the browser lost the key next to the password', async () => {
+    const hmac = (extractable: boolean, usages: KeyUsage[], length = 256, hash = 'SHA-256') =>
+      crypto.subtle.generateKey({ name: 'HMAC', hash, length }, extractable, usages)
+    const name = uniqueDbName('lost-password-key')
+    const lock = await Lock.open({ name })
+    const vault = new Vault(lock, 'app')
+    await lock.protect()
+    await lock.addUnlockMethod(PASSKEY, HORSE)
+    const key = await vault.generate('ed25519')
+    const good = await readRawPasswordKey(name)
+    lock.lock()
+
+    for (const [stored, code] of [
+      // What WebKit returns if the Keychain does not have, or give, the key it encrypts them under
+      [null, 'method-failed'],
+      [await hmac(true, ['sign']), 'method-failed'],
+      [await hmac(false, ['verify']), 'method-failed'],
+      [await hmac(false, ['sign', 'verify']), 'method-failed'],
+      [await hmac(false, ['sign'], 512), 'method-failed'],
+      [await hmac(false, ['sign'], 256, 'SHA-512'), 'method-failed'],
+      [await hmac(false, ['sign']), 'wrong-password'],
+    ] as const) {
+      await putRawPasswordKey(name, stored)
+      await expect(lock.unlock(HORSE)).rejects.toMatchObject({ code, retryable: false })
+      expect(await lock.state()).toBe('locked')
+      await lock.unlock()
+      await vault.sign(key, MESSAGE)
+      lock.lock()
+    }
+    // It may be back after a restart
+    await putRawPasswordKey(name, good)
+    await lock.unlock(HORSE)
+
+    // A new password brings a new key, and takes it along when it goes
+    await putRawPasswordKey(name, null)
+    await lock.addUnlockMethod(PASSKEY, HORSE)
+    lock.lock()
+    await lock.unlock(HORSE)
+    const [, { id }] = (await lock.unlockMethods()) as [unknown, { id: string }]
+    await lock.removeUnlockMethod(id)
+    expect(await readRawPasswordKey(name)).toBeUndefined()
+    lock.close()
+  })
+
+  it('does not call the lock damaged when a passkey gives another secret', async () => {
+    const lock = await Lock.open({ name: uniqueDbName('other-secret') })
+    const vault = new Vault(lock, 'app')
+    await lock.protect()
+    await lock.addUnlockMethod(PASSKEY, HORSE)
+    const passkey = await vault.add('passkey', { unlock: lock })
+    const key = await vault.generate('ed25519')
+    lock.lock()
+
+    webauthn.config.prfResultOverride = { value: new Uint8Array(32).fill(7) }
+    for (const call of [
+      () => lock.unlock(),
+      () => lock.addUnlockMethod(PASSKEY, password('another')),
+      () => vault.sign(passkey, MESSAGE, { unlock: lock }),
+    ]) {
+      await expect(call()).rejects.toMatchObject({ code: 'method-failed', retryable: false })
+      expect(await lock.state()).toBe('locked')
+    }
+    await lock.unlock(HORSE)
+    await vault.sign(key, MESSAGE)
     lock.close()
   })
 

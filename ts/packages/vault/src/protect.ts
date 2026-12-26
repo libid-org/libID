@@ -79,7 +79,7 @@ async function tryProtect(
         if (!sameKeys(now.keys, before.keys)) return undefined
         // A newer build may have rewritten one: never put the old version back over it.
         now.values.forEach(parseKeyRecord)
-        putHeader(tx, created.header)
+        putHeader(tx, created.header, secret.passwordKey)
         for (const record of resealed) putKeyRecord(tx, record)
         return created
       },

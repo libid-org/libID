@@ -319,16 +319,16 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     webauthn.config.prfResultOverride = undefined
     expect(await lock.state()).toBe('locked')
 
-    // 4. Tampered wrappedMlKemSeed -> corrupted, never downgraded
+    // 4. Tampered wrappedMlKemSeed -> method-failed, never downgraded
     const tampered = structuredClone(rawProtectedHeader)
     const seed = passkeyOf(tampered).wrappedMlKemSeed
     seed[0] = (seed[0] ?? 0) ^ 0xff
     await putRawHeader(name, tampered)
-    await expect(lock.unlock()).rejects.toMatchObject({ code: 'corrupted', retryable: false })
+    await expect(lock.unlock()).rejects.toMatchObject({ code: 'method-failed', retryable: false })
     expect(await lock.state()).toBe('locked')
     const freshTab = await Lock.open({ name })
     expect(await freshTab.state()).toBe('locked')
-    await expect(freshTab.unlock()).rejects.toMatchObject({ code: 'corrupted' })
+    await expect(freshTab.unlock()).rejects.toMatchObject({ code: 'method-failed' })
     freshTab.close()
 
     // Restore valid header, then delete unlock passkey at authenticator -> cancelled, still locked

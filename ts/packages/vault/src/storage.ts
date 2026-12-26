@@ -1,7 +1,8 @@
 import { request, type Store } from './db.js'
+import { insteadOfCorrupted } from './errors.js'
 import { type KeyTypeName, keyType } from './key-types.js'
 import { corrupted } from './readers.js'
-import { parseHeader, parseKeyRecord } from './records.js'
+import { parseHeader, parseKeyRecord, readPasswordKey } from './records.js'
 import type { HeaderRecord, KeyRecord } from './types.js'
 
 // Record-level IndexedDB helpers executed inside a transaction (no async crypto).
@@ -9,6 +10,7 @@ import type { HeaderRecord, KeyRecord } from './types.js'
 export const META_STORE = 'meta' satisfies Store
 export const KEYS_STORE = 'keys' satisfies Store
 export const HEADER_KEY = 'header'
+export const PASSWORD_KEY = 'password'
 
 /**
  * Reads and validates `meta/header`, or returns `undefined` for an empty lock.
@@ -44,8 +46,27 @@ export async function listKeyRecords(tx: IDBTransaction, vault?: string): Promis
   return { keys, values }
 }
 
-export function putHeader(tx: IDBTransaction, header: HeaderRecord): void {
-  tx.objectStore(META_STORE).put(header, HEADER_KEY)
+/** Stores `header`, and `passwordKey` if the header comes with a new password. */
+export function putHeader(tx: IDBTransaction, header: HeaderRecord, passwordKey?: CryptoKey): void {
+  const meta = tx.objectStore(META_STORE)
+  meta.put(header, HEADER_KEY)
+  if (passwordKey) meta.put(passwordKey, PASSWORD_KEY)
+  else if (header.kind === 'none' || !header.methods.some(({ type }) => type === 'password')) {
+    meta.delete(PASSWORD_KEY)
+  }
+}
+
+/**
+ * Reads the browser-held key next to the password. It is not in the header, because a browser that
+ * cannot restore a `CryptoKey` returns nothing of the record it is in: WebKit encrypts each under a
+ * key in the Keychain. The passkeys in the header still have to work then.
+ */
+export function getPasswordKey(tx: IDBTransaction): Promise<CryptoKey> {
+  return insteadOfCorrupted(
+    'method-failed',
+    'The browser no longer has the key that it kept next to the password',
+    async () => readPasswordKey(await request(tx.objectStore(META_STORE).get(PASSWORD_KEY))),
+  )
 }
 
 export function addKeyRecord(tx: IDBTransaction, record: KeyRecord): void {

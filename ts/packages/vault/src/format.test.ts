@@ -9,8 +9,10 @@ import {
   installFakeIndexedDb,
   putRawHeader,
   putRawKey,
+  putRawPasswordKey,
   readRawHeader,
   readRawKey,
+  readRawPasswordKey,
   uniqueDbName,
 } from './test-helpers.js'
 
@@ -28,7 +30,10 @@ const APP_DATA = new Uint8Array(40).fill(7)
 
 interface Fixture {
   readonly passkeys: FakeWebAuthn['credentials']
-  readonly locks: Record<'unprotected' | 'protected', { header: unknown; keys: StoredKey[] }>
+  readonly locks: Record<
+    'unprotected' | 'protected',
+    { header: unknown; passwordKey?: unknown; keys: StoredKey[] }
+  >
 }
 type StoredKey = Pick<KeyInfo, 'type' | 'id' | 'label'>
 
@@ -78,15 +83,17 @@ async function store(protect: boolean): Promise<Fixture['locks']['protected']> {
   const { keys } = await vault.list()
   lock.close()
   const records = await Promise.all(keys.map(({ id }) => readRawKey(name, VAULT, id)))
-  return JSON.parse(JSON.stringify({ header: await readRawHeader(name), keys: records }, toJson))
+  const header = await readRawHeader(name)
+  const passwordKey = await readRawPasswordKey(name)
+  return JSON.parse(JSON.stringify({ header, passwordKey, keys: records }, toJson))
 }
 
 /** What two locks with the same keys and methods have in common: all but random bytes and times. */
-function shape({ header, keys }: Fixture['locks']['protected']): unknown {
+function shape({ header, passwordKey, keys }: Fixture['locks']['protected']): unknown {
   const byName = (a: StoredKey, b: StoredKey) =>
     `${a.type} ${a.label}` < `${b.type} ${b.label}` ? -1 : 1
   return JSON.parse(
-    JSON.stringify({ header, keys: [...keys].sort(byName) }, (field, value) => {
+    JSON.stringify({ header, passwordKey, keys: [...keys].sort(byName) }, (field, value) => {
       if (field === 'raw') return undefined
       if (field === 'base64') return Buffer.from(value, 'base64').byteLength
       if (field === 'createdAt') return String(value).length
@@ -149,8 +156,9 @@ describe('Locks stored by earlier builds', { timeout: 30_000 }, () => {
     const fixture = (await revive(JSON.parse(readFileSync(FILE, 'utf8')))) as Fixture
     webauthn.credentials.push(...fixture.passkeys)
     ;(await Lock.open({ name: which })).close()
-    const { header, keys } = fixture.locks[which]
+    const { header, passwordKey, keys } = fixture.locks[which]
     await putRawHeader(which, header)
+    if (passwordKey) await putRawPasswordKey(which, passwordKey)
     for (const key of keys) await putRawKey(which, key)
     return keys
   }

@@ -16,6 +16,13 @@ export type VaultErrorCode =
   | 'unsupported'
   /** The password does not open the lock. */
   | 'wrong-password'
+  /**
+   * This one unlock method does not open the lock any more, but others still may. The passkey gave
+   * another secret than when it was set up, as one may on another device, the browser lost the key it
+   * keeps next to the password, or what is stored of the method was changed. Offer another method,
+   * never `wipe()`.
+   */
+  | 'method-failed'
   /** The lock is protected, and has to be unlocked first. */
   | 'locked'
   /** Protection was requested on a lock that is already protected. */
@@ -44,6 +51,20 @@ export class VaultError extends Error {
     super(message, options)
     this.code = code
     this.retryable = code === 'unavailable'
+  }
+}
+
+/** Has `run` say `code` instead of `corrupted`, for what is no damage to the lock as a whole. */
+export async function insteadOfCorrupted<T>(
+  code: VaultErrorCode,
+  message: string,
+  run: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await run()
+  } catch (cause) {
+    if (!(cause instanceof VaultError && cause.code === 'corrupted')) throw cause
+    throw new VaultError(code, message, { cause })
   }
 }
 

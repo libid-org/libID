@@ -190,6 +190,10 @@ function readCryptoKey(
   return value
 }
 
+export function readPasswordKey(value: unknown): CryptoKey {
+  return readCryptoKey(value, 'password', HMAC_SHA256, ['sign'])
+}
+
 function parseProtectedHeader(header: Fields, v: typeof HEADER_VERSION): ProtectedHeader {
   assertOnlyFields(header, 'header', ['v', 'kind', 'id', 'wrappingPublicKey', 'methods'])
   const { methods } = header
@@ -264,22 +268,13 @@ function parseUnlockIdentity(method: Fields, name: string): UnlockIdentity {
     }
   }
   if (type !== 'password') throw unknownName(type, `${name}.type`)
-  assertOnlyFields(method, name, [
-    'v',
-    'type',
-    'salt',
-    'memory',
-    'passes',
-    'key',
-    ...WRAPPED_FIELDS,
-  ])
+  assertOnlyFields(method, name, ['v', 'type', 'salt', 'memory', 'passes', ...WRAPPED_FIELDS])
   return {
     v,
     type,
     salt: readBytes(method.salt, `${name}.salt`, SALT_LENGTH),
     memory: readUintWithin(method.memory, `${name}.memory`, ARGON2_MEMORY_RANGE),
     passes: readUintWithin(method.passes, `${name}.passes`, ARGON2_PASSES_RANGE),
-    key: readCryptoKey(method.key, `${name}.key`, HMAC_SHA256, ['sign']),
   }
 }
 

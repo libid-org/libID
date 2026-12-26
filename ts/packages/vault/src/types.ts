@@ -50,11 +50,6 @@ export interface PasswordIdentity {
   readonly memory: number
   /** Argon2id passes over that memory. */
   readonly passes: number
-  /**
-   * Non-extractable HMAC-SHA-256 key the password only works together with, so that a script which
-   * copies the database out of the browser cannot guess the password elsewhere.
-   */
-  readonly key: CryptoKey
 }
 
 export type UnlockIdentity = PasskeyIdentity | PasswordIdentity

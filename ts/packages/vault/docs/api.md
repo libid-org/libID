@@ -191,12 +191,13 @@ Whatever goes wrong in storage, WebCrypto, or a prompt is a `VaultError` with a
 | `unavailable` | Try again. The only one with `retryable: true` |
 | `cancelled` | The user declined, or the passkey is not there: offer another way. Or your own `lock()` or `wipe()` ended the call |
 | `wrong-password` | Ask again |
+| `method-failed` | This passkey or password no longer opens the lock, but others still may. Offer another one, or the device that the passkey was set up on. Never `wipe()` for this |
 | `not-found` | There is no such key, or the lock has no such passkey or password. Offer another way, or list again |
 | `locked`, `unprotected`, `protected`, `last-method` | The call does not fit the state of the lock |
 | `unsupported` | Offer a password, or another browser |
 | `incompatible` | A newer version of Vault wrote this, for example in a tab opened after an update. Nothing is lost: have the user reload |
 | `replaced` | Another tab wiped the lock, or something tampered with it. Close it, tell the user, and call `Lock.open()` again |
-| `corrupted` | Stored data is damaged. Vault does not repair it |
+| `corrupted` | Stored data is damaged, or the browser cannot read back a key that it holds. Vault does not repair it. Have the user restart the browser before you offer `wipe()` |
 
 In a newly opened protected lock, unlock before generating keys that matter:
 only `unlock()` proves that the lock is the user's own.

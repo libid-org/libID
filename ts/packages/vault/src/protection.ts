@@ -1,6 +1,6 @@
 import { argon2idAsync } from '@noble/hashes/argon2.js'
 import { type Bytes, copyBytes, encode, equalBytes, wipeBytes } from './bytes.js'
-import { VaultError, webCryptoError } from './errors.js'
+import { insteadOfCorrupted, VaultError, webCryptoError } from './errors.js'
 import {
   passkeyUserId,
   publicKeyCandidates,
@@ -76,6 +76,8 @@ export interface UnlockSecret<Identity extends UnlockIdentity = UnlockIdentity> 
   readonly identity: Identity
   readonly secret: CryptoKey
   readonly seen?: SeenPasskey
+  /** Of a password: what `stretchPassword()` needs besides it, to be stored next to the header. */
+  readonly passwordKey?: CryptoKey
 }
 
 /** Result of an unlock passkey assertion prompt. */
@@ -227,15 +229,19 @@ export async function createUnlockPassword(
     salt: randomBytes(SALT_LENGTH),
     memory: ARGON2_MEMORY_KIB,
     passes: ARGON2_PASSES,
-    key,
   }
-  return { identity, secret: await stretchPassword(password, identity) }
+  return { identity, secret: await stretchPassword(password, identity, key), passwordKey: key }
 }
 
-/** Turns `password` into the secret of `identity`: Argon2id, then HMAC under the browser-held key. */
+/**
+ * Turns `password` into the secret of `identity`: Argon2id, then HMAC under `key`. The browser holds
+ * that and does not export it, so that a script which copies the database out of the browser cannot
+ * guess the password elsewhere.
+ */
 export async function stretchPassword(
   password: Bytes,
-  { salt, memory, passes, key }: PasswordIdentity,
+  { salt, memory, passes }: PasswordIdentity,
+  key: CryptoKey,
 ): Promise<CryptoKey> {
   let stretched: Uint8Array | undefined
   let bound: Bytes | undefined
@@ -378,7 +384,7 @@ async function wrapPrivateKey(
   }
 }
 
-/** Caller wipes `mlKemSeed`. Throws `wrong-password`, or `corrupted` on any other mismatch. */
+/** Caller wipes `mlKemSeed`. Throws `wrong-password`, or `method-failed` on any other mismatch. */
 async function openPrivateKey(
   secret: CryptoKey,
   lock: LockIdentity,
@@ -396,35 +402,37 @@ async function openPrivateKey(
     throw webCryptoError('WebCrypto failed to derive unlock keys', cause)
   }
 
-  const p256PrivateKey = await openSealed(
-    () =>
-      crypto.subtle.unwrapKey(
-        'pkcs8',
-        wrappedP256PrivateKey,
-        kekP256,
-        { name: 'AES-GCM', iv: p256Iv, additionalData } as AesGcmParams,
-        P256_ECDH,
-        extractable,
-        ['deriveKey'],
-      ),
-    'wrappedP256PrivateKey does not decrypt',
-  ).catch((error: unknown) => {
-    // Storage edited to look like this cannot be told from a mistyped password.
-    if (type === 'password' && error instanceof VaultError && error.code === 'corrupted') {
-      throw new VaultError('wrong-password', 'The password does not open the lock', {
-        cause: error,
-      })
-    }
-    throw error
-  })
-  const mlKemSeed = await openSealed(
-    () =>
-      crypto.subtle.decrypt(
-        { name: 'AES-GCM', iv: mlKemIv, additionalData },
-        kekMlKem,
-        wrappedMlKemSeed,
-      ),
-    'wrappedMlKemSeed does not decrypt',
+  const failed = `The ${type} no longer gives the secret that it was set up with`
+  // Storage edited to look like this cannot be told from a mistyped password.
+  const [code, message] =
+    type === 'password'
+      ? (['wrong-password', 'The password does not open the lock'] as const)
+      : (['method-failed', failed] as const)
+  const p256PrivateKey = await insteadOfCorrupted(code, message, () =>
+    openSealed(
+      () =>
+        crypto.subtle.unwrapKey(
+          'pkcs8',
+          wrappedP256PrivateKey,
+          kekP256,
+          { name: 'AES-GCM', iv: p256Iv, additionalData } as AesGcmParams,
+          P256_ECDH,
+          extractable,
+          ['deriveKey'],
+        ),
+      'wrappedP256PrivateKey does not decrypt',
+    ),
+  )
+  const mlKemSeed = await insteadOfCorrupted('method-failed', failed, () =>
+    openSealed(
+      () =>
+        crypto.subtle.decrypt(
+          { name: 'AES-GCM', iv: mlKemIv, additionalData },
+          kekMlKem,
+          wrappedMlKemSeed,
+        ),
+      'wrappedMlKemSeed does not decrypt',
+    ),
   )
   return { p256PrivateKey, mlKemSeed: new Uint8Array(mlKemSeed) }
 }
