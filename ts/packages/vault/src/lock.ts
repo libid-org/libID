@@ -204,7 +204,7 @@ export class Lock {
       const ask = from.type === 'passkey' ? secondPrompt : prompt
       await this.#setUp(to, lock.id, ask, signal, async (created) => {
         const rewrapped = await rewrapPrivateKey(secret, lock, method, created)
-        await this.#unlock.addMethod(lock, rewrapped)
+        await this.#unlock.addMethod(lock, rewrapped, signal)
       })
     } finally {
       wipeRequest(from)

@@ -45,10 +45,14 @@ async function tryProtect(
   secret: UnlockSecret,
   signal: AbortSignal,
 ): Promise<Protected | undefined> {
-  const before = await unlock.transact('readonly', async (tx, header) => {
-    if (header?.kind === PROTECTED_KIND) throw protectedError()
-    return { header, ...(await listKeyRecords(tx)) }
-  })
+  const before = await unlock.transact(
+    'readonly',
+    async (tx, header) => {
+      if (header?.kind === PROTECTED_KIND) throw protectedError()
+      return { header, ...(await listKeyRecords(tx)) }
+    },
+    signal,
+  )
 
   const pair = await generatePair()
   let created: Protected
@@ -64,20 +68,23 @@ async function tryProtect(
 
   let committed: Protected | undefined
   try {
-    committed = await unlock.transact('readwrite', async (tx, header) => {
-      if (header?.kind === PROTECTED_KIND) throw protectedError()
-      if (!sameLock(header, before.header)) return undefined
-      const now = await listKeyRecords(tx)
-      // This build never changes a record and derives its id from the key, so the same ids are the
-      // same keys. What another writer edits meanwhile, it could as well edit right after.
-      if (!sameKeys(now.keys, before.keys)) return undefined
-      // A newer build may have rewritten one: never put the old version back over it.
-      now.values.forEach(parseKeyRecord)
-      signal.throwIfAborted()
-      putHeader(tx, created.header)
-      for (const record of resealed) putKeyRecord(tx, record)
-      return created
-    })
+    committed = await unlock.transact(
+      'readwrite',
+      async (tx, header) => {
+        if (header?.kind === PROTECTED_KIND) throw protectedError()
+        if (!sameLock(header, before.header)) return undefined
+        const now = await listKeyRecords(tx)
+        // This build never changes a record and derives its id from the key, so the same ids are the
+        // same keys. What another writer edits meanwhile, it could as well edit right after.
+        if (!sameKeys(now.keys, before.keys)) return undefined
+        // A newer build may have rewritten one: never put the old version back over it.
+        now.values.forEach(parseKeyRecord)
+        putHeader(tx, created.header)
+        for (const record of resealed) putKeyRecord(tx, record)
+        return created
+      },
+      signal,
+    )
   } finally {
     if (!committed) wipeBytes(created.privateKey.mlKemSecretKey)
   }

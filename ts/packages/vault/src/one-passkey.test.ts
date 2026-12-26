@@ -735,6 +735,55 @@ describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
     device.close()
   })
 
+  it('adds no passkey that another tab removes from the lock during the second prompt', async () => {
+    const name = uniqueDbName('removed-between')
+    const other = await Lock.open({ name })
+    await other.protect()
+    const { id } = last()
+    await other.addUnlockMethod({ type: 'passkey' }, { type: 'passkey' })
+    await other.addUnlockMethod({ type: 'passkey' }, HORSE)
+    const lock = await Lock.open({ name })
+    await lock.unlock(HORSE)
+    const { get } = navigator.credentials
+    let asked = 0
+    webauthn.config.forceCredentialId = id
+    navigator.credentials.get = async (options) => {
+      if (++asked === 2) {
+        const methods = await other.unlockMethods()
+        const method = methods.find(
+          (one) => one.type === 'passkey' && equalBytes(one.credentialId, id),
+        )
+        await other.removeUnlockMethod(method!.id)
+      }
+      return get(options)
+    }
+    const adding = new Vault(lock, VAULT).add('passkey', { unlock: lock })
+    await expect(adding).rejects.toMatchObject({ code: 'not-found' })
+    navigator.credentials.get = get
+    expect(asked).toBe(2)
+    expect((await new Vault(lock, VAULT).list()).keys).toEqual([])
+    lock.close()
+    other.close()
+  })
+
+  it('remembers a passkey by bytes of its own, not those of a signature it returned', async () => {
+    const lock = await Lock.open({ name: uniqueDbName('returned-bytes') })
+    const vault = new Vault(lock, VAULT)
+    await lock.protect()
+    const key = await vault.add('passkey', { unlock: lock })
+    lock.lock()
+    const signature = await vault.sign(key, DIGEST, { unlock: lock })
+    signature.signature.fill(0)
+    structuredClone(signature, {
+      transfer: [signature.authenticatorData.buffer, signature.clientDataJSON.buffer],
+    })
+    const before = prompts()
+    const elsewhere = await new Vault(lock, 'elsewhere').add('passkey', { unlock: lock })
+    expect(prompts() - before).toBe(0)
+    expect(elsewhere.publicKey).toEqual(key.publicKey)
+    lock.close()
+  })
+
   it('takes no word of a stored key for the public key of the passkey', async () => {
     const name = uniqueDbName('edited-key')
     const lock = await Lock.open({ name })
@@ -792,6 +841,16 @@ describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
     await expect(add()).rejects.toMatchObject({ code: 'cancelled' })
     spy.mockRestore()
     expect((await vault.list()).keys).toEqual([])
+
+    // With a second call of the same kind, whose key the first one stored
+    const off = lock.onChange(() => lock.lock())
+    await lock.unlock()
+    const both = await Promise.allSettled([add(), add()])
+    off()
+    expect(both.map((one) => (one.status === 'rejected' ? one.reason.code : 'added'))).toEqual([
+      'added',
+      'cancelled',
+    ])
 
     // With the page out of focus, which looks like a prompt that could not start
     const device = await Lock.open({ name: uniqueDbName('cancelled-focus') })

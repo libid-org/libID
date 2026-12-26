@@ -93,8 +93,8 @@ returns the recovery bit. So it works with Ethereum's `keccak256` and
 ### TypeScript instead of Rust and WebAssembly
 
 P-256, AES-GCM, Ed25519, and HKDF keys stay in the browser as `CryptoKey`s that
-cannot be exported, while a page can read the memory of a WebAssembly module as
-well as its own. It also saves loading a `.wasm` file and allowing
+cannot be exported, but for a private key in the moment it is wrapped. A page can
+read the memory of a WebAssembly module as well as its own. It also saves loading a `.wasm` file and allowing
 `wasm-unsafe-eval`. The price: secrets handled in JavaScript can only be wiped
 as far as the engine lets it.
 
@@ -120,9 +120,9 @@ have been audited independently, `@noble/post-quantum` only by its author.
 - **Passkeys left at their providers.** `wipe()`, `removeUnlockMethod()`, and
   `vault.delete()` leave the passkey there, as it may unlock another device or
   sign elsewhere. Vault only asks for the removal of one that it just created and
-  could not set up, where the browser can do that, and not if the lock is wiped or
-  closed or the page left meanwhile, or after a `generate('passkey')` that fails
-  after its prompt. Unlock passkeys carry their creation date, so that users can
+  could not set up, where the browser can do that. It may not if the lock is wiped
+  or closed or the page left meanwhile, and does not after a `generate('passkey')`
+  that fails after its prompt. Unlock passkeys carry their creation date, so that users can
   tell them apart.
 - **Notifications can get lost** if a tab closes right after a change. Changes
   made to the database by anything but Vault are not announced.

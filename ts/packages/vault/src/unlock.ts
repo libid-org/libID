@@ -124,26 +124,27 @@ export class Unlock {
 
   /**
    * Runs `body` in one transaction that first reads and checks the header, so nothing is read or
-   * written under a header other than the pinned one. Once `session` has ended it pins nothing, as
-   * that would bind this object to a lock it has not opened.
+   * written under a header other than the pinned one. Rejects if `signal` has aborted by then, and
+   * pins nothing, as that would bind this object to a lock it has not opened.
    */
   transact<T>(
     mode: IDBTransactionMode,
     body: (tx: IDBTransaction, header: HeaderRecord | undefined) => Promise<T>,
-    session?: AbortSignal,
+    signal?: AbortSignal,
   ): Promise<T> {
     const check = async (tx: IDBTransaction) => {
       const header = await readHeader(tx)
       this.#connection.signal.throwIfAborted()
-      if (!session?.aborted) this.#pin(header)
+      signal?.throwIfAborted()
+      this.#pin(header)
       return header
     }
     return this.#lockOnFailure(mode, check, body)
   }
 
   /** Reads and checks the header in a transaction of its own. */
-  header(session?: AbortSignal): Promise<HeaderRecord | undefined> {
-    return this.transact('readonly', async (_tx, header) => header, session)
+  header(signal?: AbortSignal): Promise<HeaderRecord | undefined> {
+    return this.transact('readonly', async (_tx, header) => header, signal)
   }
 
   /**
@@ -387,12 +388,12 @@ export class Unlock {
    * Commits `method`, which opens `lock`. A new password replaces the one before, and a passkey
    * itself.
    */
-  addMethod(lock: ProtectedHeader, method: StoredUnlockMethod): Promise<void> {
+  addMethod(lock: ProtectedHeader, method: StoredUnlockMethod, signal: AbortSignal): Promise<void> {
     return this.#changeMethods((current) => {
       // This object may have wiped the lock and protected another one meanwhile.
       if (!sameLock(lock, current)) throw notUnlockedBy(method.type)
       return [...current.methods.filter((other) => !isReplacedBy(other, method)), method]
-    })
+    }, signal)
   }
 
   /** Removes the unlock method `is` picks. */
@@ -410,13 +411,18 @@ export class Unlock {
 
   async #changeMethods(
     change: (current: ProtectedHeader) => readonly StoredUnlockMethod[],
+    signal?: AbortSignal,
   ): Promise<void> {
-    const next = await this.transact('readwrite', async (tx, header) => {
-      if (header?.kind !== PROTECTED_KIND) throw notProtected()
-      const next = { ...header, methods: change(header) }
-      putHeader(tx, next)
-      return next
-    })
+    const next = await this.transact(
+      'readwrite',
+      async (tx, header) => {
+        if (header?.kind !== PROTECTED_KIND) throw notProtected()
+        const next = { ...header, methods: change(header) }
+        putHeader(tx, next)
+        return next
+      },
+      signal,
+    )
     // Unless this object wiped the lock right after the commit.
     if (sameLock(this.#pinned, next)) this.#pinned = next
   }

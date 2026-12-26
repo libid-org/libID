@@ -34,7 +34,7 @@ import {
   parseSameKey,
   putHeader,
 } from './storage.js'
-import type { KeyRecord, NewKey, SignContext, StoredKey } from './types.js'
+import type { HeaderRecord, KeyRecord, NewKey, SignContext, StoredKey } from './types.js'
 import type { Unlock } from './unlock.js'
 
 const ADD_FAILED = 'The browser failed to add the presented key'
@@ -97,7 +97,7 @@ export class Vault {
       }),
       'The browser failed to generate a key',
     )
-    const { record } = await this.#store(type, label, key, false, signal)
+    const { record } = await this.#store(type, label, key, signal)
     this.#changes.notify()
     return keyInfo(record) as KeyInfo<T>
   }
@@ -127,15 +127,18 @@ export class Vault {
     const { rpId, seen } = this.#unlock
     const context = { rpId, signal: session, seen, addSeen }
     const presented = await this.#fromKeyType(kind.add(this.#name, context), ADD_FAILED)
-    const stored = await readPresented(this.#unlock, this.#name, type, presented)
-    session.throwIfAborted()
-    // Another tab may have removed it from the lock, or the user picked another one.
-    if (addSeen && !(this.#unlock.isUnlockedBy(presented.identity) ?? !seen)) {
-      throw new VaultError('not-found', 'The presented passkey does not unlock the lock')
+    const mayAdd = () => {
+      session.throwIfAborted()
+      // Another tab may have removed it from the lock, or the user picked another one.
+      if (addSeen && !(this.#unlock.isUnlockedBy(presented.identity) ?? !seen)) {
+        throw new VaultError('not-found', 'The presented passkey does not unlock the lock')
+      }
     }
+    const stored = await readPresented(this.#unlock, this.#name, type, presented, session)
+    mayAdd()
     if (stored) return keyInfo(stored) as KeyInfo<T>
     const key = await this.#fromKeyType(presented.complete(), ADD_FAILED)
-    const { record, created } = await this.#store(type, label, key, true, session)
+    const { record, created } = await this.#store(type, label, key, session, mayAdd)
     if (created) this.#changes.notify()
     return keyInfo(record) as KeyInfo<T>
   }
@@ -186,7 +189,7 @@ export class Vault {
     const { signal } = this.#unlock
     signal.throwIfAborted()
     const load = async (): Promise<StoredKey> => {
-      const stored = await this.#read(id)
+      const stored = await this.#read(id, signal)
       if (!stored) throw new VaultError('not-found', `No key ${id}`)
       if (stored.record.type !== type) {
         throw new TypeError(`Key ${id} is of type ${stored.record.type}, not the type given`)
@@ -241,50 +244,54 @@ export class Vault {
   }
 
   /** Reads a key with the header of the same transaction, or `undefined` if the vault has no such key. */
-  async #read(id: string) {
-    const { header, value } = await this.#unlock.transact('readonly', async (tx, header) => ({
+  async #read(id: string, signal: AbortSignal) {
+    const body = async (tx: IDBTransaction, header: HeaderRecord | undefined) => ({
       header,
       value: await getKeyRecord(tx, this.#name, id),
-    }))
+    })
+    const { header, value } = await this.#unlock.transact('readonly', body, signal)
     if (!header || value === undefined) return undefined
     return { record: parseKeyRecord(value), open: this.#unlock.openFor(header) }
   }
 
   /**
    * Stores a generated or recovered key, sealed to the header read just before and re-sealed if
-   * another context changed it meanwhile. With `reuseExisting`, a record another context stored
-   * for the same key is returned if it matches.
+   * another context changed it meanwhile. With `mayAdd`, which throws if the key must not be stored
+   * after all, a record another context stored for the same key is returned if it matches.
    */
   async #store(
     type: KeyTypeName,
     label: string | undefined,
     key: NewKey,
-    reuseExisting: boolean,
-    session: AbortSignal,
+    signal: AbortSignal,
+    mayAdd?: () => void,
   ): Promise<{ record: KeyRecord<KeyTypeName>; created: boolean }> {
     try {
       const outcome = await untilUnchanged(MAX_ATTEMPTS, async () => {
-        const before = await this.#unlock.header()
-        session.throwIfAborted()
+        const before = await this.#unlock.header(signal)
         const header = before ?? (await createUnprotectedHeader())
         const seal = this.#unlock.sealTo(header)
         const record = await createKeyRecord(type, this.#name, label, key, seal)
-        return this.#unlock.transact('readwrite', async (tx, current) => {
-          if (reuseExisting && current) {
-            const existing = await getKeyRecord(tx, record.vault, record.id)
-            if (existing !== undefined) {
-              return { record: parseSameKey(existing, record), created: false }
+        return this.#unlock.transact(
+          'readwrite',
+          async (tx, current) => {
+            if (mayAdd && current) {
+              const existing = await getKeyRecord(tx, record.vault, record.id)
+              mayAdd()
+              if (existing !== undefined) {
+                return { record: parseSameKey(existing, record), created: false }
+              }
             }
-          }
-          if (!sameLock(current, before)) return undefined
-          session.throwIfAborted()
-          if (!current) putHeader(tx, header)
-          addKeyRecord(tx, record)
-          return { record, created: true }
-        })
+            if (!sameLock(current, before)) return undefined
+            if (!current) putHeader(tx, header)
+            addKeyRecord(tx, record)
+            return { record, created: true }
+          },
+          signal,
+        )
       })
       if (!outcome) {
-        session.throwIfAborted()
+        signal.throwIfAborted()
         throw new VaultError('unavailable', 'The lock kept changing while storing the key')
       }
       return outcome

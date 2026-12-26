@@ -103,9 +103,10 @@ export async function readPresented(
   vault: string,
   type: KeyTypeName,
   presented: PresentedKey,
+  signal: AbortSignal,
 ): Promise<KeyRecord<KeyTypeName> | undefined> {
   const id = keyId(vault, type, presented.identity)
-  const value = await unlock.transact('readonly', (tx) => getKeyRecord(tx, vault, id))
+  const value = await unlock.transact('readonly', (tx) => getKeyRecord(tx, vault, id), signal)
   if (value === undefined) return undefined
   const record = parseKeyRecord(value)
   if (!presented.verifyStored(record)) {

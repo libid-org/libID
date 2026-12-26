@@ -190,7 +190,9 @@ export const passkey: PasskeyKeyType = {
           throw corrupted(`key ${record.id} does not match the app data in its passkey`)
         }
         // Not that of the record, which may have been edited to fit a signature that repeats.
-        const publicKeys = () => publicKeyCandidates(signedBytes(assertion))
+        // The app gets the bytes of the assertion, and may change or transfer them.
+        const signed = signedBytes(assertion)
+        const publicKeys = () => publicKeyCandidates(signed)
         await also?.unlock(prf, { credentialId, rpId, userHandle, publicKeys })
         return { authenticatorData, clientDataJSON, signature }
       } finally {
@@ -426,7 +428,7 @@ export function signedBytes({
   )
   signed.set(authenticatorData)
   signed.set(clientDataHash, authenticatorData.byteLength)
-  return { signed, signature }
+  return { signed, signature: copyBytes(signature) }
 }
 
 function verifyAssertion(assertion: Assertion, publicKey: Bytes): boolean {

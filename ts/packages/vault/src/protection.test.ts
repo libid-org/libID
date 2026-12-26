@@ -1182,6 +1182,50 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     }
   })
 
+  it('leaves alone the lock that replaced the one it was started for', async () => {
+    const name = uniqueDbName('wiped-then-replaced')
+    const wrapKey = crypto.subtle.wrapKey.bind(crypto.subtle)
+    const lock = await Lock.open({ name })
+    const other = await Lock.open({ name })
+
+    // A call that was cancelled does not bind the object to a lock that another tab made since
+    for (const call of [
+      () => new Vault(lock, 'app').generate('ed25519'),
+      () => lock.protect({ type: 'password', password: 'correct horse' }),
+    ]) {
+      const replace = async () => {
+        vi.restoreAllMocks()
+        await lock.wipe()
+        await other.protect()
+      }
+      vi.spyOn(crypto.subtle, 'generateKey').mockImplementationOnce(async (...args) => {
+        await replace()
+        return crypto.subtle.generateKey(...(args as Parameters<SubtleCrypto['generateKey']>))
+      })
+      await expect(call()).rejects.toMatchObject({ code: 'cancelled' })
+      await other.wipe()
+      expect(await lock.state()).toBe('empty')
+    }
+
+    // Nor is anything written to the very same lock, had something put it back meanwhile
+    await lock.protect({ type: 'password', password: 'correct horse' })
+    const header = await readRawHeader(name)
+    vi.spyOn(crypto.subtle, 'wrapKey').mockImplementationOnce(async (...args) => {
+      await lock.wipe()
+      await putRawHeader(name, header)
+      return wrapKey(...args)
+    })
+    await expect(
+      lock.addUnlockMethod(
+        { type: 'password', password: 'correct horse' },
+        { type: 'password', password: 'battery staple' },
+      ),
+    ).rejects.toMatchObject({ code: 'cancelled' })
+    expect(await readRawHeader(name)).toEqual(header)
+    lock.close()
+    other.close()
+  })
+
   it('ends every call whose prompt is open when the lock is wiped', async () => {
     const PASSWORD = { type: 'password', password: 'correct horse' } as const
     const calls: Record<string, (lock: Lock, vault: Vault) => Promise<unknown>> = {
