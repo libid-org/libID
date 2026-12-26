@@ -48,7 +48,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$EVENT_NAME" != "pull_request" ]; then
-            { echo 'workspaces=["popup","ceremony","dev"]'; echo "image=true"; echo "site=true"; echo "docs=true"; } >> "$GITHUB_OUTPUT"
+            { echo 'workspaces=["popup","ceremony","dev","vault"]'; echo "image=true"; echo "site=true"; echo "docs=true"; } >> "$GITHUB_OUTPUT"
             exit 0
           fi
           files=$(git diff --name-only "$BASE_SHA...$HEAD_SHA")
@@ -61,6 +61,7 @@ jobs:
           if changed '^ts/packages/popup/'; then workspaces+=(popup); fi
           if changed "$ceremony"; then workspaces+=(ceremony); fi
           if changed "$ceremony|^ts/apps/dev/"; then workspaces+=(dev); fi
+          if changed '^ts/packages/vault/'; then workspaces+=(vault); fi
           image=false
           if changed "$ceremony"; then image=true; fi
           # The site, the brand assets, the docs and specs it renders through symlinks,
@@ -485,6 +486,7 @@ jobs:
             dev-chromium) projects='--project=chromium --project=android-emulated' ;;
             dev-firefox) projects='--project=firefox' ;;
             dev-webkit) projects='--project=webkit --project=ios-emulated' ;;
+            vault-*) projects='--project=${{ matrix.engine }}' ;;
             *) echo "::error::no Playwright projects for $PAIR"; exit 1 ;;
           esac
           # Word-split on purpose: one argument per project.

@@ -95,7 +95,7 @@ execFileSync(
   [
     '--input-type=module',
     '-e',
-    "for (const entry of ['@libid/ceremony', '@libid/popup', '@libid/popup/worker', '@libid/popup/testing', '@libid/ens']) await import(entry)",
+    "for (const entry of ['@libid/ceremony', '@libid/popup', '@libid/popup/worker', '@libid/popup/testing', '@libid/ens', '@libid/vault']) await import(entry)",
   ],
   { cwd: consumer, stdio: 'inherit' },
 )
@@ -106,6 +106,7 @@ export * from '@libid/popup'
 export { fakeConnection } from '@libid/popup/testing'
 export type { LedgerId } from '@libid/ledger'
 export { ensName, HandleError, type NameOptions, type Platform } from '@libid/ens'
+export { Lock, Vault, VaultError, type KeyInfo, type KeyTypeName, type Signature } from '@libid/vault'
 `,
 )
 writeFileSync(

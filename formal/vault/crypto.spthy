@@ -1,0 +1,915 @@
+/*
+ * Formal Tamarin Prover (1.13+) symbolic cryptographic & stateful protocol model
+ * of `@libid/vault` (`src/seal.ts`, `src/protection.ts`, `src/protect.ts`,
+ * `src/key-types/sealed.ts`, `src/records.ts`).
+ *
+ * Unifies an authoritative linear IndexedDB lock lifecycle (single injective state fact
+ * `LockState(~vid, phase, ue, rot)` transitioning `'empty' -> 'unprot' -> 'migrating' -> 'prot' -> 'empty'`)
+ * with active Dolev-Yao storage tampering, full AEAD decryption (`sdec` via `symmetric-encryption`),
+ * active storage-read re-sealing during `protect()`, and explicit cryptographic compromise oracles:
+ *   - ZERO lifecycle restrictions (only `restriction Equality` is assumed); all lifecycle safety
+ *     properties (`no_downgrade_without_wipe`, `no_double_protect_without_wipe`,
+ *     `no_keygen_under_wiped_rotation`, `no_reseal_after_protect_commit`) are proved directly from
+ *     the linear multiset state transitions.
+ *   - Pre-upgrade sealed key generation with both absent (`no_label`) and tagged (`tagged_label`) AAD labels.
+ *   - Unprotected mode sealing every key under one non-extractable AES-256-GCM key held by the browser.
+ *   - Atomic `lock.protect()`: re-seals stored key envelopes read from active storage
+ *     (`Storage_Reseal_Key`, authenticating `key_aad` and opening under the browser-held key before
+ *     sealing to the new hybrid key pair, matching `src/key-types/sealed.ts:reseal()`), and commits the
+ *     protected header (`vault/v1/header` AAD + domain-separated `vault/v1/unlock/p256` and
+ *     `vault/v1/unlock/mlkem` KEKs).
+ *   - Lock-free post-upgrade key generation under the active protected rotation's wrapping public key
+ *     (models sealing under the header a `Lock` object pinned, which `protocol.qnt` shows is the
+ *     only one it ever seals to; which header a new object pins is storage's word until `unlock()`,
+ *     whose answer to that is `header_aad_authenticity` below).
+ *   - `wipe()` terminating either an unprotected epoch or a protected rotation and returning to
+ *     `'empty'`, enabling both legitimate post-wipe unprotected generation and independent re-protection.
+ *   - Active `Unlock_Oracle` (`unwrapWrappingKey()` checking the seed against `wp_mlkem`)
+ *   - Active protected-session `Sign_Oracle` (`!UnlockedSession` -> `unseal()` Dual-PRF HKDF combiner
+ *     + full key metadata AAD + post-sign verify; unprotected-mode signing shares the same code path
+ *     in `src/key-types/sealed.ts`, with wrapping secrets residing in the browser profile per vault.md §1.2)
+ *   - Compromise oracles scoped per epoch/rotation: unprotected epoch leak, quantum P-256 break +
+ *     `KEK_p256` leak, ML-KEM-768 break + `KEK_mlkem` leak, per-key ephemeral leaks, and PRF secret leak.
+ *
+ * Note: protecting an initially empty lock is the 0-key specialization of
+ * `Begin_Unprotected_Lock -> Begin_Protect_Lock -> Commit_Protect_Lock` (0 re-sealed keys).
+ */
+
+theory LibidVaultCrypto
+begin
+
+builtins: diffie-hellman, hashing, signing, symmetric-encryption
+
+functions:
+  /* Domain-separated public encoding constructors (`encode(...)` in `src/bytes.ts`). */
+  prot_aad/6,
+  key_aad/7,
+  seal_tr/4,
+  /* AES-256-GCM key-nonce-AAD binding: senc(pt, aead_k(key, iv, aad)).
+   * Built-in `sdec` allows the Dolev-Yao adversary to decrypt iff it knows key, iv, and exact aad.
+   */
+  aead_k/3,
+  /* FIPS 203 ML-KEM-768 (subterm-convergent symbolic KEM):
+   *   kem_pk(seed) derives encapsulation key ek from 64-byte FIPS 203 seed;
+   *   kem_encap(ek, ss) encapsulates fresh shared secret ss to ek;
+   *   kem_decap(ct, seed) decapsulates ss when ct = kem_encap(kem_pk(seed), ss).
+   */
+  kem_pk/1,
+  kem_encap/2,
+  kem_decap/2,
+  /* Dual-PRF HKDF-SHA-256 hybrid KEM combiner: hkdf_seal(pq_ss, ecdh_ss, sha512(transcript)) */
+  hkdf_seal/3,
+  /* Domain-separated HKDF-SHA-256 KEK derivation: hkdf_kek(prf_secret, salt, domain) */
+  hkdf_kek/3,
+  /* Deterministic key id: key_id(vault, type, publicKey) (`src/records.ts`) */
+  key_id/3,
+  /* Optional AAD label encoding (`src/key-types/sealed.ts:keyAad`) */
+  no_label/0,
+  tagged_label/1
+
+equations:
+  kem_decap(kem_encap(kem_pk(seed), ss), seed) = ss
+
+restriction Equality:
+  "All x y #i. Eq(x, y) @ #i ==> x = y"
+
+/* Sound proof-search priority tactics (goal ordering only; never constrain traces). */
+tactic: vault_lifecycle
+presort: S
+prio:
+  regex "last\("
+prio:
+  regex "LockStep\(.*@ #j"
+prio:
+  regex "LockState\(.*▶₀ #j$"
+prio:
+  regex "LockState\(.*'prot'.*▶₀ #vr$"
+deprio:
+  regex "LockState\(.*▶₀ #i"
+  regex "LockState\(.*▶₀ #w"
+  regex "LockState\(.*▶₀ #vr\."
+  regex "!KU\("
+  regex "splitEqs\("
+
+tactic: vault_disjoint
+presort: S
+prio:
+  regex "!MigrationCtx\(.*▶₁ #i$"
+  regex "!UnprotSecrets\(.*▶₁ #j$"
+prio:
+  regex "!UnprotSecrets\(.*▶₁ #vr$"
+  regex "!UnprotSecrets\(.*▶₁ #vr\.1$"
+deprio:
+  regex "LockState\("
+  regex "!UnprotSecrets\(.*▶₁ #vr\.[2-9]"
+  regex "!UnprotSecrets\(.*▶₁ #vr\.[0-9][0-9]"
+  regex "!KU\("
+  regex "splitEqs\("
+
+tactic: vault_secrecy
+presort: S
+prio:
+  regex "last\("
+  regex "RevealedPrf\("
+  regex "RevealedUnprotected\("
+  regex "RevealedClassical\("
+  regex "RevealedPQ\("
+prio:
+  regex "!KU\( ~prf_secret"
+  regex "!KU\( ~u_key"
+  regex "!KU\( hkdf_kek\("
+prio:
+  regex "!KU\( senc\(~prf_secret"
+  regex "!KU\( senc\(~u_key"
+  regex "!KU\( senc\(~p_mlkem"
+  regex "!KU\( senc\(~p_p256"
+  regex "!KU\( senc\(~pq_ss"
+  regex "!KU\( senc\(~p_pq_ss"
+  regex "!KU\( senc\(~eph"
+  regex "!KU\( senc\(~p_eph"
+  regex "!KU\( senc\(~sk[,.]"
+prio:
+  regex "!KU\( hkdf_seal\("
+prio:
+  regex "!KU\( ~p_mlkem"
+  regex "!KU\( ~p_p256"
+  regex "!KU\( ~pq_ss"
+  regex "!KU\( ~p_pq_ss"
+  regex "!KU\( ~eph"
+  regex "!KU\( ~p_eph"
+  regex "!KU\( 'g'\^\("
+  regex "!KU\( ~sk"
+deprio:
+  regex "LockState\("
+  regex "!UnprotSecrets\("
+  regex "!MigrationCtx\("
+  regex "!RotationSecrets\("
+  regex "UnlockedSession\("
+  regex "!KU\( senc\(~sk_rec"
+  regex "!KU\( ~mlkem_iv"
+  regex "!KU\( ~p256_iv"
+  regex "!KU\( ~iv"
+  regex "!KU\( ~p_iv"
+  regex "!KU\( ~u_iv"
+  regex "!KU\( ~ts"
+  regex "!KU\( ~salt"
+  regex "!KU\( ~cred_id"
+  regex "!KU\( aead_k\("
+  regex "!KU\( prot_aad\("
+  regex "!KU\( key_aad\("
+  regex "splitEqs\("
+
+tactic: vault_header
+presort: S
+prio:
+  regex "RevealedPrf\("
+  regex "RevealedClassical\("
+  regex "RevealedPQ\("
+prio:
+  regex "UnlockMethod\("
+prio:
+  regex "!KU\( ~prf_secret"
+  regex "!KU\( ~u_key"
+prio:
+  regex "!KU\( hkdf_kek\("
+  regex "!KU\( hkdf_seal\("
+prio:
+  regex "!KU\( ~p_mlkem"
+  regex "!KU\( ~p_p256"
+prio:
+  regex "!KU\( aead_k\("
+prio:
+  regex "!KU\( senc\("
+deprio:
+  regex "LockState\("
+  regex "!UnprotSecrets\("
+  regex "!MigrationCtx\("
+  regex "!RotationSecrets\("
+  regex "!KU\( prot_aad\("
+  regex "!KU\( key_aad\("
+  regex "splitEqs\("
+  regex "!KU\( ~sk_p256"
+  regex "!KU\( ~seed_mlkem"
+  regex "!KU\( ~sk_rec"
+
+tactic: vault_key
+presort: S
+prio:
+  regex "RevealedPrf\("
+  regex "RevealedUnprotected\("
+  regex "RevealedClassical\("
+  regex "RevealedPQ\("
+prio:
+  regex "HonestKeyCreated\("
+prio:
+  regex "!KU\( senc\(.*key_aad"
+deprio:
+  regex "LockState\("
+  regex "!UnprotSecrets\("
+  regex "!MigrationCtx\("
+  regex "!RotationSecrets\("
+  regex "!KU\( senc\(.*prot_aad"
+  regex "!KU\( ~u_iv"
+  regex "!KU\( ~iv"
+  regex "!KU\( ~p_iv"
+  regex "!KU\( ~ts"
+  regex "!KU\( ~salt"
+  regex "!KU\( ~sk"
+  regex "!KU\( aead_k\("
+  regex "!KU\( prot_aad\("
+  regex "!KU\( key_aad\("
+  regex "UnlockedSession\("
+  regex "splitEqs\("
+  regex "!KU\( ~sk_p256"
+  regex "!KU\( ~seed_mlkem"
+
+tactic: vault_reach
+presort: S
+prio:
+  regex "RevealedPrf\("
+  regex "RevealedUnprotected\("
+  regex "RevealedClassical\("
+  regex "RevealedPQ\("
+prio:
+  regex "UnlockedSession\("
+  regex "UnlockMethod\("
+  regex "!RotationSecrets\("
+  regex "!MigrationCtx\("
+  regex "!UnprotSecrets\("
+  regex "!SealedKeyEphemerals\("
+prio:
+  regex "LockState\("
+prio:
+  regex "!KU\( senc\("
+deprio:
+  regex "splitEqs\("
+  regex "!KU\( aead_k\("
+  regex "!KU\( prot_aad\("
+  regex "!KU\( key_aad\("
+
+/* ============================================================================
+ * 1. Authoritative Linear Lock Lifecycle (Injective State Fact `LockState`)
+ *    'empty' -> 'unprot' -> 'migrating' -> 'prot' -> 'empty'
+ * ============================================================================ */
+
+rule Init_Lock:
+  [ Fr(~vid) ]
+  --[ LockInit(~vid)
+    , LockStep(~vid, 'empty', 'none')
+    ]->
+  [ LockState(~vid, 'empty', 'none', 'none') ]
+
+/* `createUnprotectedHeader()`: the key is a non-extractable WebCrypto handle, never bytes. */
+rule Begin_Unprotected_Lock:
+  [ LockState(~vid, 'empty', 'none', 'none')
+  , Fr(~ue)
+  , Fr(~u_key)
+  ]
+  --[ UnprotKeyCreated(~vid, ~ue, ~u_key)
+    , LockStep(~vid, 'unprot', ~ue)
+    ]->
+  [ LockState(~vid, 'unprot', ~ue, 'none')
+  , !UnprotSecrets(~vid, ~ue, ~u_key)
+  ]
+
+/* Pre-upgrade sealed key generation (caller chooses `no_label()` or `tagged_label($lbl)`).
+ * Sealed key ciphertext is stored ONLY in Dolev-Yao IndexedDB storage (`Out(...)`).
+ */
+rule Generate_Key_Unprotected:
+  let
+    pub = pk(~sk)
+    kid = key_id($vault, $ktype, pub)
+    aad = key_aad('v1', $vault, kid, $ktype, pub, ~ts, opt_label)
+    ct_sk = senc(~sk, aead_k(~u_key, ~iv, aad))
+  in
+  [ LockState(~vid, 'unprot', ~ue, 'none')
+  , !UnprotSecrets(~vid, ~ue, ~u_key)
+  , In(opt_label)
+  , Fr(~sk)
+  , Fr(~ts)
+  , Fr(~iv)
+  ]
+  --[ UnprotectedKeyGenerated(~vid, ~ue, ~sk)
+    , UnprotKeyOrigin(~vid, ~ue, ~u_key)
+    , HonestKeyCreated(~vid, ~sk, pub, $vault, kid, $ktype, ~ts, opt_label)
+    , LockStep(~vid, 'unprot', ~ue)
+    ]->
+  [ LockState(~vid, 'unprot', ~ue, 'none')
+  , Out(pub), Out(~ts), Out(~iv), Out(ct_sk)
+  ]
+
+rule Wipe_Unprotected_Lock:
+  [ LockState(~vid, 'unprot', ~ue, 'none') ]
+  --[ UnprotectedLockWiped(~vid, ~ue)
+    , LockStep(~vid, 'empty', 'none')
+    ]->
+  [ LockState(~vid, 'empty', 'none', 'none') ]
+
+/* Phase 1 of `lock.protect()`: consumes `'unprot'` and creates a fresh hybrid wrapping key pair
+ * and WebAuthn PRF secret to migrate to.
+ */
+rule Begin_Protect_Lock:
+  [ LockState(~vid, 'unprot', ~ue, 'none')
+  , !UnprotSecrets(~vid, ~ue, ~u_key)
+  , Fr(~rot)
+  , Fr(~cred_id)
+  , Fr(~prf_secret)
+  , Fr(~salt)
+  , Fr(~p_p256)
+  , Fr(~p_mlkem)
+  ]
+  --[ ProtectStarted(~vid, ~ue, ~rot)
+    , PrfSecretCreated(~vid, ~rot, ~prf_secret)
+    , WrappingKeysCreated(~vid, ~rot, ~p_p256, ~p_mlkem)
+    , LockStep(~vid, 'migrating', ~rot)
+    ]->
+  [ LockState(~vid, 'migrating', ~ue, ~rot)
+  , !MigrationCtx(~vid, ~ue, ~rot, ~u_key, ~p_p256, ~p_mlkem)
+  , !RotationSecrets(~vid, ~rot, ~cred_id, ~prf_secret, ~p_p256, ~p_mlkem, ~salt)
+  ]
+
+/* Phase 2 of `lock.protect()`: reads a stored key record directly from active Dolev-Yao storage,
+ * authenticates `key_aad` and opens `~sk_rec` under the browser-held key, and
+ * seals `~sk_rec` to the new protected wrapping public key with the exact same `key_aad`
+ * (matches `src/key-types/sealed.ts:reseal()`, which does not run post-sign pubkey verification).
+ */
+rule Storage_Reseal_Key:
+  let
+    kid = key_id($vault, $ktype, pub)
+    aad = key_aad('v1', $vault, kid, $ktype, pub, ts, opt_label)
+    u_ct_sk = senc(~sk_rec, aead_k(~u_key, u_iv, aad))
+    p_wp_p256 = 'g'^~p_p256
+    p_wp_mlkem = kem_pk(~p_mlkem)
+    p_eph_pk = 'g'^~p_eph
+    p_ecdh_ss = p_wp_p256^~p_eph
+    p_kem_c = kem_encap(p_wp_mlkem, ~p_pq_ss)
+    p_tr = h(seal_tr(p_wp_p256, p_eph_pk, p_wp_mlkem, p_kem_c))
+    p_aes_key = hkdf_seal(~p_pq_ss, p_ecdh_ss, p_tr)
+    p_ct_sk = senc(~sk_rec, aead_k(p_aes_key, ~p_iv, aad))
+  in
+  [ LockState(~vid, 'migrating', ~ue, ~rot)
+  , !MigrationCtx(~vid, ~ue, ~rot, ~u_key, ~p_p256, ~p_mlkem)
+  , In(pub), In(ts), In(opt_label)
+  , In(u_iv), In(u_ct_sk)
+  , Fr(~p_eph)
+  , Fr(~p_pq_ss)
+  , Fr(~p_iv)
+  ]
+  --[ PreUpgradeKeyResealed(~vid, ~ue, ~rot, ~sk_rec)
+    , UnprotKeyUsed(~vid, ~ue, ~u_key)
+    , KeySealedProtected(~vid, ~rot, ~sk_rec)
+    , KeySealedPq(~vid, ~rot, ~p_pq_ss)
+    , KeySealedEphemeral(~vid, ~rot, ~p_eph)
+    , KeySealedEcdh(~vid, ~rot, p_ecdh_ss)
+    , LockStep(~vid, 'migrating', ~rot)
+    ]->
+  [ LockState(~vid, 'migrating', ~ue, ~rot)
+  , !SealedKeyEphemerals(~vid, ~rot, ~sk_rec, ~p_eph, ~p_pq_ss)
+  , Out(p_eph_pk), Out(p_kem_c), Out(~p_iv), Out(p_ct_sk)
+  ]
+
+/* Phase 3 of `lock.protect()`: atomic commit of the protected header, closing migration and
+ * activating `'prot'` and its first `!UnlockMethod`. `~prf_secret` stands for the 32 secret bytes of
+ * any unlock method, a passkey's PRF output or what a password is stretched to (`password.spthy`),
+ * and `~cred_id` for what else its AAD names: the credential id or the Argon2id parameters. It is
+ * fresh even for a passkey that other locks use, as its input has the lock's random id.
+ */
+rule Commit_Protect_Lock:
+  let
+    p_wp_p256 = 'g'^~p_p256
+    p_wp_mlkem = kem_pk(~p_mlkem)
+    kek_p256 = hkdf_kek(~prf_secret, ~salt, 'vault_v1_unlock_p256')
+    kek_mlkem = hkdf_kek(~prf_secret, ~salt, 'vault_v1_unlock_mlkem')
+    aad = prot_aad('v1', p_wp_p256, p_wp_mlkem, $method, ~salt, ~cred_id)
+    ct_p256 = senc(~p_p256, aead_k(kek_p256, ~p256_iv, aad))
+    ct_mlkem = senc(~p_mlkem, aead_k(kek_mlkem, ~mlkem_iv, aad))
+  in
+  [ LockState(~vid, 'migrating', ~ue, ~rot)
+  , !RotationSecrets(~vid, ~rot, ~cred_id, ~prf_secret, ~p_p256, ~p_mlkem, ~salt)
+  , Fr(~p256_iv)
+  , Fr(~mlkem_iv)
+  ]
+  --[ ProtectedHeaderCreated(~vid, ~rot, ~cred_id, p_wp_p256, p_wp_mlkem, ~salt)
+    , LockStep(~vid, 'prot', ~rot)
+    ]->
+  [ LockState(~vid, 'prot', 'none', ~rot)
+  , !UnlockMethod(~vid, ~rot, $method, ~cred_id, ~prf_secret, ~salt)
+  , Out(p_wp_p256), Out(p_wp_mlkem), Out(~cred_id), Out(~salt)
+  , Out(~p256_iv), Out(ct_p256), Out(~mlkem_iv), Out(ct_mlkem)
+  ]
+
+/* `lock.addUnlockMethod()`: has another secret open the same private keys. The code first opens them
+ * with a method the lock has, from storage; that those are the lock's own is
+ * `header_aad_authenticity`, for the methods there were before this one.
+ */
+rule Add_Unlock_Method:
+  let
+    p_wp_p256 = 'g'^~p_p256
+    p_wp_mlkem = kem_pk(~p_mlkem)
+    kek_p256 = hkdf_kek(~prf_secret, ~salt, 'vault_v1_unlock_p256')
+    kek_mlkem = hkdf_kek(~prf_secret, ~salt, 'vault_v1_unlock_mlkem')
+    aad = prot_aad('v1', p_wp_p256, p_wp_mlkem, $method, ~salt, ~cred_id)
+    ct_p256 = senc(~p_p256, aead_k(kek_p256, ~p256_iv, aad))
+    ct_mlkem = senc(~p_mlkem, aead_k(kek_mlkem, ~mlkem_iv, aad))
+  in
+  [ LockState(~vid, 'prot', 'none', ~rot)
+  , !RotationSecrets(~vid, ~rot, ~cred_id1, ~prf_secret1, ~p_p256, ~p_mlkem, ~salt1)
+  , Fr(~cred_id)
+  , Fr(~prf_secret)
+  , Fr(~salt)
+  , Fr(~p256_iv)
+  , Fr(~mlkem_iv)
+  ]
+  --[ UnlockMethodAdded(~vid, ~rot, ~cred_id, p_wp_p256, p_wp_mlkem, ~salt)
+    , PrfSecretCreated(~vid, ~rot, ~prf_secret)
+    , LockStep(~vid, 'prot', ~rot)
+    ]->
+  [ LockState(~vid, 'prot', 'none', ~rot)
+  , !UnlockMethod(~vid, ~rot, $method, ~cred_id, ~prf_secret, ~salt)
+  , Out(~cred_id), Out(~salt)
+  , Out(~p256_iv), Out(ct_p256), Out(~mlkem_iv), Out(ct_mlkem)
+  ]
+
+/* Lock-free post-upgrade key generation under the active protected rotation's wrapping public key. */
+rule Generate_Key_Protected:
+  let
+    p_wp_p256 = 'g'^~p_p256
+    p_wp_mlkem = kem_pk(~p_mlkem)
+    pub = pk(~sk)
+    kid = key_id($vault, $ktype, pub)
+    aad = key_aad('v1', $vault, kid, $ktype, pub, ~ts, opt_label)
+    eph_pk = 'g'^~eph
+    ecdh_ss = p_wp_p256^~eph
+    kem_c = kem_encap(p_wp_mlkem, ~pq_ss)
+    tr = h(seal_tr(p_wp_p256, eph_pk, p_wp_mlkem, kem_c))
+    aes_key = hkdf_seal(~pq_ss, ecdh_ss, tr)
+    ct_sk = senc(~sk, aead_k(aes_key, ~iv, aad))
+  in
+  [ LockState(~vid, 'prot', 'none', ~rot)
+  , !RotationSecrets(~vid, ~rot, ~cred_id, ~prf_secret, ~p_p256, ~p_mlkem, ~salt)
+  , In(opt_label)
+  , Fr(~sk)
+  , Fr(~ts)
+  , Fr(~eph)
+  , Fr(~pq_ss)
+  , Fr(~iv)
+  ]
+  --[ PostUpgradeKeyGenerated(~vid, ~rot, ~sk)
+    , HonestKeyCreated(~vid, ~sk, pub, $vault, kid, $ktype, ~ts, opt_label)
+    , KeySealedProtected(~vid, ~rot, ~sk)
+    , KeySealedPq(~vid, ~rot, ~pq_ss)
+    , KeySealedEphemeral(~vid, ~rot, ~eph)
+    , KeySealedEcdh(~vid, ~rot, ecdh_ss)
+    , LockStep(~vid, 'prot', ~rot)
+    ]->
+  [ LockState(~vid, 'prot', 'none', ~rot)
+  , !SealedKeyEphemerals(~vid, ~rot, ~sk, ~eph, ~pq_ss)
+  , Out(pub), Out(~ts), Out(eph_pk), Out(kem_c), Out(~iv), Out(ct_sk)
+  ]
+
+/* `lock.wipe()` terminates rotation `~rot` and returns the lock to `'empty'`. */
+rule Wipe_Protected_Lock:
+  [ LockState(~vid, 'prot', 'none', ~rot) ]
+  --[ LockWiped(~vid, ~rot) ]->
+  [ LockState(~vid, 'empty', 'none', 'none') ]
+
+/* ============================================================================
+ * 2. Active Unlock & Sign Oracles (Dolev-Yao IndexedDB Storage Adversary)
+ * ============================================================================ */
+
+rule Unlock_Oracle:
+  let
+    kek_p256 = hkdf_kek(~prf_secret, salt, 'vault_v1_unlock_p256')
+    kek_mlkem = hkdf_kek(~prf_secret, salt, 'vault_v1_unlock_mlkem')
+    aad = prot_aad('v1', wp_p256, wp_mlkem, $method, salt, ~cred_id)
+    ct_p256 = senc(~sk_p256, aead_k(kek_p256, p256_iv, aad))
+    ct_mlkem = senc(~seed_mlkem, aead_k(kek_mlkem, mlkem_iv, aad))
+  in
+  [ !UnlockMethod(~vid, ~rot, $method, ~cred_id, ~prf_secret, any_salt)
+  , In(wp_p256), In(wp_mlkem), In(salt)
+  , In(p256_iv), In(ct_p256), In(mlkem_iv), In(ct_mlkem)
+  ]
+  --[ Eq(kem_pk(~seed_mlkem), wp_mlkem)
+    , UnlockedHeader(~vid, ~rot, ~cred_id, wp_p256, wp_mlkem, salt)
+    ]->
+  [ !UnlockedSession(~vid, ~rot, ~cred_id, wp_p256, wp_mlkem, ~sk_p256, ~seed_mlkem) ]
+
+rule Sign_Oracle:
+  let
+    kid = key_id($vault, $ktype, pub)
+    aad = key_aad('v1', $vault, kid, $ktype, pub, ts, opt_label)
+    kem_c = kem_encap(kem_pk(~seed_mlkem), pq_ss)
+    ecdh_ss = eph_pk^~sk_p256
+    tr = h(seal_tr(wp_p256, eph_pk, wp_mlkem, kem_c))
+    aes_key = hkdf_seal(pq_ss, ecdh_ss, tr)
+    ct_sk = senc(~sk_rec, aead_k(aes_key, iv, aad))
+    sig = sign(msg, ~sk_rec)
+  in
+  [ !UnlockedSession(~vid, ~rot, ~cred_id, wp_p256, wp_mlkem, ~sk_p256, ~seed_mlkem)
+  , In(pub), In(ts), In(opt_label)
+  , In(eph_pk), In(kem_c), In(iv), In(ct_sk), In(msg)
+  ]
+  --[ Eq(pub, pk(~sk_rec))
+    , SignedWithKey(~vid, ~rot, ~sk_rec, pub, $vault, kid, $ktype, ts, opt_label, msg, sig)
+    ]->
+  [ Out(sig) ]
+
+/* ============================================================================
+ * 3. Scoped Cryptographic Compromise Oracles (Per-Epoch & Per-Rotation Isolation)
+ * ============================================================================ */
+
+rule Reveal_Unprotected_Keys:
+  [ !UnprotSecrets(~vid, ~ue, ~u_key) ]
+  --[ RevealedUnprotected(~vid, ~ue) ]->
+  [ Out(~u_key) ]
+
+rule Reveal_Classical_P256_Half:
+  let
+    kek_p256 = hkdf_kek(~prf_secret, ~salt, 'vault_v1_unlock_p256')
+  in
+  [ !RotationSecrets(~vid, ~rot, ~cred_id, ~prf_secret, ~p_p256, ~p_mlkem, ~salt) ]
+  --[ RevealedClassical(~vid, ~rot)
+    , ClassicalMaterialLeaked(~vid, ~rot, ~p_p256, kek_p256)
+    ]->
+  [ Out(~p_p256), Out(kek_p256) ]
+
+rule Reveal_Classical_Key_Ephemeral:
+  [ !SealedKeyEphemerals(~vid, ~rot, ~sk, ~eph, ~pq_ss) ]
+  --[ RevealedClassical(~vid, ~rot)
+    , ClassicalEphemeralLeaked(~vid, ~rot, ~sk, ~eph)
+    ]->
+  [ Out(~eph) ]
+
+rule Reveal_PQ_MLKEM_Half:
+  let
+    kek_mlkem = hkdf_kek(~prf_secret, ~salt, 'vault_v1_unlock_mlkem')
+  in
+  [ !RotationSecrets(~vid, ~rot, ~cred_id, ~prf_secret, ~p_p256, ~p_mlkem, ~salt) ]
+  --[ RevealedPQ(~vid, ~rot)
+    , PQMaterialLeaked(~vid, ~rot, ~p_mlkem, kek_mlkem)
+    ]->
+  [ Out(~p_mlkem), Out(kek_mlkem) ]
+
+rule Reveal_PQ_Key_Ephemeral:
+  [ !SealedKeyEphemerals(~vid, ~rot, ~sk, ~eph, ~pq_ss) ]
+  --[ RevealedPQ(~vid, ~rot)
+    , PQEphemeralLeaked(~vid, ~rot, ~sk, ~pq_ss)
+    ]->
+  [ Out(~pq_ss) ]
+
+/* An added method's KEKs and secret leak like those of the first one above and below. */
+rule Reveal_Classical_Kek:
+  [ !UnlockMethod(~vid, ~rot, $method, ~cred_id, ~prf_secret, ~salt) ]
+  --[ RevealedClassical(~vid, ~rot) ]->
+  [ Out(hkdf_kek(~prf_secret, ~salt, 'vault_v1_unlock_p256')) ]
+
+rule Reveal_PQ_Kek:
+  [ !UnlockMethod(~vid, ~rot, $method, ~cred_id, ~prf_secret, ~salt) ]
+  --[ RevealedPQ(~vid, ~rot) ]->
+  [ Out(hkdf_kek(~prf_secret, ~salt, 'vault_v1_unlock_mlkem')) ]
+
+rule Reveal_Method_Secret:
+  [ !UnlockMethod(~vid, ~rot, $method, ~cred_id, ~prf_secret, ~salt) ]
+  --[ RevealedPrf(~vid, ~rot) ]->
+  [ Out(~prf_secret) ]
+
+rule Reveal_Prf_Secret:
+  [ !RotationSecrets(~vid, ~rot, ~cred_id, ~prf_secret, ~p_p256, ~p_mlkem, ~salt) ]
+  --[ RevealedPrf(~vid, ~rot) ]->
+  [ Out(~prf_secret) ]
+
+/* ============================================================================
+ * 4. Formal Cryptographic Security Theorems (`all-traces`, ordered for `[reuse]`)
+ * ============================================================================ */
+
+/* S0: A browser-held key belongs to one unprotected epoch of one lock, so what is sealed under it
+ * can only be re-sealed by that lock's own `protect()`.
+ */
+lemma unprot_key_identifies_lock_epoch [reuse, heuristic={vault_disjoint}]:
+  "All vid1 ue1 vid2 ue2 uk #i #j.
+    UnprotKeyUsed(vid1, ue1, uk) @ #i & UnprotKeyOrigin(vid2, ue2, uk) @ #j
+    ==> vid1 = vid2 & ue1 = ue2"
+
+/* S0a: The secret of every unlock method remains confidential unless one is leaked for its rotation. */
+lemma secrecy_prf_secret [reuse, use_induction, heuristic={vault_secrecy}]:
+  "All vid rot prf_s #i #k.
+    PrfSecretCreated(vid, rot, prf_s) @ #i & KU(prf_s) @ #k
+    ==> (Ex #p. RevealedPrf(vid, rot) @ #p)"
+
+/* S0b: The browser-held key of an unprotected lock stays confidential unless its epoch is leaked. */
+lemma secrecy_unprot_key [reuse, use_induction, heuristic={vault_secrecy}]:
+  "All vid ue uk #i #k.
+    UnprotKeyCreated(vid, ue, uk) @ #i & KU(uk) @ #k
+    ==> (Ex #u. RevealedUnprotected(vid, ue) @ #u)"
+
+/* S1: Post-quantum secrecy of ML-KEM-768 wrapping seed under classical P-256 + KEK_p256 break */
+lemma secrecy_wrapping_mlkem_seed_under_classical_break [reuse, use_induction, heuristic={vault_secrecy}]:
+  "All vid rot p_p256 p_mlkem #i #k.
+    WrappingKeysCreated(vid, rot, p_p256, p_mlkem) @ #i & KU(p_mlkem) @ #k
+    ==> (Ex #p. RevealedPrf(vid, rot) @ #p)
+        | (Ex #q. RevealedPQ(vid, rot) @ #q)"
+
+/* S2: Classical fallback secrecy of P-256 wrapping private key under ML-KEM-768 + KEK_mlkem break */
+lemma secrecy_wrapping_p256_sk_under_pq_break [reuse, use_induction, heuristic={vault_secrecy}]:
+  "All vid rot p_p256 p_mlkem #i #k.
+    WrappingKeysCreated(vid, rot, p_p256, p_mlkem) @ #i & KU(p_p256) @ #k
+    ==> (Ex #p. RevealedPrf(vid, rot) @ #p)
+        | (Ex #c. RevealedClassical(vid, rot) @ #c)"
+
+/* S2a: Per-key ML-KEM-768 shared secret remains secret unless PRF or PQ half is broken */
+lemma secrecy_sealed_pq_shared_secret [reuse, use_induction, heuristic={vault_secrecy}]:
+  "All vid rot pq_ss #i #k.
+    KeySealedPq(vid, rot, pq_ss) @ #i & KU(pq_ss) @ #k
+    ==> (Ex #p. RevealedPrf(vid, rot) @ #p)
+        | (Ex #q. RevealedPQ(vid, rot) @ #q)"
+
+/* S2b: Per-key ephemeral P-256 scalar remains secret unless classical half is broken */
+lemma secrecy_sealed_ephemeral_dh [reuse, use_induction, heuristic={vault_secrecy}]:
+  "All vid rot eph #i #k.
+    KeySealedEphemeral(vid, rot, eph) @ #i & KU(eph) @ #k
+    ==> (Ex #c. RevealedClassical(vid, rot) @ #c)"
+
+/* S2c: Per-key ECDH P-256 shared secret remains secret unless PRF or classical half is broken */
+lemma secrecy_sealed_ecdh_shared_secret [reuse, heuristic={vault_secrecy}]:
+  "All vid rot ecdh_ss #i #k.
+    KeySealedEcdh(vid, rot, ecdh_ss) @ #i & KU(ecdh_ss) @ #k
+    ==> (Ex #p. RevealedPrf(vid, rot) @ #p)
+        | (Ex #c. RevealedClassical(vid, rot) @ #c)"
+
+/* S3: Protected header AAD authenticity: an unlock method opens only the lock it was set up for */
+lemma header_aad_authenticity [heuristic={vault_header}]:
+  "All vid rot cred wp_p256 wp_mlkem salt #i.
+    UnlockedHeader(vid, rot, cred, wp_p256, wp_mlkem, salt) @ #i
+    ==> (Ex #j. ProtectedHeaderCreated(vid, rot, cred, wp_p256, wp_mlkem, salt) @ #j & #j < #i)
+        | (Ex #j. UnlockMethodAdded(vid, rot, cred, wp_p256, wp_mlkem, salt) @ #j & #j < #i)
+        | (Ex #p. RevealedPrf(vid, rot) @ #p)
+        | (Ex #c #q. RevealedClassical(vid, rot) @ #c & RevealedPQ(vid, rot) @ #q)"
+
+/* S4: Hybrid PQ + Classical Fallback + Rotation Forward Secrecy + Post-Wipe Isolation */
+lemma secrecy_post_upgrade_key_hybrid [reuse, use_induction, heuristic={vault_secrecy}]:
+  "All vid rot sk #i #k.
+    PostUpgradeKeyGenerated(vid, rot, sk) @ #i & KU(sk) @ #k
+    ==> (Ex #p. RevealedPrf(vid, rot) @ #p)
+        | (Ex #c #q. RevealedClassical(vid, rot) @ #c & RevealedPQ(vid, rot) @ #q)"
+
+/* S5: Honest pre-upgrade key retains hybrid confidentiality unless its own epoch or a rotation
+ * that actually sealed it is compromised (exact per-key scoping; unrelated rotations never excuse leak).
+ */
+lemma secrecy_preupgrade_key_scoped [reuse, use_induction, heuristic={vault_secrecy}]:
+  "All vid ue sk #i #k.
+    UnprotectedKeyGenerated(vid, ue, sk) @ #i & KU(sk) @ #k
+    ==> (Ex #u. RevealedUnprotected(vid, ue) @ #u)
+        | (Ex r #s #p. KeySealedProtected(vid, r, sk) @ #s & RevealedPrf(vid, r) @ #p)
+        | (Ex r #s #c #q. KeySealedProtected(vid, r, sk) @ #s & RevealedClassical(vid, r) @ #c & RevealedPQ(vid, r) @ #q)"
+
+/* S5b: Honest pre-upgrade key re-sealed into rotation `rot` stays secret unless its unprotected
+ * epoch `ue` or a rotation that actually sealed `sk` was compromised.
+ */
+lemma secrecy_resealed_preupgrade_key_hybrid [reuse, heuristic={vault_secrecy}]:
+  "All vid ue rot sk #g #i #k.
+    UnprotectedKeyGenerated(vid, ue, sk) @ #g
+    & PreUpgradeKeyResealed(vid, ue, rot, sk) @ #i
+    & KU(sk) @ #k
+    ==> (Ex #u. RevealedUnprotected(vid, ue) @ #u)
+        | (Ex r #s #p. KeySealedProtected(vid, r, sk) @ #s & RevealedPrf(vid, r) @ #p)
+        | (Ex r #s #c #q. KeySealedProtected(vid, r, sk) @ #s & RevealedClassical(vid, r) @ #c & RevealedPQ(vid, r) @ #q)"
+
+/* S6: Unconditional post-sign key-substitution resistance for protected-session signing (`verify(sig, msg, pub) = true`) */
+lemma key_substitution_resistance [reuse]:
+  "All vid rot sk_rec sk_h pub vault id ktype ts opt_lbl
+       vault_h id_h ktype_h ts_h opt_lbl_h msg sig #i #j.
+    HonestKeyCreated(vid, sk_h, pub, vault_h, id_h, ktype_h, ts_h, opt_lbl_h) @ #j
+    & SignedWithKey(vid, rot, sk_rec, pub, vault, id, ktype, ts, opt_lbl, msg, sig) @ #i
+    ==> sk_rec = sk_h"
+
+/* S7: Full key metadata AAD integrity for protected-session signing (scoped strictly to the key's
+ * own unprotected epoch or rotations that actually sealed `sk_h` — leaking an unrelated rotation
+ * NEVER discharges integrity).
+ */
+lemma key_metadata_aad_integrity [heuristic={vault_key}]:
+  "All vid rot sk_rec sk_h pub vault id ktype ts opt_lbl
+       vault_h id_h ktype_h ts_h opt_lbl_h msg sig #i #j.
+    HonestKeyCreated(vid, sk_h, pub, vault_h, id_h, ktype_h, ts_h, opt_lbl_h) @ #j
+    & SignedWithKey(vid, rot, sk_rec, pub, vault, id, ktype, ts, opt_lbl, msg, sig) @ #i
+    ==> (sk_rec = sk_h
+         & vault = vault_h
+         & id = id_h
+         & ktype = ktype_h
+         & ts = ts_h
+         & opt_lbl = opt_lbl_h)
+        | (Ex ue #u. UnprotectedKeyGenerated(vid, ue, sk_h) @ #j & RevealedUnprotected(vid, ue) @ #u)
+        | (Ex r #s #p. KeySealedProtected(vid, r, sk_h) @ #s & RevealedPrf(vid, r) @ #p)
+        | (Ex r #s #c #q. KeySealedProtected(vid, r, sk_h) @ #s & RevealedClassical(vid, r) @ #c & RevealedPQ(vid, r) @ #q)"
+
+/* ============================================================================
+ * 5. Non-Vacuity Reachability Witnesses (`exists-trace`, minimal single-session concrete traces)
+ * ============================================================================ */
+
+lemma reach_unlock_header [heuristic={vault_reach}]:
+  exists-trace
+  "Ex vid rot cred wp_p256 wp_mlkem salt #i1 #i2.
+    ProtectedHeaderCreated(vid, rot, cred, wp_p256, wp_mlkem, salt) @ #i1
+    & UnlockedHeader(vid, rot, cred, wp_p256, wp_mlkem, salt) @ #i2
+    & #i1 < #i2
+    & not(Ex v r c a b s #m. UnlockMethodAdded(v, r, c, a, b, s) @ #m)
+    & not(Ex v u #w. UnprotectedLockWiped(v, u) @ #w)
+    & not(Ex v r #w. LockWiped(v, r) @ #w)
+    & not(Ex v u k #g. UnprotectedKeyGenerated(v, u, k) @ #g)
+    & not(Ex v u r k #s. PreUpgradeKeyResealed(v, u, r, k) @ #s)
+    & not(Ex v r k #g. PostUpgradeKeyGenerated(v, r, k) @ #g)
+    & not(Ex v u #r. RevealedUnprotected(v, u) @ #r)
+    & not(Ex v r #c. RevealedClassical(v, r) @ #c)
+    & not(Ex v r #q. RevealedPQ(v, r) @ #q)
+    & not(Ex v r #p. RevealedPrf(v, r) @ #p)"
+
+lemma reach_unlock_added_method [heuristic={vault_reach}]:
+  exists-trace
+  "Ex vid rot cred wp_p256 wp_mlkem salt #i1 #i2.
+    UnlockMethodAdded(vid, rot, cred, wp_p256, wp_mlkem, salt) @ #i1
+    & UnlockedHeader(vid, rot, cred, wp_p256, wp_mlkem, salt) @ #i2
+    & #i1 < #i2
+    & (All v r c a b s #a. UnlockMethodAdded(v, r, c, a, b, s) @ #a ==> #a = #i1)
+    & not(Ex v u #w. UnprotectedLockWiped(v, u) @ #w)
+    & not(Ex v r #w. LockWiped(v, r) @ #w)
+    & not(Ex v u k #g. UnprotectedKeyGenerated(v, u, k) @ #g)
+    & not(Ex v u r k #s. PreUpgradeKeyResealed(v, u, r, k) @ #s)
+    & not(Ex v r k #g. PostUpgradeKeyGenerated(v, r, k) @ #g)
+    & not(Ex v u #r. RevealedUnprotected(v, u) @ #r)
+    & not(Ex v r #c. RevealedClassical(v, r) @ #c)
+    & not(Ex v r #q. RevealedPQ(v, r) @ #q)
+    & not(Ex v r #p. RevealedPrf(v, r) @ #p)"
+
+lemma reach_resealed_key_sign_no_label [heuristic={vault_reach}]:
+  exists-trace
+  "Ex vid ue rot sk pub vault id ktype ts msg sig #i1 #i2 #i4.
+    UnprotectedKeyGenerated(vid, ue, sk) @ #i1
+    & HonestKeyCreated(vid, sk, pub, vault, id, ktype, ts, no_label()) @ #i1
+    & PreUpgradeKeyResealed(vid, ue, rot, sk) @ #i2
+    & SignedWithKey(vid, rot, sk, pub, vault, id, ktype, ts, no_label(), msg, sig) @ #i4
+    & #i1 < #i2 & #i2 < #i4
+    & (All v u k #a. UnprotectedKeyGenerated(v, u, k) @ #a ==> #a = #i1)
+    & (All v u r k #a. PreUpgradeKeyResealed(v, u, r, k) @ #a ==> #a = #i2)
+    & not(Ex v r c a b s #m. UnlockMethodAdded(v, r, c, a, b, s) @ #m)
+    & not(Ex v u #w. UnprotectedLockWiped(v, u) @ #w)
+    & not(Ex v r #w. LockWiped(v, r) @ #w)
+    & not(Ex v r k #g. PostUpgradeKeyGenerated(v, r, k) @ #g)
+    & not(Ex v u #r. RevealedUnprotected(v, u) @ #r)
+    & not(Ex v r #c. RevealedClassical(v, r) @ #c)
+    & not(Ex v r #q. RevealedPQ(v, r) @ #q)
+    & not(Ex v r #p. RevealedPrf(v, r) @ #p)"
+
+lemma reach_post_upgrade_key_sign_tagged_label [heuristic={vault_reach}]:
+  exists-trace
+  "Ex vid rot sk pub vault id ktype ts lbl msg sig #i2 #i3.
+    PostUpgradeKeyGenerated(vid, rot, sk) @ #i2
+    & HonestKeyCreated(vid, sk, pub, vault, id, ktype, ts, tagged_label(lbl)) @ #i2
+    & SignedWithKey(vid, rot, sk, pub, vault, id, ktype, ts, tagged_label(lbl), msg, sig) @ #i3
+    & #i2 < #i3
+    & (All v r k #a. PostUpgradeKeyGenerated(v, r, k) @ #a ==> #a = #i2)
+    & not(Ex v r c a b s #m. UnlockMethodAdded(v, r, c, a, b, s) @ #m)
+    & not(Ex v u #w. UnprotectedLockWiped(v, u) @ #w)
+    & not(Ex v r #w. LockWiped(v, r) @ #w)
+    & not(Ex v u k #g. UnprotectedKeyGenerated(v, u, k) @ #g)
+    & not(Ex v u r k #s. PreUpgradeKeyResealed(v, u, r, k) @ #s)
+    & not(Ex v u #r. RevealedUnprotected(v, u) @ #r)
+    & not(Ex v r #c. RevealedClassical(v, r) @ #c)
+    & not(Ex v r #q. RevealedPQ(v, r) @ #q)
+    & not(Ex v r #p. RevealedPrf(v, r) @ #p)"
+
+lemma reach_classical_compromise [heuristic={vault_reach}]:
+  exists-trace
+  "Ex vid rot sk p_p256 kek_p256 eph #i1 #i2 #i3 #k1 #k2 #k3.
+    PostUpgradeKeyGenerated(vid, rot, sk) @ #i1
+    & ClassicalMaterialLeaked(vid, rot, p_p256, kek_p256) @ #i2
+    & ClassicalEphemeralLeaked(vid, rot, sk, eph) @ #i3
+    & K(p_p256) @ #k1
+    & K(kek_p256) @ #k2
+    & K(eph) @ #k3
+    & (All v r k #a. PostUpgradeKeyGenerated(v, r, k) @ #a ==> #a = #i1)
+    & not(Ex v r c a b s #m. UnlockMethodAdded(v, r, c, a, b, s) @ #m)
+    & not(Ex v u #w. UnprotectedLockWiped(v, u) @ #w)
+    & not(Ex v r #w. LockWiped(v, r) @ #w)
+    & not(Ex v u k #g. UnprotectedKeyGenerated(v, u, k) @ #g)
+    & not(Ex v u r k #s. PreUpgradeKeyResealed(v, u, r, k) @ #s)"
+
+lemma reach_pq_compromise [heuristic={vault_reach}]:
+  exists-trace
+  "Ex vid rot sk p_mlkem kek_mlkem pq_ss #i1 #i2 #i3 #k1 #k2 #k3.
+    PostUpgradeKeyGenerated(vid, rot, sk) @ #i1
+    & PQMaterialLeaked(vid, rot, p_mlkem, kek_mlkem) @ #i2
+    & PQEphemeralLeaked(vid, rot, sk, pq_ss) @ #i3
+    & K(p_mlkem) @ #k1
+    & K(kek_mlkem) @ #k2
+    & K(pq_ss) @ #k3
+    & (All v r k #a. PostUpgradeKeyGenerated(v, r, k) @ #a ==> #a = #i1)
+    & not(Ex v r c a b s #m. UnlockMethodAdded(v, r, c, a, b, s) @ #m)
+    & not(Ex v u #w. UnprotectedLockWiped(v, u) @ #w)
+    & not(Ex v r #w. LockWiped(v, r) @ #w)
+    & not(Ex v u k #g. UnprotectedKeyGenerated(v, u, k) @ #g)
+    & not(Ex v u r k #s. PreUpgradeKeyResealed(v, u, r, k) @ #s)"
+
+lemma reach_both_halves_break_recovers_key [heuristic={vault_reach}]:
+  exists-trace
+  "Ex vid rot sk p_p256 kek_p256 p_mlkem kek_mlkem #i #c #q #k.
+    PostUpgradeKeyGenerated(vid, rot, sk) @ #i
+    & ClassicalMaterialLeaked(vid, rot, p_p256, kek_p256) @ #c
+    & PQMaterialLeaked(vid, rot, p_mlkem, kek_mlkem) @ #q
+    & K(sk) @ #k
+    & (All v r k #a. PostUpgradeKeyGenerated(v, r, k) @ #a ==> #a = #i)
+    & not(Ex v r c a b s #m. UnlockMethodAdded(v, r, c, a, b, s) @ #m)
+    & not(Ex v u #w. UnprotectedLockWiped(v, u) @ #w)
+    & not(Ex v r #w. LockWiped(v, r) @ #w)
+    & not(Ex v u k #g. UnprotectedKeyGenerated(v, u, k) @ #g)
+    & not(Ex v u r k #s. PreUpgradeKeyResealed(v, u, r, k) @ #s)
+    & not(Ex v r #p. RevealedPrf(v, r) @ #p)"
+
+lemma reach_prf_leak_recovers_key [heuristic={vault_reach}]:
+  exists-trace
+  "Ex vid rot sk #i #p #k.
+    PostUpgradeKeyGenerated(vid, rot, sk) @ #i
+    & RevealedPrf(vid, rot) @ #p
+    & K(sk) @ #k
+    & (All v r k #a. PostUpgradeKeyGenerated(v, r, k) @ #a ==> #a = #i)
+    & not(Ex v r c a b s #m. UnlockMethodAdded(v, r, c, a, b, s) @ #m)
+    & not(Ex v u #w. UnprotectedLockWiped(v, u) @ #w)
+    & not(Ex v r #w. LockWiped(v, r) @ #w)
+    & not(Ex v u k #g. UnprotectedKeyGenerated(v, u, k) @ #g)
+    & not(Ex v u r k #s. PreUpgradeKeyResealed(v, u, r, k) @ #s)
+    & not(Ex v r #c. RevealedClassical(v, r) @ #c)
+    & not(Ex v r #q. RevealedPQ(v, r) @ #q)"
+
+/* Witnesses legitimate post-wipe unprotected key generation followed by independent re-protection */
+lemma reach_wipe_unprotected_and_reprotect [heuristic={vault_reach}]:
+  exists-trace
+  "Ex vid rot1 rot2 ue2 sk_u sk_p pub vault kid ktype ts opt_lbl msg sig #i2 #i3 #i5 #i6.
+    LockWiped(vid, rot1) @ #i2
+    & UnprotectedKeyGenerated(vid, ue2, sk_u) @ #i3
+    & PostUpgradeKeyGenerated(vid, rot2, sk_p) @ #i5
+    & SignedWithKey(vid, rot2, sk_p, pub, vault, kid, ktype, ts, opt_lbl, msg, sig) @ #i6
+    & #i2 < #i3 & #i3 < #i5 & #i5 < #i6
+    & (All v r #a. LockWiped(v, r) @ #a ==> #a = #i2)
+    & (All v u k #a. UnprotectedKeyGenerated(v, u, k) @ #a ==> #a = #i3)
+    & (All v r k #a. PostUpgradeKeyGenerated(v, r, k) @ #a ==> #a = #i5)
+    & not(Ex v r c a b s #m. UnlockMethodAdded(v, r, c, a, b, s) @ #m)
+    & not(Ex v u #w. UnprotectedLockWiped(v, u) @ #w)
+    & not(Ex v u r k #s. PreUpgradeKeyResealed(v, u, r, k) @ #s)
+    & not(Ex v u #r. RevealedUnprotected(v, u) @ #r)
+    & not(Ex v r #c. RevealedClassical(v, r) @ #c)
+    & not(Ex v r #q. RevealedPQ(v, r) @ #q)
+    & not(Ex v r #p. RevealedPrf(v, r) @ #p)"
+
+/* ============================================================================
+ * 6. Authoritative Linear Lifecycle Theorems (`all-traces`, zero lifecycle restrictions)
+ *    Placed after crypto theorems so existential `[reuse]` on `LockWiped` only applies here.
+ * ============================================================================ */
+
+/* Core inductive invariant on the injective `LockState` token: once `Commit_Protect_Lock`
+ * enters `'prot'` for rotation `rot`, every subsequent state step stays in `('prot', rot)`
+ * unless `LockWiped(vid, rot)` happens strictly in between.
+ */
+lemma protected_phase_locked_until_wipe [reuse, use_induction, heuristic={vault_lifecycle}]:
+  "All vid rot cred wp_p256 wp_mlkem salt kind tag #i #j.
+    ProtectedHeaderCreated(vid, rot, cred, wp_p256, wp_mlkem, salt) @ #i
+    & LockStep(vid, kind, tag) @ #j
+    & #i < #j
+    ==> (kind = 'prot' & tag = rot)
+        | (Ex #w. LockWiped(vid, rot) @ #w & #i < #w & #w < #j)"
+
+/* Once `LockWiped(vid, rot)` consumes `('prot', rot)`, rotation `rot` can never be re-entered. */
+lemma rotation_never_reused_after_wipe [reuse, use_induction, heuristic={vault_lifecycle}]:
+  "All vid rot kind #w #j.
+    LockWiped(vid, rot) @ #w
+    & LockStep(vid, kind, rot) @ #j
+    ==> #j < #w"
+
+/* L1: No unprotected key can be generated after `protect()` without an intervening `wipe()`. */
+lemma no_downgrade_without_wipe [heuristic={vault_lifecycle}]:
+  "All vid rot cred wp_p256 wp_mlkem salt ue sk #i #j.
+    ProtectedHeaderCreated(vid, rot, cred, wp_p256, wp_mlkem, salt) @ #i
+    & UnprotectedKeyGenerated(vid, ue, sk) @ #j
+    & #i < #j
+    ==> (Ex #w. LockWiped(vid, rot) @ #w & #i < #w & #w < #j)"
+
+/* L2: A lock cannot be protected twice without an intervening `wipe()`. */
+lemma no_double_protect_without_wipe [heuristic={vault_lifecycle}]:
+  "All vid rot1 rot2 c1 p1 m1 s1 c2 p2 m2 s2 #i #j.
+    ProtectedHeaderCreated(vid, rot1, c1, p1, m1, s1) @ #i
+    & ProtectedHeaderCreated(vid, rot2, c2, p2, m2, s2) @ #j
+    & #i < #j
+    ==> (Ex #w. LockWiped(vid, rot1) @ #w & #i < #w & #w < #j)"
+
+/* L3: No post-upgrade key can be generated under a rotation after it has been wiped. */
+lemma no_keygen_under_wiped_rotation [heuristic={vault_lifecycle}]:
+  "All vid rot sk #w #j.
+    LockWiped(vid, rot) @ #w
+    & PostUpgradeKeyGenerated(vid, rot, sk) @ #j
+    ==> #j < #w"
+
+/* L4: Re-sealing only happens before `Commit_Protect_Lock` (and therefore never after wipe). */
+lemma no_reseal_after_protect_commit [heuristic={vault_lifecycle}]:
+  "All vid ue rot cred wp_p256 wp_mlkem salt sk #i #j.
+    ProtectedHeaderCreated(vid, rot, cred, wp_p256, wp_mlkem, salt) @ #i
+    & PreUpgradeKeyResealed(vid, ue, rot, sk) @ #j
+    ==> #j < #i"
+
+end
