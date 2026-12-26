@@ -36,8 +36,9 @@ same interleavings against the code itself.
 
 [`crypto.spthy`](crypto.spthy) models the cryptography of §2.2 and the life of a
 lock, against an attacker who controls storage and can have single secrets
-leaked. It treats the secret of every unlock method as random bytes.
-[`password.spthy`](password.spthy) shows what a password needs for that.
+leaked. It treats the secret of every unlock method as random bytes, fresh for
+each lock. [`password.spthy`](password.spthy) shows what a password needs for
+that, and [`passkey.spthy`](passkey.spthy) that a passkey gives it.
 
 | Proved in `crypto.spthy` (29 lemmas) | |
 |---|---|
@@ -50,6 +51,14 @@ leaked. It treats the secret of every unlock method as random bytes.
 |---|---|
 | Secrecy and authenticity (4) | The lock stays closed while either the password or the browser-held key is secret. What a password unlocks was set up with it, unless someone else knows it |
 | Reachability (3) | Honest unlocking is possible, and so is opening the lock once both leak, or planting one with a known password |
+
+| Proved in `passkey.spthy` (6 lemmas) | |
+|---|---|
+| Secrecy and authenticity (3) | A passkey may open many locks, and storage says which one it is asked for: its secret for one lock, if that leaks, opens no other. What a passkey unlocks was set up with it, unless its secret for that lock leaked |
+| Reachability (3) | One passkey can open two locks, also one that it was added to later, and a leaked secret opens its lock |
+
+Two variants of `passkey.spthy` leave the lock's id out of the PRF input or the
+AAD. The run fails unless Tamarin finds the attack in both.
 
 The two provers rest on each other. `crypto.spthy` seals new keys to the lock's
 own public key; that the code never seals to another is what `adversary.qnt`
@@ -66,6 +75,9 @@ here, and `unlocked_lock_is_the_users` for a password.
 - Several vaults: no model tells them apart, as a lock treats all keys alike.
 - Signing without protection, which `sign()` refuses. The key would sit in the
   browser profile (§1.2).
+- Whether the other bindings are needed: the public keys and key metadata in the
+  AAD, the transcript, and the check after signing. No variant leaves them out.
+  The tests of the code edit what they protect.
 - Guessing: passwords are symbolic, so whoever can guess one is modeled as
   knowing it.
 
@@ -79,7 +91,7 @@ pnpm spec:typecheck
 pnpm spec:test        # scenarios
 pnpm spec:run         # random simulation
 pnpm spec:verify      # every state, with TLC: about five minutes, needs Java 21 and 8 GB of memory
-pnpm spec:crypto      # half a minute, needs Tamarin 1.13 or its container image
+pnpm spec:crypto      # a minute, needs Tamarin 1.13 or its container image
 ```
 
 Run the last two one after the other: Tamarin gives up on a check of its own that

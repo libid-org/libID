@@ -372,7 +372,7 @@ rule Storage_Reseal_Key:
  * activating `'prot'` and its first `!UnlockMethod`. `~prf_secret` stands for the 32 secret bytes of
  * any unlock method, a passkey's PRF output or what a password is stretched to (`password.spthy`),
  * and `~cred_id` for what else its AAD names: the credential id or the Argon2id parameters. It is
- * fresh even for a passkey that other locks use, as its input has the lock's random id.
+ * fresh even for a passkey that other locks use (`passkey.spthy`).
  */
 rule Commit_Protect_Lock:
   let

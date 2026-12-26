@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 /**
  * Runs Tamarin Prover on `@libid/vault`'s symbolic cryptographic & stateful protocol model
- * (`formal/vault/crypto.spthy`) and on that of its passwords (`password.spthy`), and strictly verifies
- * that:
+ * (`formal/vault/crypto.spthy`) and on those of its passwords and passkeys (`password.spthy`,
+ * `passkey.spthy`), and strictly verifies that:
  *   1. Zero well-formedness, derivation-check, or subterm-convergence warnings occur (`--quit-on-warning`).
  *   2. Every expected lemma (14 crypto theorems + 9 reachability witnesses + 6 linear lifecycle
- *      theorems = 29 lemmas, and 7 on passwords) is present, uniquely matched with its expected quantifier kind, and `verified`.
+ *      theorems = 29 lemmas, 7 on passwords, and 6 on passkeys) is present, uniquely matched with its expected quantifier kind, and `verified`.
  *   3. No unexpected, unparsed, falsified, or incomplete lemmas appear.
+ *   4. With the lock id left out of either place it is in, `passkey.spthy` finds the attack.
  *
  * Uses local `tamarin-prover` on PATH when installed; otherwise falls back to
  * `TAMARIN_IMAGE` (default: the one pinned below) via `podman` or `docker`.
@@ -64,16 +65,26 @@ const PASSWORD_LEMMAS = [
   { name: 'reach_known_password_plants_lock', kind: 'exists-trace' },
 ]
 
+const PASSKEY_LEMMAS = [
+  { name: 'secrecy_passkey_and_password', kind: 'all-traces' },
+  { name: 'secrecy_private_key', kind: 'all-traces' },
+  { name: 'unlocked_lock_is_the_users', kind: 'all-traces' },
+  { name: 'reach_unlock_added_passkey', kind: 'exists-trace' },
+  { name: 'reach_one_passkey_opens_two_locks', kind: 'exists-trace' },
+  { name: 'reach_leak_opens_its_lock', kind: 'exists-trace' },
+]
+
+/** What each `#ifdef` of a model leaves out, and the lemma that must not hold then. */
+const BROKEN_VARIANTS = [
+  ['passkey.spthy', 'PRF_INPUT_WITHOUT_LOCK', 'secrecy_private_key'],
+  ['passkey.spthy', 'AAD_WITHOUT_LOCK', 'secrecy_private_key'],
+]
+
 // `--quit-on-warning` fails immediately on any well-formedness, derivation, or soundness warning.
 // SEQDFS stops on the first witness for `exists-trace` without spawning parallel branches
 // on impossible adversary encryption paths; for `all-traces`, Tamarin still exhaustively
 // closes every branch before reporting `verified`.
-const TAMARIN_ARGS = [
-  '--quit-on-warning',
-  '--stop-on-trace=SEQDFS',
-  '--derivcheck-timeout=30',
-  '--prove',
-]
+const TAMARIN_ARGS = ['--quit-on-warning', '--stop-on-trace=SEQDFS', '--derivcheck-timeout=30']
 
 function hasCommand(cmd, args = ['--version']) {
   return spawnSync(cmd, args, { stdio: 'ignore' }).status === 0
@@ -86,8 +97,8 @@ function hasContainerImage(runtime, image) {
 
 function resolveRunner() {
   if (hasCommand('tamarin-prover')) {
-    return (file) =>
-      spawnSync('tamarin-prover', [...TAMARIN_ARGS, file], {
+    return (file, args) =>
+      spawnSync('tamarin-prover', [...TAMARIN_ARGS, ...args, file], {
         cwd: specDir,
         encoding: 'utf8',
         maxBuffer: 64 * 1024 * 1024,
@@ -95,7 +106,7 @@ function resolveRunner() {
   }
   for (const runtime of ['podman', 'docker']) {
     if (hasCommand(runtime) && hasContainerImage(runtime, DEFAULT_IMAGE)) {
-      return (file) => {
+      return (file, args) => {
         const containerArgs = ['run', '--rm', '--init', '--memory=2g']
         if (runtime === 'podman') {
           containerArgs.push('--timeout=180', '--stop-timeout=1')
@@ -109,6 +120,7 @@ function resolveRunner() {
           '/work',
           DEFAULT_IMAGE,
           ...TAMARIN_ARGS,
+          ...args,
           file,
         )
         return spawnSync(runtime, containerArgs, {
@@ -127,9 +139,23 @@ function resolveRunner() {
 const runTamarin = resolveRunner()
 verify('crypto.spthy', CRYPTO_LEMMAS)
 verify('password.spthy', PASSWORD_LEMMAS)
+verify('passkey.spthy', PASSKEY_LEMMAS)
+for (const variant of BROKEN_VARIANTS) expectFalsified(...variant)
 
-function verify(file, expectedLemmas) {
-  const res = runTamarin(file)
+function expectFalsified(file, variant, lemma) {
+  const { stdoutText, output } = run(file, [`--prove=${lemma}`, `-D=${variant}`])
+  const status = readSummary(file, stdoutText, output).get(lemma)?.status
+  if (status !== 'falsified - found trace') {
+    process.stderr.write(output)
+    console.error(`[FAIL] ${file} lemma '${lemma}' is not falsified with ${variant}: ${status}`)
+    process.exit(1)
+  }
+  console.log(`[ok] ${file}: '${lemma}' fails with ${variant}, as it should.`)
+}
+
+/** Runs Tamarin on `file`, and exits if that fails or warns. */
+function run(file, args) {
+  const res = runTamarin(file, args)
   const stdoutText = res.stdout ?? ''
   const output = `${stdoutText}\n${res.stderr ?? ''}`
 
@@ -148,7 +174,11 @@ function verify(file, expectedLemmas) {
     console.error(`[FAIL] ${file} reported Tamarin well-formedness warnings`)
     process.exit(1)
   }
+  return { stdoutText, output }
+}
 
+function verify(file, expectedLemmas) {
+  const { stdoutText, output } = run(file, ['--prove'])
   const seen = readSummary(file, stdoutText, output)
 
   for (const [name, info] of seen) {
