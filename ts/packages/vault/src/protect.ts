@@ -2,7 +2,7 @@ import { type Bytes, wipeBytes } from './bytes.js'
 import { VaultError, webCryptoError } from './errors.js'
 import { keyType } from './key-types.js'
 import { createProtectedHeader, PROTECTED_KIND, type UnlockSecret } from './protection.js'
-import { parseKeyRecord, sameLock } from './records.js'
+import { parseKeyRecord } from './records.js'
 import { MAX_ATTEMPTS, untilUnchanged } from './retry.js'
 import {
   type GeneratedWrappingKeyPair,
@@ -72,7 +72,6 @@ async function tryProtect(
       'readwrite',
       async (tx, header) => {
         if (header?.kind === PROTECTED_KIND) throw protectedError()
-        if (!sameLock(header, before.header)) return undefined
         const now = await listKeyRecords(tx)
         // This build never changes a record and derives its id from the key, so the same ids are the
         // same keys. What another writer edits meanwhile, it could as well edit right after.

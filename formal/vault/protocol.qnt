@@ -42,7 +42,7 @@ module protocol {
   type WriteOp =
     | WIdle
     | WStore({ id: int, kind: Kind, hdr: Header, isNew: bool })
-    | WProtect({ hdr: Header, keys: int -> KeyRec, live: bool })
+    | WProtect({ keys: int -> KeyRec, live: bool })
     /** `protect()` found other keys than it re-sealed, and starts over in the same session. */
     | WRetry({ live: bool })
     | WProtected({ wp: int, live: bool })
@@ -198,7 +198,7 @@ module protocol {
       | Unreadable => false
     })
     if (not(accepts(t, db)) or isProt(db.header) or not(opens)) t1
-    else { ...t1, write: WProtect({ hdr: db.header, keys: db.keys, live: session }) }
+    else { ...t1, write: WProtect({ keys: db.keys, live: session }) }
   }
 
   pure def protectCommit(t: Tab, db: Db, fresh: int): Step = {
@@ -207,7 +207,7 @@ module protocol {
       | WProtect(w) =>
         if (t.closed) only({ ...t, write: WIdle }, db)
         else if (not(accepts(t, db)) or isProt(db.header)) unchanged
-        else if (db.header != w.hdr or db.keys.keys() != w.keys.keys())
+        else if (db.keys.keys() != w.keys.keys())
           only({ ...read(t, db), write: WRetry({ live: w.live }) }, db)
         else {
           tab: { ...t, write: WProtected({ wp: fresh, live: w.live }) },
@@ -323,7 +323,7 @@ module protocol {
         | WIdle => Set()
         | WRetry(_) => Set()
         | WStore(w) => Set(headerId(w.hdr))
-        | WProtect(w) => Set(headerId(w.hdr)).union(w.keys.keys().map(id => w.keys.get(id).to))
+        | WProtect(w) => w.keys.keys().map(id => w.keys.get(id).to)
         | WProtected(w) => Set(w.wp)
       })
       .union(match t.unlock {

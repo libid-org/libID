@@ -5,6 +5,7 @@ import { ml_kem768 } from '@noble/post-quantum/ml-kem.js'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { copyBytes, encode } from './bytes.js'
 import { Lock, type UnlockMethod, Vault } from './index.js'
+import { internalsOf } from './lock.js'
 import { methodAad } from './protection.js'
 import {
   FakeWebAuthn,
@@ -495,6 +496,23 @@ describe('Unlock methods', { timeout: 30_000 }, () => {
     }
     await lock.unlock(HORSE)
     await vault.sign(key, MESSAGE)
+    lock.close()
+  })
+
+  it('stores no unlock method next to a lock that it does not open', async () => {
+    const name = uniqueDbName('another-lock')
+    const lock = await Lock.open({ name })
+    await lock.protect()
+    const before = (await readRawHeader(name)) as ProtectedHeader
+    await lock.wipe()
+    await lock.protect()
+    // `wipe()` ends such a call by its signal. Storage is checked as well, as the models assume.
+    const { signal } = new AbortController()
+    const { unlock } = internalsOf(lock)
+    await expect(
+      unlock.addMethod(before, before.methods[0]!, undefined, signal),
+    ).rejects.toMatchObject({ code: 'not-found' })
+    await lock.unlock()
     lock.close()
   })
 
