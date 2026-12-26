@@ -246,6 +246,12 @@ const replacement = await replacementWallet({ client, registry, platformId, idNo
 // Both take it: `connectTransactionData({ ..., replacement })`, `connect({ ..., replacement })`.
 ```
 
+The lost wallet's sessions keep signing after the move, and then no login can
+remove them. So first offer to remove the account's sessions there, with
+`removeSessionsByLogin` at the old wallet, and only then the move, unless the
+user has given that wallet up. The removal takes a login of its own, and
+`connect` does not send it. Ask for the login of the move once it has landed.
+
 The login takes the handle's link along from the lost wallet, the one the
 registry gives the identity until then. A link to any other address stays, and
 `handle` is `elsewhere`. No other `connect` moves a link. When the registry
