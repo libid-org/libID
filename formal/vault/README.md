@@ -76,7 +76,7 @@ finish, or no longer shows what it should.
 pnpm spec:typecheck
 pnpm spec:test        # scenarios
 pnpm spec:run         # random simulation
-pnpm spec:verify      # every state, with TLC: about five minutes, needs Java 21
+pnpm spec:verify      # every state, with TLC: about five minutes, needs Java 21 and 8 GB of memory
 pnpm spec:crypto      # half a minute, needs Tamarin 1.13 or its container image
 ```
 
