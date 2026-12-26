@@ -171,6 +171,25 @@ importers:
         specifier: 'catalog:'
         version: 5.1.2(@types/node@26.6.12)(@vitest/coverage-v8@5.1.2)(vite@8.4.4(@types/node@26.6.12)(esbuild@0.28.2))
 
+  packages/relayer-client:
+    dependencies:
+      '@libid/contracts':
+        specifier: 'catalog:'
+        version: 0.27.0(viem@2.58.13(typescript@7.0.2))
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.12
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+      viem:
+        specifier: ^2.57.20
+        version: 2.58.13(typescript@7.0.2)
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.2(@types/node@26.6.12)(@vitest/coverage-v8@5.1.2)(vite@8.4.4(@types/node@26.6.12)(esbuild@0.28.2))
+
 packages:
 
   '@adraffy/ens-normalize@1.11.1':

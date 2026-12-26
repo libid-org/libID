@@ -54,95 +54,123 @@ const consumer = fileURLToPath(new URL('../../.ceremony-local/npm-consumer', imp
 rmSync(consumer, { recursive: true, force: true })
 mkdirSync(consumer, { recursive: true })
 const require = createRequire(new URL('../packages/ceremony/package.json', import.meta.url))
-writeFileSync(
-  join(consumer, 'package.json'),
-  JSON.stringify({
-    private: true,
-    type: 'module',
-    dependencies,
-    devDependencies: {
-      typescript: require('typescript/package.json').version,
-      // Applications still on TypeScript 5 read the declarations TypeScript 7 emits.
-      'typescript-5': 'npm:typescript@^5',
-      vite: require('vite/package.json').version,
-    },
-  }),
+// pnpm's npm_config_* settings are not npm's; npm warns on them and will reject them.
+const npmEnv = Object.fromEntries(
+  Object.entries(process.env).filter(([key]) => !/^npm_config_/i.test(key)),
 )
-execFileSync(
-  'npm',
-  [
-    'install',
-    '--ignore-scripts',
-    '--no-audit',
-    '--no-fund',
-    '--package-lock=false',
-    '--cache',
-    join(output, 'npm-cache'),
-  ],
-  {
+const install = (packed: Record<string, string>) => {
+  writeFileSync(
+    join(consumer, 'package.json'),
+    JSON.stringify({
+      private: true,
+      type: 'module',
+      dependencies: packed,
+      devDependencies: {
+        typescript: require('typescript/package.json').version,
+        // Applications still on TypeScript 5 read the declarations TypeScript 7 emits.
+        'typescript-5': 'npm:typescript@^5',
+        vite: require('vite/package.json').version,
+      },
+    }),
+  )
+  execFileSync(
+    'npm',
+    [
+      'install',
+      '--ignore-scripts',
+      '--no-audit',
+      '--no-fund',
+      '--package-lock=false',
+      '--cache',
+      join(output, 'npm-cache'),
+    ],
+    { cwd: consumer, stdio: 'inherit', env: npmEnv },
+  )
+}
+const load = (entries: string[]) =>
+  execFileSync(
+    'node',
+    [
+      '--input-type=module',
+      '-e',
+      `for (const entry of ${JSON.stringify(entries)}) await import(entry)`,
+    ],
+    { cwd: consumer, stdio: 'inherit' },
+  )
+/// The consumer's modules, `client` one of them: typechecked by both compilers and bundled.
+const compile = (client: string) => {
+  writeFileSync(join(consumer, 'client.ts'), client)
+  writeFileSync(
+    join(consumer, 'worker.ts'),
+    "export { installPortKeeper } from '@libid/popup/worker'\n",
+  )
+  for (const [entry, lib] of [
+    ['client', 'DOM'],
+    ['worker', 'WebWorker'],
+  ]) {
+    writeFileSync(
+      join(consumer, 'tsconfig.json'),
+      JSON.stringify({
+        compilerOptions: {
+          strict: true,
+          noEmit: true,
+          skipLibCheck: false,
+          target: 'ES2022',
+          module: 'NodeNext',
+          moduleResolution: 'NodeNext',
+          lib: ['ES2022', lib],
+          types: [],
+        },
+        files: [`${entry}.ts`],
+      }),
+    )
+    for (const compiler of ['typescript', 'typescript-5'])
+      execFileSync('node', [`node_modules/${compiler}/bin/tsc`], {
+        cwd: consumer,
+        stdio: 'inherit',
+      })
+  }
+  writeFileSync(
+    join(consumer, 'vite.config.js'),
+    `export default { build: { lib: { entry: ['client.ts', 'worker.ts'], formats: ['es'] } } }\n`,
+  )
+  execFileSync('node', ['node_modules/vite/bin/vite.js', 'build'], {
     cwd: consumer,
     stdio: 'inherit',
-    // pnpm's npm_config_* settings are not npm's; npm warns on them and will reject them.
-    env: Object.fromEntries(
-      Object.entries(process.env).filter(([key]) => !/^npm_config_/i.test(key)),
-    ),
-  },
-)
-// No package needs viem: each loads without it.
-assert(!existsSync(join(consumer, 'node_modules/viem')), 'a package installs viem')
-execFileSync(
-  'node',
-  [
-    '--input-type=module',
-    '-e',
-    "for (const entry of ['@libid/ceremony', '@libid/popup', '@libid/popup/worker', '@libid/popup/testing', '@libid/ens']) await import(entry)",
-  ],
-  { cwd: consumer, stdio: 'inherit' },
-)
-writeFileSync(
-  join(consumer, 'client.ts'),
-  `export * from '@libid/ceremony'
+  })
+}
+const client = `export * from '@libid/ceremony'
 export * from '@libid/popup'
 export { fakeConnection } from '@libid/popup/testing'
 export type { LedgerId } from '@libid/ledger'
 export { ensName, HandleError, type NameOptions, type Platform } from '@libid/ens'
-`,
+`
+// viem is the relayer client's peer: without it, nothing installs viem, and the rest loads,
+// typechecks and bundles.
+const { '@libid/relayer-client': _, ...withoutViem } = dependencies
+install(withoutViem)
+assert(!existsSync(join(consumer, 'node_modules/viem')), 'a package installs viem')
+load([
+  '@libid/ceremony',
+  '@libid/popup',
+  '@libid/popup/worker',
+  '@libid/popup/testing',
+  '@libid/ens',
+])
+compile(client)
+install(dependencies)
+// @libid/contracts' optional viem peer does not install it.
+const viem: { dependents: { type: string; from: { name?: string } }[] }[] = JSON.parse(
+  execFileSync('npm', ['explain', 'viem', '--json'], { cwd: consumer, env: npmEnv }).toString(),
 )
-writeFileSync(
-  join(consumer, 'worker.ts'),
-  "export { installPortKeeper } from '@libid/popup/worker'\n",
+const required = viem.flatMap((v) => v.dependents.filter((d) => d.type !== 'peerOptional'))
+assert.deepEqual(
+  [...new Set(required.map((d) => d.from.name))],
+  ['@libid/relayer-client'],
+  'only the relayer client installs viem',
 )
-for (const [entry, lib] of [
-  ['client', 'DOM'],
-  ['worker', 'WebWorker'],
-]) {
-  writeFileSync(
-    join(consumer, 'tsconfig.json'),
-    JSON.stringify({
-      compilerOptions: {
-        strict: true,
-        noEmit: true,
-        skipLibCheck: false,
-        target: 'ES2022',
-        module: 'NodeNext',
-        moduleResolution: 'NodeNext',
-        lib: ['ES2022', lib],
-        types: [],
-      },
-      files: [`${entry}.ts`],
-    }),
-  )
-  for (const compiler of ['typescript', 'typescript-5'])
-    execFileSync('node', [`node_modules/${compiler}/bin/tsc`], { cwd: consumer, stdio: 'inherit' })
-}
-writeFileSync(
-  join(consumer, 'vite.config.js'),
-  `export default { build: { lib: { entry: ['client.ts', 'worker.ts'], formats: ['es'] } } }\n`,
-)
-execFileSync('node', ['node_modules/vite/bin/vite.js', 'build'], {
-  cwd: consumer,
-  stdio: 'inherit',
-})
+load(['@libid/relayer-client'])
+compile(`${client}export * as relayer from '@libid/relayer-client'\n`)
 
 // pnpm must replace workspace ranges with registry versions, including the peer.
 for (const name of packages) {
