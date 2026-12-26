@@ -8,8 +8,10 @@ import { planNotarization } from './notarize.js'
 import type { Io } from './tlsn.js'
 
 class Socket extends EventTarget {
-  static OPEN = 1
   static CONNECTING = 0
+  static OPEN = 1
+  static CLOSING = 2
+  static CLOSED = 3
   readyState = 1
   binaryType = ''
 
@@ -409,9 +411,11 @@ it('keeps its event loop turning while the SDK computes, so a stranded wake stil
   expect(clear.mock.calls.length).toBeGreaterThan(cleared)
 })
 
+type Preparing = Awaited<ReturnType<typeof preparing>>
+
 /** A session whose runtime startup is gated and whose WebSocket starts out connecting. */
 async function preparing() {
-  let socket!: Socket
+  const sockets: Socket[] = []
   const startup = Promise.withResolvers<void>()
   const hooks = {
     init: vi.fn(() => startup.promise),
@@ -424,40 +428,38 @@ async function preparing() {
       constructor() {
         super()
         this.readyState = Socket.CONNECTING
-        socket = this // oxlint-disable-line typescript/no-this-alias -- capture the instance under test
+        sockets.push(this)
       }
     },
   )
   const port = replyPort()
   prepare(port)
   await expect.poll(() => hooks.init.mock.calls.length).toBe(1)
-  expect(socket).toBeUndefined()
   return {
     hooks,
     port,
+    sockets,
     get socket() {
-      return socket
+      return sockets.at(-1)!
     },
     async resolve() {
       startup.resolve()
-      await expect.poll(() => socket).toBeDefined()
+      await expect.poll(() => port.replied('initialized')).toBe(true)
     },
     reject: startup.reject,
     open() {
-      socket.readyState = Socket.OPEN
-      socket.dispatchEvent(new Event('open'))
+      this.socket.readyState = Socket.OPEN
+      this.socket.dispatchEvent(new Event('open'))
     },
   }
 }
 
-it('opens the socket only after runtime startup, then waits for connection [LIBID-PROVER-018]', async () => {
+it('opens the socket while the runtime starts, then waits for both [LIBID-PROVER-018]', async () => {
   const w = await preparing()
-  expect(w.socket).toBeUndefined()
-  expect(w.hooks.setup).not.toHaveBeenCalled()
+  expect(w.sockets).toHaveLength(1)
   await w.resolve()
   expect(w.hooks.setup).not.toHaveBeenCalled()
   // The runtime is loaded; the parent times setup only from now.
-  await expect.poll(() => w.port.postMessage.mock.calls.length).toBe(1)
   expect(w.port.postMessage).toHaveBeenCalledWith({ type: 'initialized' })
   w.open()
   await expect.poll(() => w.port.postMessage.mock.calls.length).toBe(2)
@@ -466,7 +468,46 @@ it('opens the socket only after runtime startup, then waits for connection [LIBI
     attributes: { 'connect-ms': expect.any(Number) },
   })
   expect(w.hooks.setup).toHaveBeenCalledOnce()
+  expect(w.sockets).toHaveLength(1)
 })
+
+it.each([
+  [
+    'the notary closed',
+    (w: Preparing) => {
+      w.open()
+      w.socket.close()
+    },
+  ],
+  [
+    'failed to open',
+    (w: Preparing) => {
+      w.socket.readyState = Socket.CLOSED
+      w.socket.dispatchEvent(new Event('error'))
+    },
+  ],
+  [
+    'stood silent for more than 10 s',
+    (w: Preparing) => {
+      w.open()
+      const now = performance.now()
+      vi.spyOn(performance, 'now').mockReturnValue(now + 10_001)
+    },
+  ],
+])(
+  'sets up on a new socket when the first one %s while the runtime started [LIBID-PROVER-018]',
+  async (_, spoil) => {
+    const w = await preparing()
+    spoil(w)
+    await w.resolve()
+    await expect.poll(() => w.sockets.length).toBe(2)
+    expect(w.sockets[0].readyState).toBe(3)
+    expect(w.hooks.setup).not.toHaveBeenCalled()
+    w.open()
+    await expect.poll(() => w.port.replied('prepared')).toBe(true)
+    expect(w.hooks.setup).toHaveBeenCalledOnce()
+  },
+)
 
 it('reports the setup turns it saw on the socket beside connect-ms', async () => {
   let socket!: Socket & { sends: number }
@@ -528,8 +569,7 @@ it.each(['runtime', 'socket-error', 'socket-close'])(
       ...(failure === 'runtime' ? [] : [{ type: 'initialized' }]),
       { type: 'error', message: expect.any(String) },
     ])
-    if (failure === 'runtime') expect(w.socket).toBeUndefined()
-    else expect(w.socket.readyState).toBe(3)
+    expect(w.socket.readyState).toBe(3)
     expect(w.hooks.setup).not.toHaveBeenCalled()
   },
 )

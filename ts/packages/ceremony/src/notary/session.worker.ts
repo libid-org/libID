@@ -72,14 +72,14 @@ function initialize(data: Prepare): Promise<TlsnModule> {
  */
 const EARLY_SOCKET_MS = 10_000
 
-/** A notary socket as the SDK's Io, its setup turns, and its open, awaited as it is made. */
+/** A notary socket as the SDK's Io, its setup turns, and its open: how long that took, in ms. */
 function connect(notaryAddress: string) {
   const made = performance.now()
   const ws = new WebSocket(deriveNotaryWebSocketUrl(notaryAddress))
   const turns = new SetupTurns()
   // Listening before the open is awaited lets a failure name the close.
   const io = socketIo(ws, turns)
-  const opened = waitForOpen(ws)
+  const opened = waitForOpen(ws).then(() => performance.now() - made)
   // An early socket may never be awaited.
   void opened.catch(() => {})
   return { ws, turns, io, opened, made }
@@ -91,8 +91,11 @@ interface Ahead {
   connectMs: number
 }
 
-/** Made by a session prepared with `connectNext`, for the session prepared after it. */
-let early: (ReturnType<typeof connect> & { ahead: Ahead }) | undefined
+/**
+ * Made while the runtime loads, for the session that waits for it, or by a session prepared with
+ * `connectNext`, for the session prepared after it.
+ */
+let early: (ReturnType<typeof connect> & { ahead?: Ahead }) | undefined
 
 /**
  * The early socket while it can still carry a session, else a new one. One that cannot is closed
@@ -197,20 +200,27 @@ async function notarize(prepare: Prepare): Promise<void> {
 
   async function run(): Promise<FromWorker> {
     const url = new URL(prepare.url)
-    // The notary limits idle sockets; finish cold WASM startup before connecting.
+    // The socket opens while the runtime loads: neither needs the other.
+    if (!runtime) {
+      early = connect(prepare.notaryAddress)
+      io = early.io
+    }
     const tlsn = await initialize(prepare)
     reply({ type: 'initialized' })
     const connecting = performance.now()
     const socket = socketFor(prepare.notaryAddress)
     const { ws, turns, opened } = socket
     io = socket.io
-    await opened
+    const openedMs = await opened
     // The peer may close between the open event and this continuation.
     if (ws.readyState !== WebSocket.OPEN) throw new Error('Notary WebSocket closed')
     const connectMs = performance.now() - connecting
     // Only now: a browser may hold a second handshake to one host until the first completes.
     if (prepare.connectNext)
-      early = { ...connect(prepare.notaryAddress), ahead: { request: turns.request, connectMs } }
+      early = {
+        ...connect(prepare.notaryAddress),
+        ahead: { request: turns.request, connectMs: openedMs },
+      }
     const channel = socket.ahead ? behind(socket.io, socket.ahead, connectMs) : socket.io
     const prover = new tlsn.Prover({
       server_name: url.hostname,
