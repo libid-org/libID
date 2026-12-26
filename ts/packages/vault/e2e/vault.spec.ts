@@ -391,6 +391,10 @@ test.describe('Cross-engine Lock E2E (Chromium, Firefox, WebKit)', () => {
       // Once the new key is sealed, another connection keeps a write transaction running.
       let held = true
       let scalar = new Uint8Array()
+      let block: () => void
+      const blocked = new Promise<void>((resolve) => {
+        block = resolve
+      })
       const encrypt = crypto.subtle.encrypt.bind(crypto.subtle)
       crypto.subtle.encrypt = async (algorithm, key, data) => {
         scalar = data as Uint8Array<ArrayBuffer>
@@ -400,10 +404,11 @@ test.describe('Cross-engine Lock E2E (Chromium, Firefox, WebKit)', () => {
           if (held) meta.get('x').onsuccess = hold
         }
         hold()
+        block()
         return sealed
       }
       const calls: Promise<unknown>[] = [vault.generate('secp256k1')]
-      await pause()
+      await blocked
       calls.push(lock.state(), lock.wipe())
       await pause()
       const secretBefore = scalar.some((byte) => byte !== 0)
