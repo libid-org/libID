@@ -7,16 +7,17 @@ import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js'
 import {
   type KeyInfo,
   type KeyTypeName,
+  Lock,
   type UnlockMethod,
-  Vault,
   VaultError,
 } from '../src/index.js'
 
-const elState = document.getElementById('vault-state')!
+const elState = document.getElementById('lock-state')!
 const elSupport = document.getElementById('protection-support')!
 const elMethods = document.getElementById('unlock-methods')!
 const elPassword = document.getElementById('password') as HTMLInputElement
 const elExternal = document.getElementById('external') as HTMLInputElement
+const elVault = document.getElementById('vault-input') as HTMLInputElement
 const elKeyType = document.getElementById('key-type') as HTMLSelectElement
 const elKeyLabel = document.getElementById('key-label') as HTMLInputElement
 const elMessage = document.getElementById('sign-message') as HTMLInputElement
@@ -48,8 +49,8 @@ function describeError(error: unknown): string {
   return error instanceof Error ? `${error.name}: ${error.message}` : String(error)
 }
 
-const vault = await Vault.open({ name: 'libid-vault-demo' })
-elSupport.textContent = (await Vault.hasDevicePasskey()) ? 'available' : 'unavailable'
+const lock = await Lock.open({ name: 'libid-vault-demo' })
+elSupport.textContent = (await Lock.hasDevicePasskey()) ? 'available' : 'unavailable'
 
 function chosenMethod(): UnlockMethod {
   const password = elPassword.value
@@ -58,14 +59,19 @@ function chosenMethod(): UnlockMethod {
   return { type: 'password', password }
 }
 
+function currentVault() {
+  return lock.vault(elVault.value.trim() || 'https://app.example')
+}
+
 let refreshToken = 0
 
 async function refresh(): Promise<void> {
   const token = ++refreshToken
   try {
+    const vault = currentVault()
     const [state, methods, { keys, unreadable }] = await Promise.all([
-      vault.state(),
-      vault.unlockMethods(),
+      lock.state(),
+      lock.unlockMethods(),
       vault.list(),
     ])
     if (token !== refreshToken) return
@@ -79,8 +85,8 @@ async function refresh(): Promise<void> {
     elState.textContent = replaced ? 'replaced' : 'error'
     renderErrorState(
       replaced
-        ? 'The protected vault this page opened is gone. Reload the page to open what is stored now.'
-        : 'Unable to load the keys of this vault.',
+        ? 'The protected lock this page opened is gone. Reload the page to open what is stored now.'
+        : 'Unable to load keys for this vault.',
     )
     log(describeError(error))
   }
@@ -134,7 +140,7 @@ function renderKeys(keys: KeyInfo[]): void {
     btnDelete.textContent = 'Delete'
     btnDelete.addEventListener('click', async () => {
       try {
-        await vault.delete(key)
+        await lock.vault(key.vault).delete(key)
         log(`Deleted ${key.type} key ${key.id}`)
       } catch (error) {
         log(describeError(error))
@@ -148,6 +154,7 @@ function renderKeys(keys: KeyInfo[]): void {
 }
 
 async function handleSign(key: KeyInfo): Promise<void> {
+  const vault = lock.vault(key.vault)
   const rawMessage = utf8.encode(elMessage.value)
   try {
     if (key.type === 'ed25519') {
@@ -226,7 +233,7 @@ document.getElementById('btn-generate')!.addEventListener('click', () => {
   try {
     const type = elKeyType.value as KeyTypeName
     const label = elKeyLabel.value.trim()
-    const pending = vault.generate(type, label ? { label } : undefined)
+    const pending = currentVault().generate(type, label ? { label } : undefined)
     void pending.then(
       (key) => {
         log(`Generated ${key.type} key ${key.id}`)
@@ -242,7 +249,7 @@ document.getElementById('btn-generate')!.addEventListener('click', () => {
 document.getElementById('btn-add-passkey')!.addEventListener('click', () => {
   try {
     const label = elKeyLabel.value.trim()
-    const pending = vault.add('passkey', label ? { label } : undefined)
+    const pending = currentVault().add('passkey', label ? { label } : undefined)
     void pending.then(
       (key) => {
         log(`Adopted passkey ${key.id} (${hex(key.publicKey)})`)
@@ -256,18 +263,18 @@ document.getElementById('btn-add-passkey')!.addEventListener('click', () => {
 })
 
 document.getElementById('btn-protect')!.addEventListener('click', () => {
-  const pending = vault.protect(chosenMethod())
+  const pending = lock.protect(chosenMethod())
   void pending.then(
-    () => log('Vault protected (unlocked in this tab).'),
+    () => log('Lock protected (unlocked in this tab).'),
     (error) => log(describeError(error)),
   )
 })
 
 document.getElementById('btn-unlock')!.addEventListener('click', () => {
-  const pending = vault.unlock(chosenMethod())
+  const pending = lock.unlock(chosenMethod())
   void pending.then(
     async () => {
-      log('Vault unlocked in this tab.')
+      log('Lock unlocked in this tab.')
       await refresh()
     },
     (error) => log(describeError(error)),
@@ -276,13 +283,13 @@ document.getElementById('btn-unlock')!.addEventListener('click', () => {
 
 document.getElementById('btn-lock')!.addEventListener('click', () => {
   try {
-    vault.lock()
-    void vault.state().then(
+    lock.lock()
+    void lock.state().then(
       async (state) => {
         log(
           state === 'locked'
-            ? 'Vault locked in this tab.'
-            : `Lock cleared in-memory unlock state (vault state is ${state}).`,
+            ? 'Lock locked in this tab.'
+            : `Lock cleared in-memory unlock state (lock state is ${state}).`,
         )
         await refresh()
       },
@@ -294,13 +301,18 @@ document.getElementById('btn-lock')!.addEventListener('click', () => {
 })
 
 document.getElementById('btn-wipe')!.addEventListener('click', () => {
-  void vault.wipe().then(
-    () => log('Vault wiped.'),
+  void lock.wipe().then(
+    () => log('Lock wiped.'),
     (error) => log(describeError(error)),
   )
 })
 
-vault.onChange(() => {
+elVault.addEventListener('change', () => {
+  elKeyList.replaceChildren()
+  void refresh()
+})
+
+lock.onChange(() => {
   void refresh()
 })
 

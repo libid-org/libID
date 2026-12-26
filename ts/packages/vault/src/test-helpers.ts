@@ -3,7 +3,7 @@ import { hmac } from '@noble/hashes/hmac.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { IDBDatabase, IDBFactory, IDBKeyRange } from 'fake-indexeddb'
 import { type Bytes, concatBytes, copyBytes, equalBytes, toBase64Url } from './bytes.js'
-import { type OpenOptions, Vault } from './index.js'
+import { Lock } from './index.js'
 import { p256PointToSpki } from './p256-spki.js'
 import { HEADER_KEY, KEYS_STORE, META_STORE } from './storage.js'
 import type { PasskeyIdentity, ProtectedHeader, WrappedPrivateKey } from './types.js'
@@ -29,7 +29,7 @@ export function installFakeIndexedDb(): void {
 }
 
 let dbCounter = 0
-export function uniqueDbName(prefix = 'vault-test'): string {
+export function uniqueDbName(prefix = 'lock-test'): string {
   dbCounter += 1
   return `${prefix}-${Date.now()}-${dbCounter}`
 }
@@ -88,8 +88,8 @@ export function deleteRawHeader(dbName: string): Promise<void> {
   })
 }
 
-export function readRawKey(dbName: string, id: string): Promise<unknown> {
-  return withRawStore(dbName, KEYS_STORE, 'readonly', (store) => store.get(id))
+export function readRawKey(dbName: string, vault: string, id: string): Promise<unknown> {
+  return withRawStore(dbName, KEYS_STORE, 'readonly', (store) => store.get([vault, id]))
 }
 
 export function putRawKey(dbName: string, value: unknown): Promise<void> {
@@ -99,29 +99,20 @@ export function putRawKey(dbName: string, value: unknown): Promise<void> {
   })
 }
 
-/**
- * Opens a vault as another device would, with nothing in storage yet. Vaults opened before go on using
- * the storage they have.
- */
-export function openOnNewDevice(options: OpenOptions): Promise<Vault> {
-  installFakeIndexedDb()
-  return Vault.open(options)
-}
-
-/** Opens a vault and protects it with a throwaway fake authenticator. */
-export async function openProtected(name: string): Promise<Vault> {
+/** Opens a lock and protects it with a throwaway fake authenticator. */
+export async function openProtected(name: string): Promise<Lock> {
   const webauthn = new FakeWebAuthn()
   webauthn.install()
   try {
-    const vault = await Vault.open({ name })
-    await vault.protect()
-    return vault
+    const lock = await Lock.open({ name })
+    await lock.protect()
+    return lock
   } finally {
     webauthn.uninstall()
   }
 }
 
-/** Header of a vault created for this call. */
+/** Header of a lock created for this call. */
 export async function protectedHeader(): Promise<ProtectedHeader> {
   const name = uniqueDbName('another')
   ;(await openProtected(name)).close()
@@ -186,7 +177,7 @@ export interface FakeAuthenticatorConfig {
   onGet?: (() => void) | undefined
 }
 
-/** Lacks `getPublicKey()`, which Safari 27.2 may leave out and Vault does without. */
+/** Lacks `getPublicKey()`, which Safari 27.2 may leave out and Lock does without. */
 class FakeAttestationResponse {
   readonly #authenticatorData: Bytes
 
@@ -254,7 +245,7 @@ export class FakeWebAuthn {
     userVerified: true,
     clientCapabilityPrf: true,
     platformAuthenticator: true,
-    origin: 'https://vault.example',
+    origin: 'https://lock.example',
   }
   /** Base64url ids reported through `PublicKeyCredential.signalUnknownCredential()`. */
   readonly forgotten: string[] = []
@@ -321,7 +312,7 @@ export class FakeWebAuthn {
         },
         storage: {
           persist: () => {
-            throw new Error('Vault must never call navigator.storage.persist()')
+            throw new Error('Lock must never call navigator.storage.persist()')
           },
         },
       },
@@ -524,7 +515,7 @@ export class FakeWebAuthn {
 }
 
 function abortable<T>(prompt: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
-  if (!signal) throw new Error('Vault must pass a signal to every prompt')
+  if (!signal) throw new Error('Lock must pass a signal to every prompt')
   return Promise.race([
     prompt,
     new Promise<never>((_, reject) => {

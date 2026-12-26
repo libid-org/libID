@@ -11,21 +11,21 @@ export const KEYS_STORE = 'keys' satisfies Store
 export const HEADER_KEY = 'header'
 
 /**
- * Reads and validates `meta/header`, or returns `undefined` for an empty vault.
+ * Reads and validates `meta/header`, or returns `undefined` for an empty lock.
  * Fails closed (`corrupted`) if key records exist without a header, since a deleted header must
- * never make a vault look empty.
+ * never make a lock look empty.
  */
 export async function readHeader(tx: IDBTransaction): Promise<HeaderRecord | undefined> {
   const value = await request<unknown>(tx.objectStore(META_STORE).get(HEADER_KEY))
   if (value !== undefined) return parseHeader(value)
   if (await request(tx.objectStore(KEYS_STORE).count())) {
-    throw corrupted('key records exist without a vault header')
+    throw corrupted('key records exist without a lock header')
   }
   return undefined
 }
 
-export function getKeyRecord(tx: IDBTransaction, id: string): Promise<unknown> {
-  return request(tx.objectStore(KEYS_STORE).get(id))
+export function getKeyRecord(tx: IDBTransaction, vault: string, id: string): Promise<unknown> {
+  return request(tx.objectStore(KEYS_STORE).get([vault, id]))
 }
 
 export interface StoredRecords {
@@ -33,12 +33,13 @@ export interface StoredRecords {
   readonly values: unknown[]
 }
 
-/** Reads every raw key record with its primary key. */
-export async function listKeyRecords(tx: IDBTransaction): Promise<StoredRecords> {
+/** Reads the raw records of `vault`, or of every vault, with their primary keys. */
+export async function listKeyRecords(tx: IDBTransaction, vault?: string): Promise<StoredRecords> {
   const store = tx.objectStore(KEYS_STORE)
+  const range = vault === undefined ? undefined : vaultRange(vault)
   const [keys, values] = await Promise.all([
-    request(store.getAllKeys()),
-    request<unknown[]>(store.getAll()),
+    request(store.getAllKeys(range)),
+    request<unknown[]>(store.getAll(range)),
   ])
   return { keys, values }
 }
@@ -51,18 +52,17 @@ export function addKeyRecord(tx: IDBTransaction, record: KeyRecord): void {
   tx.objectStore(KEYS_STORE).add(record)
 }
 
-/** Adds the record of a passkey, or keeps the one already there, and returns what is stored. */
+/** Adds the record of a passkey, or keeps the one its vault already has, and returns what is stored. */
 export async function keepOrAddKeyRecord(
   tx: IDBTransaction,
   record: KeyRecord<KeyTypeName>,
-  vaultName: string,
 ): Promise<KeyRecord<KeyTypeName>> {
-  const value = await getKeyRecord(tx, record.id)
+  const value = await getKeyRecord(tx, record.vault, record.id)
   if (value === undefined) {
     addKeyRecord(tx, record)
     return record
   }
-  return parseSameKey(value, record, vaultName)
+  return parseSameKey(value, record)
 }
 
 /**
@@ -72,9 +72,8 @@ export async function keepOrAddKeyRecord(
 export function parseSameKey(
   value: unknown,
   record: KeyRecord<KeyTypeName>,
-  vaultName: string,
 ): KeyRecord<KeyTypeName> {
-  const stored = parseKeyRecord(value, vaultName)
+  const stored = parseKeyRecord(value)
   for (const field of ['publicKey', ...keyType(record.type).fields]) {
     if (indexedDB.cmp(stored[field] ?? '', record[field] ?? '') !== 0) {
       throw corrupted(`${field} of stored key ${record.id} does not match the passkey`)
@@ -98,4 +97,11 @@ export async function deleteKeyRecord(tx: IDBTransaction, record: IDBKeyRange): 
 export function clearAll(tx: IDBTransaction): void {
   tx.objectStore(META_STORE).clear()
   tx.objectStore(KEYS_STORE).clear()
+}
+
+// `vault + '\0'` is the smallest UTF-16 string strictly greater than `vault`, so the half-open
+// bound `[[vault], [vault + '\0'])` matches every compound key `[vault, id]` for ANY valid IDB
+// key type (including malformed array-valued IDs) while excluding all other vaults.
+function vaultRange(vault: string): IDBKeyRange {
+  return IDBKeyRange.bound([vault], [`${vault}\0`], false, true)
 }

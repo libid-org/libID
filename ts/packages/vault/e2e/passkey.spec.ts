@@ -48,16 +48,17 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
     const dbName = `e2e-multi-pk-${Date.now()}-${Math.random().toString(36).slice(2)}`
 
     await page.evaluate(async (name) => {
-      const { Vault } = (window as unknown as { __vault: typeof import('../src/index.js') }).__vault
-      const v = await Vault.open({ name })
+      const { Lock } = (window as unknown as { __vault: typeof import('../src/index.js') }).__vault
+      const v = await Lock.open({ name })
       const w = window as unknown as Record<string, unknown>
       w.__v = v
+      w.__wallet = v.vault('https://wallet.example')
     }, dbName)
 
     // Create two distinct passkeys in the same vault (random user handles never overwrite each other)
     await page.evaluate(() => {
       const w = window as unknown as Record<string, unknown>
-      const vault = w.__v as import('../src/index.js').Vault
+      const vault = w.__wallet as import('../src/index.js').Vault
       w.__gestureAction = () =>
         vault.generate('passkey', { label: 'Laptop' }).then((k) => {
           w.__pk1 = k
@@ -69,7 +70,7 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
 
     await page.evaluate(() => {
       const w = window as unknown as Record<string, unknown>
-      const vault = w.__v as import('../src/index.js').Vault
+      const vault = w.__wallet as import('../src/index.js').Vault
       w.__gestureAction = () =>
         vault.generate('passkey', { label: 'Hardware Key' }).then((k) => {
           w.__pk2 = k
@@ -82,7 +83,7 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
     // Sign with pk2 and verify independently with @noble/curves P-256
     await page.evaluate(() => {
       const w = window as unknown as Record<string, unknown>
-      const vault = w.__v as import('../src/index.js').Vault
+      const vault = w.__wallet as import('../src/index.js').Vault
       const pk2 = w.__pk2 as import('../src/index.js').KeyInfo<'passkey'>
       const verify = w.__verify as typeof import('./verify-entry.js')
       w.__gestureAction = async () => {
@@ -104,7 +105,7 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
     await cdp.send('WebAuthn.setUserVerified', { authenticatorId, isUserVerified: false })
     await page.evaluate(() => {
       const w = window as unknown as Record<string, unknown>
-      const vault = w.__v as import('../src/index.js').Vault
+      const vault = w.__wallet as import('../src/index.js').Vault
       const pk1Key = w.__pk1 as import('../src/index.js').KeyInfo<'passkey'>
       w.__gestureAction = async () => {
         try {
@@ -118,7 +119,7 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
     expect(await clickWithGesture<string>(page)).toBe('cancelled')
 
     await page.evaluate(async () => {
-      const v = (window as unknown as { __v: import('../src/index.js').Vault }).__v
+      const v = (window as unknown as { __v: import('../src/index.js').Lock }).__v
       await v.wipe()
       v.close()
     })
@@ -129,44 +130,45 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
   }) => {
     await openHarness(page)
     await addVirtualAuthenticator(page)
-    // One database for both: the first device wipes it before the second opens it
-    const name = `e2e-fresh-${Date.now()}`
+    const db1 = `e2e-fresh-1-${Date.now()}`
+    const db2 = `e2e-fresh-2-${Date.now()}`
 
     // Create passkey on Device 1
     await page.evaluate(async (name) => {
-      const { Vault } = (window as unknown as { __vault: typeof import('../src/index.js') }).__vault
-      const v = await Vault.open({ name })
+      const { Lock } = (window as unknown as { __vault: typeof import('../src/index.js') }).__vault
+      const v = await Lock.open({ name })
       const w = window as unknown as Record<string, unknown>
       w.__v1 = v
       w.__gestureAction = async () => {
-        const k = await v.generate('passkey', { label: 'Roaming' })
+        const k = await v.vault('https://wallet.example').generate('passkey', { label: 'Roaming' })
         w.__orig = k
         await v.wipe()
         v.close()
         return k.id
       }
-    }, name)
+    }, db1)
     const origId = await clickWithGesture<string>(page)
 
-    // Open fresh empty Device 2 and adopt the passkey via add('passkey')
+    // Open fresh empty Device 2 and adopt the passkey via vault.add('passkey')
     await page.evaluate(async (name) => {
-      const { Vault } = (window as unknown as { __vault: typeof import('../src/index.js') }).__vault
-      const v = await Vault.open({ name })
+      const { Lock } = (window as unknown as { __vault: typeof import('../src/index.js') }).__vault
+      const v = await Lock.open({ name })
       const w = window as unknown as Record<string, unknown>
       const orig = w.__orig as import('../src/index.js').KeyInfo<'passkey'>
       w.__v2 = v
       w.__gestureAction = async () => {
-        const adopted = await v.add('passkey', { label: 'Recovered' })
+        const vault = v.vault('https://wallet.example')
+        const adopted = await vault.add('passkey', { label: 'Recovered' })
         const sameId = adopted.id === orig.id
         const samePk =
           adopted.publicKey.length === orig.publicKey.length &&
           adopted.publicKey.every((b, i) => b === orig.publicKey[i])
-        const assertion = await v.sign(adopted, new TextEncoder().encode('post-adopt'))
+        const assertion = await vault.sign(adopted, new TextEncoder().encode('post-adopt'))
         await v.wipe()
         v.close()
         return { sameId, samePk, sigLen: assertion.signature.byteLength }
       }
-    }, name)
+    }, db2)
 
     const adopted = await clickWithGesture<{ sameId: boolean; samePk: boolean; sigLen: number }>(
       page,
@@ -177,7 +179,7 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
     expect(adopted.sigLen).toBeGreaterThan(60)
   })
 
-  test('upgrades a populated vault to PQ passkey protection, allows lock-free keygen, isolates unlock per tab, and detects swapped header public key', async ({
+  test('upgrades a populated lock to PQ passkey protection, allows lock-free keygen, isolates unlock per tab, and detects swapped header public key', async ({
     context,
   }) => {
     const page1 = await context.newPage()
@@ -185,17 +187,18 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
     await addVirtualAuthenticator(page1, { hasPrf: true })
     const dbName = `e2e-protect-${Date.now()}-${Math.random().toString(36).slice(2)}`
 
-    // Populate vault with all three sealed key types + one passkey key
+    // Populate lock with all three sealed key types + one passkey key
     await page1.evaluate(async (name) => {
-      const { Vault } = (window as unknown as { __vault: typeof import('../src/index.js') }).__vault
-      const v = await Vault.open({ name })
-      await v.generate('ed25519', { label: 'Ed' })
-      await v.generate('secp256k1', { label: 'Secp' })
-      await v.generate('ml-dsa-65', { label: 'PQ' })
+      const { Lock } = (window as unknown as { __vault: typeof import('../src/index.js') }).__vault
+      const v = await Lock.open({ name })
+      const vault = v.vault('https://wallet.example')
+      await vault.generate('ed25519', { label: 'Ed' })
+      await vault.generate('secp256k1', { label: 'Secp' })
+      await vault.generate('ml-dsa-65', { label: 'PQ' })
       const w = window as unknown as Record<string, unknown>
       w.__v1 = v
       w.__gestureAction = async () => {
-        await v.generate('passkey', { label: 'Signer' })
+        await vault.generate('passkey', { label: 'Signer' })
       }
     }, dbName)
     await clickWithGesture<void>(page1)
@@ -203,7 +206,7 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
     // Enable passkey PRF protection from a user gesture
     await page1.evaluate(() => {
       const w = window as unknown as Record<string, unknown>
-      const v = w.__v1 as import('../src/index.js').Vault
+      const v = w.__v1 as import('../src/index.js').Lock
       w.__gestureAction = async () => {
         await v.protect()
         return v.state()
@@ -215,41 +218,43 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
     const page2 = await context.newPage()
     await openHarness(page2)
     const tab2Locked = await page2.evaluate(async (name) => {
-      const { Vault } = (window as unknown as { __vault: typeof import('../src/index.js') }).__vault
-      const v = await Vault.open({ name })
+      const { Lock } = (window as unknown as { __vault: typeof import('../src/index.js') }).__vault
+      const v = await Lock.open({ name })
       const stateBefore = await v.state()
-      const added = await v.generate('ml-dsa-65', { label: 'Added While Locked' })
+      const vault = v.vault('https://wallet.example')
+      const added = await vault.generate('ml-dsa-65', { label: 'Added While Locked' })
       let lockedCode = 'ok'
       try {
-        await v.sign(added, new TextEncoder().encode('locked'))
+        await vault.sign(added, new TextEncoder().encode('locked'))
       } catch (err) {
         lockedCode = (err as { code?: string }).code ?? 'other'
       }
-      const count = (await v.list()).keys.length
+      const count = (await vault.list()).keys.length
       v.close()
       return { stateBefore, lockedCode, count }
     }, dbName)
     expect(tab2Locked).toEqual({ stateBefore: 'locked', lockedCode: 'locked', count: 5 })
     await page2.close()
 
-    // A separate Vault context on page1 (sharing the page's virtual authenticator) opens locked,
+    // A separate Lock context on page1 (sharing the page's virtual authenticator) opens locked,
     // unlocks in 1 click, signs all 4 sealed keys (including the one generated while locked in Tab 2),
     // and locks without affecting v1!
     await page1.evaluate(async (name) => {
-      const { Vault } = (window as unknown as { __vault: typeof import('../src/index.js') }).__vault
-      const vOther = await Vault.open({ name })
+      const { Lock } = (window as unknown as { __vault: typeof import('../src/index.js') }).__vault
+      const vOther = await Lock.open({ name })
       const w = window as unknown as Record<string, unknown>
       w.__vOther = vOther
       w.__gestureAction = async () => {
         const stateBefore = await vOther.state()
         await vOther.unlock()
         const stateAfter = await vOther.state()
-        const { keys } = await vOther.list()
+        const vault = vOther.vault('https://wallet.example')
+        const { keys } = await vault.list()
         const msg = new TextEncoder().encode('post-unlock')
         let sealedSigned = 0
         for (const k of keys) {
           if (k.type !== 'passkey') {
-            await vOther.sign(k, msg)
+            await vault.sign(k, msg)
             sealedSigned += 1
           }
         }
@@ -275,7 +280,7 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
 
     // Swapped header.wrappingPublicKey caught immediately by unlocked v1 before sealing a new key
     const swapCaught = await page1.evaluate(async (name) => {
-      const v = (window as unknown as { __v1: import('../src/index.js').Vault }).__v1
+      const v = (window as unknown as { __v1: import('../src/index.js').Lock }).__v1
       const verify = (window as unknown as { __verify: typeof import('./verify-entry.js') })
         .__verify
       const swappedMlKem = verify.ml_kem768.keygen().publicKey
@@ -301,18 +306,18 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
       })
       let code = 'ok'
       try {
-        await v.generate('secp256k1')
+        await v.vault('https://wallet.example').generate('secp256k1')
       } catch (err) {
         code = (err as { code?: string }).code ?? 'other'
       }
-      // The object stays bound to the vault it opened; a new one can wipe what is there now
+      // The object stays bound to the lock it opened; a new one can wipe what is there now
       const wipeCode = await v.wipe().then(
         () => 'ok',
         (err: { code?: string }) => err.code ?? 'other',
       )
       v.close()
-      const { Vault } = (window as unknown as { __vault: typeof import('../src/index.js') }).__vault
-      const reopened = await Vault.open({ name })
+      const { Lock } = (window as unknown as { __vault: typeof import('../src/index.js') }).__vault
+      const reopened = await Lock.open({ name })
       await reopened.wipe()
       const state = await reopened.state()
       reopened.close()
@@ -321,7 +326,7 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
     expect(swapCaught).toEqual({ code: 'replaced', wipeCode: 'replaced', state: 'empty' })
   })
 
-  test('unlocks one vault with a device passkey, a password, or a security key', async ({
+  test('unlocks one lock with a device passkey, a password, or a security key', async ({
     page,
   }) => {
     await openHarness(page)
@@ -330,10 +335,10 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
       page.evaluate(() =>
         (
           window as unknown as { __vault: typeof import('../src/index.js') }
-        ).__vault.Vault.hasDevicePasskey(),
+        ).__vault.Lock.hasDevicePasskey(),
       )
     const run = async <T>(
-      action: (v: import('../src/index.js').Vault) => Promise<T>,
+      action: (v: import('../src/index.js').Lock) => Promise<T>,
     ): Promise<T> => {
       await page.evaluate(`window.__gestureAction = () => (${String(action)})(window.__v)`)
       return clickWithGesture<T>(page)
@@ -352,8 +357,8 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
       (await cdp.send('WebAuthn.getCredentials', { authenticatorId })).credentials.length
 
     await page.evaluate(async (name) => {
-      const { Vault } = (window as unknown as { __vault: typeof import('../src/index.js') }).__vault
-      ;(window as unknown as Record<string, unknown>).__v = await Vault.open({ name })
+      const { Lock } = (window as unknown as { __vault: typeof import('../src/index.js') }).__vault
+      ;(window as unknown as Record<string, unknown>).__v = await Lock.open({ name })
     }, dbName)
     await run((v) => v.protect())
     expect([await stored(device), await stored(securityKey)]).toEqual([1, 0])
@@ -388,7 +393,7 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
       left: ['password', 'passkey'],
     })
     await page.evaluate(() =>
-      (window as unknown as { __v: import('../src/index.js').Vault }).__v.close(),
+      (window as unknown as { __v: import('../src/index.js').Lock }).__v.close(),
     )
   })
 
@@ -403,25 +408,26 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
       await page.waitForFunction(() => (window as unknown as { __ready?: boolean }).__ready)
       await page.evaluate(async (id) => {
         const w = window as unknown as Record<string, unknown>
-        const { Vault } = w.__vault as typeof import('../src/index.js')
-        w.__v = await Vault.open({ requireProtection: true, rpId: id })
+        const { Lock } = w.__vault as typeof import('../src/index.js')
+        w.__v = await Lock.open({ requireProtection: true, rpId: id })
       }, rpId)
     }
     const run = async <T>(
-      action: (v: import('../src/index.js').Vault) => Promise<T>,
+      action: (v: import('../src/index.js').Lock) => Promise<T>,
     ): Promise<T> => {
       await page.evaluate(`window.__gestureAction = () => (${String(action)})(window.__v)`)
       return clickWithGesture<T>(page)
     }
-    /** Whether the only key in the vault signs, as a contract would verify it, and what it is. */
+    /** Whether the only key in the lock signs, as a contract would verify it, and what it is. */
     const signs = () =>
       run(async (v) => {
         const verify = (window as unknown as { __verify: typeof import('./verify-entry.js') })
           .__verify
-        const [key] = (await v.list()).keys
+        const vault = v.vault('passkeys')
+        const [key] = (await vault.list()).keys
         if (key?.type !== 'passkey') throw new Error('No passkey is stored')
         const digest = verify.sha256(new Uint8Array([1, 2, 3]))
-        const assertion = await v.sign(key, digest, { prehashed: true })
+        const assertion = await vault.sign(key, digest, { prehashed: true })
         const clientDataHash = verify.sha256(assertion.clientDataJSON)
         const signed = new Uint8Array([...assertion.authenticatorData, ...clientDataHash])
         const valid = verify.p256.verify(assertion.signature, signed, key.publicKey.subarray(26), {
@@ -436,21 +442,21 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
     await run((v) =>
       v.protect({
         type: 'passkey',
-        key: { label: '@alice', appData: new Uint8Array(40).fill(7) },
+        key: { vault: 'passkeys', label: '@alice', appData: new Uint8Array(40).fill(7) },
       }),
     )
     const original = await signs()
     expect(original).toMatchObject({ valid: true, appData: Array(40).fill(7) })
 
     await open('b.wallet.localhost')
-    await run((v) => v.protect({ type: 'passkey', key: { existing: true } }))
+    await run((v) => v.protect({ type: 'passkey', key: { vault: 'passkeys', existing: true } }))
     expect(await signs()).toEqual(original)
     const states = await run(async (v) => {
-      const key = await v.generate('ed25519')
+      const key = await v.vault('device').generate('ed25519')
       v.lock()
       const locked = await v.state()
       await v.unlock()
-      const { bytes } = await v.sign(key, new Uint8Array([1]))
+      const { bytes } = await v.vault('device').sign(key, new Uint8Array([1]))
       const methods = (await v.unlockMethods()).length
       await v.wipe()
       return { locked, bytes: bytes.length, methods }
@@ -462,7 +468,7 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
     expect(credentials.map((credential) => credential.rpId)).toEqual([rpId])
   })
 
-  test('falls back to a password on an authenticator without PRF, which leaves the vault unchanged', async ({
+  test('falls back to a password on an authenticator without PRF, which leaves the lock unchanged', async ({
     page,
   }) => {
     await openHarness(page)
@@ -470,9 +476,10 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
     const dbName = `e2e-noprf-${Date.now()}-${Math.random().toString(36).slice(2)}`
 
     await page.evaluate(async (name) => {
-      const { Vault } = (window as unknown as { __vault: typeof import('../src/index.js') }).__vault
-      const v = await Vault.open({ name })
-      const key = await v.generate('ed25519', { label: 'Keep Me' })
+      const { Lock } = (window as unknown as { __vault: typeof import('../src/index.js') }).__vault
+      const v = await Lock.open({ name })
+      const vault = v.vault('app')
+      const key = await vault.generate('ed25519', { label: 'Keep Me' })
       const w = window as unknown as Record<string, unknown>
       w.__gestureAction = async () => {
         let code = 'ok'
@@ -483,7 +490,7 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
         }
         const stateAfter = await v.state()
         await v.protect({ type: 'password', password: 'correct horse' })
-        const sig = await v.sign(key, new TextEncoder().encode('still works'))
+        const sig = await vault.sign(key, new TextEncoder().encode('still works'))
         await v.wipe()
         v.close()
         return { code, stateAfter, sigLen: sig.bytes.byteLength }

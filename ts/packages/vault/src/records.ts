@@ -3,7 +3,7 @@ import { type Bytes, encode, equalBytes, isString, isUint, toBase64Url } from '.
 import { VaultError, webCryptoError } from './errors.js'
 import { isKeyTypeName, isWellFormedKeyTypeName, type KeyTypeName, keyType } from './key-types.js'
 import { isP256Spki } from './p256-spki.js'
-import { HMAC_SHA256, PROTECTED_KIND, SALT_LENGTH, VAULT_ID_LENGTH } from './protection.js'
+import { HMAC_SHA256, LOCK_ID_LENGTH, PROTECTED_KIND, SALT_LENGTH } from './protection.js'
 import {
   assertOnlyFields,
   corrupted,
@@ -42,14 +42,14 @@ import { isRpId, MAX_CREDENTIAL_ID_LENGTH } from './webauthn.js'
 
 // The `v1` in domain separators is a part of their name, not a version of `versions.ts`.
 const DOMAIN_KEY_ID = 'vault/v1/key-id'
-/** Long enough for any origin, so that a host can name vaults by it. */
+/** Long enough for any origin so cross-origin host wrappers can name vaults by origin. */
 export const MAX_VAULT_NAME_LENGTH = 1024
 /** Maximum label length in UTF-16 code units. */
 export const MAX_LABEL_LENGTH = 256
 /** Maximum timestamp representable as a valid JS Date (ECMA-262 §21.4.1.1). */
 const MAX_TIMESTAMP_MS = 8_640_000_000_000_000
 
-const KEY_FIELDS = ['v', 'id', 'type', 'publicKey', 'createdAt', 'label'] as const
+const KEY_FIELDS = ['v', 'vault', 'id', 'type', 'publicKey', 'createdAt', 'label'] as const
 
 const WRAPPED_FIELDS = [
   'p256Iv',
@@ -107,6 +107,11 @@ function newer(name: string, value: string | number): VaultError {
   return new VaultError('incompatible', `Written by a newer Vault: ${name} is ${value}`)
 }
 
+function readVaultName(value: unknown, name: string): string {
+  if (!isVaultName(value)) throw corrupted(name)
+  return value
+}
+
 function readLabel(value: unknown, name: string): string {
   if (!isLabel(value)) throw corrupted(name)
   return value
@@ -153,7 +158,7 @@ export function parseHeader(value: unknown): HeaderRecord {
   return {
     v,
     kind: 'none',
-    id: readBytes(header.id, 'header.id', VAULT_ID_LENGTH),
+    id: readBytes(header.id, 'header.id', LOCK_ID_LENGTH),
     key: readCryptoKey(header.key, 'header.key', AES_GCM_256, SEAL_KEY_USAGES),
   }
 }
@@ -195,7 +200,7 @@ function parseProtectedHeader(header: Fields, v: typeof HEADER_VERSION): Protect
   return {
     v,
     kind: PROTECTED_KIND,
-    id: readBytes(header.id, 'header.id', VAULT_ID_LENGTH),
+    id: readBytes(header.id, 'header.id', LOCK_ID_LENGTH),
     wrappingPublicKey: parseWrappingPublicKey(header.wrappingPublicKey),
     methods: parsed,
   }
@@ -272,21 +277,21 @@ function readUintWithin(
   return n
 }
 
-/** Creates the header of a new unprotected vault. */
+/** Creates the header of a new unprotected lock. */
 export async function createUnprotectedHeader(): Promise<UnprotectedHeader> {
   try {
     const key = await crypto.subtle.generateKey(AES_GCM_256, false, SEAL_KEY_USAGES)
-    return { v: HEADER_VERSION, kind: 'none', id: randomBytes(VAULT_ID_LENGTH), key }
+    return { v: HEADER_VERSION, kind: 'none', id: randomBytes(LOCK_ID_LENGTH), key }
   } catch (cause) {
-    throw webCryptoError('WebCrypto failed to initialize the vault key', cause)
+    throw webCryptoError('WebCrypto failed to initialize the lock key', cause)
   }
 }
 
 /**
- * Whether two headers are the same vault, whatever its unlock methods are: these can change, and
- * only whoever opened one can add another that opens the vault.
+ * Whether two headers are the same lock, whatever its unlock methods are: these can change, and
+ * only whoever opened one can add another that opens the lock.
  */
-export function sameVault(a: HeaderRecord | undefined, b: HeaderRecord | undefined): boolean {
+export function sameLock(a: HeaderRecord | undefined, b: HeaderRecord | undefined): boolean {
   if (a === b) return true
   if (!a || !b || !equalBytes(a.id, b.id)) return false
   if (a.kind === 'none') return b.kind === 'none'
@@ -298,10 +303,10 @@ export function sameVault(a: HeaderRecord | undefined, b: HeaderRecord | undefin
 }
 
 /**
- * Synchronously parses an untrusted key record and verifies that its deterministic `id` is the one
- * of this key in this vault (safe inside an open IndexedDB transaction with zero async crypto).
+ * Synchronously parses an untrusted key record and verifies its deterministic `id` matches its
+ * identity (safe inside an open IndexedDB transaction with zero async crypto).
  */
-export function parseKeyRecord(value: unknown, vaultName: string): KeyRecord<KeyTypeName> {
+export function parseKeyRecord(value: unknown): KeyRecord<KeyTypeName> {
   const key = readObject(value, 'key')
   const v = readVersion(key.v, 'key.v', KEY_VERSION)
   // Check type before checking remaining fields so a newer key type surfaces as `incompatible`.
@@ -310,6 +315,7 @@ export function parseKeyRecord(value: unknown, vaultName: string): KeyRecord<Key
   assertOnlyFields(key, 'key', [...KEY_FIELDS, ...kind.fields])
   const record: KeyRecord<KeyTypeName> = {
     v,
+    vault: readVaultName(key.vault, 'key.vault'),
     id: readString(key.id, 'key.id'),
     type,
     publicKey: readPublicKey(key.publicKey, 'key.publicKey', type),
@@ -317,7 +323,7 @@ export function parseKeyRecord(value: unknown, vaultName: string): KeyRecord<Key
     ...(Object.hasOwn(key, 'label') && { label: readLabel(key.label, 'key.label') }),
     ...kind.parse(key),
   }
-  const expected = keyId(vaultName, record.type, kind.identity(record))
+  const expected = keyId(record.vault, record.type, kind.identity(record))
   if (record.id !== expected) throw corrupted('key.id does not match its identity')
   return record
 }
@@ -325,14 +331,15 @@ export function parseKeyRecord(value: unknown, vaultName: string): KeyRecord<Key
 /** Builds the record of a new key, sealing what is secret in it with `seal`. */
 export async function createKeyRecord(
   type: KeyTypeName,
-  vaultName: string,
+  vault: string,
   label: string | undefined,
   key: NewKey,
   seal: Seal,
 ): Promise<KeyRecord<KeyTypeName>> {
   const fields: KeyFields<KeyTypeName> = {
     v: KEY_VERSION,
-    id: keyId(vaultName, type, key.identity),
+    vault,
+    id: keyId(vault, type, key.identity),
     type,
     publicKey: key.publicKey,
     createdAt: Date.now(),
@@ -341,7 +348,7 @@ export async function createKeyRecord(
   return { ...fields, ...(await key.part(fields, seal)) }
 }
 
-/** Deterministic key identifier: base64url(SHA-256(encode(DOMAIN_KEY_ID, vaultName, type, identity))). */
-export function keyId(vaultName: string, type: KeyTypeName, identity: Bytes): string {
-  return toBase64Url(sha256(encode(DOMAIN_KEY_ID, vaultName, type, identity)))
+/** Deterministic key identifier: base64url(SHA-256(encode(DOMAIN_KEY_ID, vault, type, identity))). */
+export function keyId(vault: string, type: KeyTypeName, identity: Bytes): string {
+  return toBase64Url(sha256(encode(DOMAIN_KEY_ID, vault, type, identity)))
 }

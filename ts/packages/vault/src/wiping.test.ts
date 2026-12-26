@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { Vault } from './index.js'
+import { Lock } from './index.js'
 import { FakeWebAuthn, installFakeIndexedDb, uniqueDbName } from './test-helpers.js'
 
 const wiped = vi.hoisted(() => [] as Uint8Array[])
@@ -51,17 +51,17 @@ describe('Zeroing of secrets', () => {
   })
 
   it('zeroes the seed after protect() and the unlocked key on lock() and close()', async () => {
-    const vault = await Vault.open({ name: uniqueDbName('wipe-lock') })
-    expect(await sizesWipedBy(() => vault.protect())).toEqual(
+    const lock = await Lock.open({ name: uniqueDbName('wipe-lock') })
+    expect(await sizesWipedBy(() => lock.protect())).toEqual(
       expect.arrayContaining([ML_KEM_SEED, ML_KEM_SECRET_KEY]),
     )
-    expect(await sizesWipedBy(() => vault.lock())).toEqual([ML_KEM_SECRET_KEY])
-    expect(await sizesWipedBy(() => vault.unlock())).toContain(ML_KEM_SEED)
-    expect(await sizesWipedBy(() => vault.close())).toEqual([ML_KEM_SECRET_KEY])
+    expect(await sizesWipedBy(() => lock.lock())).toEqual([ML_KEM_SECRET_KEY])
+    expect(await sizesWipedBy(() => lock.unlock())).toContain(ML_KEM_SEED)
+    expect(await sizesWipedBy(() => lock.close())).toEqual([ML_KEM_SECRET_KEY])
   })
 
   it('zeroes the PRF output, its copy, and the ML-KEM seed', async () => {
-    const vault = await Vault.open({ name: uniqueDbName('wipe-buffers') })
+    const lock = await Lock.open({ name: uniqueDbName('wipe-buffers') })
     const { importKey, encrypt } = crypto.subtle
     const secrets: Uint8Array[] = []
     const note = (data: BufferSource) => {
@@ -89,48 +89,49 @@ describe('Zeroing of secrets', () => {
       return secrets.map((bytes) => bytes.byteLength)
     }
     prf()
-    await vault.protect()
+    await lock.protect()
     expect(sizes()).toEqual([PRF_OUTPUT, PRF_OUTPUT, ML_KEM_SEED])
-    vault.lock()
+    lock.lock()
     prf()
-    await vault.unlock()
+    await lock.unlock()
     expect(sizes()).toEqual([PRF_OUTPUT, PRF_OUTPUT])
     imports.mockRestore()
     encrypts.mockRestore()
-    vault.close()
+    lock.close()
   })
 
   it('zeroes a password and what it is stretched to', { timeout: 30_000 }, async () => {
-    const vault = await Vault.open({ name: uniqueDbName('wipe-password') })
+    const lock = await Lock.open({ name: uniqueDbName('wipe-password') })
     const method = { type: 'password', password: 'correct horse' } as const
     const STRETCHED = 32
     const secrets = ['correct horse'.length, STRETCHED, STRETCHED]
-    expect(await sizesWipedBy(() => vault.protect(method))).toEqual(
+    expect(await sizesWipedBy(() => lock.protect(method))).toEqual(
       expect.arrayContaining([...secrets, ML_KEM_SEED]),
     )
-    vault.lock()
+    lock.lock()
     // The seed twice: before and after the new method is set up
     const adding = await sizesWipedBy(() =>
-      vault.addUnlockMethod(method, { type: 'password', password: 'next' }),
+      lock.addUnlockMethod(method, { type: 'password', password: 'next' }),
     )
     expect(adding.filter((size) => size === STRETCHED)).toHaveLength(4)
     expect(adding.filter((size) => size === ML_KEM_SEED)).toHaveLength(2)
     expect(adding).toEqual(expect.arrayContaining(['correct horse'.length, 'next'.length]))
     expect(adding.filter((size) => size === ML_KEM_SECRET_KEY)).toHaveLength(1)
     const wrong = await sizesWipedBy(() =>
-      expect(vault.unlock(method)).rejects.toMatchObject({ code: 'wrong-password' }),
+      expect(lock.unlock(method)).rejects.toMatchObject({ code: 'wrong-password' }),
     )
     expect(wrong).toEqual([STRETCHED, STRETCHED, 'correct horse'.length])
     const malformed = { type: 'pin' } as unknown as { type: 'passkey' }
     const refused = await sizesWipedBy(() =>
-      expect(vault.addUnlockMethod(method, malformed)).rejects.toThrow(TypeError),
+      expect(lock.addUnlockMethod(method, malformed)).rejects.toThrow(TypeError),
     )
     expect(refused).toEqual(['correct horse'.length])
-    vault.close()
+    lock.close()
   })
 
   it('zeroes decrypted private keys after sign() and protect()', async () => {
-    const vault = await Vault.open({ name: uniqueDbName('wipe-decrypted') })
+    const lock = await Lock.open({ name: uniqueDbName('wipe-decrypted') })
+    const vault = lock.vault('app')
     const decrypted: Uint8Array[] = []
     const { decrypt } = crypto.subtle
     const spy = vi.spyOn(crypto.subtle, 'decrypt').mockImplementation(async (...args) => {
@@ -141,43 +142,43 @@ describe('Zeroing of secrets', () => {
     })
     const keys = [await vault.generate('secp256k1'), await vault.generate('ml-dsa-65')] as const
     // Both keys and the ML-KEM seed
-    await vault.protect()
+    await lock.protect()
     await vault.sign(keys[0], new Uint8Array(1))
     await vault.sign(keys[1], new Uint8Array(1))
     expect(decrypted.map((bytes) => bytes.every((byte) => byte === 0))).toEqual(Array(5).fill(true))
     spy.mockRestore()
-    vault.close()
+    lock.close()
   })
 
   it('zeroes the key of an unlock() that lock() ended while it was unwrapping', async () => {
-    const vault = await Vault.open({ name: uniqueDbName('wipe-stale') })
-    await vault.protect()
-    vault.lock()
+    const lock = await Lock.open({ name: uniqueDbName('wipe-stale') })
+    await lock.protect()
+    lock.lock()
     const unwrap = crypto.subtle.unwrapKey.bind(crypto.subtle)
     const spy = vi.spyOn(crypto.subtle, 'unwrapKey').mockImplementation((...args) => {
-      vault.lock()
+      lock.lock()
       return unwrap(...args)
     })
     const sizes = await sizesWipedBy(() =>
-      expect(vault.unlock()).rejects.toMatchObject({ code: 'cancelled' }),
+      expect(lock.unlock()).rejects.toMatchObject({ code: 'cancelled' }),
     )
     spy.mockRestore()
     expect(sizes).toContain(ML_KEM_SECRET_KEY)
-    vault.close()
+    lock.close()
   })
 
   it('zeroes a PRF output it cannot use', async () => {
-    const vault = await Vault.open({ name: uniqueDbName('wipe-prf') })
-    await vault.protect()
-    vault.lock()
+    const lock = await Lock.open({ name: uniqueDbName('wipe-prf') })
+    await lock.protect()
+    lock.lock()
     const { get } = navigator.credentials
     navigator.credentials.get = async (options) => {
       const credential = await get({ ...options, signal: new AbortController().signal })
-      vault.lock()
+      lock.lock()
       return credential
     }
     const sizes = await sizesWipedBy(() =>
-      expect(vault.unlock()).rejects.toMatchObject({ code: 'cancelled' }),
+      expect(lock.unlock()).rejects.toMatchObject({ code: 'cancelled' }),
     )
     expect(sizes).toEqual([PRF_OUTPUT])
 
@@ -185,16 +186,16 @@ describe('Zeroing of secrets', () => {
     navigator.credentials.get = get
     webauthn.config.prfResultOverride = { value: new Uint8Array(16).fill(7) }
     const malformed = await sizesWipedBy(() =>
-      expect(vault.unlock()).rejects.toMatchObject({ code: 'unsupported' }),
+      expect(lock.unlock()).rejects.toMatchObject({ code: 'unsupported' }),
     )
     expect(malformed).toEqual([16])
-    vault.close()
+    lock.close()
   })
 
   it('zeroes the seed and key of a protect() that was not committed', async () => {
     const name = uniqueDbName('wipe-failed-protect')
-    const vault = await Vault.open({ name })
-    const other = await Vault.open({ name })
+    const lock = await Lock.open({ name })
+    const other = await Lock.open({ name })
     const wrap = crypto.subtle.wrapKey.bind(crypto.subtle)
     const spy = vi.spyOn(crypto.subtle, 'wrapKey').mockImplementation(async (...args) => {
       spy.mockRestore()
@@ -203,15 +204,16 @@ describe('Zeroing of secrets', () => {
       return wrap(...args)
     })
     const sizes = await sizesWipedBy(() =>
-      expect(vault.protect()).rejects.toMatchObject({ code: 'protected' }),
+      expect(lock.protect()).rejects.toMatchObject({ code: 'protected' }),
     )
     expect(sizes).toEqual(expect.arrayContaining([ML_KEM_SEED, ML_KEM_SECRET_KEY]))
-    vault.close()
+    lock.close()
     other.close()
   })
 
   it('zeroes generated private keys and the ML-KEM shared secret', async () => {
-    const vault = await Vault.open({ name: uniqueDbName('wipe-keys') })
+    const lock = await Lock.open({ name: uniqueDbName('wipe-keys') })
+    const vault = lock.vault('app')
     // 32 bytes each: the secp256k1 scalar and the ML-DSA seed
     const signed = async (type: 'secp256k1' | 'ml-dsa-65') => {
       const key = await vault.generate(type)
@@ -219,7 +221,7 @@ describe('Zeroing of secrets', () => {
     }
     expect(await sizesWipedBy(() => vault.generate('secp256k1'))).toEqual([SCALAR_SEED, 32])
     expect(await sizesWipedBy(() => vault.generate('ml-dsa-65'))).toEqual([ML_DSA_SECRET_KEY, 32])
-    await vault.protect()
+    await lock.protect()
     expect(await signed('secp256k1')).toEqual([PQ_SECRET, PQ_SECRET, 32])
     expect(await signed('ml-dsa-65')).toEqual(expect.arrayContaining([32, ML_DSA_SECRET_KEY]))
     let key = await vault.generate('ed25519')
@@ -229,6 +231,6 @@ describe('Zeroing of secrets', () => {
     })
     expect(sealing).toContain(PQ_SECRET)
     expect(await sizesWipedBy(() => vault.sign(key, new Uint8Array(1)))).toContain(PQ_SECRET)
-    vault.close()
+    lock.close()
   })
 })

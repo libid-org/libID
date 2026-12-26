@@ -3,7 +3,7 @@ const CHANNEL_PREFIX = 'libid-vault:'
 
 /**
  * Best-effort, data-free change notification channel shared across tabs and frames
- * using the same vault database. Messages carry no secrets or state — listeners re-read storage.
+ * using the same database. Messages carry no secrets or state — listeners re-read storage.
  */
 export class Changes {
   readonly #channel: BroadcastChannel | undefined

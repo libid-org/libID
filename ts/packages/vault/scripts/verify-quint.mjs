@@ -67,14 +67,14 @@ const SPECS = [
     observations: [
       'obsBothTabsUnlocked',
       'obsBothKindsUnderProtection',
-      'obsTabLeftOnReplacedVault',
+      'obsTabLeftOnReplacedLock',
     ],
     unreachable: ['obsSeveralUnlockMethods'],
   },
   {
     file: '../../../specs/vault/vault.qnt',
     main: 'vault_methods',
-    observations: ['obsBothTabsUnlocked', 'obsTabLeftOnReplacedVault', 'obsSeveralUnlockMethods'],
+    observations: ['obsBothTabsUnlocked', 'obsTabLeftOnReplacedLock', 'obsSeveralUnlockMethods'],
     // It has no keys.
     unreachable: ['obsBothKindsUnderProtection'],
   },
@@ -82,8 +82,8 @@ const SPECS = [
     file: '../../../specs/vault/vault.qnt',
     main: 'vault_passkey_method',
     observations: ['obsBothTabsUnlocked', 'obsSeveralUnlockMethods'],
-    // It has no generated keys, and no second vault.
-    unreachable: ['obsBothKindsUnderProtection', 'obsTabLeftOnReplacedVault'],
+    // It has no generated keys, and no second lock.
+    unreachable: ['obsBothKindsUnderProtection', 'obsTabLeftOnReplacedLock'],
   },
 ]
 

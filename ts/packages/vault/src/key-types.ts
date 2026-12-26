@@ -5,7 +5,7 @@ import { secp256k1 } from './key-types/secp256k1.js'
 import type { KeyType } from './types.js'
 
 // Registry of supported key types. Adding a new key type is a local change here and in `key-types/`;
-// the core vault logic never branches on key type names.
+// the core logic never branches on key type names.
 export const keyTypes = {
   ed25519,
   secp256k1,

@@ -2,38 +2,38 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { copyBytes, isUint8Array, toBase64Url } from './bytes.js'
-import { type KeyInfo, type UnlockMethod, Vault } from './index.js'
+import { type KeyInfo, Lock, type UnlockMethod } from './index.js'
 import { keyTypes } from './key-types.js'
 import {
   FakeWebAuthn,
   installFakeIndexedDb,
-  openOnNewDevice,
   putRawHeader,
   putRawKey,
   readRawHeader,
   readRawKey,
+  uniqueDbName,
 } from './test-helpers.js'
 
-// Vaults that an earlier build stored. If a test here fails, this build no longer opens what users
+// Locks that an earlier build stored. If a test here fails, this build no longer opens what users
 // have: do not write the file again, but raise the version of the part that changed (`versions.ts`)
-// and keep reading the old one. Then add a file with vaults of the new version next to this one.
+// and keep reading the old one. Then add a file with locks of the new version next to this one.
 //
 // Only before the first release may the file be replaced: WRITE_FORMAT_FIXTURE=1 pnpm test format
 const FILE = fileURLToPath(new URL('./format-v1.json', import.meta.url))
 // Text that another encoding, normalization, or limit would change
 const PASSWORD: UnlockMethod = { type: 'password', password: 'correct \ufb01ne ho\u0308rse' }
-const NAME = 'https://app.example/\u00fc\u{1f511}'
+const VAULT = 'https://app.example/\u00fc\u{1f511}'
 const LABEL = '\u00fc'.repeat(256)
 const APP_DATA = new Uint8Array(40).fill(7)
 
 interface Fixture {
   readonly passkeys: FakeWebAuthn['credentials']
-  readonly vaults: Record<'unprotected' | 'protected', { header: unknown; keys: StoredKey[] }>
+  readonly locks: Record<'unprotected' | 'protected', { header: unknown; keys: StoredKey[] }>
 }
 type StoredKey = Pick<KeyInfo, 'type' | 'id' | 'label'>
 
 /**
- * Bytes of the browser-held keys of the vault being written, by algorithm. A browser would not give
+ * Bytes of the browser-held keys of the lock being written, by algorithm. A browser would not give
  * them out, and what comes back from storage is another object.
  */
 const raw = new Map<string, Uint8Array>()
@@ -56,9 +56,11 @@ async function revive(value: unknown): Promise<unknown> {
   return crypto.subtle.importKey('raw', object.raw, object.algorithm, false, object.usages)
 }
 
-/** Has this build store a vault on a new device, and returns what is in storage. */
-async function store(protect: boolean): Promise<Fixture['vaults']['protected']> {
-  const vault = await openOnNewDevice({ name: NAME })
+/** Has this build store a lock, and returns what is in storage. */
+async function store(protect: boolean): Promise<Fixture['locks']['protected']> {
+  const name = uniqueDbName('fixture')
+  const lock = await Lock.open({ name })
+  const vault = lock.vault(VAULT)
   for (const type of Object.keys(keyTypes) as (keyof typeof keyTypes)[]) {
     await (type === 'passkey'
       ? vault.generate(type, { label: type, appData: APP_DATA })
@@ -67,18 +69,18 @@ async function store(protect: boolean): Promise<Fixture['vaults']['protected']> 
   await vault.generate('ed25519')
   await vault.generate('ed25519', { label: LABEL })
   if (protect) {
-    await vault.protect({ type: 'passkey', key: { existing: true } })
-    await vault.addUnlockMethod({ type: 'passkey' }, PASSWORD)
-    await vault.addUnlockMethod(PASSWORD, { type: 'passkey' })
+    await lock.protect({ type: 'passkey', key: { vault: VAULT, existing: true } })
+    await lock.addUnlockMethod({ type: 'passkey' }, PASSWORD)
+    await lock.addUnlockMethod(PASSWORD, { type: 'passkey' })
   }
   const { keys } = await vault.list()
-  vault.close()
-  const records = await Promise.all(keys.map(({ id }) => readRawKey(NAME, id)))
-  return JSON.parse(JSON.stringify({ header: await readRawHeader(NAME), keys: records }, toJson))
+  lock.close()
+  const records = await Promise.all(keys.map(({ id }) => readRawKey(name, VAULT, id)))
+  return JSON.parse(JSON.stringify({ header: await readRawHeader(name), keys: records }, toJson))
 }
 
-/** What two vaults with the same keys and methods have in common: all but random bytes and times. */
-function shape({ header, keys }: Fixture['vaults']['protected']): unknown {
+/** What two locks with the same keys and methods have in common: all but random bytes and times. */
+function shape({ header, keys }: Fixture['locks']['protected']): unknown {
   const byName = (a: StoredKey, b: StoredKey) =>
     `${a.type} ${a.label}` < `${b.type} ${b.label}` ? -1 : 1
   return JSON.parse(
@@ -91,7 +93,7 @@ function shape({ header, keys }: Fixture['vaults']['protected']): unknown {
   )
 }
 
-describe('Vaults stored by earlier builds', { timeout: 30_000 }, () => {
+describe('Locks stored by earlier builds', { timeout: 30_000 }, () => {
   let webauthn: FakeWebAuthn
 
   beforeEach(() => {
@@ -119,40 +121,41 @@ describe('Vaults stored by earlier builds', { timeout: 30_000 }, () => {
       return known as never
     })
     const fixture: Fixture = {
-      vaults: { unprotected: await store(false), protected: await store(true) },
+      locks: { unprotected: await store(false), protected: await store(true) },
       passkeys: webauthn.credentials,
     }
     writeFileSync(FILE, `${JSON.stringify(fixture, toJson, 2)}\n`)
   })
 
   it('look like those this build stores', async () => {
-    const { vaults } = JSON.parse(readFileSync(FILE, 'utf8')) as Fixture
+    const { locks } = JSON.parse(readFileSync(FILE, 'utf8')) as Fixture
     const create = vi.spyOn(navigator.credentials, 'create')
-    expect(shape(await store(false))).toEqual(shape(vaults.unprotected))
+    expect(shape(await store(false))).toEqual(shape(locks.unprotected))
     // Some authenticators can only unlock with a passkey that was created for it
     expect(create.mock.lastCall![0]!.publicKey!.extensions).toHaveProperty('prf')
     webauthn.credentials.length = 0
-    expect(shape(await store(true))).toEqual(shape(vaults.protected))
+    expect(shape(await store(true))).toEqual(shape(locks.protected))
 
-    const vault = await Vault.open()
+    const lock = await Lock.open()
     expect(await indexedDB.databases()).toContainEqual({ name: 'vault', version: 1 })
-    vault.close()
-    ;(await Vault.open({ name: '\u00fc'.repeat(1024) })).close()
+    lock.vault('\u00fc'.repeat(1024))
+    lock.close()
   })
 
-  /** Puts a vault of the file into storage, and its passkeys into the authenticator. */
-  async function restore(which: keyof Fixture['vaults']): Promise<StoredKey[]> {
+  /** Puts a lock of the file into storage, and its passkeys into the authenticator. */
+  async function restore(which: keyof Fixture['locks']): Promise<StoredKey[]> {
     const fixture = (await revive(JSON.parse(readFileSync(FILE, 'utf8')))) as Fixture
     webauthn.credentials.push(...fixture.passkeys)
-    ;(await Vault.open({ name: NAME })).close()
-    const { header, keys } = fixture.vaults[which]
-    await putRawHeader(NAME, header)
-    for (const key of keys) await putRawKey(NAME, key)
+    ;(await Lock.open({ name: which })).close()
+    const { header, keys } = fixture.locks[which]
+    await putRawHeader(which, header)
+    for (const key of keys) await putRawKey(which, key)
     return keys
   }
 
   /** Signs with every key there is, which also verifies that it is still the same key. */
-  async function expectAllSign(vault: Vault, stored: StoredKey[]): Promise<void> {
+  async function expectAllSign(lock: Lock, stored: StoredKey[]): Promise<void> {
+    const vault = lock.vault(VAULT)
     const { keys, unreadable } = await vault.list()
     expect(unreadable).toEqual([])
     expect(keys.map(({ id }) => id).sort()).toEqual(stored.map(({ id }) => id).sort())
@@ -161,31 +164,31 @@ describe('Vaults stored by earlier builds', { timeout: 30_000 }, () => {
 
   it('protects an unprotected one', async () => {
     const stored = await restore('unprotected')
-    const vault = await Vault.open({ name: NAME })
-    await vault.protect(PASSWORD)
-    await expectAllSign(vault, stored)
-    vault.close()
+    const lock = await Lock.open({ name: 'unprotected' })
+    await lock.protect(PASSWORD)
+    await expectAllSign(lock, stored)
+    lock.close()
   })
 
   it('opens a protected one by password', async () => {
     const stored = await restore('protected')
-    const vault = await Vault.open({ name: NAME })
-    await vault.unlock(PASSWORD)
-    await expectAllSign(vault, stored)
-    vault.close()
+    const lock = await Lock.open({ name: 'protected' })
+    await lock.unlock(PASSWORD)
+    await expectAllSign(lock, stored)
+    lock.close()
   })
 
   it('opens a protected one by each passkey, and knows which is a key too', async () => {
     const stored = await restore('protected')
     const passkeys = webauthn.credentials.slice(-2)
     for (const { id } of passkeys) {
-      const vault = await Vault.open({ name: NAME })
+      const lock = await Lock.open({ name: 'protected' })
       webauthn.config.forceCredentialId = id
-      await vault.unlock()
+      await lock.unlock()
       webauthn.config.forceCredentialId = undefined
-      await expectAllSign(vault, stored)
-      if (id === passkeys[1]!.id) await vault.wipe()
-      vault.close()
+      await expectAllSign(lock, stored)
+      if (id === passkeys[1]!.id) await lock.wipe()
+      lock.close()
     }
     expect(webauthn.forgotten).toEqual([toBase64Url(passkeys[1]!.id)])
   })
@@ -193,10 +196,10 @@ describe('Vaults stored by earlier builds', { timeout: 30_000 }, () => {
   it('finds its passkey again on another device', async () => {
     const stored = await restore('protected')
     webauthn.config.forceCredentialId = webauthn.credentials.at(-2)!.id
-    const vault = await openOnNewDevice({ name: NAME })
-    const key = await vault.add('passkey')
+    const lock = await Lock.open({ name: 'another-device' })
+    const key = await lock.vault(VAULT).add('passkey')
     expect(stored.map(({ id }) => id)).toContain(key.id)
     expect(toBase64Url(key.appData!)).toBe(toBase64Url(APP_DATA))
-    vault.close()
+    lock.close()
   })
 })

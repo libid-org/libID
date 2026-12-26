@@ -19,7 +19,7 @@
         <dl class="status-grid">
           <div>
             <dt>State</dt>
-            <dd id="vault-state" class="badge">…</dd>
+            <dd id="lock-state" class="badge">…</dd>
           </div>
           <div>
             <dt>Passkey on this device</dt>
@@ -32,9 +32,13 @@
         </dl>
       </header>
 
-      <section class="card" aria-labelledby="vault-controls-heading">
-        <h2 id="vault-controls-heading">Vault Controls</h2>
+      <section class="card" aria-labelledby="lock-controls-heading">
+        <h2 id="lock-controls-heading">Lock Controls</h2>
         <div class="row wrap">
+          <label class="field">
+            <span>Vault</span>
+            <input id="vault-input" type="text" value="https://app.example" autocomplete="off" />
+          </label>
           <label class="field">
             <span>Password (empty: use a passkey)</span>
             <input id="password" type="password" autocomplete="off" />
@@ -47,7 +51,7 @@
             <button id="btn-protect" type="button">Protect</button>
             <button id="btn-unlock" type="button">Unlock</button>
             <button id="btn-lock" type="button">Lock</button>
-            <button id="btn-wipe" type="button" class="danger">Wipe Vault</button>
+            <button id="btn-wipe" type="button" class="danger">Wipe Lock</button>
           </div>
         </div>
       </section>
@@ -94,7 +98,7 @@
       </section>
 
       <section class="card" aria-labelledby="keys-heading">
-        <h2 id="keys-heading">Keys</h2>
+        <h2 id="keys-heading">Keys in Vault</h2>
         <ul id="key-list" class="key-list" aria-live="polite"></ul>
       </section>
 

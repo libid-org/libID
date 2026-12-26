@@ -3,7 +3,7 @@ import { VaultError } from './errors.js'
 
 const STORES: readonly Store[] = ['meta', 'keys']
 
-/** Shared IndexedDB connection owned by one Vault instance. */
+/** Shared IndexedDB connection owned by one `Lock` object and all of its `Vault`s. */
 export class Connection {
   readonly #name: string
   readonly #closing = new AbortController()
@@ -31,7 +31,7 @@ export class Connection {
     if (this.closed) return
     const pending = this.#db
     this.#db = undefined
-    this.#closing.abort(new DOMException('The vault is closed', 'InvalidStateError'))
+    this.#closing.abort(new DOMException('The lock is closed', 'InvalidStateError'))
     pending?.then(
       (db) => db.close(),
       () => {},

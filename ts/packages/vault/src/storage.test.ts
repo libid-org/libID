@@ -8,7 +8,7 @@ import { ml_kem768 } from '@noble/post-quantum/ml-kem.js'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { type Bytes, copyBytes, encode, fromHex } from './bytes.js'
 import { beginTransaction, openDatabase, runTransaction } from './db.js'
-import { Vault } from './index.js'
+import { Lock, type Vault } from './index.js'
 import { keyAad } from './key-types/sealed.js'
 import { P256_SPKI_LENGTH, p256PointToSpki } from './p256-spki.js'
 import { methodAad } from './protection.js'
@@ -41,11 +41,11 @@ import {
 import type { KeyFields, ProtectedHeader } from './types.js'
 
 /** Records are only ever opened under the browser-held key to be re-sealed. */
-async function expectProtectFails(vault: Vault, code: string): Promise<void> {
+async function expectProtectFails(lock: Lock, code: string): Promise<void> {
   const webauthn = new FakeWebAuthn()
   webauthn.install()
   try {
-    await expect(vault.protect()).rejects.toMatchObject({ code })
+    await expect(lock.protect()).rejects.toMatchObject({ code })
   } finally {
     webauthn.uninstall()
   }
@@ -63,7 +63,8 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
 
   it('stores zero plaintext private keys: under one browser key, then under P-256 + ML-KEM-768 once protected', async () => {
     const name = uniqueDbName('pq-seal')
-    const vault = await Vault.open({ name })
+    const lock = await Lock.open({ name })
+    const vault = lock.vault('app')
     const keys = [
       await vault.generate('ed25519'),
       await vault.generate('secp256k1'),
@@ -77,8 +78,8 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     expect(header).toEqual({ v: 1, kind: 'none', id: header.id, key: header.key })
     expect(header.id).toHaveLength(16)
     expect(header.key.extractable).toBe(false)
-    for (const { id } of keys) {
-      const { sealed } = (await readRawKey(name, id)) as Raw
+    for (const { vault, id } of keys) {
+      const { sealed } = (await readRawKey(name, vault, id)) as Raw
       expect(Object.keys(sealed).sort()).toEqual(['ciphertext', 'iv'])
       expect(sealed.iv).toHaveLength(12)
       expect(sealed.ciphertext.byteLength).toBeGreaterThan(16)
@@ -87,7 +88,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     const webauthn = new FakeWebAuthn()
     webauthn.install()
     try {
-      await vault.protect()
+      await lock.protect()
     } finally {
       webauthn.uninstall()
     }
@@ -98,40 +99,41 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     const passkey = passkeyOf(protectedHeader)
     expect(passkey.wrappedMlKemSeed).toHaveLength(80)
     expect(Object.values(passkey).some((value) => value instanceof CryptoKey)).toBe(false)
-    for (const { id } of keys) {
-      const { sealed } = (await readRawKey(name, id)) as Raw
+    for (const { vault, id } of keys) {
+      const { sealed } = (await readRawKey(name, vault, id)) as Raw
       expect(sealed.kem?.ephemeralPublicKey).toHaveLength(P256_SPKI_LENGTH)
       expect(sealed.kem?.kemCiphertext).toHaveLength(ML_KEM_CIPHERTEXT_LENGTH)
     }
-    vault.close()
+    lock.close()
   })
 
   it('seals every key with an IV of its own', async () => {
     const name = uniqueDbName('ivs')
-    const vault = await openProtected(name)
+    const lock = await openProtected(name)
     const ivs = new Set<string>()
     const generate = async () => {
-      const { id } = await vault.generate('secp256k1')
-      const { sealed } = (await readRawKey(name, id)) as { sealed: Sealed }
+      const { id } = await lock.vault('app').generate('secp256k1')
+      const { sealed } = (await readRawKey(name, 'app', id)) as { sealed: Sealed }
       ivs.add(toHex(sealed.iv))
     }
     await generate()
     await generate()
     // All under one key from here on
-    await vault.wipe()
+    await lock.wipe()
     await generate()
     await generate()
     expect(ivs.size).toBe(4)
-    vault.close()
+    lock.close()
   })
 
   it('detects tampering in either the P-256 or ML-KEM-768 half of hybrid sealed ciphertext', async () => {
     const name = uniqueDbName('hybrid-tamper')
-    const vault = await openProtected(name)
+    const lock = await openProtected(name)
+    const vault = lock.vault('app')
     const key = await vault.generate('ml-dsa-65')
     const msg = new TextEncoder().encode('integrity check')
 
-    const original = (await readRawKey(name, key.id)) as {
+    const original = (await readRawKey(name, 'app', key.id)) as {
       sealed: {
         kem: { ephemeralPublicKey: Uint8Array; kemCiphertext: Uint8Array }
         iv: Uint8Array
@@ -169,7 +171,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     await putRawKey(name, badEph)
     await expect(vault.sign(key, msg)).rejects.toMatchObject({ code: 'corrupted' })
 
-    // 5. An envelope without its KEM half, as in an unprotected vault, is never opened
+    // 5. An envelope without its KEM half, as in an unprotected lock, is never opened
     const { iv, ciphertext } = original.sealed
     await putRawKey(name, { ...original, sealed: { iv, ciphertext } })
     await expect(vault.sign(key, msg)).rejects.toMatchObject({ code: 'corrupted' })
@@ -177,13 +179,13 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     // Restore original -> signs cleanly again
     await putRawKey(name, original)
     expect((await vault.sign(key, msg)).bytes).toHaveLength(3309)
-    vault.close()
+    lock.close()
 
     // Nor does protect() open an envelope with one
     const plainName = uniqueDbName('hybrid-in-plain')
-    const plain = await Vault.open({ name: plainName })
-    const plainKey = await plain.generate('ml-dsa-65')
-    const raw = (await readRawKey(plainName, plainKey.id)) as { sealed: object }
+    const plain = await Lock.open({ name: plainName })
+    const plainKey = await plain.vault('app').generate('ml-dsa-65')
+    const raw = (await readRawKey(plainName, 'app', plainKey.id)) as { sealed: object }
     await putRawKey(plainName, { ...raw, sealed: { ...raw.sealed, kem: original.sealed.kem } })
     await expectProtectFails(plain, 'corrupted')
     plain.close()
@@ -191,13 +193,14 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
 
   it('detects AAD tampering (label, createdAt, cross-key ciphertext swap) and key substitution', async () => {
     const name = uniqueDbName('aad-tamper')
-    const vault = await openProtected(name)
+    const lock = await openProtected(name)
+    const vault = lock.vault('app')
     const k1 = await vault.generate('secp256k1', { label: 'Wallet A' })
     const k2 = await vault.generate('secp256k1', { label: 'Wallet B' })
     const msg = new TextEncoder().encode('aad test')
 
-    const r1 = (await readRawKey(name, k1.id)) as Record<string, unknown>
-    const r2 = (await readRawKey(name, k2.id)) as Record<string, unknown>
+    const r1 = (await readRawKey(name, 'app', k1.id)) as Record<string, unknown>
+    const r2 = (await readRawKey(name, 'app', k2.id)) as Record<string, unknown>
 
     // Mutate label -> AAD mismatch on sign
     await putRawKey(name, { ...r1, label: 'Spoofed' })
@@ -214,31 +217,32 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     // Mutate publicKey -> id mismatch caught immediately on list()
     await putRawKey(name, { ...r1, publicKey: r2.publicKey })
     expect(await unreadable(vault)).toEqual(['corrupted'])
-    vault.close()
+    lock.close()
   })
 
   it('fails closed on deleted header, extra fields, bad CryptoKey attributes, and bad public keys', async () => {
     const name = uniqueDbName('corrupt-shapes')
-    const vault = await Vault.open({ name, rpId: 'vault.example' })
+    const lock = await Lock.open({ name, rpId: 'lock.example' })
+    const vault = lock.vault('app')
     const key = await vault.generate('ed25519')
     const validHeader = (await readRawHeader(name)) as Record<string, unknown>
-    const validKey = (await readRawKey(name, key.id)) as Record<string, unknown>
+    const validKey = (await readRawKey(name, 'app', key.id)) as Record<string, unknown>
 
     // 1. Deleted header with surviving keys -> corrupted on every read/write/delete; wipe recovers
     await deleteRawHeader(name)
-    await expect(vault.state()).rejects.toMatchObject({ code: 'corrupted' })
+    await expect(lock.state()).rejects.toMatchObject({ code: 'corrupted' })
     await expect(vault.list()).rejects.toMatchObject({ code: 'corrupted' })
     await expect(vault.delete(key)).rejects.toMatchObject({ code: 'corrupted' })
     await putRawHeader(name, validHeader)
 
     // 3. Extra field on header -> corrupted
     await putRawHeader(name, { ...validHeader, sneaky: 1 })
-    await expect(vault.state()).rejects.toMatchObject({ code: 'corrupted' })
+    await expect(lock.state()).rejects.toMatchObject({ code: 'corrupted' })
 
     // 4. No version there can ever be -> corrupted
     for (const v of ['1', 0, -1, 1.5, undefined]) {
       await putRawHeader(name, { ...validHeader, v })
-      await expect(vault.state()).rejects.toMatchObject({ code: 'corrupted' })
+      await expect(lock.state()).rejects.toMatchObject({ code: 'corrupted' })
     }
 
     // 5. Unprotected header with an EXTRACTABLE CryptoKey, wrong length or usages, or a bad id -> corrupted!
@@ -254,7 +258,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       { kind: 'No name' },
     ]) {
       await putRawHeader(name, { ...validHeader, ...bad })
-      await expect(vault.state()).rejects.toMatchObject({ code: 'corrupted' })
+      await expect(lock.state()).rejects.toMatchObject({ code: 'corrupted' })
     }
 
     // 6. Malformed protected headers, including an ML-KEM key with a 12-bit coefficient >= 3329 -> corrupted!
@@ -275,7 +279,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       key: await hmac(false, ['sign']),
     }
     await putRawHeader(name, { ...protectedHeader, methods: [passkey, password] })
-    const readable = await Vault.open({ name })
+    const readable = await Lock.open({ name })
     expect(await readable.state()).toBe('locked')
     readable.close()
     for (const methods of [
@@ -304,7 +308,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       [{ ...password, credentialId: passkey.credentialId }],
     ]) {
       await putRawHeader(name, { ...protectedHeader, methods })
-      await expect(vault.state()).rejects.toMatchObject({ code: 'corrupted' })
+      await expect(lock.state()).rejects.toMatchObject({ code: 'corrupted' })
     }
     for (const bad of [
       { ...protectedHeader, extra: 1 },
@@ -317,7 +321,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       },
     ]) {
       await putRawHeader(name, bad)
-      await expect(vault.state()).rejects.toMatchObject({ code: 'corrupted' })
+      await expect(lock.state()).rejects.toMatchObject({ code: 'corrupted' })
     }
 
     // Restore valid header
@@ -330,7 +334,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     // 8. Small-order Ed25519 public key -> corrupted on list()
     const torsion = fromHex(ED25519_TORSION_SUBGROUP[0]!)
     await vault.delete(key)
-    const small = { ...validKey, publicKey: torsion, id: keyId(name, 'ed25519', torsion) }
+    const small = { ...validKey, publicKey: torsion, id: keyId('app', 'ed25519', torsion) }
     await putRawKey(name, small)
     expect(await unreadable(vault)).toEqual(['corrupted'])
     await vault.delete({ ...key, id: small.id })
@@ -358,11 +362,13 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       expect(await unreadable(vault)).toEqual(['corrupted'])
     }
 
-    // 9. Well-formed unknown key type -> incompatible, and the other keys still work
+    // 9. Well-formed unknown key type -> incompatible in its vault only
     await putRawKey(name, validKey)
+    const futureVault = lock.vault('future')
     await withRawStore(name, KEYS_STORE, 'readwrite', (store) => {
       store.put({
         v: 1,
+        vault: 'future',
         id: 'future-id',
         type: 'future-pq-sig',
         publicKey: new Uint8Array(32),
@@ -370,13 +376,12 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       })
       return undefined
     })
-    expect(await unreadable(vault)).toEqual(['incompatible'])
+    expect(await unreadable(futureVault)).toEqual(['incompatible'])
     expect((await vault.list()).keys).toHaveLength(1)
-    await vault.delete({ id: 'future-id' })
 
     // 10. Impossible ciphertext lengths (tag-only 16B and wrong fixed 47B) and >1023B credentialId fail at parse time
     const secpKey = await vault.generate('secp256k1')
-    const rawSecp = (await readRawKey(name, secpKey.id)) as {
+    const rawSecp = (await readRawKey(name, 'app', secpKey.id)) as {
       sealed: { ciphertext: Uint8Array }
     }
     const badSecp = structuredClone(rawSecp)
@@ -395,42 +400,41 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     webauthn.install()
     try {
       const pkKey = await vault.generate('passkey')
-      const rawPk = (await readRawKey(name, pkKey.id)) as { credentialId: Uint8Array }
+      const rawPk = (await readRawKey(name, 'app', pkKey.id)) as { credentialId: Uint8Array }
       const tooLong = new Uint8Array(1024)
-      const id = keyId(name, 'passkey', tooLong)
+      const id = keyId('app', 'passkey', tooLong)
       await putRawKey(name, { ...rawPk, credentialId: tooLong, id })
       expect(await unreadable(vault)).toEqual(['corrupted'])
       await vault.delete({ ...pkKey, id })
 
-      // A key of another vault, which has the name of that one in its id
-      const id2 = keyId('elsewhere', 'passkey', pkKey.credentialId)
-      await putRawKey(name, { ...rawPk, id: id2 })
-      expect(await unreadable(vault)).toEqual(['corrupted'])
-      await expect(vault.protect()).rejects.toMatchObject({ code: 'corrupted' })
-      await vault.delete({ id: id2 })
+      // A vault name that `lock.vault()` refuses, so that only protect() comes across it
+      const nowhere = { ...rawPk, vault: '', id: keyId('', 'passkey', pkKey.credentialId) }
+      await putRawKey(name, nowhere)
+      await expect(lock.protect()).rejects.toMatchObject({ code: 'corrupted' })
     } finally {
       webauthn.uninstall()
     }
 
-    // Non-empty array-valued malformed key id
+    // Non-empty array-valued malformed key id must be caught by the list() of its vault
+    const arrayVault = lock.vault('array-id-vault')
     await withRawStore(name, KEYS_STORE, 'readwrite', (store) => {
-      store.put({ v: 1, id: [1, 2], type: 'ed25519' })
+      store.put({ v: 1, vault: 'array-id-vault', id: [1, 2], type: 'ed25519' })
       return undefined
     })
-    expect(await unreadable(vault)).toEqual(['corrupted'])
+    expect(await unreadable(arrayVault)).toEqual(['corrupted'])
 
     // 11. Wipe always recovers even from corrupted/incompatible storage, also after a reload
     for (const header of [undefined, { ...validHeader, sneaky: 1 }]) {
       await putRawKey(name, validKey)
       if (header) await putRawHeader(name, header)
       else await deleteRawHeader(name)
-      const reloaded = await Vault.open({ name })
+      const reloaded = await Lock.open({ name })
       await expect(reloaded.state()).rejects.toMatchObject({ code: 'corrupted' })
       await reloaded.wipe()
       expect(await reloaded.state()).toBe('empty')
       reloaded.close()
     }
-    vault.close()
+    lock.close()
   })
 
   it('rejects a newer IndexedDB schema version as incompatible and foreign v1 DB as corrupted', async () => {
@@ -439,7 +443,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       const req = indexedDB.open(newerName, 2)
       req.onupgradeneeded = () => {
         req.result.createObjectStore('meta')
-        req.result.createObjectStore('keys', { keyPath: 'id' })
+        req.result.createObjectStore('keys', { keyPath: ['vault', 'id'] })
       }
       req.onsuccess = () => {
         req.result.close()
@@ -447,7 +451,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       }
       req.onerror = () => reject(req.error)
     })
-    await expect(Vault.open({ name: newerName })).rejects.toMatchObject({
+    await expect(Lock.open({ name: newerName })).rejects.toMatchObject({
       code: 'incompatible',
       retryable: false,
     })
@@ -464,7 +468,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       }
       req.onerror = () => reject(req.error)
     })
-    await expect(Vault.open({ name: foreignName })).rejects.toMatchObject({
+    await expect(Lock.open({ name: foreignName })).rejects.toMatchObject({
       code: 'corrupted',
       retryable: false,
     })
@@ -475,7 +479,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       const req = indexedDB.open(wrongKeyPath, 1)
       req.onupgradeneeded = () => {
         req.result.createObjectStore('meta')
-        req.result.createObjectStore('keys', { keyPath: ['scope', 'id'] })
+        req.result.createObjectStore('keys', { keyPath: 'id' })
       }
       req.onsuccess = () => {
         req.result.close()
@@ -483,7 +487,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       }
       req.onerror = () => reject(req.error)
     })
-    await expect(Vault.open({ name: wrongKeyPath })).rejects.toMatchObject({
+    await expect(Lock.open({ name: wrongKeyPath })).rejects.toMatchObject({
       code: 'corrupted',
       retryable: false,
     })
@@ -509,8 +513,8 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
 
     // Transaction abort from ConstraintError must preserve ConstraintError (not AbortError) as cause
     const name = uniqueDbName('constraint-cause')
-    const vault = await Vault.open({ name })
-    await vault.generate('ed25519')
+    const lock = await Lock.open({ name })
+    await lock.vault('app').generate('ed25519')
     const db = await openRawDb(name)
     try {
       await expect(
@@ -524,23 +528,23 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       })
     } finally {
       db.close()
-      vault.close()
+      lock.close()
     }
   })
 
-  it('stores a v1 protected vault that another implementation opens, given the PRF output', async () => {
+  it('stores a v1 protected lock that another implementation opens, given the PRF output', async () => {
     const name = uniqueDbName('v1-format')
     const webauthn = new FakeWebAuthn()
     webauthn.install()
-    const vault = await Vault.open({ name })
-    const key = await vault.generate('secp256k1', { label: 'L' })
+    const lock = await Lock.open({ name })
+    const key = await lock.vault('app').generate('secp256k1', { label: 'L' })
     try {
-      await vault.protect()
+      await lock.protect()
     } finally {
       webauthn.uninstall()
     }
     const header = (await readRawHeader(name)) as ProtectedHeader
-    const record = (await readRawKey(name, key.id)) as KeyFields & {
+    const record = (await readRawKey(name, 'app', key.id)) as KeyFields & {
       sealed: Sealed & { kem: Encapsulation }
     }
 
@@ -601,13 +605,13 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       record.sealed.ciphertext,
     )
     expect(secp256k1.getPublicKey(new Uint8Array(scalar), true)).toEqual(key.publicKey)
-    vault.close()
+    lock.close()
   })
 
   it('reports what a newer build wrote as incompatible, and does not wipe it', async () => {
     const name = uniqueDbName('newer')
-    const vault = await openProtected(name)
-    const key = await vault.generate('ed25519')
+    const lock = await openProtected(name)
+    const key = await lock.vault('app').generate('ed25519')
     const header = (await readRawHeader(name)) as ProtectedHeader
     const passkey = passkeyOf(header)
     for (const newer of [
@@ -618,23 +622,23 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       { ...header, methods: [passkey, { v: 1, type: 'future' }] },
     ]) {
       await putRawHeader(name, newer)
-      await expect(vault.state()).rejects.toMatchObject({ code: 'incompatible' })
-      await expect(vault.wipe()).rejects.toMatchObject({ code: 'incompatible' })
-      await expect(Vault.open({ name })).rejects.toMatchObject({ code: 'incompatible' })
+      await expect(lock.state()).rejects.toMatchObject({ code: 'incompatible' })
+      await expect(lock.wipe()).rejects.toMatchObject({ code: 'incompatible' })
+      await expect(Lock.open({ name })).rejects.toMatchObject({ code: 'incompatible' })
       expect(await readRawHeader(name)).toEqual(newer)
     }
     await putRawHeader(name, header)
 
     // One newer key does not get in the way of the others
-    const record = (await readRawKey(name, key.id)) as KeyFields
-    const other = await vault.generate('ed25519')
+    const record = (await readRawKey(name, 'app', key.id)) as KeyFields
+    const other = await lock.vault('app').generate('ed25519')
     await putRawKey(name, { ...record, v: 2, unheardOf: 1 })
-    expect(await unreadable(vault)).toEqual(['incompatible'])
-    await expect(vault.sign(key, new Uint8Array(1))).rejects.toMatchObject({
+    expect(await unreadable(lock.vault('app'))).toEqual(['incompatible'])
+    await expect(lock.vault('app').sign(key, new Uint8Array(1))).rejects.toMatchObject({
       code: 'incompatible',
     })
-    expect((await vault.list()).keys).toEqual([other])
-    vault.close()
+    expect((await lock.vault('app').list()).keys).toEqual([other])
+    lock.close()
   })
 
   it('pins v1 canonical framing, keyId, keyAad, and methodAad encodings against unintended format drift', async () => {
@@ -650,6 +654,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
 
     const aadWithoutLabel = keyAad({
       v: 1,
+      vault: 's',
       id,
       type: 'ed25519',
       publicKey: copyBytes(new Uint8Array(32)),
@@ -657,6 +662,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     })
     const aadWithLabel = keyAad({
       v: 1,
+      vault: 's',
       id,
       type: 'ed25519',
       publicKey: copyBytes(new Uint8Array(32)),
@@ -664,7 +670,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       label: 'L',
     })
     const expectedNoLabel =
-      '010000000c7661756c742f76312f6b657903000000080000000000000001010000002b515f75687a655536685f714e306c4b6e6d595549527958682d363332557171494536576c4442493376364d0100000007656432353531390200000020000000000000000000000000000000000000000000000000000000000000000003000000080000018bcfe56800'
+      '010000000c7661756c742f76312f6b657903000000080000000000000001010000000173010000002b515f75687a655536685f714e306c4b6e6d595549527958682d363332557171494536576c4442493376364d0100000007656432353531390200000020000000000000000000000000000000000000000000000000000000000000000003000000080000018bcfe56800'
     expect(toHex(aadWithoutLabel)).toBe(expectedNoLabel)
     expect(toHex(aadWithLabel)).toBe(`${expectedNoLabel}01000000056c6162656c01000000014c`)
 
@@ -703,9 +709,10 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
 
   it('classifies transient WebCrypto and IndexedDB infrastructure errors as unavailable and preserves programming errors', async () => {
     const name = uniqueDbName('error-classification')
-    const vault = await Vault.open({ name })
+    const lock = await Lock.open({ name })
+    const vault = lock.vault('app')
     await vault.generate('ed25519')
-    const signing = await openProtected(uniqueDbName('error-classification-sign'))
+    const signing = (await openProtected(uniqueDbName('error-classification-sign'))).vault('app')
     const ed = await signing.generate('ed25519')
     const msg = new Uint8Array([1, 2, 3])
 
@@ -759,7 +766,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       configurable: true,
     })
     try {
-      await expect(vault.protect()).rejects.toMatchObject({
+      await expect(lock.protect()).rejects.toMatchObject({
         code: 'unavailable',
         retryable: true,
       })
@@ -800,7 +807,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       })
       webauthn.install()
       try {
-        await expect(vault.protect()).rejects.toMatchObject({
+        await expect(lock.protect()).rejects.toMatchObject({
           code: 'unsupported',
           retryable: false,
         })
@@ -870,17 +877,19 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       if (savedIdb) Object.defineProperty(globalThis, 'indexedDB', savedIdb)
     }
 
-    vault.close()
+    lock.close()
   })
 
   it('catches attacker-sealed key substitution, a swapped browser key, and invalid sealed secp256k1 scalar', async () => {
     const name = uniqueDbName('substitute')
-    const vault = await openProtected(name)
+    const lock = await openProtected(name)
+    const vault = lock.vault('app')
     const victim = await vault.generate('secp256k1', { label: 'Victim' })
     const header = (await readRawHeader(name)) as ProtectedHeader
     const seal = sealHybrid(header.wrappingPublicKey)
-    const rawVictim = (await readRawKey(name, victim.id)) as {
+    const rawVictim = (await readRawKey(name, 'app', victim.id)) as {
       v: 1
+      vault: string
       id: string
       type: 'secp256k1'
       publicKey: Uint8Array<ArrayBuffer>
@@ -889,7 +898,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       sealed: unknown
     }
 
-    // 1. Attacker seals a DIFFERENT valid scalar (0x00..01) to the vault's public wrapping key with matching AAD
+    // 1. Attacker seals a DIFFERENT valid scalar (0x00..01) to the lock's public wrapping key with matching AAD
     const attackerScalar = new Uint8Array(32)
     attackerScalar[31] = 1
     const aad = keyAad(rawVictim)
@@ -912,12 +921,12 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       code: 'corrupted',
     })
 
-    vault.close()
+    lock.close()
 
     // 3. An unprotected header whose key is not the one records were sealed under -> corrupted on protect()!
     const plainName = uniqueDbName('substitute-plain')
-    const plain = await Vault.open({ name: plainName })
-    await plain.generate('secp256k1')
+    const plain = await Lock.open({ name: plainName })
+    await plain.vault('app').generate('secp256k1')
     const plainHeader = (await readRawHeader(plainName)) as object
     const key = await crypto.subtle.generateKey(
       { name: 'AES-GCM', length: 256 },
@@ -931,7 +940,8 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
 
   it('retries transient WebKit OperationError during Ed25519 key generation', async () => {
     const name = uniqueDbName('webkit-ed25519-retry')
-    const vault = await Vault.open({ name })
+    const lock = await Lock.open({ name })
+    const vault = lock.vault('app')
     const origGenerateKey = crypto.subtle.generateKey.bind(crypto.subtle)
     let edCalls = 0
     const spy = (async (algorithm: unknown, extractable: boolean, usages: KeyUsage[]) => {
@@ -960,7 +970,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
         writable: true,
         configurable: true,
       })
-      vault.close()
+      lock.close()
     }
   })
 })

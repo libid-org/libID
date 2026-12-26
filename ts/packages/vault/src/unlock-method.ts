@@ -1,8 +1,9 @@
 import { type Bytes, copyBytes, encodeUtf8, isUint8Array } from './bytes.js'
-import { type AddOptions, type GenerateOptions, readKeyOptions } from './keys.js'
+import { isVaultName } from './records.js'
+import { type AddOptions, type GenerateOptions, readKeyOptions } from './vault.js'
 
-/** What an unlock passkey is as a signing key. */
-export type UnlockPasskeyKey =
+/** Which vault an unlock passkey is a signing key in. */
+export type UnlockPasskeyKey = { readonly vault: string } & (
   | (GenerateOptions<'passkey'> & { readonly existing?: false })
   | (AddOptions & {
       /**
@@ -11,9 +12,10 @@ export type UnlockPasskeyKey =
        */
       readonly existing: true
     })
+)
 
 /**
- * A way to unlock a vault: what `protect()` and `addUnlockMethod()` set up, and `unlock()` asks for.
+ * A way to open a lock: what `protect()` and `addUnlockMethod()` set up, and `unlock()` asks for.
  * `external` and `key` only matter when it is set up.
  */
 export type UnlockMethod =
@@ -46,6 +48,7 @@ export type UnlockRequest =
       readonly type: 'passkey'
       readonly external: boolean
       readonly key?: {
+        readonly vault: string
         readonly label?: string
         readonly appData?: Bytes
         readonly existing: boolean
@@ -83,7 +86,8 @@ function readPasskeyKey(value: unknown): NonNullable<(UnlockRequest & { type: 'p
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new TypeError('key must be an object')
   }
-  const { existing = false, ...options } = value as Record<string, unknown>
+  const { vault, existing = false, ...options } = value as Record<string, unknown>
+  if (!isVaultName(vault)) throw new TypeError('key.vault must be a valid vault name')
   if (typeof existing !== 'boolean') throw new TypeError('key.existing must be a boolean')
-  return { existing, ...readKeyOptions(options, !existing) }
+  return { vault, existing, ...readKeyOptions(options, !existing) }
 }

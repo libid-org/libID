@@ -3,7 +3,7 @@ import type { Fields } from './readers.js'
 import type { Open, Seal, WrappingPublicKey } from './seal.js'
 import type { HEADER_VERSION, KEY_VERSION, UNLOCK_METHOD_VERSION } from './versions.js'
 
-/** Header of an unprotected vault: one non-extractable browser key seals every key record. */
+/** Header of an unprotected lock: one non-extractable browser key seals every key record. */
 export interface UnprotectedHeader {
   readonly v: typeof HEADER_VERSION
   readonly kind: 'none'
@@ -27,7 +27,7 @@ export interface WrappedPrivateKey {
 export interface PasskeyIdentity {
   readonly v: typeof UNLOCK_METHOD_VERSION
   readonly type: 'passkey'
-  /** Random, so it also tells the methods of a vault apart. */
+  /** Random, so it also tells the methods of a lock apart. */
   readonly salt: Bytes
   readonly credentialId: Bytes
   /** Relying party ID the passkey belongs to. */
@@ -45,22 +45,22 @@ export interface PasswordIdentity {
   readonly passes: number
   /**
    * Non-extractable HMAC-SHA-256 key the password only works together with, so that a script which
-   * copies the vault out of the browser cannot guess the password elsewhere.
+   * copies the database out of the browser cannot guess the password elsewhere.
    */
   readonly key: CryptoKey
 }
 
 export type UnlockIdentity = PasskeyIdentity | PasswordIdentity
 
-/** One way to unlock a protected vault. A vault has at most one password. */
+/** One way to unlock a protected lock. A lock has at most one password. */
 export type StoredUnlockMethod = UnlockIdentity & WrappedPrivateKey
 
-/** Header of a protected vault: one hybrid key pair, whose private half every unlock method opens. */
+/** Header of a protected lock: one hybrid key pair, whose private half every unlock method opens. */
 export interface ProtectedHeader {
   readonly v: typeof HEADER_VERSION
   readonly kind: 'protected'
   /**
-   * Random. Passkeys derive their secret for this vault from it, so that one passkey opens each vault
+   * Random. Passkeys derive their secret for this lock from it, so that one passkey opens each lock
    * with another secret.
    */
   readonly id: Bytes
@@ -74,6 +74,7 @@ export type HeaderRecord = UnprotectedHeader | ProtectedHeader
 /** Common fields present on every key record regardless of key type. */
 export interface KeyFields<T extends string = string> {
   readonly v: typeof KEY_VERSION
+  readonly vault: string
   readonly id: string
   readonly type: T
   readonly publicKey: Bytes
@@ -88,16 +89,15 @@ export type KeyRecord<T extends string = string> = KeyFields<T> & Readonly<Field
 
 /** What a key type needs to prompt the user. */
 export interface PromptContext {
-  /** Name of the vault, which marks its passkeys. */
-  readonly vaultName: string
   /** Relying party ID for passkeys that are created or picked. */
   readonly rpId: string
-  /** Aborted by `Vault.close()`; cancels an open prompt. */
+  /** Aborted by `Lock.close()`; cancels an open prompt. */
   readonly signal: AbortSignal
 }
 
 /** Request passed to `KeyType.generate`. */
 export interface NewKeyRequest extends PromptContext {
+  readonly vault: string
   readonly label?: string
   /** Only for a key type with `takesAppData`. */
   readonly appData?: Bytes
@@ -106,7 +106,7 @@ export interface NewKeyRequest extends PromptContext {
 /** Freshly generated key material ready to be serialized into its stored record part. */
 export interface NewKey<Part extends object = object> {
   readonly publicKey: Bytes
-  /** Canonical identity bytes hashed with the vault's name and `type` to derive the deterministic key id. */
+  /** Canonical identity bytes hashed with `(vault, type)` to derive the deterministic key id. */
   readonly identity: Bytes
   /** Produces the key type's own stored fields for `fields`, sealing private material with `seal`. */
   part(fields: KeyFields, seal: Seal): Promise<Part>
@@ -132,13 +132,13 @@ export interface PresentedKey<Part extends object = object> {
 /** Stored key record paired with the way to open what is sealed inside it. */
 export interface StoredKey<Part extends object = object> {
   readonly record: KeyFields & Part
-  /** Derives the cipher opening the record; throws `locked` while the vault is locked. */
+  /** Derives the cipher opening the record; throws `locked` until the lock is unlocked. */
   readonly open: Open
 }
 
 /**
  * Extension contract for pluggable key types.
- * Core vault logic interacts only with this interface and never branches on key type names.
+ * Core logic interacts only with this interface and never branches on key type names.
  */
 export type KeyType<
   Part extends object = object,
@@ -150,8 +150,8 @@ export type KeyType<
     | { readonly canAdd: false }
     | {
         readonly canAdd: true
-        /** Starts a prompt before any await to discover an existing external key of the vault. */
-        add(context: PromptContext): Promise<PresentedKey<Part>>
+        /** Starts a prompt before any await to discover an existing external key in `vault`. */
+        add(vault: string, context: PromptContext): Promise<PresentedKey<Part>>
       }
   )
 

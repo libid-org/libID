@@ -10,7 +10,7 @@ export type Store = 'meta' | 'keys'
 const DATABASE_VERSION = 1
 
 /**
- * Opens the vault database, creating its object stores on first use.
+ * Opens the database of a lock, creating its object stores on first use.
  * `onGone` fires when the connection must be discarded (another context's upgrade
  * or deletion, or an unexpected browser close).
  * `isClosed` guards against creating/leaking a database if `close()` ran while open was blocked.
@@ -52,7 +52,7 @@ export function openDatabase(
         db.createObjectStore('meta')
       }
       if (!db.objectStoreNames.contains('keys')) {
-        db.createObjectStore('keys', { keyPath: 'id' })
+        db.createObjectStore('keys', { keyPath: ['vault', 'id'] })
       }
     }
     request.onsuccess = () => {
@@ -106,7 +106,12 @@ function validateDatabaseSchema(db: IDBDatabase): void {
   const meta = tx.objectStore('meta')
   const keys = tx.objectStore('keys')
   const validMeta = meta.keyPath === null && meta.autoIncrement === false
-  const validKeys = keys.keyPath === 'id' && keys.autoIncrement === false
+  const validKeys =
+    Array.isArray(keys.keyPath) &&
+    keys.keyPath.length === 2 &&
+    keys.keyPath[0] === 'vault' &&
+    keys.keyPath[1] === 'id' &&
+    keys.autoIncrement === false
   if (!validMeta || !validKeys) {
     try {
       tx.abort()

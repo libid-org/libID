@@ -48,7 +48,7 @@ const DOMAIN_HEADER_AAD = 'vault/v1/header'
 
 export const PROTECTED_KIND = 'protected' satisfies ProtectedHeader['kind']
 export const SALT_LENGTH = 32
-export const VAULT_ID_LENGTH = 16
+export const LOCK_ID_LENGTH = 16
 const PRF_OUTPUT_LENGTH = 32
 const USER_MARK_LENGTH = 16
 const USER_ID_RANDOM_LENGTH = 16
@@ -61,14 +61,14 @@ const ARGON2_MEMORY_KIB = 64 * 1024
 const ARGON2_PASSES = 3
 export const HMAC_SHA256: HmacKeyGenParams = { name: 'HMAC', hash: 'SHA-256', length: 256 }
 
-/** Starts the user handle of a passkey that only unlocks. Others start with the mark of their vault. */
+/** Starts the user handle of a passkey that only unlocks. Others start with the mark of a vault. */
 const UNLOCK_MARK = sha256(encode(DOMAIN_UNLOCK_MARK)).subarray(0, USER_MARK_LENGTH)
 const KEK_P256_INFO = encode(DOMAIN_KEK_P256)
 const KEK_MLKEM_INFO = encode(DOMAIN_KEK_MLKEM)
 
-/** Has a passkey return its secret for the vault `vaultId`. */
-export function prfExtension(vaultId: Bytes): PrfExtensionInput {
-  return { prf: { eval: { first: encode(DOMAIN_UNLOCK, vaultId) } } }
+/** Has a passkey return its secret for the lock `lockId`. */
+export function prfExtension(lockId: Bytes): PrfExtensionInput {
+  return { prf: { eval: { first: encode(DOMAIN_UNLOCK, lockId) } } }
 }
 
 /** An unlock method with its secret, imported as a non-extractable HKDF key. */
@@ -85,7 +85,7 @@ export interface NewUnlockMethod extends UnlockSecret {
 /** Result of an unlock passkey assertion prompt. */
 export interface PresentedUnlock {
   readonly credentialId: Bytes
-  /** The passkey says about itself that it is no key, so it is of no use without the vault. */
+  /** The passkey says about itself that it is no key, so it is of no use without the lock. */
   readonly unlockOnly: boolean
   readonly secret: CryptoKey | undefined
 }
@@ -120,10 +120,10 @@ export async function hasDevicePasskey(): Promise<boolean> {
  */
 export async function presentUnlockPasskey(
   credentialIds: readonly Bytes[],
-  vaultId: Bytes,
+  lockId: Bytes,
   context: PromptContext,
 ): Promise<PresentedUnlock> {
-  const { credentialId, userHandle, result } = await assertUnlock(credentialIds, vaultId, context)
+  const { credentialId, userHandle, result } = await assertUnlock(credentialIds, lockId, context)
   const secret = result === undefined ? undefined : await importPrfSecret(result)
   const unlockOnly = equalBytes(userHandle.subarray(0, USER_MARK_LENGTH), UNLOCK_MARK)
   return { credentialId, unlockOnly, secret }
@@ -153,7 +153,7 @@ export async function passkeySecret(
 
 /**
  * Creates a new discoverable unlock passkey with PRF enabled, on this device or, with `external`,
- * on a phone or a security key. With `key` it is a signing key of the vault too.
+ * on a phone or a security key. With `key` it is a signing key of that vault too.
  * Starts `credentials.create()` before its first await; verifies UV in attestation data;
  * runs a follow-up assertion if the authenticator reports `prf.enabled === true` without an inline result.
  * A passkey that turns out unusable is reported to its provider as unknown. `ask` is
@@ -161,20 +161,20 @@ export async function passkeySecret(
  */
 export async function createUnlockPasskey(
   { external, key }: UnlockRequest & { type: 'passkey' },
-  vaultId: Bytes,
+  lockId: Bytes,
   context: PromptContext,
   ask: typeof prompt = prompt,
 ): Promise<NewUnlockMethod> {
-  const { vaultName, rpId, signal } = context
+  const { rpId, signal } = context
   const publicKey = creationOptions({
     rpId,
     userId: key
-      ? passkeyUserId(vaultName, key.appData)
+      ? passkeyUserId(key.vault, key.appData)
       : concatBytes(UNLOCK_MARK, randomBytes(USER_ID_RANDOM_LENGTH)),
     name: key
       ? (key.label ?? DEFAULT_PASSKEY_NAME)
       : `Vault unlock (${new Date().toISOString().slice(0, 10)})`,
-    extensions: prfExtension(vaultId),
+    extensions: prfExtension(lockId),
     authenticatorAttachment: external ? 'cross-platform' : 'platform',
   })
   const credential = await ask(
@@ -194,7 +194,7 @@ export async function createUnlockPasskey(
     )
     const newKey = key && newPasskeyKey(publicKey(), { credentialId, rpId, appData: key.appData })
     if (result === undefined && prf?.enabled === true) {
-      const second = await assertUnlock([credentialId], vaultId, context, secondPrompt)
+      const second = await assertUnlock([credentialId], lockId, context, secondPrompt)
       result = second.result
       if (!equalBytes(second.credentialId, credentialId)) {
         throw new VaultError('unavailable', 'The second prompt was answered by another passkey')
@@ -250,7 +250,7 @@ export async function stretchPassword(
 
 async function assertUnlock(
   credentialIds: readonly Bytes[],
-  vaultId: Bytes,
+  lockId: Bytes,
   { rpId, signal }: PromptContext,
   ask: typeof prompt = prompt,
 ): Promise<{ credentialId: Bytes; userHandle: Bytes; result: unknown }> {
@@ -259,7 +259,7 @@ async function assertUnlock(
     challenge: randomBytes(UNLOCK_CHALLENGE_LENGTH),
     allowCredentials: credentialIds.map((id) => ({ type: 'public-key', id })),
     userVerification: 'required',
-    extensions: prfExtension(vaultId) as unknown as AuthenticationExtensionsClientInputs,
+    extensions: prfExtension(lockId) as unknown as AuthenticationExtensionsClientInputs,
   }
   const credential = await ask((signal) => navigator.credentials.get({ publicKey, signal }), signal)
   if (
@@ -284,7 +284,7 @@ async function assertUnlock(
 }
 
 /**
- * Header of a newly protected vault with one unlock method, and the non-extractable private key it
+ * Header of a newly protected lock with one unlock method, and the non-extractable private key it
  * opens.
  */
 export async function createProtectedHeader(
@@ -292,51 +292,51 @@ export async function createProtectedHeader(
   id: Bytes,
   { publicKey, p256PrivateKey, mlKemSeed }: GeneratedWrappingKeyPair,
 ): Promise<{ header: ProtectedHeader; privateKey: WrappingPrivateKey }> {
-  const vault = { id, wrappingPublicKey: publicKey }
-  const method = await wrapPrivateKey(vault, unlock, { p256PrivateKey, mlKemSeed })
+  const lock = { id, wrappingPublicKey: publicKey }
+  const method = await wrapPrivateKey(lock, unlock, { p256PrivateKey, mlKemSeed })
   return {
-    header: { v: HEADER_VERSION, kind: PROTECTED_KIND, ...vault, methods: [method] },
+    header: { v: HEADER_VERSION, kind: PROTECTED_KIND, ...lock, methods: [method] },
     // Unwrapped again, so that the unlocked context never holds an extractable CryptoKey.
-    privateKey: await unwrapWrappingKey(unlock.secret, vault, method),
+    privateKey: await unwrapWrappingKey(unlock.secret, lock, method),
   }
 }
 
 /** Unwraps both hybrid private halves from an unlock method. */
 export async function unwrapWrappingKey(
   secret: CryptoKey,
-  vault: VaultIdentity,
+  lock: LockIdentity,
   method: StoredUnlockMethod,
 ): Promise<WrappingPrivateKey> {
-  const { p256PrivateKey, mlKemSeed } = await openPrivateKey(secret, vault, method, false)
-  return expandPrivateKey(p256PrivateKey, mlKemSeed, vault.wrappingPublicKey)
+  const { p256PrivateKey, mlKemSeed } = await openPrivateKey(secret, lock, method, false)
+  return expandPrivateKey(p256PrivateKey, mlKemSeed, lock.wrappingPublicKey)
 }
 
 /** Has `added` open the same private key as `method`, which `secret` opens. */
 export async function rewrapPrivateKey(
   secret: CryptoKey,
-  vault: VaultIdentity,
+  lock: LockIdentity,
   method: StoredUnlockMethod,
   added: UnlockSecret,
 ): Promise<StoredUnlockMethod> {
-  const halves = await openPrivateKey(secret, vault, method, true)
+  const halves = await openPrivateKey(secret, lock, method, true)
   try {
-    return await wrapPrivateKey(vault, added, halves)
+    return await wrapPrivateKey(lock, added, halves)
   } finally {
     wipeBytes(halves.mlKemSeed)
   }
 }
 
-type VaultIdentity = Pick<ProtectedHeader, 'id' | 'wrappingPublicKey'>
+type LockIdentity = Pick<ProtectedHeader, 'id' | 'wrappingPublicKey'>
 type PrivateHalves = Pick<GeneratedWrappingKeyPair, 'p256PrivateKey' | 'mlKemSeed'>
 
 async function wrapPrivateKey(
-  vault: VaultIdentity,
+  lock: LockIdentity,
   { identity, secret }: UnlockSecret,
   { p256PrivateKey, mlKemSeed }: PrivateHalves,
 ): Promise<StoredUnlockMethod> {
   const p256Iv = randomBytes(IV_LENGTH)
   const mlKemIv = randomBytes(IV_LENGTH)
-  const additionalData = methodAad(vault, identity)
+  const additionalData = methodAad(lock, identity)
   try {
     const [kekP256, kekMlKem] = await deriveKeks(secret, identity.salt)
     const wrappedP256PrivateKey = await crypto.subtle.wrapKey('pkcs8', p256PrivateKey, kekP256, {
@@ -357,19 +357,19 @@ async function wrapPrivateKey(
       wrappedMlKemSeed: new Uint8Array(wrappedMlKemSeed),
     }
   } catch (cause) {
-    throw webCryptoError('Failed to wrap the vault keys for an unlock method', cause)
+    throw webCryptoError('Failed to wrap the private keys of the lock for an unlock method', cause)
   }
 }
 
 /** Caller wipes `mlKemSeed`. Throws `wrong-password`, or `corrupted` on any other mismatch. */
 async function openPrivateKey(
   secret: CryptoKey,
-  vault: VaultIdentity,
+  lock: LockIdentity,
   method: StoredUnlockMethod,
   extractable: boolean,
 ): Promise<PrivateHalves> {
   const { type, salt, p256Iv, wrappedP256PrivateKey, mlKemIv, wrappedMlKemSeed } = method
-  const additionalData = methodAad(vault, method)
+  const additionalData = methodAad(lock, method)
 
   let kekP256: CryptoKey
   let kekMlKem: CryptoKey
@@ -394,7 +394,7 @@ async function openPrivateKey(
   ).catch((error: unknown) => {
     // Storage edited to look like this cannot be told from a mistyped password.
     if (type === 'password' && error instanceof VaultError && error.code === 'corrupted') {
-      throw new VaultError('wrong-password', 'The password does not unlock the vault', {
+      throw new VaultError('wrong-password', 'The password does not open the lock', {
         cause: error,
       })
     }
@@ -412,9 +412,9 @@ async function openPrivateKey(
   return { p256PrivateKey, mlKemSeed: new Uint8Array(mlKemSeed) }
 }
 
-/** AAD binding an unlock method to the vault it opens and to every field that is not ciphertext. */
+/** AAD binding an unlock method to the lock it opens and to every field that is not ciphertext. */
 export function methodAad(
-  { id, wrappingPublicKey }: VaultIdentity,
+  { id, wrappingPublicKey }: LockIdentity,
   identity: UnlockIdentity,
 ): Bytes {
   return encode(

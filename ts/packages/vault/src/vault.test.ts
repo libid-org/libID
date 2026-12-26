@@ -7,7 +7,7 @@ import { keccak_256 } from '@noble/hashes/sha3.js'
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { VaultError } from './errors.js'
-import { type KeyInfo, type KeyTypeName, type Signature, Vault } from './index.js'
+import { type KeyInfo, type KeyTypeName, Lock, type Signature } from './index.js'
 import { keyTypes } from './key-types.js'
 import {
   FakeWebAuthn,
@@ -29,14 +29,17 @@ describe('Vault core API and key types', () => {
 
   it('starts empty without writing to storage, and transitions to unprotected on first generate', async () => {
     const name = uniqueDbName('lifecycle')
-    const vault = await Vault.open({ name })
-    expect(await vault.state()).toBe('empty')
+    const lock = await Lock.open({ name })
+    expect(await lock.state()).toBe('empty')
+    const vault = lock.vault('https://app.example')
+    expect(vault.name).toBe('https://app.example')
     expect((await vault.list()).keys).toEqual([])
-    expect(await vault.state()).toBe('empty')
+    expect(await lock.state()).toBe('empty')
 
     const key = await vault.generate('ed25519', { label: 'Primary' })
-    expect(await vault.state()).toBe('unprotected')
+    expect(await lock.state()).toBe('unprotected')
     expect(key.type).toBe('ed25519')
+    expect(key.vault).toBe('https://app.example')
     expect(key.label).toBe('Primary')
     expect(key.publicKey).toHaveLength(32)
     expect(key.createdAt).toBeInstanceOf(Date)
@@ -45,11 +48,12 @@ describe('Vault core API and key types', () => {
     expect(listed).toHaveLength(1)
     expect(listed[0]?.id).toBe(key.id)
     expect(listed[0]?.label).toBe('Primary')
-    vault.close()
+    lock.close()
   })
 
-  it('generates and signs with ed25519; verifiable outside Vault via WebCrypto and @noble/curves', async () => {
-    const vault = await openProtected(uniqueDbName('ed25519'))
+  it('generates and signs with ed25519; verifiable outside this package via WebCrypto and @noble/curves', async () => {
+    const lock = await openProtected(uniqueDbName('ed25519'))
+    const vault = lock.vault('app')
     const key = await vault.generate('ed25519')
     const msg = new TextEncoder().encode('hello ed25519')
 
@@ -57,7 +61,7 @@ describe('Vault core API and key types', () => {
     expect(sig.type).toBe('ed25519')
     expect(sig.bytes).toHaveLength(64)
 
-    // Verify via WebCrypto without Vault
+    // Verify via WebCrypto without this package
     const webPub = await crypto.subtle.importKey('raw', key.publicKey, 'Ed25519', false, ['verify'])
     expect(await crypto.subtle.verify('Ed25519', webPub, sig.bytes, msg)).toBe(true)
 
@@ -68,11 +72,12 @@ describe('Vault core API and key types', () => {
         zip215: false,
       }),
     ).toBe(false)
-    vault.close()
+    lock.close()
   })
 
   it('generates and signs with secp256k1 (default SHA-256 and prehashed EVM keccak256 + ecrecover)', async () => {
-    const vault = await openProtected(uniqueDbName('secp256k1'))
+    const lock = await openProtected(uniqueDbName('secp256k1'))
+    const vault = lock.vault('evm-wallet')
     const key = await vault.generate('secp256k1', { label: 'Session' })
     expect(key.publicKey).toHaveLength(33)
 
@@ -98,7 +103,7 @@ describe('Vault core API and key types', () => {
     expect(sigEth.bytes).toHaveLength(64)
     expect(sigEth.recovery === 0 || sigEth.recovery === 1).toBe(true)
 
-    // Verify independently without Vault (prehash: false)
+    // Verify independently of this package (prehash: false)
     expect(
       secp256k1.verify(sigEth.bytes, keccakDigest, key.publicKey, {
         prehash: false,
@@ -127,11 +132,12 @@ describe('Vault core API and key types', () => {
     await expect(
       vault.sign(key, keccakDigest, { prehash: false } as unknown as { prehashed: boolean }),
     ).rejects.toThrow(TypeError)
-    vault.close()
+    lock.close()
   })
 
   it('generates and signs with post-quantum ml-dsa-65 (with and without FIPS 204 context)', async () => {
-    const vault = await openProtected(uniqueDbName('ml-dsa-65'))
+    const lock = await openProtected(uniqueDbName('ml-dsa-65'))
+    const vault = lock.vault('pq-app')
     const key = await vault.generate('ml-dsa-65', { label: 'PQ Root' })
     expect(key.type).toBe('ml-dsa-65')
     expect(key.publicKey).toHaveLength(1952)
@@ -143,7 +149,7 @@ describe('Vault core API and key types', () => {
     expect(ml_dsa65.verify(sig.bytes, msg, key.publicKey)).toBe(true)
 
     // With FIPS 204 domain-separation context
-    const context = new TextEncoder().encode('libid.vault.v1')
+    const context = new TextEncoder().encode('libid.lock.v1')
     const ctxSig = await vault.sign(key, msg, { context })
     expect(ml_dsa65.verify(ctxSig.bytes, msg, key.publicKey, { context })).toBe(true)
     expect(ml_dsa65.verify(ctxSig.bytes, msg, key.publicKey)).toBe(false)
@@ -158,67 +164,71 @@ describe('Vault core API and key types', () => {
     await expect(
       vault.sign(key, msg, { ctx: context } as unknown as { context: Uint8Array }),
     ).rejects.toThrow(TypeError)
-    vault.close()
+    lock.close()
   })
 
-  it('keeps vaults apart, supports delete and wipe, and enforces input validation', async () => {
-    const name = uniqueDbName('apart')
-    const vault = await Vault.open({ name })
-    const other = await Vault.open({ name: `${name}-other` })
-    const keyA = await vault.generate('ed25519')
-    const keyB = await other.generate('secp256k1')
-    expect((await vault.list()).keys).toEqual([keyA])
-    expect((await other.list()).keys).toEqual([keyB])
+  it('isolates vaults, supports delete and wipe, and enforces input validation', async () => {
+    const lock = await Lock.open({ name: uniqueDbName('vaults') })
+    const vaultA = lock.vault('vault-a')
+    const vaultB = lock.vault('vault-b')
 
-    // The other vault does not have it
-    const notFound = { name: 'VaultError', code: 'not-found', retryable: false }
-    await expect(other.sign(keyA, new Uint8Array([1]))).rejects.toMatchObject(notFound)
-    await other.delete(keyA)
+    const keyA = await vaultA.generate('ed25519')
+    const keyB = await vaultB.generate('secp256k1')
 
-    // Nor does it take the record
-    await putRawKey(`${name}-other`, await readRawKey(name, keyA.id))
-    const { keys, unreadable } = await other.list()
-    expect(keys).toEqual([keyB])
-    expect(unreadable).toMatchObject([{ id: keyA.id, error: { code: 'corrupted' } }])
+    expect((await vaultA.list()).keys.map((k) => k.id)).toEqual([keyA.id])
+    expect((await vaultB.list()).keys.map((k) => k.id)).toEqual([keyB.id])
+
+    // Cross-vault sign/delete rejected with TypeError
+    await expect(vaultB.sign(keyA, new Uint8Array([1]))).rejects.toThrow(TypeError)
+    await expect(vaultB.delete(keyA)).rejects.toThrow(TypeError)
+
+    // Vault exposes no path back to Lock and name is read-only
+    expect('wipe' in vaultA).toBe(false)
+    expect('protect' in vaultA).toBe(false)
+    expect(() => {
+      ;(vaultA as { name: string }).name = 'vault-b'
+    }).toThrow(TypeError)
 
     // Delete single key and verify idempotent delete + not-found on sign
-    await vault.delete(keyA)
-    await vault.delete(keyA)
-    expect((await vault.list()).keys).toEqual([])
-    await expect(vault.sign(keyA, new Uint8Array([1]))).rejects.toMatchObject(notFound)
+    await vaultA.delete(keyA)
+    await vaultA.delete(keyA)
+    expect((await vaultA.list()).keys).toEqual([])
+    await expect(vaultA.sign(keyA, new Uint8Array([1]))).rejects.toMatchObject({
+      name: 'VaultError',
+      code: 'not-found',
+      retryable: false,
+    })
 
-    // Wipe removes all keys and the header, of this vault only
-    await vault.generate('ed25519')
-    await vault.wipe()
-    expect(await vault.state()).toBe('empty')
-    expect((await vault.list()).keys).toEqual([])
-    expect((await other.list()).keys).toEqual([keyB])
-    other.close()
+    // Wipe removes all vaults and header
+    await lock.wipe()
+    expect(await lock.state()).toBe('empty')
+    expect((await vaultB.list()).keys).toEqual([])
 
     // Invalid vault names, labels, data, and types throw TypeError
-    for (const bad of ['', 'a'.repeat(1025), '\ud800', 1]) {
-      await expect(Vault.open({ name: bad as string })).rejects.toThrow(TypeError)
-    }
-    await expect(vault.generate('ed25519', { label: '' })).rejects.toThrow(TypeError)
-    await expect(vault.generate('ed25519', { label: 'x'.repeat(257) })).rejects.toThrow(TypeError)
-    await expect(vault.generate('ed25519', { label: '\udc00' })).rejects.toThrow(TypeError)
-    await expect(vault.generate('unknown' as 'ed25519')).rejects.toThrow(TypeError)
-    await expect(vault.add('ed25519' as 'passkey')).rejects.toThrow(TypeError)
+    expect(() => lock.vault('')).toThrow(TypeError)
+    expect(() => lock.vault('a'.repeat(1025))).toThrow(TypeError)
+    expect(() => lock.vault('\ud800')).toThrow(TypeError)
+    await expect(vaultA.generate('ed25519', { label: '' })).rejects.toThrow(TypeError)
+    await expect(vaultA.generate('ed25519', { label: 'x'.repeat(257) })).rejects.toThrow(TypeError)
+    await expect(vaultA.generate('ed25519', { label: '\udc00' })).rejects.toThrow(TypeError)
+    await expect(vaultA.generate('unknown' as 'ed25519')).rejects.toThrow(TypeError)
+    await expect(vaultA.add('ed25519' as 'passkey')).rejects.toThrow(TypeError)
 
-    const k = await vault.generate('ed25519')
-    await expect(vault.sign(k, 'not-bytes' as unknown as Uint8Array)).rejects.toThrow(TypeError)
+    const k = await vaultA.generate('ed25519')
+    await expect(vaultA.sign(k, 'not-bytes' as unknown as Uint8Array)).rejects.toThrow(TypeError)
 
-    // Closed vault throws InvalidStateError on every call
-    vault.close()
-    expect(() => vault.lock()).toThrow(DOMException)
-    await expect(vault.state()).rejects.toMatchObject({ name: 'InvalidStateError' })
-    await expect(vault.list()).rejects.toMatchObject({ name: 'InvalidStateError' })
+    // Closed lock throws InvalidStateError on every call
+    lock.close()
+    expect(() => lock.vault('x')).toThrow(DOMException)
+    expect(() => lock.lock()).toThrow(DOMException)
+    await expect(lock.state()).rejects.toMatchObject({ name: 'InvalidStateError' })
+    await expect(vaultA.list()).rejects.toMatchObject({ name: 'InvalidStateError' })
   })
 
-  it('never names concrete key types inside core vault modules', () => {
+  it('never names concrete key types inside core modules', () => {
     const coreFiles = [
+      'lock.ts',
       'vault.ts',
-      'keys.ts',
       'storage.ts',
       'records.ts',
       'protect.ts',
@@ -228,7 +238,7 @@ describe('Vault core API and key types', () => {
       'connection.ts',
     ]
     // A passkey is also an unlock method, which these three do name.
-    const unlockMethods = ['vault.ts', 'records.ts', 'unlock.ts']
+    const unlockMethods = ['lock.ts', 'records.ts', 'unlock.ts']
     for (const file of coreFiles) {
       const source = readFileSync(fileURLToPath(new URL(`./${file}`, import.meta.url)), 'utf8')
       for (const name of Object.keys(keyTypes)) {
@@ -241,9 +251,10 @@ describe('Vault core API and key types', () => {
 
   it('handles database deletion (eviction) while open by reopening cleanly as empty', async () => {
     const name = uniqueDbName('evict')
-    const vault = await Vault.open({ name })
+    const lock = await Lock.open({ name })
+    const vault = lock.vault('app')
     await vault.generate('ed25519')
-    expect(await vault.state()).toBe('unprotected')
+    expect(await lock.state()).toBe('unprotected')
 
     await new Promise<void>((resolve, reject) => {
       const req = indexedDB.deleteDatabase(name)
@@ -251,11 +262,11 @@ describe('Vault core API and key types', () => {
       req.onerror = () => reject(req.error)
     })
 
-    expect(await vault.state()).toBe('empty')
+    expect(await lock.state()).toBe('empty')
     expect((await vault.list()).keys).toEqual([])
     const fresh = await vault.generate('ml-dsa-65')
     expect((await vault.list()).keys.map((k) => k.id)).toEqual([fresh.id])
-    vault.close()
+    lock.close()
   })
 
   it('returns only VaultError instances with retryable set exclusively on unavailable', () => {
@@ -276,17 +287,18 @@ describe('Vault core API and key types', () => {
   })
 
   it('rejects sign options where there are none', async () => {
-    const vault = await Vault.open({ name: uniqueDbName('no-options') })
+    const lock = await Lock.open({ name: uniqueDbName('no-options') })
+    const vault = lock.vault('app')
     const key = await vault.generate('ed25519')
     const options = [{ prehashed: true }] as unknown as []
     await expect(vault.sign(key, new Uint8Array(32), ...options)).rejects.toThrow(TypeError)
-    vault.close()
+    lock.close()
   })
 
   it('opens only where WebCrypto is available', async () => {
     vi.stubGlobal('crypto', { getRandomValues: () => {} })
     try {
-      await expect(Vault.open()).rejects.toMatchObject({ code: 'unsupported', retryable: false })
+      await expect(Lock.open()).rejects.toMatchObject({ code: 'unsupported', retryable: false })
     } finally {
       vi.unstubAllGlobals()
     }
@@ -294,7 +306,7 @@ describe('Vault core API and key types', () => {
 
   it('does not open when its first header read fails', async () => {
     const name = uniqueDbName('open-hiccup')
-    ;(await Vault.open({ name })).close()
+    ;(await Lock.open({ name })).close()
     const { transaction } = IDBDatabase.prototype
     const spy = vi.spyOn(IDBDatabase.prototype, 'transaction').mockImplementation(function (
       this: IDBDatabase,
@@ -304,25 +316,26 @@ describe('Vault core API and key types', () => {
       if (spy.mock.calls.length > 1) throw new DOMException('Transient IDB hiccup', 'UnknownError')
       return transaction.apply(this, args)
     })
-    await expect(Vault.open({ name })).rejects.toMatchObject({ code: 'unavailable' })
+    await expect(Lock.open({ name })).rejects.toMatchObject({ code: 'unavailable' })
     expect(spy).toHaveBeenCalledTimes(2)
     spy.mockRestore()
   })
 
-  it('rejects unknown OpenOptions, null key refs, and closed-vault passkey ops before prompting', async () => {
-    await expect(Vault.open({ unknown: 1 } as never)).rejects.toThrow(TypeError)
+  it('rejects unknown OpenOptions, null key refs, and closed-lock passkey ops before prompting', async () => {
+    await expect(Lock.open({ unknown: 1 } as never)).rejects.toThrow(TypeError)
 
     const webauthn = new FakeWebAuthn()
     webauthn.install()
     try {
-      const vault = await Vault.open({ name: uniqueDbName('closed-passkey') })
+      const lock = await Lock.open({ name: uniqueDbName('closed-passkey') })
+      const vault = lock.vault('app')
       const pk = await vault.generate('passkey')
       await expect(vault.sign(null as never, new Uint8Array([1]))).rejects.toThrow(TypeError)
       await expect(vault.delete(null as never)).rejects.toThrow(TypeError)
 
       const createsBefore = webauthn.createCalls
       const getsBefore = webauthn.getCalls
-      vault.close()
+      lock.close()
 
       await expect(vault.generate('passkey')).rejects.toMatchObject({ name: 'InvalidStateError' })
       await expect(vault.add('passkey')).rejects.toMatchObject({ name: 'InvalidStateError' })
@@ -337,7 +350,8 @@ describe('Vault core API and key types', () => {
   })
 
   it('snapshots non-zero byteOffset subarrays and accepts cross-realm Uint8Array inputs', async () => {
-    const vault = await openProtected(uniqueDbName('bytes-edge'))
+    const lock = await openProtected(uniqueDbName('bytes-edge'))
+    const vault = lock.vault('app')
     const ed = await vault.generate('ed25519')
     const pq = await vault.generate('ml-dsa-65')
 
@@ -385,27 +399,28 @@ describe('Vault core API and key types', () => {
         await vault.sign(ed, snapshot, {})
       }
     }
-    vault.close()
+    lock.close()
   })
 
   it('deletes readable and unreadable records, but nothing under a header other than the pinned one, and emits zero onChange for missing keys', async () => {
     const name = uniqueDbName('delete-guards')
-    const vault = await Vault.open({ name, rpId: 'vault.example' })
+    const lock = await Lock.open({ name, rpId: 'lock.example' })
+    const vault = lock.vault('app')
     const key = await vault.generate('ed25519')
     const other = await vault.generate('ed25519')
 
     // Malformed, tampered (id mismatch), and future records are all deleted without being parsed
-    const raw = (await readRawKey(name, key.id)) as Record<string, unknown>
+    const raw = (await readRawKey(name, 'app', key.id)) as Record<string, unknown>
     for (const bad of [{ extraField: true }, { publicKey: other.publicKey }, { type: 'future' }]) {
       await putRawKey(name, { ...raw, ...bad })
       await vault.delete(key)
-      expect(await readRawKey(name, key.id)).toBeUndefined()
+      expect(await readRawKey(name, 'app', key.id)).toBeUndefined()
     }
     await putRawKey(name, raw)
 
     // Missing key delete emits zero onChange events (local notifications are synchronous)
     let changes = 0
-    vault.onChange(() => {
+    lock.onChange(() => {
       changes += 1
     })
     await vault.delete({ ...key, id: 'does-not-exist' })
@@ -418,7 +433,7 @@ describe('Vault core API and key types', () => {
     const webauthn = new FakeWebAuthn()
     webauthn.install()
     try {
-      await vault.protect()
+      await lock.protect()
       const header = (await readRawHeader(name)) as object
       const { id, wrappingPublicKey } = await protectedHeader()
       const changesBefore = changes
@@ -426,12 +441,12 @@ describe('Vault core API and key types', () => {
         await putRawHeader(name, { ...header, ...another })
         await expect(vault.delete(key)).rejects.toMatchObject({ code: 'replaced' })
       }
-      expect(await readRawKey(name, key.id)).toBeDefined()
+      expect(await readRawKey(name, 'app', key.id)).toBeDefined()
       expect(changes).toBe(changesBefore)
     } finally {
       webauthn.uninstall()
     }
 
-    vault.close()
+    lock.close()
   })
 })

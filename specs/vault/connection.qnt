@@ -11,7 +11,7 @@
 // Invariants verified exhaustively with TLC and via Quint simulation:
 //   - `invNoLeakedOpenHandlesAfterClose`: zero unclosed `IDBDatabase` handles once closed and all opens settle
 //   - `invNoStoresCreatedAfterClose`: late/post-close `onupgradeneeded` aborts without creating stores
-//   - `invClosedMeansNothingWritten`: a caller told the vault is closed has written nothing
+//   - `invClosedMeansNothingWritten`: a caller told the lock is closed has written nothing
 //   - `invNoDeadlockedWaitersAfterClose`: closing immediately unblocks every caller awaiting `#acquire()`
 //   - `invCurrentSlotValid`: `#db` never keeps an open request that failed
 //   - `invCoalescedReconnectSingleReplacement`: no duplicate `indexedDB.open()` while a healthy/pending slot exists

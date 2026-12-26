@@ -11,7 +11,7 @@ module two_tabs {
   const KEY_IDS: Set[int]
   /** The one external passkey, which has the same id whichever tab adds it, or none. */
   const PASSKEYS: Set[int]
-  /** Unlock methods a vault can have at once. */
+  /** Unlock methods a lock can have at once. */
   const SLOTS: Set[int]
 
   import protocol.* from "./protocol"
@@ -55,7 +55,7 @@ module two_tabs {
   }
   action local(t: int, after: Tab): bool = take(t, EvLocal, only(after, db), expected)
 
-  /** Only an empty vault needs a new header to seal under. */
+  /** Only an empty lock needs a new header to seal under. */
   def sealHeaderIds: Set[int] = if (db.header == HEmpty) HEADER_IDS else Set(0)
 
   // `close()` aborts a commit it overtakes; what it still did is for the audit to judge.
@@ -74,7 +74,7 @@ module two_tabs {
     ),
   }
 
-  /** Every unlock method the vaults that a tab or storage knows have, had, or might have. */
+  /** Every unlock method the locks that a tab or storage knows have, had, or might have. */
   def anyMethod: Set[Method] =
     tuples(Set(headerId(db.header)).union(TABS.map(t => tabs.get(t).pinned)), SLOTS)
       .map(((wp, slot)) => { opens: wp, slot: slot })
@@ -223,7 +223,7 @@ module two_tabs {
   invariant invNoLostOrRevivedMethods = methodsOf(db.header) == expectedMethods
 
   // Whatever races, the user can still unlock, with every method there is.
-  invariant invMethodsOpenVault =
+  invariant invMethodsOpenLock =
     match db.header {
       | HProt(p) => p.methods != Set() and p.methods.forall(m => m.opens == p.wp)
       | _ => true
@@ -252,8 +252,8 @@ module two_tabs {
 
   observation obsSeveralUnlockMethods = methodsOf(db.header).size() > 1
 
-  // One tab wiped and protected again; the other still holds on to the vault that is gone.
-  observation obsTabLeftOnReplacedVault =
+  // One tab wiped and protected again; the other still holds on to the lock that is gone.
+  observation obsTabLeftOnReplacedLock =
     isProt(db.header) and TABS.exists(t => tabs.get(t).pinned != 0 and not(holds(db, tabs.get(t).pinned)))
 }
 
@@ -344,7 +344,7 @@ module vault {
 }
 
 // A passkey added as a key and an unlock method at once, next to other methods. One header id keeps
-// this small, at the price of never leaving a tab on a vault that was replaced, as the other two do.
+// this small, at the price of never leaving a tab on a lock that was replaced, as the other two do.
 // Exhaustively checked: `quint verify --backend=tlc --main=vault_passkey_method vault.qnt`.
 module vault_passkey_method {
   import two_tabs(HEADER_IDS = Set(1), KEY_IDS = Set(), PASSKEYS = Set(100), SLOTS = Set(1, 2)).*
@@ -385,8 +385,8 @@ module vault_methods {
       .then(doAddCommit(0, 3, method(2, 1))).then(doAddCommit(1, 4, method(2, 1)))
       .expect(expectedMethods == Set(1, 2, 3, 4).map(slot => method(1, slot)))
 
-  // The same object wipes and protects again while it sets up a method for the vault before.
-  run methodOfWipedVaultIsNotAddedTest =
+  // The same object wipes and protects again while it sets up a method for the lock before.
+  run methodOfWipedLockIsNotAddedTest =
     bothUnlocked
       .then(doAddRead(0, method(1, 1))).then(doWipe(0))
       .then(doProtectRead(0, true)).then(doProtectCommit(0, 2)).then(doAdopt(0))

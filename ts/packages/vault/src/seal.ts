@@ -5,7 +5,7 @@ import { importP256EcdhPublicKey, P256_ECDH } from './p256-spki.js'
 import { corrupted } from './readers.js'
 
 // Storage format v1 sealing parameters: AES-256-GCM, keyed directly by the browser-held header key
-// in an unprotected vault and by ECDH P-256 + FIPS 203 ML-KEM-768 in a protected one.
+// in an unprotected lock and by ECDH P-256 + FIPS 203 ML-KEM-768 in a protected one.
 export const IV_LENGTH = 12
 export const AES_GCM_TAG_LENGTH = 16
 export const ML_KEM_SEED_LENGTH = ml_kem768.lengths.seed!
@@ -21,7 +21,7 @@ const SEAL_DOMAIN = 'vault/v1/seal-p256-mlkem768'
 export const AES_GCM_256: AesKeyGenParams = { name: 'AES-GCM', length: 256 }
 export const SEAL_KEY_USAGES: readonly KeyUsage[] = ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey']
 
-/** Hybrid wrapping public key of a protected vault. Sealing a new key requires only this public half. */
+/** Hybrid wrapping public key of a protected lock. Sealing a new key requires only this public half. */
 export interface WrappingPublicKey {
   /** SPKI-encoded P-256 ECDH public key (91 bytes). */
   readonly p256: Bytes
@@ -29,7 +29,7 @@ export interface WrappingPublicKey {
   readonly mlKem768: Bytes
 }
 
-/** Unwrapped wrapping private material, held in memory while a protected vault is unlocked. */
+/** Unwrapped wrapping private material, held in memory while a protected lock is unlocked. */
 export interface WrappingPrivateKey {
   readonly p256PrivateKey: CryptoKey
   /** Expanded ML-KEM-768 decapsulation key, checked against the header's public key. */
@@ -49,7 +49,7 @@ export interface Cipher {
   readonly params: AesGcmParams
 }
 
-/** Key-encapsulation half of an envelope sealed to a protected vault's public key. */
+/** Key-encapsulation half of an envelope sealed to a protected lock's public key. */
 export interface Encapsulation {
   /** SPKI of the one-time P-256 ECDH public key (91 bytes). */
   readonly ephemeralPublicKey: Bytes
@@ -59,7 +59,7 @@ export interface Encapsulation {
 
 /** Sealed private key envelope persisted in a sealed key record. */
 export interface Sealed {
-  /** Present exactly when the record belongs to a protected vault. */
+  /** Present exactly when the record belongs to a protected lock. */
   readonly kem?: Encapsulation
   /** Fresh 96-bit AES-GCM IV. */
   readonly iv: Bytes
@@ -149,7 +149,7 @@ export function expandPrivateKey(
   }
 }
 
-/** Seals under the browser-held key of an unprotected vault. */
+/** Seals under the browser-held key of an unprotected lock. */
 export function sealDirect(key: CryptoKey): Seal {
   return async (aad, encrypt) => {
     const iv = randomBytes(IV_LENGTH)
@@ -158,16 +158,16 @@ export function sealDirect(key: CryptoKey): Seal {
   }
 }
 
-/** Opens records of an unprotected vault. */
+/** Opens records of an unprotected lock. */
 export function openDirect(key: CryptoKey): Open {
   return async ({ kem, iv }, aad) => {
-    if (kem) throw corrupted('key.sealed belongs to a protected vault')
+    if (kem) throw corrupted('key.sealed belongs to a protected lock')
     return { key, params: aesGcmParams(iv, aad) }
   }
 }
 
 /**
- * Seals to a protected vault's public key (ECDH P-256 + ML-KEM-768 -> HKDF-SHA-256 -> AES-256-GCM),
+ * Seals to a protected lock's public key (ECDH P-256 + ML-KEM-768 -> HKDF-SHA-256 -> AES-256-GCM),
  * so generating a key never requires unlocking. The recipient key is imported and expanded once,
  * by the first record that needs it.
  */
@@ -192,12 +192,12 @@ export function sealHybrid(recipient: WrappingPublicKey): Seal {
 }
 
 /**
- * Opens records of a protected vault. `privateKey` is read before the first await, so a `lock()`
+ * Opens records of a protected lock. `privateKey` is read before the first await, so a `lock()`
  * racing the call cannot wipe it halfway through.
  */
 export function openHybrid(privateKey: WrappingPrivateKey, recipient: WrappingPublicKey): Open {
   return async ({ kem, iv }, aad) => {
-    if (!kem) throw corrupted('key.sealed belongs to an unprotected vault')
+    if (!kem) throw corrupted('key.sealed belongs to an unprotected lock')
     const pqSecret = ml_kem768.decapsulate(kem.kemCiphertext, privateKey.mlKemSecretKey)
     try {
       const ephemeral = await importP256EcdhPublicKey(kem.ephemeralPublicKey)

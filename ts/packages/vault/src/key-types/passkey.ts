@@ -32,15 +32,15 @@ import {
 import { parsePrehashed } from './prehashed.js'
 
 // Storage format v1 passkey key constants.
-const DOMAIN_KEY_MARK = 'vault/v1/passkey-key'
-const KEY_MARK_LENGTH = 16
+const DOMAIN_VAULT_MARK = 'vault/v1/passkey-key'
+const VAULT_MARK_LENGTH = 16
 /** Keeps two passkeys of a vault from replacing each other at the authenticator. */
 const USER_ID_RANDOM_LENGTH = 8
 const ADD_CHALLENGE_LENGTH = 32
 /** What a passkey is called at its provider unless the app labels it. */
 export const DEFAULT_PASSKEY_NAME = 'Vault key'
 /** What is left of the 64 bytes that WebAuthn §5.4.3 allows a user handle. */
-export const MAX_APP_DATA_LENGTH = 64 - KEY_MARK_LENGTH - USER_ID_RANDOM_LENGTH
+export const MAX_APP_DATA_LENGTH = 64 - VAULT_MARK_LENGTH - USER_ID_RANDOM_LENGTH
 // Authenticators may emit high-S ECDSA signatures; ES256 hashes the signed bytes with SHA-256.
 const VERIFY_OPTIONS = { prehash: true, lowS: false, format: 'der' } as const
 
@@ -111,10 +111,10 @@ export const passkey: PasskeyKeyType = {
   info: passkeyPart,
   parseSignOptions: (options, data) => parsePrehashed('passkey', options, data),
 
-  async generate({ vaultName, label = DEFAULT_PASSKEY_NAME, appData, rpId, signal }) {
+  async generate({ vault, label = DEFAULT_PASSKEY_NAME, appData, rpId, signal }) {
     const publicKey = creationOptions({
       rpId,
-      userId: passkeyUserId(vaultName, appData),
+      userId: passkeyUserId(vault, appData),
       name: label,
     })
     const created = readCreatedCredential(
@@ -167,16 +167,17 @@ export const passkey: PasskeyKeyType = {
 
   reseal: async () => undefined,
 
-  add: (context) => presentPasskey(context),
+  add: (vault, context) => presentPasskey(vault, context),
 }
 
 /**
- * Has the user pick a passkey that is a key of the vault, which `credentials.get()` finds without knowing its id.
+ * Has the user pick a passkey of `vault`, which `credentials.get()` finds without knowing its id.
  * `prf` is the PRF output if `extensions` ask for it, for the caller to wipe. `ask` is
  * `secondPrompt` when another passkey prompt came right before.
  */
 export async function presentPasskey(
-  { vaultName, rpId, signal: closing }: PromptContext,
+  vault: string,
+  { rpId, signal: closing }: PromptContext,
   extensions?: PrfExtensionInput,
   ask: typeof prompt = prompt,
 ): Promise<PresentedKey<PasskeyPart> & { readonly prf: unknown }> {
@@ -203,8 +204,8 @@ export async function presentPasskey(
   try {
     first = readAssertion(answer)
     userHandle = first.userHandle ?? new Uint8Array()
-    if (!equalBytes(userHandle.subarray(0, KEY_MARK_LENGTH), keyMark(vaultName))) {
-      throw new VaultError('not-found', 'The presented passkey is no key of this vault')
+    if (!equalBytes(userHandle.subarray(0, VAULT_MARK_LENGTH), vaultMark(vault))) {
+      throw new VaultError('not-found', 'The presented passkey does not belong to this vault')
     }
     failAdd(checkAssertion(first, first.credentialId, challenge, rpId, 'The presented passkey'))
   } catch (error) {
@@ -286,21 +287,21 @@ function randomChallenge(): Bytes {
   return randomBytes(ADD_CHALLENGE_LENGTH)
 }
 
-/** User handle of a passkey that is a key. It never changes, so the passkey stays in that vault. */
-export function passkeyUserId(vaultName: string, appData: Bytes = new Uint8Array()): Bytes {
-  return concatBytes(keyMark(vaultName), randomBytes(USER_ID_RANDOM_LENGTH), appData)
+/** User handle of a passkey of `vault`. It never changes, so the passkey stays in that vault. */
+export function passkeyUserId(vault: string, appData: Bytes = new Uint8Array()): Bytes {
+  return concatBytes(vaultMark(vault), randomBytes(USER_ID_RANDOM_LENGTH), appData)
 }
 
 function readAppData(userHandle: Bytes): Bytes {
-  return copyBytes(userHandle.subarray(KEY_MARK_LENGTH + USER_ID_RANDOM_LENGTH))
+  return copyBytes(userHandle.subarray(VAULT_MARK_LENGTH + USER_ID_RANDOM_LENGTH))
 }
 
 function carries(userHandle: Bytes, appData: Bytes = new Uint8Array()): boolean {
   return equalBytes(readAppData(userHandle), appData)
 }
 
-function keyMark(vaultName: string): Uint8Array {
-  return sha256(encode(DOMAIN_KEY_MARK, vaultName)).subarray(0, KEY_MARK_LENGTH)
+function vaultMark(vault: string): Uint8Array {
+  return sha256(encode(DOMAIN_VAULT_MARK, vault)).subarray(0, VAULT_MARK_LENGTH)
 }
 
 interface Assertion extends PasskeySignature {

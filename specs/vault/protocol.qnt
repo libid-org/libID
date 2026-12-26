@@ -1,5 +1,5 @@
 // The tab protocol of `@libid/vault`, as pure functions over one tab and one database
-// (`unlock.ts`, `protect.ts`, `vault.ts` in `ts/packages/vault/src`).
+// (`unlock.ts`, `vault.ts`, `protect.ts`, `lock.ts` in `ts/packages/vault/src`).
 //
 // Checked in two environments that import this file, so both check the same protocol:
 //   - `vault.qnt`     : two honest tabs racing each other
@@ -58,7 +58,7 @@ module protocol {
     | UPrompt
     | UUnwrap({ wp: int, method: Method, live: bool })
 
-  /** One `Vault` object. Vaults are named by their wrapping public key, 0 for none: `pinned` is the
+  /** One `Lock` object. Locks are named by their wrapping public key, 0 for none: `pinned` is the
     * one the object is bound to, `held` the one whose private key is in memory, and `adding` the one
     * `addUnlockMethod()` has opened to set up another method for. */
   type Tab = {
@@ -85,9 +85,9 @@ module protocol {
     | _ => 0
   }
 
-  // `records.ts:sameVault()`: leaves out the unlock methods, which may change.
+  // `records.ts:sameLock()`: leaves out the unlock methods, which may change.
   pure def bare(h: Header): Header = match h { | HProt(p) => HProt({ ...p, methods: Set() }) | _ => h }
-  pure def sameVault(a: Header, b: Header): bool = bare(a) == bare(b)
+  pure def sameLock(a: Header, b: Header): bool = bare(a) == bare(b)
 
   pure def methodsOf(h: Header): Set[Method] = match h { | HProt(p) => p.methods | _ => Set() }
 
@@ -134,7 +134,7 @@ module protocol {
   pure def mayTransact(t: Tab): bool =
     not(t.closed) and match t.write { | WProtected(_) => false | _ => true }
 
-  // ---- `Vault.open()` ----
+  // ---- `Lock.open()` ----
   pure def open(requireProtection: bool, db: Db): Tab =
     read({
       closed: false,
@@ -147,7 +147,7 @@ module protocol {
     }, db)
 
   // ---- `Vault.#store()`: read the header and seal, then commit if it is still the header ----
-  // `freshHeader` is only used in an empty vault.
+  // `freshHeader` is only used in an empty lock.
   pure def seal(t: Tab, db: Db, id: int, kind: Kind, freshHeader: int): Tab = {
     val t1 = read(t, db)
     if (not(accepts(t, db)) or (t.requireProtection and not(isProt(db.header)))) t1
@@ -186,11 +186,11 @@ module protocol {
 
   /** Whether `keepOrAddKeyRecord` refuses to store passkey `id`, which 0 stands for none of. */
   pure def conflicts(db: Db, id: int): bool = id.in(db.keys.keys()) and db.keys.get(id).kind != Passkey
-  /** `stored` with passkey `id`, if there is one, which unlocks the vault that is committed with it. */
+  /** `stored` with passkey `id`, if there is one, which unlocks the lock that is committed with it. */
   pure def withPasskey(stored: int -> KeyRec, id: int): int -> KeyRec =
     if (id == 0) stored else stored.put(id, { kind: Passkey, to: 0 })
 
-  // ---- `Vault.protect()`: snapshot and re-seal, commit, `Unlock.adopt()` ----
+  // ---- `Lock.protect()`: snapshot and re-seal, commit, `Unlock.adopt()` ----
   pure def mayProtect(t: Tab): bool = match t.write { | WIdle => true | WRetry(_) => true | _ => false }
 
   // `live` is false if `lock()` ran while the passkey was being created; a retry keeps its own.
@@ -241,7 +241,7 @@ module protocol {
     | _ => t
   }
 
-  // ---- `Vault.unlock()`: read unless there is a vault to ask for, ask, read, unwrap ----
+  // ---- `Lock.unlock()`: read unless there is a lock to ask for, ask, read, unwrap ----
   pure def mayUnlock(t: Tab): bool =
     not(t.closed) and match t.unlock {
       | URead(u) => not(u.live) // an unlock that `lock()` ended does not hold up the next one
@@ -278,8 +278,8 @@ module protocol {
     | _ => only(t, db)
   }
 
-  // ---- `Vault.addUnlockMethod()`: ask for a method, read, open the vault, set up the other one,
-  // commit it to the same vault ----
+  // ---- `Lock.addUnlockMethod()`: ask for a method, read, open the lock, set up the other one,
+  // commit it to the same lock ----
   pure def mayAdd(t: Tab): bool = not(t.closed) and t.adding == 0
 
   pure def addRead(t: Tab, db: Db, method: Method): Tab = {
@@ -302,7 +302,7 @@ module protocol {
       }
     }
 
-  // ---- `Vault.removeUnlockMethod()`: one transaction ----
+  // ---- `Lock.removeUnlockMethod()`: one transaction ----
   pure def removeMethod(t: Tab, db: Db, method: Method): Step = {
     val t1 = read(t, db)
     val left = methodsOf(db.header).exclude(Set(method))
@@ -310,7 +310,7 @@ module protocol {
     else { tab: t1, db: { ...db, header: HProt({ wp: t1.pinned, methods: left }) }, ok: true }
   }
 
-  // ---- `Vault.delete()`, `Vault.wipe()`, `Vault.close()` ----
+  // ---- `Vault.delete()`, `Lock.wipe()`, `Lock.close()` ----
   pure def delete(t: Tab, db: Db, id: int): Step = {
     tab: read(t, db),
     db: if (accepts(t, db)) { ...db, keys: db.keys.keys().exclude(Set(id)).mapBy(k => db.keys.get(k)) } else db,
@@ -362,7 +362,7 @@ module protocol {
     | EvLocal
 
   type Ghost = {
-    /** First protected vault this object read or created; `wipe()` and `close()` forget it. */
+    /** First protected lock this object read or created; `wipe()` and `close()` forget it. */
     seen: int,
     /** `lock()`, or anything that must have the same effect, ran since the operation began. */
     unlockEnded: bool,
@@ -370,10 +370,10 @@ module protocol {
     faults: Set[str],
   }
 
-  pure def vaultIn(h: Header): int = match h { | HProt(p) => p.wp | _ => 0 }
+  pure def lockIn(h: Header): int = match h { | HProt(p) => p.wp | _ => 0 }
 
   pure def freshGhost(db: Db): Ghost = {
-    seen: if (malformed(db)) 0 else vaultIn(db.header),
+    seen: if (malformed(db)) 0 else lockIn(db.header),
     unlockEnded: false,
     writeEnded: false,
     faults: Set(),
@@ -385,8 +385,8 @@ module protocol {
     val h0 = before.db.header
     val h1 = after.db.header
     val wrote = before.db != after.db
-    // Storage holds something else than the protected vault seen first.
-    val foreign = g.seen != 0 and vaultIn(h0) != g.seen
+    // Storage holds something else than the protected lock seen first.
+    val foreign = g.seen != 0 and lockIn(h0) != g.seen
     val ended =
       ev == EvLock or ev == EvClose or ev == EvWipe
         or (ev == EvTransaction and (foreign or malformed(before.db)))
@@ -397,8 +397,8 @@ module protocol {
     {
       seen:
         if (ev == EvClose or (ev == EvWipe and after.db == emptyDb)) 0
-        else if (wrote and isProt(h1)) vaultIn(h1)
-        else if (ev == EvTransaction and g.seen == 0 and not(malformed(before.db))) vaultIn(h0)
+        else if (wrote and isProt(h1)) lockIn(h1)
+        else if (ev == EvTransaction and g.seen == 0 and not(malformed(before.db))) lockIn(h0)
         else g.seen,
       unlockEnded: match t1.unlock {
         | UIdle => false
@@ -412,17 +412,17 @@ module protocol {
       },
       faults: g.faults
         .union(fault(match t1.write {
-          | WStore(w) => t0.write != t1.write and (foreign or g.seen != 0 and vaultIn(w.hdr) != g.seen)
+          | WStore(w) => t0.write != t1.write and (foreign or g.seen != 0 and lockIn(w.hdr) != g.seen)
           | _ => false
         }, "sealed a key outside the pinned header"))
         .union(fault(foreign and wrote and not(ev == EvWipe and malformed(before.db)),
-          "wrote to a vault other than the pinned one"))
+          "wrote to a lock other than the pinned one"))
         .union(fault(t0.requireProtection and newKeys != Set() and not(isProt(h1)),
           "stored a key unprotected despite requireProtection"))
-        .union(fault(isProt(h0) and vaultIn(h0) != vaultIn(h1) and ev != EvWipe, "replaced a protected vault"))
+        .union(fault(isProt(h0) and lockIn(h0) != lockIn(h1) and ev != EvWipe, "replaced a protected lock"))
         .union(fault(h0 != h1 and isProt(h1) and methodsOf(h1) == Set(), "left no way to unlock"))
-        .union(fault(methodsOf(h1).exclude(methodsOf(h0)).exists(m => m.opens != vaultIn(h1)),
-          "stored an unlock method of another vault"))
+        .union(fault(methodsOf(h1).exclude(methodsOf(h0)).exists(m => m.opens != lockIn(h1)),
+          "stored an unlock method of another lock"))
         .union(fault(ev == EvTransaction and t0.held == 0 and isProt(h0)
             and methodsOf(h1).subseteq(methodsOf(h0)) and methodsOf(h1) != methodsOf(h0),
           "removed an unlock method while locked"))
@@ -447,7 +447,7 @@ module protocol {
           | _ => false
         }, "unlocked with a method storage does not hold"))
         .union(fault(ev == EvTransaction and t0.held != 0 and t1.held == 0 and not(ended),
-          "locked although the vault was intact")),
+          "locked although the lock was intact")),
     }
   }
 

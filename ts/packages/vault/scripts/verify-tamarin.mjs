@@ -21,7 +21,7 @@ const DEFAULT_IMAGE = process.env.TAMARIN_IMAGE ?? PINNED_IMAGE
 
 const CRYPTO_LEMMAS = [
   // Cryptographic security theorems (`all-traces`, ordered for `[reuse]`)
-  { name: 'unprot_key_identifies_vault_epoch', kind: 'all-traces' },
+  { name: 'unprot_key_identifies_lock_epoch', kind: 'all-traces' },
   { name: 'secrecy_prf_secret', kind: 'all-traces' },
   { name: 'secrecy_unprot_key', kind: 'all-traces' },
   { name: 'secrecy_wrapping_mlkem_seed_under_classical_break', kind: 'all-traces' },
@@ -58,10 +58,10 @@ const PASSWORD_LEMMAS = [
   { name: 'secrecy_password', kind: 'all-traces' },
   { name: 'secrecy_browser_key', kind: 'all-traces' },
   { name: 'password_needs_browser_key_too', kind: 'all-traces' },
-  { name: 'unlocked_vault_is_the_users', kind: 'all-traces' },
+  { name: 'unlocked_lock_is_the_users', kind: 'all-traces' },
   { name: 'reach_unlock', kind: 'exists-trace' },
-  { name: 'reach_both_leaks_open_the_vault', kind: 'exists-trace' },
-  { name: 'reach_known_password_plants_vault', kind: 'exists-trace' },
+  { name: 'reach_both_leaks_open_the_lock', kind: 'exists-trace' },
+  { name: 'reach_known_password_plants_lock', kind: 'exists-trace' },
 ]
 
 // `--quit-on-warning` fails immediately on any well-formedness, derivation, or soundness warning.

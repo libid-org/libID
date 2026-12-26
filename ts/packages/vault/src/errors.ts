@@ -8,28 +8,28 @@ export type VaultErrorCode =
    * the app before a rollback. Nothing is damaged: have the user reload or update, never wipe.
    */
   | 'incompatible'
-  /** No such key, no such unlock method, or the passkey presented is another one. */
+  /** No such key in this vault, no such unlock method, or the passkey presented is another one. */
   | 'not-found'
   /** Passkey prompt was declined, timed out, or the authenticator holds no matching credential. */
   | 'cancelled'
   /** Browser, origin, algorithm, or authenticator lacks required WebCrypto or WebAuthn support. */
   | 'unsupported'
-  /** The password does not unlock the vault. */
+  /** The password does not open the lock. */
   | 'wrong-password'
-  /** Operation requires unlocking a protected vault first. */
+  /** The lock is protected, and has to be unlocked first. */
   | 'locked'
-  /** Protection was requested on a vault that is already protected. */
+  /** Protection was requested on a lock that is already protected. */
   | 'protected'
   /**
-   * The vault is not protected yet: it signs nothing with the keys it stores and has nothing to
-   * unlock, and with `requireProtection` it stores no key either.
+   * The lock is not protected yet: there is nothing to unlock, and its vaults sign nothing with the
+   * keys they store. With `requireProtection` they store none either.
    */
   | 'unprotected'
   /** The only unlock method left cannot be removed. */
   | 'last-method'
   /**
-   * The protected vault this `Vault` object opened is gone from storage: wiped, evicted, set up
-   * again, or tampered with. Close it, tell the user, and call `Vault.open()` again. What took its
+   * The protected lock this `Lock` object opened is gone from storage: wiped, evicted, set up
+   * again, or tampered with. Close it, tell the user, and call `Lock.open()` again. What took its
    * place is reported as `corrupted` or `incompatible` instead if it cannot be read.
    */
   | 'replaced'

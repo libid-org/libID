@@ -1,4 +1,4 @@
-// Exports independent third-party verifiers so browser E2E tests verify Vault signatures
+// Exports independent third-party verifiers so browser E2E tests verify Vault's signatures
 // without relying on Vault's internal implementation.
 
 export { ed25519 } from '@noble/curves/ed25519.js'

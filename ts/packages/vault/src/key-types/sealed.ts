@@ -103,7 +103,7 @@ export function sealedKeyType<Sig extends object = SealedSignature, SignOpts = u
       } catch (cause) {
         throw webCryptoError(`Failed to sign with key ${record.id}`, cause)
       }
-      // Anyone holding the vault's public wrapping key can seal an arbitrary private key;
+      // Anyone holding the lock's public wrapping key can seal an arbitrary private key;
       // post-sign verification against the stored public key catches key substitution.
       let valid: boolean
       try {
@@ -130,13 +130,12 @@ export function sealedKeyType<Sig extends object = SealedSignature, SignOpts = u
 
 /**
  * AES-256-GCM associated data over every non-ciphertext field of a sealed key record.
- * `id` stands for the vault's name, which it is a hash of.
- * Any edit to id, type, publicKey, createdAt, or label causes decryption to fail closed.
+ * Any edit to vault, id, type, publicKey, createdAt, or label causes decryption to fail closed.
  */
 export function keyAad(fields: KeyFields): Bytes {
-  const { v, id, type, publicKey, createdAt, label } = fields
+  const { v, vault, id, type, publicKey, createdAt, label } = fields
   const labelParts = label === undefined ? [] : [AAD_LABEL_TAG, label]
-  return encode(DOMAIN_KEY_AAD, v, id, type, publicKey, createdAt, ...labelParts)
+  return encode(DOMAIN_KEY_AAD, v, vault, id, type, publicKey, createdAt, ...labelParts)
 }
 
 function parseSealed(value: unknown, ciphertextLength?: number): Sealed {

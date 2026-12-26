@@ -151,7 +151,7 @@ export function forgetCredential(rpId: string, credentialId: Bytes): void {
 /**
  * Starts a passkey prompt right after another one (`add`, two-step `protect`, `addUnlockMethod`).
  * Waits briefly for page focus on engines like Safari that reclaim focus asynchronously after a prompt.
- * Checks `signal` before and after the focus wait so a closed vault never starts a second prompt.
+ * Checks `signal` before and after the focus wait so a closed lock never starts a second prompt.
  */
 export async function secondPrompt(
   start: StartPrompt,
