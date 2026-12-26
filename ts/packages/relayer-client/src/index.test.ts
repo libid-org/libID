@@ -4,12 +4,18 @@ import {
   bindOperation,
   bindWalletOperation,
   calls,
+  encodeOidcProof,
   encodeOperationList,
+  encodeTlsNotaryProof,
   executeDigest,
   handleEscrowAbi,
   identityRegistryAbi,
+  LINK_IDENTITY_DOMAIN,
+  type OidcProof,
   type Operation,
   OPERATIONS_DOMAIN,
+  RELEASE_IDENTITY_DOMAIN,
+  REMOVE_SESSIONS_DOMAIN,
   walletRegistryAbi,
   walletSalt,
   walletTransactionData,
@@ -32,6 +38,7 @@ import {
   parseAbiParameters,
   recoverAddress,
   size,
+  slice,
   toHex,
   toRlp,
   zeroAddress,
@@ -161,6 +168,15 @@ const PROOF = parseAbiParameters(
   '(uint16 ceremonyVersion, bytes32 operationDomain, bytes32 authorizationNonce, bytes transactionData, bytes proof)',
 )
 const LIST = parseAbiParameters('(bytes32 domain, bytes data)[]')
+const payloadOf = (operationDomain: Hex, transactionData: Hex, id = zeroHash as Hex) =>
+  encodeAbiParameters(PROOF, [
+    { ceremonyVersion: 1, operationDomain, authorizationNonce: id, transactionData, proof: id },
+  ])
+/// The operations that a login of `l` commits.
+const operationsOf = ({ signer, policy }: Login, replacement?: Replacement) => {
+  const p = { chainId: config.chainId, registry: REGISTRY, key: signer.key, policy, replacement }
+  return decodeAbiParameters(LIST, connectTransactionData(p))[0]
+}
 /// `l` once its account logged in for its key and policy, and `replacement` when set; `list` is
 /// what the login commits, given the operations of a connect.
 const proved = <L extends Login>(
@@ -168,14 +184,9 @@ const proved = <L extends Login>(
   replacement?: Replacement,
   list = (own: readonly Operation[]) => own,
 ): L => {
-  const p = { chainId: config.chainId, registry: REGISTRY, key: l.signer.key, policy: l.policy }
-  const [own] = decodeAbiParameters(LIST, connectTransactionData({ ...p, replacement }))
-  const transactionData = encodeOperationList(list(own))
-  const nonce = { operationDomain: OPERATIONS_DOMAIN, authorizationNonce: l.idNode }
-  const payload = encodeAbiParameters(PROOF, [
-    { ceremonyVersion: 1, ...nonce, transactionData, proof: l.proof.platformId },
-  ])
-  return { ...l, proof: { ...l.proof, payload: payload.toLowerCase() as Hex } }
+  const transactionData = encodeOperationList(list(operationsOf(l, replacement)))
+  const payload = payloadOf(OPERATIONS_DOMAIN, transactionData, l.idNode)
+  return { ...l, proof: { ...l.proof, payload } }
 }
 
 const k = privateKeyToAccount(generatePrivateKey())
@@ -1602,7 +1613,7 @@ describe("connect, the handle's link", () => {
 })
 
 describe('connect to the next salt, leaving a lost wallet', () => {
-  const [LOST, NEXT, OTHER] = [a(15), WALLET, a(13)]
+  const [LOST, NEXT, OTHER, STRANGER] = [a(15), WALLET, a(13), a(61)]
   /// The identity's wallets by salt, the lost one its first.
   const lost = (idHolder: Address) => ({
     walletFor: LOST,
@@ -1711,22 +1722,87 @@ describe('connect to the next salt, leaving a lost wallet', () => {
   })
 
   test('may commit operations of other chains and apps too, but both of its own', async () => {
-    const elsewhere = walletTransactionData(1, zeroAddress, zeroAddress, k.address, ethOnly.policy)
+    const elsewhere = (wallet: Address, key: Hex) =>
+      walletTransactionData(1, wallet, wallet, key, ethOnly.policy)
     const others = [
-      { domain: ADD_SESSION_DOMAIN, data: elsewhere },
+      { domain: ADD_SESSION_DOMAIN, data: elsewhere(zeroAddress, k.address) },
       { domain: keccak256('0x01'), data: '0x01' as Hex },
+      { domain: LINK_IDENTITY_DOMAIN, data: elsewhere(STRANGER, '0x') },
     ]
     for (const replacement of [undefined, next]) {
       const logged = (list: (own: readonly Operation[]) => readonly Operation[]) =>
         reading(proved({ ...ethOnly, replacement }, replacement, list), lost(LOST))
       relayer({ '/v1/quote': [[200, quote(1)]], '/v1/relay': [[202, { id: '0xab' }]] })
-      const mixed = logged(([session, link]) => [others[0], link, others[1], session])
+      const mixed = logged(([session, link]) => [others[0], link, others[1], session, others[2]])
       await expect(connect(mixed)).resolves.toMatchObject({ id: '0xab' })
       for (const n of [0, 1]) {
         relayer({})
         const lacking = logged((own) => [...others, own[n]])
         await expect(connect(lacking)).rejects.toThrow('does not commit this key')
       }
+    }
+  })
+
+  const here = (wallet: Address, key: Hex = '0x') =>
+    walletTransactionData(config.chainId, wallet, wallet, key, ethOnly.policy)
+  test.each<[string, Operation]>([
+    ['a link to a stranger', { domain: LINK_IDENTITY_DOMAIN, data: here(STRANGER) }],
+    ['another session', { domain: ADD_SESSION_DOMAIN, data: here(zeroAddress, a(60)) }],
+    ['its own session twice', operationsOf(ethOnly)[0]],
+    ['a removal of sessions', { domain: REMOVE_SESSIONS_DOMAIN, data: here(LOST) }],
+    ['a release', { domain: RELEASE_IDENTITY_DOMAIN, data: here(STRANGER) }],
+    [
+      'a session it cannot read',
+      { domain: ADD_SESSION_DOMAIN, data: toHex(config.chainId, { size: 32 }) },
+    ],
+    ['a bind to a stranger', bindOperation(STRANGER)],
+    ['a bind to another registry', bindWalletOperation(STRANGER)],
+  ])('is refused where the login also commits %s on this chain', async (_, extra) => {
+    for (const replacement of [undefined, next]) {
+      const seen: string[] = []
+      const sent = relayer({})
+      const o = proved({ ...ethOnly, replacement }, replacement, (own) => [...own, extra])
+      await expect(connect(watched(reading(o, lost(LOST)), seen))).rejects.toThrow(
+        'commits more on this chain than connectTransactionData gives',
+      )
+      expect([sent, seen]).toEqual([{}, []])
+    }
+  })
+
+  test('is refused where a chain would not take the list that the login commits', async () => {
+    const list = encodeOperationList(operationsOf(ethOnly))
+    for (const payload of [
+      payloadOf(keccak256('0x01'), list),
+      payloadOf(OPERATIONS_DOMAIN, concat([list, zeroHash])),
+      payloadOf(OPERATIONS_DOMAIN, slice(list, 0, size(list) - 32)),
+      slice(payloadOf(OPERATIONS_DOMAIN, list), 0, 64),
+    ]) {
+      const sent = relayer({})
+      const o = { ...ethOnly, proof: { ...ethOnly.proof, payload } }
+      await expect(connect(o)).rejects.toThrow('does not commit this key')
+      expect(sent).toEqual({})
+    }
+  })
+
+  test('reads the list from the payloads of all platforms', async () => {
+    const session = { attestedData: '0x01', proof: '0x02' } as const
+    const claim = {
+      ceremonyVersion: 1,
+      operationDomain: OPERATIONS_DOMAIN,
+      authorizationNonce: zeroHash,
+      transactionData: encodeOperationList(operationsOf(ethOnly)),
+      idNode: ethOnly.idNode,
+      handleNode: ethOnly.handleNode,
+      proof: '0x03',
+    } as const
+    const modulus = Array.from({ length: 18 }, () => zeroHash) as unknown as OidcProof['modulus']
+    for (const payload of [
+      encodeTlsNotaryProof({ ...claim, tokenSession: session, identitySession: session }),
+      encodeOidcProof({ ...claim, clientIdentifier: '0x04', time: 1n, modulus }),
+    ]) {
+      relayer({ '/v1/quote': [[200, quote(1)]], '/v1/relay': [[202, { id: '0xab' }]] })
+      const o = { ...ethOnly, proof: { ...ethOnly.proof, payload } }
+      await expect(connect(o)).resolves.toMatchObject({ id: '0xab' })
     }
   })
 

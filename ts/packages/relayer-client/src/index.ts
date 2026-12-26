@@ -8,6 +8,7 @@ import {
   ADD_SESSION_DOMAIN,
   AUTHORIZED_MODE,
   authorizedData,
+  BIND_DOMAIN,
   belowQuorumHash,
   bindOperation,
   bindWalletOperation,
@@ -18,8 +19,13 @@ import {
   executeDigest,
   handleEscrowAbi,
   identityRegistryAbi,
+  LINK_IDENTITY_DOMAIN,
   type Operation,
+  OPERATIONS_DOMAIN,
+  RELEASE_IDENTITY_DOMAIN,
+  REMOVE_SESSIONS_DOMAIN,
   type SessionPolicy,
+  WALLET_BIND_DOMAIN,
   walletFactoryAbi,
   walletRegistryAbi,
   walletSalt,
@@ -30,6 +36,7 @@ import {
   type Address,
   CallExecutionError,
   ContractFunctionExecutionError,
+  decodeAbiParameters,
   decodeErrorResult,
   encodeAbiParameters,
   encodeFunctionData,
@@ -37,6 +44,7 @@ import {
   type Hex,
   isAddressEqual,
   keccak256,
+  numberToHex,
   type PublicClient,
   parseAbi,
   parseAbiParameters,
@@ -715,21 +723,53 @@ async function sameFactory(
   return factory
 }
 
-const OPERATION = parseAbiParameters('bytes32 domain, bytes data')
+/// The first fields of every platform's payload.
+const PAYLOAD = parseAbiParameters(
+  '(uint16 ceremonyVersion, bytes32 operationDomain, bytes32 authorizationNonce, bytes transactionData)',
+)
+const OPERATION_LIST = parseAbiParameters('(bytes32 domain, bytes data)[]')
+/// The identity registry's, whose entries name no chain, and the wallets', whose data starts with it.
+const BIND_DOMAINS: Hex[] = [BIND_DOMAIN, WALLET_BIND_DOMAIN]
+const WALLET_DOMAINS: Hex[] = [
+  ADD_SESSION_DOMAIN,
+  LINK_IDENTITY_DOMAIN,
+  REMOVE_SESSIONS_DOMAIN,
+  RELEASE_IDENTITY_DOMAIN,
+]
 
-/// Throws unless `l`'s proof carries each operation that `connectTransactionData`
-/// commits for it; it may carry other chains' and apps' too.
+/// The libID operations that `payload` commits for `chainId`, or none where a
+/// chain would refuse its list.
+function operationsOn(chainId: number, payload: Hex): Operation[] {
+  try {
+    const [{ operationDomain, transactionData }] = decodeAbiParameters(PAYLOAD, payload)
+    const [list] = decodeAbiParameters(OPERATION_LIST, transactionData)
+    const canonical = encodeOperationList(list) === transactionData
+    if (operationDomain !== OPERATIONS_DOMAIN || !canonical) return []
+    const here = numberToHex(chainId, { size: 32 })
+    return list.filter(
+      ({ domain, data }) =>
+        BIND_DOMAINS.includes(domain) || (WALLET_DOMAINS.includes(domain) && data.startsWith(here)),
+    )
+  } catch {
+    return []
+  }
+}
+
+/// Throws unless `l`'s proof carries, for this chain, exactly the operations of
+/// `connectTransactionData`: whoever sees the payload can spend any other first.
 function commits(
   { proof, signer, policy }: Login,
   on: { chainId: number; registry: Address },
   replacement?: Replacement,
 ) {
-  const payload = proof.payload.toLowerCase()
-  const carried = ({ domain, data }: Operation) =>
-    payload.includes(encodeAbiParameters(OPERATION, [domain, data]).slice(2).toLowerCase())
-  if (connectOperations({ ...on, key: signer.key, policy, replacement }).every(carried)) return
-  const { platformId } = proof
-  throw new Error(`the login of ${platformId} does not commit this key, policy and replacement`)
+  const carried = operationsOn(on.chainId, proof.payload)
+  const own = connectOperations({ ...on, key: signer.key, policy, replacement })
+  const has = ({ domain, data }: Operation) =>
+    carried.some((c) => c.domain === domain && c.data === data.toLowerCase())
+  const login = `the login of ${proof.platformId}`
+  if (!own.every(has)) throw new Error(`${login} does not commit this key, policy and replacement`)
+  if (carried.length > own.length)
+    throw new Error(`${login} commits more on this chain than connectTransactionData gives`)
 }
 
 /// The wallet that the logins share, its salt when they create it, and `left`,

@@ -61,7 +61,9 @@ The new key signs the batch, so its policy is admin, which
 `connectTransactionData` checks before anyone logs in. `connect` refuses a
 login whose proof does not carry the operations that `connectTransactionData`
 commits for its `signer`, `policy` and `replacement`, before it shows the login
-to anyone. Operations of other chains or apps may stand beside them.
+to anyone. Operations of other chains or apps may stand beside them, but no
+other wallet operation of this chain and no second bind: whoever sees the login
+could spend that one first.
 
 The wallet is the one the `WalletRegistry` gives the identity (`walletFor`):
 
