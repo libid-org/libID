@@ -332,35 +332,3 @@ preconditions:
   upgrades/deletes never stall. After every committed write that mutates
   storage, a best-effort data-free `'changed'` message is sent over
   `BroadcastChannel('libid-vault:' + name)`.
-
-## 5. Formal Models
-
-The protocol and its cryptography are modeled in
-[`formal/vault/`](https://github.com/libid-org/libID/tree/main/formal/vault).
-
-What one tab does to its own state and to storage is written once, as pure
-functions split where the implementation awaits
-([`protocol.qnt`](https://github.com/libid-org/libID/tree/main/formal/vault/protocol.qnt),
-in [Quint](https://quint-lang.org/)). Two environments then run that same
-protocol, and TLC checks every reachable state of each; a third model covers the
-database connection. An audit kept apart from the protocol watches each step and
-records any violation.
-
-| Spec | Environment | Verified in every reachable state |
-|---|---|---|
-| [`adversary.qnt`](https://github.com/libid-org/libID/tree/main/formal/vault/adversary.qnt) | One tab, while a storage writer may put **any** header and key records in IndexedDB before every step: swaps, partial edits, downgrades, eviction, garbage, replays, and restoring the original, in any order | Nothing is sealed to, written next to, or deleted beside any lock but the pinned one; the pin changes only through the tab's own `wipe()`; `replaced`, `lock()`, and `close()` end the unlocked state and every `unlock()` in flight; `requireProtection` never stores a private key unprotected; an unlocked lock, or one that gets another unlock method, is one the user made |
-| [`vault.qnt`](https://github.com/libid-org/libID/tree/main/formal/vault/vault.qnt) | Two honest tabs, each with one write, one `unlock()`, and one `addUnlockMethod()` in flight, over any number of wipes, re-protects, and reopens | All of the above for both tabs; no stored key is lost, resurrected, or sealed to another header; no keys without a header; no unlock method is lost, resurrected, or left opening another lock, and one always remains |
-| [`connection.qnt`](https://github.com/libid-org/libID/tree/main/formal/vault/connection.qnt) | `Connection` and `openDatabase` under blocked upgrades, version changes, forced closes, and `close()` | No open handle, new store, or waiting caller after `close()`; a transaction still running either commits, and its writer is told so, or is aborted, so a caller told the lock is closed has written nothing |
-
-None of them tells vaults apart: a lock treats the keys of all its vaults alike.
-
-The cryptography of §2.2 and the lock's lifecycle are proved in
-[Tamarin](https://tamarin-prover.com/)
-([`crypto.spthy`](https://github.com/libid-org/libID/tree/main/formal/vault/crypto.spthy))
-against an attacker who controls storage: sealed keys stay secret if either
-P-256 or ML-KEM-768 is broken, keys made after `protect()` stay secret if what
-the unprotected lock held leaks, an unlock method opens only the lock it was
-set up for, and there is no downgrade without `wipe()`. A second model
-([`password.spthy`](https://github.com/libid-org/libID/tree/main/formal/vault/password.spthy))
-shows that a password opens the lock only together with the browser-held key,
-and that what it unlocks is the user's own.
