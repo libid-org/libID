@@ -64,7 +64,7 @@ const KEK_P256_INFO = encode(DOMAIN_KEK_P256)
 const KEK_MLKEM_INFO = encode(DOMAIN_KEK_MLKEM)
 
 /** Has a passkey return its secret for the lock `lockId`. */
-function prfExtension(lockId: Bytes): PrfExtensionInput {
+export function prfExtension(lockId: Bytes): PrfExtensionInput {
   return { prf: { eval: { first: encode(DOMAIN_UNLOCK, lockId) } } }
 }
 
@@ -425,7 +425,7 @@ export function methodAad(
 }
 
 /** Validates that a WebAuthn PRF output is a 32-byte ArrayBuffer/view, imports as HKDF key, and wipes it. */
-async function importPrfSecret(result: unknown): Promise<CryptoKey> {
+export async function importPrfSecret(result: unknown): Promise<CryptoKey> {
   let bytes: Uint8Array
   if (ArrayBuffer.isView(result)) {
     bytes = new Uint8Array(result.buffer, result.byteOffset, result.byteLength)

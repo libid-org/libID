@@ -50,8 +50,9 @@ module protocol {
   /** `URead` checks the header first, when unlocked already or with nothing pinned to ask for.
     * `UPrompt` waits for the user to answer with any unlock method, even one added after the
     * prompt began. `UUnwrap` has found it in storage.
-    * Several passwords can be tried at once. Each is an unlock of its own, and one finishing
-    * looks to the others like `adopt()`, so one at a time covers them. */
+    * Several passwords can be tried at once, and `sign()` can unlock with its prompt. Each is an
+    * unlock of its own, and one finishing looks to the others like `adopt()`, so one at a time
+    * covers them. */
   type UnlockOp =
     | UIdle
     | URead({ live: bool })

@@ -165,6 +165,12 @@ record, and the two stay independent: `delete()` removes the key, and
 `removeUnlockMethod()` the method. Vault asks for PRF whenever it creates a
 passkey, since some authenticators enable it only then.
 
+Such a passkey can sign and unlock with one prompt: with `{ unlock: lock }`,
+`sign()` asks for the PRF output together with the signature. It unlocks the
+lock only after the signature has been verified, and returns the signature only
+if that worked. It takes the `Lock`, so that code with only a `Vault` still
+cannot unlock anything.
+
 The browser is never asked to forget a passkey of a vault: whoever accepts its
 signatures still does after a `wipe()`. This also holds for one that no longer
 does anything in this lock.
@@ -266,8 +272,9 @@ stateDiagram-v2
   (`generate('passkey')`, `add('passkey')`, `sign(passkeyKey, ...)`, `protect()`
   on an unprotected lock, and `unlock()` and `addUnlockMethod()` with cached
   credential ids) calls `navigator.credentials.create/get` synchronously before
-  its first `await`. Only `unlock()` reads storage first, while the object has
-  not yet seen a passkey that unlocks the lock.
+  its first `await`. Only `unlock()`, and `sign()` with `unlock`, read
+  storage first, while the object has not yet seen that the passkey unlocks the
+  lock.
   `Lock.open()` sees what already exists, so this only concerns what another
   tab set up since; calling `state()` beforehand, for example from `onChange()`,
   avoids it.

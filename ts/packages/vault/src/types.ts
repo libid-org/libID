@@ -1,7 +1,9 @@
 import type { Bytes } from './bytes.js'
+import type { Lock } from './lock.js'
 import type { Fields } from './readers.js'
 import type { Open, Seal, WrappingPublicKey } from './seal.js'
 import type { HEADER_VERSION, KEY_VERSION, UNLOCK_METHOD_VERSION } from './versions.js'
+import type { PrfExtensionInput } from './webauthn.js'
 
 /** Header of an unprotected lock: one non-extractable browser key seals every key record. */
 export interface UnprotectedHeader {
@@ -93,6 +95,27 @@ export interface PromptContext {
   readonly rpId: string
   /** Aborted by `Lock.close()`; cancels an open prompt. */
   readonly signal: AbortSignal
+}
+
+/** Has a prompt for a signature unlock the lock as well. */
+export interface AlsoUnlock {
+  /** To ask the passkey for. */
+  readonly extension: PrfExtensionInput
+  /** Unlocks with what the passkey returned for that, once the signature is known to be good. */
+  unlock(result: unknown): Promise<void>
+}
+
+/** What a key type needs to sign. */
+export interface SignContext extends PromptContext {
+  /**
+   * Runs `ask`, which prompts for the passkey `credentialId`, and has it unlock `lock` too, unless
+   * that is unlocked. Starts it before any await if `lock` is known to have the passkey.
+   */
+  unlockWith<T>(
+    lock: Lock,
+    credentialId: Bytes,
+    ask: (signal: AbortSignal, also?: AlsoUnlock) => Promise<T>,
+  ): Promise<T>
 }
 
 /** Request passed to `KeyType.generate`. */
@@ -187,7 +210,7 @@ export interface KeyTypeBase<
     data: Bytes,
     load: () => Promise<StoredKey<Part>>,
     options: SignOpts,
-    context: PromptContext,
+    context: SignContext,
     ref: KeyRef | undefined,
   ): Promise<Sig>
   /** Re-seals the stored key during `protect()`; returns `undefined` when nothing in it is sealed. */

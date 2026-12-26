@@ -2,8 +2,10 @@ import { type Bytes, equalBytes, toBase64Url, wipeBytes } from './bytes.js'
 import type { Connection } from './connection.js'
 import { VaultError, type VaultErrorCode } from './errors.js'
 import {
+  importPrfSecret,
   PROTECTED_KIND,
   presentUnlockPasskey,
+  prfExtension,
   stretchPassword,
   unwrapWrappingKey,
 } from './protection.js'
@@ -19,6 +21,7 @@ import {
 } from './seal.js'
 import { clearAll, putHeader, readHeader } from './storage.js'
 import type {
+  AlsoUnlock,
   HeaderRecord,
   ProtectedHeader,
   StoredUnlockMethod,
@@ -249,6 +252,35 @@ export class Unlock {
     session.throwIfAborted()
   }
 
+  /**
+   * Runs `ask`, which prompts for the passkey `credentialId` to sign with, and has it unlock the
+   * lock too: both, or this throws. Unlocked already, it only runs `ask`. Starts that before any
+   * await when the pinned header has the passkey.
+   */
+  async unlockWith<T>(
+    credentialId: Bytes,
+    ask: (signal: AbortSignal, also?: AlsoUnlock) => Promise<T>,
+  ): Promise<T> {
+    const { session } = this
+    const is = (method: StoredUnlockMethod) =>
+      method.type === 'passkey' && equalBytes(method.credentialId, credentialId)
+    if (!this.#privateKey && !this.#pinned?.methods.some(is)) await this.header(session)
+    session.throwIfAborted()
+    if (this.#privateKey) return ask(this.#connection.signal)
+    if (!this.#pinned) throw notProtected()
+    if (!this.#pinned.methods.some(is)) throw notUnlockedBy('passkey')
+    const answer = await ask(session, {
+      extension: prfExtension(this.#pinned.id),
+      unlock: async (result) => {
+        const secret = result === undefined ? undefined : await importPrfSecret(result)
+        const presented = { is, unlockOnly: false, secret }
+        this.#hold(await this.open(await this.#find(presented, 'passkey', session)), session)
+      },
+    })
+    session.throwIfAborted()
+    return answer
+  }
+
   /** Unwraps the private key with a method the user presented. */
   async open({ lock, method, unlockOnly, secret }: PresentedMethod): Promise<WrappingPrivateKey> {
     const privateKey = await unwrapWrappingKey(secret, lock, method)
@@ -285,15 +317,22 @@ export class Unlock {
       request.type === 'password'
         ? await presentPassword(pinned, request.password)
         : await this.#presentPasskey(pinned, signal)
+    return this.#find(presented, request.type, signal)
+  }
+
+  /** Finds what the user presented among the unlock methods there are by now. */
+  async #find(
+    presented: Presented,
+    type: StoredUnlockMethod['type'],
+    signal: AbortSignal,
+  ): Promise<PresentedMethod> {
     await this.header(signal)
     signal.throwIfAborted()
     // Another context may have changed the methods meanwhile.
     const lock = this.#pinned
     if (!lock) throw notProtected()
     const method = lock.methods.find(presented.is)
-    if (!method) {
-      throw notUnlockedBy(request.type)
-    }
+    if (!method) throw notUnlockedBy(type)
     if (!presented.secret) {
       throw new VaultError('unsupported', 'The authenticator returned no PRF result')
     }

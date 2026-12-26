@@ -479,7 +479,10 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
       const key = await new Vault(v, 'device').generate('ed25519')
       v.lock()
       const locked = await v.state()
-      await v.unlock()
+      const vault = new Vault(v, 'passkeys')
+      const [passkey] = (await vault.list()).keys
+      if (passkey?.type !== 'passkey') throw new Error('No passkey is stored')
+      await vault.sign(passkey, new Uint8Array([1]), { unlock: v }) // Unlocks with the same prompt
       const { bytes } = await new Vault(v, 'device').sign(key, new Uint8Array([1]))
       const methods = (await v.unlockMethods()).length
       await v.wipe()

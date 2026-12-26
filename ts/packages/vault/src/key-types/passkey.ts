@@ -10,10 +10,11 @@ import {
   toBase64Url,
 } from '../bytes.js'
 import { VaultError } from '../errors.js'
+import type { Lock } from '../lock.js'
 import { isP256Spki, P256_SPKI_PREFIX, p256PointToSpki } from '../p256-spki.js'
 import { corrupted, readMinBytes } from '../readers.js'
 import { randomBytes } from '../seal.js'
-import type { KeyType, NewKey, PresentedKey, PromptContext } from '../types.js'
+import type { AlsoUnlock, KeyType, NewKey, PresentedKey, PromptContext } from '../types.js'
 import {
   creationOptions,
   isRpId,
@@ -24,7 +25,9 @@ import {
   noUserVerification,
   prompt,
   readCreatedCredential,
+  readPrfExtension,
   secondPrompt,
+  wipePrfResult,
 } from '../webauthn.js'
 import { parsePrehashed } from './prehashed.js'
 
@@ -57,6 +60,12 @@ export interface PasskeySignOptions {
    * `SHA-256(data)`.
    */
   readonly prehashed?: boolean
+  /**
+   * The lock of the vault, to unlock with the same prompt. The passkey must be one of its unlock
+   * methods. If either fails, there is no signature and the lock stays locked. An unlocked one
+   * changes nothing.
+   */
+  readonly unlock?: Lock
 }
 
 /** WebAuthn ES256 assertion returned by signing with a passkey key (`signature` is ASN.1 DER). */
@@ -106,7 +115,14 @@ export const passkey: PasskeyKeyType = {
     return { identity: copyBytes(credentialId), rpId }
   },
   info: passkeyPart,
-  parseSignOptions: (options, data) => parsePrehashed('passkey', options, data),
+  parseSignOptions(options, data) {
+    if (typeof options !== 'object' || options === null || Array.isArray(options)) {
+      return parsePrehashed('passkey', options, data)
+    }
+    const { unlock, ...others } = options as PasskeySignOptions
+    const parsed = parsePrehashed('passkey', others, data)
+    return unlock === undefined ? parsed : { ...parsed, unlock }
+  },
 
   async generate({ vault, label = DEFAULT_PASSKEY_NAME, appData, rpId, signal }) {
     const publicKey = creationOptions({
@@ -123,12 +139,12 @@ export const passkey: PasskeyKeyType = {
     return newPasskeyKey(created.publicKey(), { credentialId, rpId, appData })
   },
 
-  async sign(data, load, options, { signal: closing }, ref) {
+  async sign(data, load, options, { signal: closing, unlockWith }, ref) {
     // Always there, from `readRef()`.
     const { identity: credentialId, rpId } = ref!
     const challenge = options?.prehashed === true ? data : sha256(data)
-    const assertion = readAssertion(
-      await prompt(
+    const ask = async (signal: AbortSignal, also?: AlsoUnlock): Promise<PasskeySignature> => {
+      const answer = await prompt(
         (signal) =>
           navigator.credentials.get({
             publicKey: {
@@ -136,30 +152,43 @@ export const passkey: PasskeyKeyType = {
               challenge,
               allowCredentials: [{ type: 'public-key', id: credentialId }],
               userVerification: 'required',
+              ...(also && {
+                extensions: also.extension as unknown as AuthenticationExtensionsClientInputs,
+              }),
             },
             signal,
           }),
-        closing,
-      ),
-    )
-    const { record } = await load()
-    const fault = checkAssertion(
-      assertion,
-      record.credentialId,
-      challenge,
-      record.rpId,
-      `Key ${record.id}`,
-    )
-    if (fault !== undefined) throw corrupted(`key ${record.id}: ${fault}`)
-    if (!verifyAssertion(assertion, record.publicKey)) {
-      throw corrupted(`key ${record.id} does not match its public key`)
+        signal,
+      )
+      const prf: unknown =
+        answer instanceof PublicKeyCredential ? readPrfExtension(answer)?.results?.first : undefined
+      try {
+        const assertion = readAssertion(answer)
+        const { record } = await load()
+        const fault = checkAssertion(
+          assertion,
+          record.credentialId,
+          challenge,
+          record.rpId,
+          `Key ${record.id}`,
+        )
+        if (fault !== undefined) throw corrupted(`key ${record.id}: ${fault}`)
+        if (!verifyAssertion(assertion, record.publicKey)) {
+          throw corrupted(`key ${record.id} does not match its public key`)
+        }
+        const { authenticatorData, clientDataJSON, signature, userHandle } = assertion
+        // An authenticator that was given the credential id may leave the user handle out.
+        if (userHandle?.byteLength && !carries(userHandle, record.appData)) {
+          throw corrupted(`key ${record.id} does not match the app data in its passkey`)
+        }
+        await also?.unlock(prf)
+        return { authenticatorData, clientDataJSON, signature }
+      } finally {
+        wipePrfResult(prf)
+      }
     }
-    const { authenticatorData, clientDataJSON, signature, userHandle } = assertion
-    // An authenticator that was given the credential id may leave the user handle out.
-    if (userHandle?.byteLength && !carries(userHandle, record.appData)) {
-      throw corrupted(`key ${record.id} does not match the app data in its passkey`)
-    }
-    return { authenticatorData, clientDataJSON, signature }
+    if (options?.unlock === undefined) return ask(closing)
+    return unlockWith(options.unlock, credentialId, ask)
   },
 
   reseal: async () => undefined,

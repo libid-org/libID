@@ -2,7 +2,7 @@ import { p256 } from '@noble/curves/nist.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { concatBytes, copyBytes, equalBytes, toBase64Url } from './bytes.js'
-import { type KeyInfo, Lock, type UnlockMethod, Vault } from './index.js'
+import { type KeyInfo, Lock, type Signature, type UnlockMethod, Vault } from './index.js'
 import { P256_SPKI_PREFIX } from './p256-spki.js'
 import {
   FakeWebAuthn,
@@ -36,13 +36,16 @@ describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
   const prompts = () => webauthn.createCalls + webauthn.getCalls
   const last = () => webauthn.credentials.at(-1)!
 
-  /** Signs a digest with `key`, and verifies it without this package, as a contract would. */
+  /** Signs a digest with `key`, and verifies it. */
   async function signs(lock: Lock, key: KeyInfo<'passkey'>): Promise<boolean> {
-    const { authenticatorData, clientDataJSON, signature } = await new Vault(lock, VAULT).sign(
-      key,
-      DIGEST,
-      { prehashed: true },
-    )
+    return verifies(key, await new Vault(lock, VAULT).sign(key, DIGEST, { prehashed: true }))
+  }
+
+  /** Verifies a signature of `DIGEST` without this package, as a contract would. */
+  function verifies(
+    key: KeyInfo<'passkey'>,
+    { authenticatorData, clientDataJSON, signature }: Signature<'passkey'>,
+  ): boolean {
     const { challenge } = JSON.parse(new TextDecoder().decode(clientDataJSON))
     expect(challenge).toBe(toBase64Url(DIGEST))
     const point = key.publicKey.subarray(P256_SPKI_PREFIX.byteLength)
@@ -132,6 +135,99 @@ describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
     await rejects('cancelled')
     expect(webauthn.forgotten).toEqual([])
     lock.close()
+  })
+
+  it('signs and unlocks the lock with one prompt', async () => {
+    const name = uniqueDbName('sign-unlock')
+    const first = await Lock.open({ name })
+    const key = await new Vault(first, VAULT).generate('passkey', { appData: ACCOUNT })
+    const device = await new Vault(first, 'app').generate('ed25519')
+    await first.protect(using(key))
+    first.close()
+
+    const lock = await Lock.open({ name })
+    const vault = new Vault(lock, VAULT)
+    const app = new Vault(lock, 'app')
+    await expect(app.sign(device, DIGEST)).rejects.toMatchObject({ code: 'locked' })
+    const get = vi.spyOn(navigator.credentials, 'get')
+    const signing = vault.sign(key, DIGEST, { prehashed: true, unlock: lock })
+    expect(get).toHaveBeenCalledTimes(1) // Before any await, so within the user gesture
+    expect(verifies(key, await signing)).toBe(true)
+    expect(await lock.state()).toBe('unlocked')
+    await app.sign(device, DIGEST) // In another vault of the lock
+    expect(get).toHaveBeenCalledTimes(1)
+
+    // Unlocked already, it just signs, and asks for no secret
+    await vault.sign(key, DIGEST, { unlock: lock })
+    expect(get.mock.calls.map(([options]) => 'extensions' in options!.publicKey!)).toEqual([
+      true,
+      false,
+    ])
+    // Without the option, or after lock(), nothing is unlocked
+    lock.lock()
+    await vault.sign(key, DIGEST)
+    expect(await lock.state()).toBe('locked')
+    lock.close()
+  })
+
+  it('neither signs nor unlocks if one of them fails', async () => {
+    const name = uniqueDbName('sign-unlock-fails')
+    const lock = await Lock.open({ name })
+    const vault = new Vault(lock, VAULT)
+    const key = await vault.generate('passkey')
+    const both = () => vault.sign(key, DIGEST, { unlock: lock })
+    const get = vi.spyOn(navigator.credentials, 'get')
+
+    // Before any prompt: nothing to unlock, a passkey that does not, and no lock of this vault
+    await expect(both()).rejects.toMatchObject({ code: 'unprotected' })
+    await lock.protect(HORSE)
+    lock.lock()
+    await expect(both()).rejects.toMatchObject({ code: 'not-found' })
+    const other = await Lock.open({ name })
+    for (const unlock of [other, {}, null, true]) {
+      const options = { unlock: unlock as Lock }
+      await expect(vault.sign(key, DIGEST, options)).rejects.toThrow(TypeError)
+    }
+    expect(get).not.toHaveBeenCalled()
+
+    // Another tab has it unlock the lock meanwhile
+    await other.addUnlockMethod(HORSE, using(key))
+    await both()
+    expect(await lock.state()).toBe('unlocked')
+    lock.lock()
+
+    const fails = async (code: string) => {
+      await expect(both()).rejects.toMatchObject({ code })
+      expect(await lock.state()).toBe('locked')
+    }
+    webauthn.config.prfMode = 'unsupported'
+    await fails('unsupported')
+    webauthn.config.prfMode = 'inline'
+    // The signature is not one of the stored key
+    const record = (await readRawKey(name, VAULT, key.id)) as object
+    const { publicKey } = await new Vault(other, 'elsewhere').generate('passkey')
+    await putRawKey(name, { ...record, publicKey })
+    await fails('corrupted')
+    await putRawKey(name, record)
+    // The passkey stops unlocking the lock while it is asked for
+    const [password, passkey] = await other.unlockMethods()
+    await other.unlock(HORSE)
+    let removing: Promise<void> | undefined
+    webauthn.config.onGet = () => {
+      removing = other.removeUnlockMethod(passkey!.id)
+    }
+    await fails('not-found')
+    await removing
+    expect(await lock.unlockMethods()).toEqual([password])
+    webauthn.config.onGet = undefined
+    await other.addUnlockMethod(HORSE, using(key))
+    await lock.state()
+
+    webauthn.config.onGet = () => lock.lock()
+    await fails('cancelled')
+    webauthn.config.onGet = () => queueMicrotask(() => lock.close())
+    await expect(both()).rejects.toMatchObject({ name: 'InvalidStateError' })
+    other.close()
   })
 
   it('adds one next to a password, and does not add it twice', async () => {

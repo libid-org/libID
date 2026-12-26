@@ -35,7 +35,7 @@ import {
   parseSameKey,
   putHeader,
 } from './storage.js'
-import type { KeyRecord, NewKey, StoredKey } from './types.js'
+import type { KeyRecord, NewKey, SignContext, StoredKey } from './types.js'
 import type { Unlock } from './unlock.js'
 
 const ADD_FAILED = 'The browser failed to add the presented key'
@@ -154,7 +154,7 @@ export class Vault {
    * Signs `data` with `key`. Private key material never leaves the lock; the produced
    * signature is verified under the stored public key before being returned. A key stored in the
    * lock signs only once the lock is protected (`unprotected`) and unlocked (`locked`); a passkey
-   * asks the user itself.
+   * asks the user itself, and with `unlock` that one prompt unlocks the lock too.
    */
   async sign<K extends KeyInfo>(
     key: K,
@@ -182,7 +182,17 @@ export class Vault {
       }
       return stored
     }
-    const context = { rpId: this.#unlock.rpId, signal }
+    const context: SignContext = {
+      rpId: this.#unlock.rpId,
+      signal,
+      unlockWith: (lock, credentialId, ask) => {
+        // Whoever has only the vault must not be able to unlock it.
+        if (!(lock instanceof Lock) || internalsOf(lock).unlock !== this.#unlock) {
+          throw new TypeError('unlock must be the lock of this vault')
+        }
+        return this.#unlock.unlockWith(credentialId, ask)
+      },
+    }
     const signature = await kind.sign(message, load, parsedOptions, context, ref)
     signal.throwIfAborted()
     return { ...signature, type } as Signature<K['type']>
