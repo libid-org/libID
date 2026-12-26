@@ -192,10 +192,10 @@ export class IdentityElsewhere extends Error {
 }
 
 /// `wallet` is not the first one of any of the logins' accounts, or that account
-/// has used its next one, or the page expects another: `Connect.wallet` confirms
-/// it. Until then the login's payload goes to nobody:
-/// the owner of a wallet the account was tricked into could take the handle, and
-/// what waits for it, with the payload alone.
+/// has used its next one, or it is a `replacement` that had a session, or the
+/// page expects another: `Connect.wallet` confirms it. Until then the login's
+/// payload goes to nobody: the owner of a wallet the account was tricked into
+/// could take the handle, and what waits for it, with the payload alone.
 export class WalletUnconfirmed extends Error {
   override readonly name = 'WalletUnconfirmed'
   constructor(readonly wallet: Address) {
@@ -398,7 +398,7 @@ export type Replacement = { salt: bigint; wallet: Address }
 /// The `replacement` of a login by a user who lost their wallet: their first one
 /// that never had a session, so that nobody holds a key of it. With `salt`, the
 /// wallet there, whoever holds its keys: the way back to one the user knows,
-/// after a phished login moved them off it.
+/// after a phished login moved them off it. `Connect.wallet` then names it too.
 export async function replacementWallet(o: {
   client: PublicClient
   registry: Address
@@ -437,9 +437,10 @@ export type Connect = Login & {
   /// with a key of its own.
   more?: readonly Login[]
   /// The wallet the page expects: needed for one that is not the first of any of
-  /// the logins' accounts, after `WalletUnconfirmed`.
+  /// the logins' accounts, and for a `replacement` that had a session, after
+  /// `WalletUnconfirmed`.
   wallet?: Address
-  /// The one the login names.
+  /// The one the login names. One that had a session needs `wallet` too.
   replacement?: Replacement
   identityRegistry: Address
   escrow: Address
@@ -806,6 +807,10 @@ async function sharedWallet(
     : await genesisOf(client, factory, entries[0])
   if (!genesis || (replacement && genesis !== identity)) throw new IdentityElsewhere(entries[0])
   const left = replacement && entries[0]
+  // Used, maybe since the page chose it: someone may hold a key of it, and can add any other.
+  if (replacement && !o.wallet && (await hadSession(client, wallet))) {
+    throw new WalletUnconfirmed(wallet)
+  }
   const known = o.wallet ?? replacement?.wallet
   if (known) {
     if (!isAddressEqual(known, wallet)) throw new WalletUnconfirmed(wallet)

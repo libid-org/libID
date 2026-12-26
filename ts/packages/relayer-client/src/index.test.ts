@@ -1660,6 +1660,32 @@ describe('connect to the next salt, leaving a lost wallet', () => {
     expect(await chosen(2, 0n)).toEqual({ salt: 0n, wallet: a(40) })
   })
 
+  test('needs the page to confirm one that got a session since it was chosen', async () => {
+    const used = { ...lost(LOST), hadSession: (at: Address) => at === NEXT }
+    const o = reading(proved({ ...ethOnly, replacement: next }, next), used)
+    const seen: string[] = []
+    const sent = relayer({ '/v1/quote': [[200, quote(1)]], '/v1/relay': [[202, { id: '0xab' }]] })
+    const refused = await connect(watched(o, seen)).catch((e) => e)
+    expect(refused).toBeInstanceOf(WalletUnconfirmed)
+    expect([refused.wallet, sent, seen]).toEqual([NEXT, {}, []])
+    await expect(connect({ ...o, wallet: NEXT })).resolves.toMatchObject({ id: '0xab' })
+  })
+
+  test('says that an earlier connect moved to it only once the page names it', async () => {
+    const landed = {
+      ...{ walletFor: NEXT, walletAddress: lost(LOST).walletAddress },
+      genesisIdentity: [ethOnly.proof.platformId, ethOnly.idNode, next.salt],
+      ...{ hadSession: (at: Address) => at === NEXT, sessionOf: { identity: ID } },
+    }
+    const o = proved({ ...ethOnly, client: existingWallet(ETHER), replacement: next }, next)
+    const sent = relayer({})
+    const again = reading(o, landed)
+    // Whoever holds a key of it can add the user's.
+    await expect(connect(again)).rejects.toBeInstanceOf(WalletUnconfirmed)
+    await expect(connect({ ...again, wallet: NEXT })).rejects.toBeInstanceOf(AlreadyConnected)
+    expect(sent).toEqual({})
+  })
+
   test("creates it, and takes a handle that is free or the lost wallet's, on any network", async () => {
     const before = { walletRegistry: () => failedRead(REVERTS) }
     for (const holder of [LOST, zeroAddress]) {
@@ -1819,12 +1845,14 @@ describe('connect to the next salt, leaving a lost wallet', () => {
     const reads = {
       ...lost(LOST),
       walletFor: (_: Hex, idNode: Hex) => (idNode === second ? NEXT : LOST),
+      hadSession: true,
       idBinding: (idNode: Hex) => (idNode === second ? [zeroAddress, 0n] : [NEXT, 1n]),
       handleBinding: [NEXT, 1n],
       walletRegistry: () => failedRead(REVERTS),
     }
     const sent = relayer({ '/v1/quote': [[200, quote(1)]], '/v1/relay': [[202, { id: '0xab' }]] })
-    const rich = { client: existingWallet(ETHER), replacement: next, more: [github] }
+    const back = { replacement: next, wallet: NEXT, more: [github] }
+    const rich = { client: existingWallet(ETHER), ...back }
     const o = proved({ ...ethOnly, ...rich }, next)
     const done = await connect(reading(o, reads))
     expect(done).toMatchObject({ wallet: NEXT, created: false, handle: 'linked' })

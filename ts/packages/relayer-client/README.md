@@ -81,9 +81,11 @@ of its own wallets, past the first one's threshold, with the thief's key there.
 So `connect` throws `WalletUnconfirmed { wallet }`, unless that is the first
 wallet of one of the logins' accounts. It throws it for the first one too once
 that account has used its next wallet, at salt 1: the person may have left the
-first one, and a phished login brought it back. Ask the user whether `wallet` is
-theirs, and only then call again with `wallet` set to it. Until then `connect`
-has shown the login's payload to nobody, the RPC node included.
+first one, and a phished login brought it back. And it throws it for a
+`replacement`, below, that had a session: someone may hold a key of it. Ask the
+user whether `wallet` is theirs, and only then call again with `wallet` set to
+it. Until then `connect` has shown the login's payload to nobody, the RPC node
+included.
 A page that knows the user's wallet sets `wallet` from the start, and any other
 one is refused.
 
@@ -202,8 +204,9 @@ const replacement = await replacementWallet({ client, registry, platformId, idNo
 ```
 
 When `replacement.wallet` is the `wallet` of the error, ask for a login that
-commits it, as in "Leaving a lost wallet", and pass it to `connect`. When it is
-not, the login would move the user to it: ask them for ETH instead.
+commits it, as in "Leaving a lost wallet", and pass it to `connect`, with
+`wallet` set to it too, as it may be in use. When it is not, the login would
+move the user to it: ask them for ETH instead.
 
 ### Other networks
 
@@ -260,8 +263,15 @@ names a wallet that another account opened, or a contract that is no wallet,
 
 With `salt`, `replacementWallet` returns the wallet there, whoever holds its
 keys. Use it only to go back to a wallet the user knows, after a phished login
-moved them off it; without `salt` they would start another, empty one. The first
-wallet's salt is `0n`. A later wallet's is the third value its
+moved them off it; without `salt` they would start another, empty one. Set
+`wallet` to that wallet too, or `connect` throws `WalletUnconfirmed`: a
+`replacement` that had a session needs it. If the page gave no `salt`, the
+wallet was used after the page chose it: by an earlier `connect` whose answer
+was lost, or by someone else. Ask the user. If it is theirs, call again with
+`wallet`, which is `AlreadyConnected` when that `connect` landed. If not, call
+`replacementWallet` again and ask for a new login.
+
+The first wallet's salt is `0n`. A later wallet's is the third value its
 `genesisIdentity()` returns. Its address is the ID's holder, `idBinding(idNode)`
 of the `IdentityRegistry`, unless the phished login took that link too: then try
 `1n` and up, and have the user recognise the address.
