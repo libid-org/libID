@@ -48,6 +48,19 @@
 - For UI changes, review affected views at narrow and wide widths and preserve
   keyboard access, visible focus, readable contrast, navigation, and assets.
 
+## Formal verification
+
+- Formal models live in `formal/`, one folder per topic, and are not run in CI;
+  see `formal/README.md` for prover selection and the README of each folder for
+  reproduction commands.
+- Update and re-run the affected prover(s) only when changing core protocol
+  security properties (`SP-*`), trust assumptions (`ASM-*`), cross-origin
+  authentication/continuity flows, or adding a new platform profile or carrier.
+- Do not expand external shadow models for ordinary implementation, UI,
+  caching, telemetry, or performance changes that preserve the modeled spec
+  contract; keep `formal/` focused on core protocol invariants with explicit
+  out-of-scope boundaries.
+
 ## Pull requests and releases
 
 - Unless the user explicitly asks otherwise, work on a focused, short-lived
