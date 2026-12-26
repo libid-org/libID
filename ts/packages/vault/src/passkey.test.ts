@@ -2,7 +2,7 @@ import { p256 } from '@noble/curves/nist.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { concatBytes, equalBytes, toBase64Url } from './bytes.js'
-import { Lock } from './index.js'
+import { Lock, Vault } from './index.js'
 import { publicKeyCandidates, sharedPublicKey } from './key-types/passkey.js'
 import { P256_SPKI_PREFIX, p256PointToSpki } from './p256-spki.js'
 import {
@@ -30,7 +30,7 @@ describe('Passkey keys: multi-passkey, UV verification, and fresh-device recover
 
   it('supports adding multiple passkey keys to one vault and signing with independent P-256 verification', async () => {
     const lock = await Lock.open({ name: uniqueDbName('multi-passkey') })
-    const vault = lock.vault('https://app.example')
+    const vault = new Vault(lock, 'https://app.example')
 
     // Prompt starts synchronously before first await
     const p1 = vault.generate('passkey', { label: 'Laptop' })
@@ -69,7 +69,7 @@ describe('Passkey keys: multi-passkey, UV verification, and fresh-device recover
 
   it('signs a prehashed digest as the challenge itself', async () => {
     const lock = await Lock.open({ name: uniqueDbName('passkey-prehashed') })
-    const vault = lock.vault('app')
+    const vault = new Vault(lock, 'app')
     const key = await vault.generate('passkey')
     const digest = sha256(new TextEncoder().encode('user operation'))
     const challenge = async (options?: { prehashed: boolean }) => {
@@ -97,12 +97,14 @@ describe('Passkey keys: multi-passkey, UV verification, and fresh-device recover
   it('adopts an existing passkey on a fresh device via 2-signature key recovery with identical id and publicKey', async () => {
     const vaultName = 'https://wallet.example'
     const device1 = await Lock.open({ name: uniqueDbName('device-1') })
-    const original = await device1.vault(vaultName).generate('passkey', { label: 'Roaming Key' })
+    const original = await new Vault(device1, vaultName).generate('passkey', {
+      label: 'Roaming Key',
+    })
     device1.close()
 
     // Fresh device with a completely empty IndexedDB
     const device2 = await Lock.open({ name: uniqueDbName('device-2') })
-    const vault2 = device2.vault(vaultName)
+    const vault2 = new Vault(device2, vaultName)
     expect((await vault2.list()).keys).toEqual([])
 
     const getsBefore = webauthn.getCalls
@@ -125,7 +127,7 @@ describe('Passkey keys: multi-passkey, UV verification, and fresh-device recover
     expect(again.label).toBe('Recovered')
 
     // Presenting a passkey belonging to another vault fails with `not-found`
-    await expect(device2.vault('https://other.example').add('passkey')).rejects.toMatchObject({
+    await expect(new Vault(device2, 'https://other.example').add('passkey')).rejects.toMatchObject({
       code: 'not-found',
       retryable: false,
     })
@@ -140,21 +142,21 @@ describe('Passkey keys: multi-passkey, UV verification, and fresh-device recover
     const dbName = uniqueDbName('concurrent-add')
     const vaultName = 'https://app.example'
     const seedLock = await Lock.open({ name: uniqueDbName('seed') })
-    const original = await seedLock.vault(vaultName).generate('passkey')
+    const original = await new Vault(seedLock, vaultName).generate('passkey')
     seedLock.close()
 
     const tab1 = await Lock.open({ name: dbName })
     const tab2 = await Lock.open({ name: dbName })
     const [a, b] = await Promise.all([
-      tab1.vault(vaultName).add('passkey', { label: 'Tab 1' }),
-      tab2.vault(vaultName).add('passkey', { label: 'Tab 2' }),
+      new Vault(tab1, vaultName).add('passkey', { label: 'Tab 1' }),
+      new Vault(tab2, vaultName).add('passkey', { label: 'Tab 2' }),
     ])
 
     expect(a.id).toBe(original.id)
     expect(b.id).toBe(original.id)
     expect(equalBytes(a.publicKey, original.publicKey)).toBe(true)
     expect(equalBytes(b.publicKey, original.publicKey)).toBe(true)
-    expect((await tab1.vault(vaultName).list()).keys).toHaveLength(1)
+    expect((await new Vault(tab1, vaultName).list()).keys).toHaveLength(1)
 
     tab1.close()
     tab2.close()
@@ -163,7 +165,7 @@ describe('Passkey keys: multi-passkey, UV verification, and fresh-device recover
   it('enforces user verification on create and sign, catches swapped passkey publicKey on add, and classifies lost passkeys', async () => {
     const dbName = uniqueDbName('uv-check')
     const lock = await Lock.open({ name: dbName })
-    const vault = lock.vault('app')
+    const vault = new Vault(lock, 'app')
 
     // Missing UV on generate('passkey') -> unsupported
     webauthn.config.userVerified = false
@@ -281,7 +283,7 @@ describe('Passkey keys: multi-passkey, UV verification, and fresh-device recover
 
   it('requires user verification and a fresh challenge in every prompt, and names passkeys by label', async () => {
     const lock = await Lock.open({ name: uniqueDbName('prompt-options') })
-    const vault = lock.vault('app')
+    const vault = new Vault(lock, 'app')
     const create = vi.spyOn(navigator.credentials, 'create')
     const get = vi.spyOn(navigator.credentials, 'get')
     webauthn.config.prfMode = 'two-step'
@@ -312,8 +314,8 @@ describe('Passkey keys: multi-passkey, UV verification, and fresh-device recover
   it('refuses to generate a passkey whose credential id is taken', async () => {
     const lock = await Lock.open({ name: uniqueDbName('id-taken') })
     webauthn.config.rawIdOverride = new Uint8Array(16).fill(3)
-    await lock.vault('app').generate('passkey')
-    await expect(lock.vault('app').generate('passkey')).rejects.toMatchObject({
+    await new Vault(lock, 'app').generate('passkey')
+    await expect(new Vault(lock, 'app').generate('passkey')).rejects.toMatchObject({
       code: 'unavailable',
     })
     lock.close()

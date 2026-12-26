@@ -18,10 +18,10 @@ Browser-native private-key vault over IndexedDB with passkey or password protect
 
 ```ts
 import { keccak_256 } from '@noble/hashes/sha3.js'
-import { Lock } from '@libid/vault'
+import { Lock, Vault } from '@libid/vault'
 
 const lock = await Lock.open()
-const vault = lock.vault('wallet') // more vaults may share the lock
+const vault = new Vault(lock, 'wallet') // more vaults may share the lock
 
 // Check once on load (outside click handlers so user gestures stay intact) whether to offer a
 // passkey first. Offer a password either way: the user can decline the passkey.

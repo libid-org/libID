@@ -4,6 +4,7 @@ import { Connection } from './connection.js'
 import { VaultError } from './errors.js'
 import { newPasskeyKey, type PasskeyPart, presentPasskey } from './key-types/passkey.js'
 import type { KeyTypeName } from './key-types.js'
+import { type KeyInfo, keyInfo, readPresented } from './keys.js'
 import { protectedError, protectLock } from './protect.js'
 import {
   createUnlockPasskey,
@@ -17,13 +18,12 @@ import {
   rewrapPrivateKey,
   type UnlockSecret,
 } from './protection.js'
-import { createKeyRecord, isVaultName, MAX_VAULT_NAME_LENGTH, passkeyIds } from './records.js'
+import { createKeyRecord, passkeyIds } from './records.js'
 import { randomBytes } from './seal.js'
 import { getKeyRecord } from './storage.js'
 import type { KeyRecord, PasskeyIdentity, StoredUnlockMethod } from './types.js'
 import { Unlock } from './unlock.js'
 import { readUnlockMethod, type UnlockMethod, type UnlockRequest } from './unlock-method.js'
-import { type KeyInfo, keyInfo, readPresented, Vault } from './vault.js'
 import { forgetCredential, isRpId, prompt, secondPrompt } from './webauthn.js'
 
 export interface OpenOptions {
@@ -67,6 +67,15 @@ export type UnlockMethodInfo = {
 /** What this browsing context can do with a lock: `empty` has no keys yet either. */
 export type LockState = 'empty' | 'unprotected' | 'locked' | 'unlocked'
 
+interface LockInternals {
+  readonly connection: Connection
+  readonly changes: Changes
+  readonly unlock: Unlock
+}
+
+/** What a `Vault` works with. The package does not export it, so that apps cannot get at it. */
+export let internalsOf: (lock: Lock) => LockInternals
+
 /**
  * Opens and closes the vaults behind it, all at once. One IndexedDB database holds the lock and the
  * keys of its vaults. They are encrypted under a non-extractable browser key until the lock is
@@ -84,6 +93,14 @@ export class Lock {
   readonly #connection: Connection
   readonly #changes: Changes
   readonly #unlock: Unlock
+
+  static {
+    internalsOf = (lock) => ({
+      connection: lock.#connection,
+      changes: lock.#changes,
+      unlock: lock.#unlock,
+    })
+  }
 
   private constructor(connection: Connection, changes: Changes, unlock: Unlock) {
     this.#connection = connection
@@ -127,22 +144,6 @@ export class Lock {
    */
   static hasDevicePasskey(): Promise<boolean> {
     return hasDevicePasskey()
-  }
-
-  /**
-   * Returns the vault `name` behind this lock, which need not hold any key yet. Synchronous, without
-   * I/O. A well-formed string of 1 to 1024 UTF-16 code units, chosen for good and the same on every
-   * device: key ids and passkeys carry a hash of it. Apps that share an `rpId` need different names,
-   * or `add()` takes a passkey of one for a key of the other.
-   */
-  vault(name: string): Vault {
-    if (!isVaultName(name)) {
-      throw new TypeError(
-        `A vault name must be a well-formed string of 1 to ${MAX_VAULT_NAME_LENGTH} UTF-16 code units`,
-      )
-    }
-    this.#connection.signal.throwIfAborted()
-    return new Vault(name, this.#connection, this.#changes, this.#unlock)
   }
 
   /** Returns whether the lock is protected, and unlocked in this context. Never prompts. */

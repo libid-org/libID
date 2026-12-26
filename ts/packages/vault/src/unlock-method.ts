@@ -1,6 +1,6 @@
 import { type Bytes, copyBytes, encodeUtf8, isUint8Array } from './bytes.js'
+import { type AddOptions, type GenerateOptions, readKeyOptions } from './keys.js'
 import { isVaultName } from './records.js'
-import { type AddOptions, type GenerateOptions, readKeyOptions } from './vault.js'
 
 /** Which vault an unlock passkey is a signing key in. */
 export type UnlockPasskeyKey = { readonly vault: string } & (

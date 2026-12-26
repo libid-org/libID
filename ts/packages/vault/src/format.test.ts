@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { copyBytes, isUint8Array, toBase64Url } from './bytes.js'
-import { type KeyInfo, Lock, type UnlockMethod } from './index.js'
+import { type KeyInfo, Lock, type UnlockMethod, Vault } from './index.js'
 import { keyTypes } from './key-types.js'
 import {
   FakeWebAuthn,
@@ -60,7 +60,7 @@ async function revive(value: unknown): Promise<unknown> {
 async function store(protect: boolean): Promise<Fixture['locks']['protected']> {
   const name = uniqueDbName('fixture')
   const lock = await Lock.open({ name })
-  const vault = lock.vault(VAULT)
+  const vault = new Vault(lock, VAULT)
   for (const type of Object.keys(keyTypes) as (keyof typeof keyTypes)[]) {
     await (type === 'passkey'
       ? vault.generate(type, { label: type, appData: APP_DATA })
@@ -138,7 +138,7 @@ describe('Locks stored by earlier builds', { timeout: 30_000 }, () => {
 
     const lock = await Lock.open()
     expect(await indexedDB.databases()).toContainEqual({ name: 'vault', version: 1 })
-    lock.vault('\u00fc'.repeat(1024))
+    new Vault(lock, '\u00fc'.repeat(1024))
     lock.close()
   })
 
@@ -155,7 +155,7 @@ describe('Locks stored by earlier builds', { timeout: 30_000 }, () => {
 
   /** Signs with every key there is, which also verifies that it is still the same key. */
   async function expectAllSign(lock: Lock, stored: StoredKey[]): Promise<void> {
-    const vault = lock.vault(VAULT)
+    const vault = new Vault(lock, VAULT)
     const { keys, unreadable } = await vault.list()
     expect(unreadable).toEqual([])
     expect(keys.map(({ id }) => id).sort()).toEqual(stored.map(({ id }) => id).sort())
@@ -197,7 +197,7 @@ describe('Locks stored by earlier builds', { timeout: 30_000 }, () => {
     const stored = await restore('protected')
     webauthn.config.forceCredentialId = webauthn.credentials.at(-2)!.id
     const lock = await Lock.open({ name: 'another-device' })
-    const key = await lock.vault(VAULT).add('passkey')
+    const key = await new Vault(lock, VAULT).add('passkey')
     expect(stored.map(({ id }) => id)).toContain(key.id)
     expect(toBase64Url(key.appData!)).toBe(toBase64Url(APP_DATA))
     lock.close()

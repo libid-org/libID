@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { Lock } from './index.js'
+import { Lock, Vault } from './index.js'
 import { FakeWebAuthn, installFakeIndexedDb, uniqueDbName } from './test-helpers.js'
 
 const wiped = vi.hoisted(() => [] as Uint8Array[])
@@ -131,7 +131,7 @@ describe('Zeroing of secrets', () => {
 
   it('zeroes decrypted private keys after sign() and protect()', async () => {
     const lock = await Lock.open({ name: uniqueDbName('wipe-decrypted') })
-    const vault = lock.vault('app')
+    const vault = new Vault(lock, 'app')
     const decrypted: Uint8Array[] = []
     const { decrypt } = crypto.subtle
     const spy = vi.spyOn(crypto.subtle, 'decrypt').mockImplementation(async (...args) => {
@@ -213,7 +213,7 @@ describe('Zeroing of secrets', () => {
 
   it('zeroes generated private keys and the ML-KEM shared secret', async () => {
     const lock = await Lock.open({ name: uniqueDbName('wipe-keys') })
-    const vault = lock.vault('app')
+    const vault = new Vault(lock, 'app')
     // 32 bytes each: the secp256k1 scalar and the ML-DSA seed
     const signed = async (type: 'secp256k1' | 'ml-dsa-65') => {
       const key = await vault.generate(type)

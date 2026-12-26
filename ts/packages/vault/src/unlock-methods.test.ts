@@ -4,7 +4,7 @@ import { sha256 } from '@noble/hashes/sha2.js'
 import { ml_kem768 } from '@noble/post-quantum/ml-kem.js'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { copyBytes, encode, toBase64Url } from './bytes.js'
-import { Lock, type UnlockMethod } from './index.js'
+import { Lock, type UnlockMethod, Vault } from './index.js'
 import { methodAad } from './protection.js'
 import {
   FakeWebAuthn,
@@ -57,7 +57,7 @@ describe('Unlock methods', { timeout: 30_000 }, () => {
 
   it('signs with no stored key until the lock is protected', async () => {
     const lock = await Lock.open({ name: uniqueDbName('sign-unprotected') })
-    const vault = lock.vault('app')
+    const vault = new Vault(lock, 'app')
     const keys = [
       await vault.generate('ed25519'),
       await vault.generate('secp256k1'),
@@ -80,15 +80,15 @@ describe('Unlock methods', { timeout: 30_000 }, () => {
   it('protects and unlocks with a password, without any prompt', async () => {
     const name = uniqueDbName('password')
     const lock = await Lock.open({ name })
-    const key = await lock.vault('app').generate('ed25519')
+    const key = await new Vault(lock, 'app').generate('ed25519')
     expect(await lock.unlockMethods()).toEqual([])
     await lock.protect(HORSE)
     expect(await lock.state()).toBe('unlocked')
     expect(await types(lock)).toEqual(['password'])
-    await lock.vault('app').sign(key, MESSAGE)
+    await new Vault(lock, 'app').sign(key, MESSAGE)
 
     const other = await Lock.open({ name })
-    const vault = other.vault('app')
+    const vault = new Vault(other, 'app')
     const whileLocked = await vault.generate('secp256k1')
     await expect(other.unlock(password('correct house'))).rejects.toMatchObject({
       code: 'wrong-password',
@@ -166,7 +166,7 @@ describe('Unlock methods', { timeout: 30_000 }, () => {
       await lock.protect(method)
       expect(webauthn.attachments.at(-1)).toBe(attachment)
       // Passkeys used as keys are left to the browser
-      await lock.vault('app').generate('passkey')
+      await new Vault(lock, 'app').generate('passkey')
       expect(webauthn.attachments.at(-1)).toBeUndefined()
       lock.close()
     }
@@ -201,7 +201,7 @@ describe('Unlock methods', { timeout: 30_000 }, () => {
   it('adds unlock methods that each open the same lock, in every tab', async () => {
     const name = uniqueDbName('add-method')
     const lock = await Lock.open({ name })
-    const key = await lock.vault('app').generate('ed25519')
+    const key = await new Vault(lock, 'app').generate('ed25519')
     await lock.protect()
     lock.lock()
     const other = await Lock.open({ name })
@@ -214,15 +214,15 @@ describe('Unlock methods', { timeout: 30_000 }, () => {
     await lock.addUnlockMethod(HORSE, { type: 'passkey', external: true })
     expect(await lock.state()).toBe('unlocked')
     expect(await types(lock)).toEqual(['passkey', 'password', 'passkey'])
-    await lock.vault('app').sign(key, MESSAGE)
+    await new Vault(lock, 'app').sign(key, MESSAGE)
 
     // The other tab opened the lock before, and it is still the same lock
-    await other.vault('app').generate('ed25519')
+    await new Vault(other, 'app').generate('ed25519')
     const [first, second] = webauthn.credentials
     for (const credential of [first!, second!]) {
       webauthn.config.forceCredentialId = credential.id
       await other.unlock()
-      await other.vault('app').sign(key, MESSAGE)
+      await new Vault(other, 'app').sign(key, MESSAGE)
       other.lock()
     }
     await other.unlock(HORSE)
@@ -317,7 +317,7 @@ describe('Unlock methods', { timeout: 30_000 }, () => {
     const lock = await Lock.open({ name })
     await lock.protect()
     const own = lastPasskey()
-    const key = await lock.vault('app').generate('passkey')
+    const key = await new Vault(lock, 'app').generate('passkey')
     const header = (await readRawHeader(name)) as ProtectedHeader
     const real = passkeyOf(header)
     const salt = real.salt.map((byte) => byte ^ 0xff)
@@ -416,7 +416,10 @@ describe('Unlock methods', { timeout: 30_000 }, () => {
       // Another passkey of the user's
       [
         PASSKEY,
-        { ...passkey, credentialId: (await lock.vault('app').generate('passkey')).credentialId },
+        {
+          ...passkey,
+          credentialId: (await new Vault(lock, 'app').generate('passkey')).credentialId,
+        },
       ],
       ...wrapped.map((field): [UnlockMethod, unknown] => [
         HORSE,
@@ -445,10 +448,10 @@ describe('Unlock methods', { timeout: 30_000 }, () => {
       expect(await opens(name, method), `edit ${i}`).toBe(false)
     }
     // Generated while an edited method was stored
-    const key = await lock.vault('app').generate('ed25519')
+    const key = await new Vault(lock, 'app').generate('ed25519')
     await putRawHeader(name, header)
     await lock.unlock(HORSE)
-    await lock.vault('app').sign(key, MESSAGE)
+    await new Vault(lock, 'app').sign(key, MESSAGE)
     lock.close()
   })
 

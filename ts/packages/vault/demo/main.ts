@@ -9,6 +9,7 @@ import {
   type KeyTypeName,
   Lock,
   type UnlockMethod,
+  Vault,
   VaultError,
 } from '../src/index.js'
 
@@ -60,7 +61,7 @@ function chosenMethod(): UnlockMethod {
 }
 
 function currentVault() {
-  return lock.vault(elVault.value.trim() || 'https://app.example')
+  return new Vault(lock, elVault.value.trim() || 'https://app.example')
 }
 
 let refreshToken = 0
@@ -140,7 +141,7 @@ function renderKeys(keys: KeyInfo[]): void {
     btnDelete.textContent = 'Delete'
     btnDelete.addEventListener('click', async () => {
       try {
-        await lock.vault(key.vault).delete(key)
+        await new Vault(lock, key.vault).delete(key)
         log(`Deleted ${key.type} key ${key.id}`)
       } catch (error) {
         log(describeError(error))
@@ -154,7 +155,7 @@ function renderKeys(keys: KeyInfo[]): void {
 }
 
 async function handleSign(key: KeyInfo): Promise<void> {
-  const vault = lock.vault(key.vault)
+  const vault = new Vault(lock, key.vault)
   const rawMessage = utf8.encode(elMessage.value)
   try {
     if (key.type === 'ed25519') {

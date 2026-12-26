@@ -7,7 +7,7 @@ import { keccak_256 } from '@noble/hashes/sha3.js'
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { VaultError } from './errors.js'
-import { type KeyInfo, type KeyTypeName, Lock, type Signature } from './index.js'
+import { type KeyInfo, type KeyTypeName, Lock, type Signature, Vault } from './index.js'
 import { keyTypes } from './key-types.js'
 import {
   FakeWebAuthn,
@@ -31,7 +31,7 @@ describe('Vault core API and key types', () => {
     const name = uniqueDbName('lifecycle')
     const lock = await Lock.open({ name })
     expect(await lock.state()).toBe('empty')
-    const vault = lock.vault('https://app.example')
+    const vault = new Vault(lock, 'https://app.example')
     expect(vault.name).toBe('https://app.example')
     expect((await vault.list()).keys).toEqual([])
     expect(await lock.state()).toBe('empty')
@@ -53,7 +53,7 @@ describe('Vault core API and key types', () => {
 
   it('generates and signs with ed25519; verifiable outside this package via WebCrypto and @noble/curves', async () => {
     const lock = await openProtected(uniqueDbName('ed25519'))
-    const vault = lock.vault('app')
+    const vault = new Vault(lock, 'app')
     const key = await vault.generate('ed25519')
     const msg = new TextEncoder().encode('hello ed25519')
 
@@ -77,7 +77,7 @@ describe('Vault core API and key types', () => {
 
   it('generates and signs with secp256k1 (default SHA-256 and prehashed EVM keccak256 + ecrecover)', async () => {
     const lock = await openProtected(uniqueDbName('secp256k1'))
-    const vault = lock.vault('evm-wallet')
+    const vault = new Vault(lock, 'evm-wallet')
     const key = await vault.generate('secp256k1', { label: 'Session' })
     expect(key.publicKey).toHaveLength(33)
 
@@ -137,7 +137,7 @@ describe('Vault core API and key types', () => {
 
   it('generates and signs with post-quantum ml-dsa-65 (with and without FIPS 204 context)', async () => {
     const lock = await openProtected(uniqueDbName('ml-dsa-65'))
-    const vault = lock.vault('pq-app')
+    const vault = new Vault(lock, 'pq-app')
     const key = await vault.generate('ml-dsa-65', { label: 'PQ Root' })
     expect(key.type).toBe('ml-dsa-65')
     expect(key.publicKey).toHaveLength(1952)
@@ -169,8 +169,8 @@ describe('Vault core API and key types', () => {
 
   it('isolates vaults, supports delete and wipe, and enforces input validation', async () => {
     const lock = await Lock.open({ name: uniqueDbName('vaults') })
-    const vaultA = lock.vault('vault-a')
-    const vaultB = lock.vault('vault-b')
+    const vaultA = new Vault(lock, 'vault-a')
+    const vaultB = new Vault(lock, 'vault-b')
 
     const keyA = await vaultA.generate('ed25519')
     const keyB = await vaultB.generate('secp256k1')
@@ -205,9 +205,14 @@ describe('Vault core API and key types', () => {
     expect((await vaultB.list()).keys).toEqual([])
 
     // Invalid vault names, labels, data, and types throw TypeError
-    expect(() => lock.vault('')).toThrow(TypeError)
-    expect(() => lock.vault('a'.repeat(1025))).toThrow(TypeError)
-    expect(() => lock.vault('\ud800')).toThrow(TypeError)
+    expect(() => new Vault(lock, '')).toThrow(TypeError)
+    expect(() => new Vault(lock, 'a'.repeat(1025))).toThrow(TypeError)
+    expect(() => new Vault(lock, '\ud800')).toThrow(TypeError)
+    // Only a real lock will do, and nothing in the package gives away what is inside one
+    for (const bad of [undefined, {}, Object.create(Lock.prototype)]) {
+      expect(() => new Vault(bad as Lock, 'vault-a')).toThrow(TypeError)
+    }
+    expect(Object.keys(await import('./index.js')).sort()).toEqual(['Lock', 'Vault', 'VaultError'])
     await expect(vaultA.generate('ed25519', { label: '' })).rejects.toThrow(TypeError)
     await expect(vaultA.generate('ed25519', { label: 'x'.repeat(257) })).rejects.toThrow(TypeError)
     await expect(vaultA.generate('ed25519', { label: '\udc00' })).rejects.toThrow(TypeError)
@@ -219,7 +224,7 @@ describe('Vault core API and key types', () => {
 
     // Closed lock throws InvalidStateError on every call
     lock.close()
-    expect(() => lock.vault('x')).toThrow(DOMException)
+    expect(() => new Vault(lock, 'x')).toThrow(DOMException)
     expect(() => lock.lock()).toThrow(DOMException)
     await expect(lock.state()).rejects.toMatchObject({ name: 'InvalidStateError' })
     await expect(vaultA.list()).rejects.toMatchObject({ name: 'InvalidStateError' })
@@ -229,6 +234,7 @@ describe('Vault core API and key types', () => {
     const coreFiles = [
       'lock.ts',
       'vault.ts',
+      'keys.ts',
       'storage.ts',
       'records.ts',
       'protect.ts',
@@ -252,7 +258,7 @@ describe('Vault core API and key types', () => {
   it('handles database deletion (eviction) while open by reopening cleanly as empty', async () => {
     const name = uniqueDbName('evict')
     const lock = await Lock.open({ name })
-    const vault = lock.vault('app')
+    const vault = new Vault(lock, 'app')
     await vault.generate('ed25519')
     expect(await lock.state()).toBe('unprotected')
 
@@ -288,7 +294,7 @@ describe('Vault core API and key types', () => {
 
   it('rejects sign options where there are none', async () => {
     const lock = await Lock.open({ name: uniqueDbName('no-options') })
-    const vault = lock.vault('app')
+    const vault = new Vault(lock, 'app')
     const key = await vault.generate('ed25519')
     const options = [{ prehashed: true }] as unknown as []
     await expect(vault.sign(key, new Uint8Array(32), ...options)).rejects.toThrow(TypeError)
@@ -328,7 +334,7 @@ describe('Vault core API and key types', () => {
     webauthn.install()
     try {
       const lock = await Lock.open({ name: uniqueDbName('closed-passkey') })
-      const vault = lock.vault('app')
+      const vault = new Vault(lock, 'app')
       const pk = await vault.generate('passkey')
       await expect(vault.sign(null as never, new Uint8Array([1]))).rejects.toThrow(TypeError)
       await expect(vault.delete(null as never)).rejects.toThrow(TypeError)
@@ -351,7 +357,7 @@ describe('Vault core API and key types', () => {
 
   it('snapshots non-zero byteOffset subarrays and accepts cross-realm Uint8Array inputs', async () => {
     const lock = await openProtected(uniqueDbName('bytes-edge'))
-    const vault = lock.vault('app')
+    const vault = new Vault(lock, 'app')
     const ed = await vault.generate('ed25519')
     const pq = await vault.generate('ml-dsa-65')
 
@@ -405,7 +411,7 @@ describe('Vault core API and key types', () => {
   it('deletes readable and unreadable records, but nothing under a header other than the pinned one, and emits zero onChange for missing keys', async () => {
     const name = uniqueDbName('delete-guards')
     const lock = await Lock.open({ name, rpId: 'lock.example' })
-    const vault = lock.vault('app')
+    const vault = new Vault(lock, 'app')
     const key = await vault.generate('ed25519')
     const other = await vault.generate('ed25519')
 

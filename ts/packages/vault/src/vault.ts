@@ -2,24 +2,27 @@ import { type Bytes, copyBytes, isUint8Array } from './bytes.js'
 import type { Changes } from './changes.js'
 import type { Connection } from './connection.js'
 import { VaultError, webCryptoError } from './errors.js'
-import { MAX_APP_DATA_LENGTH } from './key-types/passkey.js'
+import { type AddableKeyTypeName, isKeyTypeName, type KeyTypeName, keyType } from './key-types.js'
 import {
-  type AddableKeyTypeName,
-  type AppDataKeyTypeName,
-  type InfoOf,
-  isKeyTypeName,
-  type KeyTypeName,
-  keyType,
-  type SignatureOf,
-  type SignOptionsOf,
-} from './key-types.js'
-import { corrupted, type Fields } from './readers.js'
+  type AddOptions,
+  type GenerateOptions,
+  type KeyInfo,
+  type KeyList,
+  keyInfo,
+  readKeyOptions,
+  readPresented,
+  type SignArgs,
+  type Signature,
+  type UnreadableKey,
+} from './keys.js'
+import { internalsOf, Lock } from './lock.js'
+import type { Fields } from './readers.js'
 import {
   createKeyRecord,
   createUnprotectedHeader,
-  isLabel,
+  isVaultName,
   keyId,
-  MAX_LABEL_LENGTH,
+  MAX_VAULT_NAME_LENGTH,
   parseKeyRecord,
   sameLock,
 } from './records.js'
@@ -33,89 +36,15 @@ import {
   parseSameKey,
   putHeader,
 } from './storage.js'
-import type { KeyRecord, NewKey, PresentedKey, StoredKey } from './types.js'
+import type { KeyRecord, NewKey, StoredKey } from './types.js'
 import type { Unlock } from './unlock.js'
 
 const ADD_FAILED = 'The browser failed to add the presented key'
 
-type Simplify<T> = { [K in keyof T]: T[K] }
-
-type IsUnion<T, Copy = T> = T extends unknown ? ([Copy] extends [T] ? false : true) : never
-
 /**
- * Key-type-specific options tuple for `Vault.sign`.
- * Disallows options on unnarrowed unions (`KeyInfo`) because options are contravariant inputs;
- * narrow to a single key type first to pass type-specific options.
- */
-type SignArgs<T extends KeyTypeName> = [IsUnion<T>] extends [false]
-  ? SignOptionsOf<T> extends undefined
-    ? []
-    : [options?: SignOptionsOf<T>]
-  : []
-
-/** Public information about a stored key; readable without unlocking. */
-export type KeyInfo<T extends KeyTypeName = KeyTypeName> = {
-  [U in KeyTypeName]: Simplify<
-    {
-      readonly id: string
-      /** Name of the vault owning this key. */
-      readonly vault: string
-      readonly type: U
-      /** Public key bytes in the canonical encoding of `type`. */
-      readonly publicKey: Uint8Array<ArrayBuffer>
-      readonly createdAt: Date
-      /** Optional immutable label assigned at generation time. */
-      readonly label?: string
-    } & InfoOf<U>
-  >
-}[T]
-
-/** A stored record this build cannot read. `Vault.delete()` accepts it. */
-export interface UnreadableKey {
-  /** As found in storage: a string, unless something other than Vault wrote the record. */
-  readonly id: IDBValidKey
-  readonly vault: string
-  /** `incompatible` if a newer version of Vault may read it, else `corrupted`. */
-  readonly error: VaultError
-}
-
-/** Everything stored in a vault. */
-export interface KeyList {
-  /** Readable keys, oldest first. */
-  readonly keys: KeyInfo[]
-  /** Records that failed to parse. While any exist in the lock, `protect()` refuses to run. */
-  readonly unreadable: UnreadableKey[]
-}
-
-export interface AddOptions {
-  /** Well-formed UTF-16 string of 1 to 256 code units; immutable after creation. */
-  readonly label?: string
-}
-
-export type GenerateOptions<T extends KeyTypeName = KeyTypeName> = AddOptions &
-  (T extends AppDataKeyTypeName
-    ? {
-        /**
-         * 1 to 40 bytes the passkey carries for good, such as the address of the account it is for:
-         * `add()` returns them on a device that knows nothing else. Whoever provides the passkey can
-         * read them.
-         */
-        readonly appData?: Uint8Array
-      }
-    : unknown)
-
-/** Signature produced by `Vault.sign`, discriminated by key type. */
-export type Signature<T extends KeyTypeName = KeyTypeName> = {
-  [U in KeyTypeName]: Simplify<{ readonly type: U } & SignatureOf<U>>
-}[T]
-
-/** Sign options accepted by key type `T` (or `undefined` when none are accepted). */
-export type SignOptions<T extends KeyTypeName = KeyTypeName> = SignOptionsOf<T>
-
-/**
- * A named set of keys behind a lock, obtained from `lock.vault(name)`. The vaults of a lock are
- * protected, unlocked, and wiped together. Gives no access to its `Lock`: code that is handed only a
- * `Vault` cannot unlock or wipe anything, change protection, or reach other vaults.
+ * A named set of keys behind a lock. The vaults of a lock are protected, unlocked, and wiped
+ * together. Gives no access to its `Lock`: code that is handed only a `Vault` cannot unlock or wipe
+ * anything, change protection, or reach other vaults.
  */
 export class Vault {
   readonly #name: string
@@ -123,8 +52,21 @@ export class Vault {
   readonly #changes: Changes
   readonly #unlock: Unlock
 
-  /** @internal Use `lock.vault(name)`. */
-  constructor(name: string, connection: Connection, changes: Changes, unlock: Unlock) {
+  /**
+   * The vault `name` behind `lock`, which need not hold any key yet. Does no I/O. A well-formed
+   * string of 1 to 1024 UTF-16 code units, chosen for good and the same on every device: key ids and
+   * passkeys carry a hash of it. Apps that share an `rpId` need different names, or `add()` takes a
+   * passkey of one for a key of the other.
+   */
+  constructor(lock: Lock, name: string) {
+    if (!(lock instanceof Lock)) throw new TypeError('lock must be a Lock')
+    if (!isVaultName(name)) {
+      throw new TypeError(
+        `A vault name must be a well-formed string of 1 to ${MAX_VAULT_NAME_LENGTH} UTF-16 code units`,
+      )
+    }
+    const { connection, changes, unlock } = internalsOf(lock)
+    connection.signal.throwIfAborted()
     this.#name = name
     this.#connection = connection
     this.#changes = changes
@@ -342,64 +284,4 @@ export class Vault {
       throw webCryptoError(message, cause)
     }
   }
-}
-
-/** Reads the stored record of a key the user presented, or `undefined` if the vault has none. */
-export async function readPresented(
-  unlock: Unlock,
-  vault: string,
-  type: KeyTypeName,
-  presented: PresentedKey,
-): Promise<KeyRecord<KeyTypeName> | undefined> {
-  const id = keyId(vault, type, presented.identity)
-  const value = await unlock.transact('readonly', (tx) => getKeyRecord(tx, vault, id))
-  if (value === undefined) return undefined
-  const record = parseKeyRecord(value)
-  if (!presented.verifyStored(record)) {
-    throw corrupted(`stored key ${id} does not match the presented credential`)
-  }
-  return record
-}
-
-/** Validates what an app may set on a new key; `appData` is a copy. */
-export function readKeyOptions(
-  options: unknown = {},
-  takesAppData: boolean,
-): { readonly label?: string; readonly appData?: Bytes } {
-  if (typeof options !== 'object' || options === null || Array.isArray(options)) {
-    throw new TypeError('options must be an object')
-  }
-  const { label, appData, ...others } = options as Record<string, unknown>
-  const [unknown] = Object.keys(others)
-  if (unknown !== undefined) throw new TypeError(`Unknown option: ${unknown}`)
-  if (label !== undefined && !isLabel(label)) {
-    throw new TypeError(
-      `A label must be a well-formed string of 1 to ${MAX_LABEL_LENGTH} UTF-16 code units`,
-    )
-  }
-  if (appData === undefined) return label === undefined ? {} : { label }
-  if (!takesAppData) throw new TypeError('appData is only for a new passkey')
-  if (
-    !isUint8Array(appData) ||
-    appData.byteLength < 1 ||
-    appData.byteLength > MAX_APP_DATA_LENGTH
-  ) {
-    throw new TypeError(`appData must be a Uint8Array of 1 to ${MAX_APP_DATA_LENGTH} bytes`)
-  }
-  return { ...(label !== undefined && { label }), appData: copyBytes(appData) }
-}
-
-export function keyInfo(record: KeyRecord<KeyTypeName>): KeyInfo {
-  const { id, vault, type, publicKey, label } = record
-  const extra = keyType(type).info(record)
-  const createdAt = new Date(record.createdAt)
-  return {
-    id,
-    vault,
-    type,
-    publicKey,
-    ...extra,
-    createdAt,
-    ...(label !== undefined && { label }),
-  } as KeyInfo
 }

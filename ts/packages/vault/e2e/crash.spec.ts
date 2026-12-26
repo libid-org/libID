@@ -22,9 +22,10 @@ test.describe('ACID crash & tab-close atomicity (Chromium)', () => {
     const setupPage = await context.newPage()
     await openHarness(setupPage)
     await setupPage.evaluate(async (name) => {
-      const { Lock } = (window as unknown as { __vault: typeof import('../src/index.js') }).__vault
+      const { Lock, Vault } = (window as unknown as { __vault: typeof import('../src/index.js') })
+        .__vault
       const v = await Lock.open({ name })
-      const vault = v.vault('crash-vault')
+      const vault = new Vault(v, 'crash-vault')
       for (let i = 0; i < 3; i++) {
         await vault.generate('ed25519', { label: `ed-${i}` })
         await vault.generate('secp256k1', { label: `secp-${i}` })
@@ -98,10 +99,11 @@ test.describe('ACID crash & tab-close atomicity (Chromium)', () => {
     // Inspect the lock from the fresh post-reload context: must be 100% consistent — whether
     // unprotected or locked/protected, ALL 8 keys must open and sign cleanly (never a half-migrated mix).
     const outcome = await victimPage.evaluate(async (name) => {
-      const { Lock } = (window as unknown as { __vault: typeof import('../src/index.js') }).__vault
+      const { Lock, Vault } = (window as unknown as { __vault: typeof import('../src/index.js') })
+        .__vault
       const v = await Lock.open({ name })
       const state = await v.state()
-      const vault = v.vault('crash-vault')
+      const vault = new Vault(v, 'crash-vault')
       const keys = (await vault.list()).keys
       await (state === 'locked' ? v.unlock() : v.protect())
       const msg = new TextEncoder().encode('surviving')

@@ -2,7 +2,7 @@ import { ed25519 } from '@noble/curves/ed25519.js'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Connection } from './connection.js'
 import { openDatabase } from './db.js'
-import { type KeyInfo, Lock, VaultError } from './index.js'
+import { type KeyInfo, Lock, Vault, VaultError } from './index.js'
 import { FakeWebAuthn, installFakeIndexedDb, uniqueDbName } from './test-helpers.js'
 
 describe('Concurrency, multi-context convergence, notifications, and database lifecycle', () => {
@@ -27,18 +27,18 @@ describe('Concurrency, multi-context convergence, notifications, and database li
     ])
 
     const [k1, k2, k3] = await Promise.all([
-      v1.vault('app').generate('ed25519', { label: 'K1' }),
-      v2.vault('app').generate('secp256k1', { label: 'K2' }),
-      v3.vault('app').generate('ml-dsa-65', { label: 'K3' }),
+      new Vault(v1, 'app').generate('ed25519', { label: 'K1' }),
+      new Vault(v2, 'app').generate('secp256k1', { label: 'K2' }),
+      new Vault(v3, 'app').generate('ml-dsa-65', { label: 'K3' }),
     ])
 
-    const listed = (await v1.vault('app').list()).keys
+    const listed = (await new Vault(v1, 'app').list()).keys
     expect(listed.map((k) => k.id).sort()).toEqual([k1.id, k2.id, k3.id].sort())
 
     // Every concurrently created key opens under the converged header, and signs once protected
     await v1.protect()
     const msg = new TextEncoder().encode('converged')
-    for (const key of [k1, k2, k3]) await v1.vault('app').sign(key, msg)
+    for (const key of [k1, k2, k3]) await new Vault(v1, 'app').sign(key, msg)
 
     v1.close()
     v2.close()
@@ -49,8 +49,8 @@ describe('Concurrency, multi-context convergence, notifications, and database li
     const name = uniqueDbName('race-protect')
     const v1 = await Lock.open({ name })
     const v2 = await Lock.open({ name })
-    const s1 = v1.vault('app')
-    const s2 = v2.vault('app')
+    const s1 = new Vault(v1, 'app')
+    const s2 = new Vault(v2, 'app')
 
     const initial = await s1.generate('ed25519', { label: 'Before' })
 
@@ -110,14 +110,14 @@ describe('Concurrency, multi-context convergence, notifications, and database li
     rogue.close()
 
     const first = nextNotification()
-    const key = await v1.vault('app').generate('ed25519')
+    const key = await new Vault(v1, 'app').generate('ed25519')
     await first
     expect(count1).toBe(1)
     expect(count2).toBe(1)
 
     stop1()
     const second = nextNotification()
-    await v1.vault('app').delete(key)
+    await new Vault(v1, 'app').delete(key)
     await second
     expect(count1).toBe(1)
     expect(count2).toBe(2)
@@ -129,7 +129,7 @@ describe('Concurrency, multi-context convergence, notifications, and database li
 
     // None once closed
     v2.close()
-    await v1.vault('app').generate('ed25519')
+    await new Vault(v1, 'app').generate('ed25519')
     await new Promise((r) => setTimeout(r, 20))
     expect(count2).toBe(3)
     v1.close()
@@ -150,7 +150,7 @@ describe('Concurrency, multi-context convergence, notifications, and database li
     })
 
     const lock = await Lock.open({ name })
-    const vault = lock.vault('app')
+    const vault = new Vault(lock, 'app')
     const key = await vault.generate('ed25519')
     expect(opened).toHaveLength(1)
 
@@ -309,7 +309,7 @@ describe('Concurrency, multi-context convergence, notifications, and database li
     }
 
     const runOneOp = async (tab: Lock, vaultName: string, known: Map<string, KeyInfo>) => {
-      const vault = tab.vault(vaultName)
+      const vault = new Vault(tab, vaultName)
       const candidates = () => [...known.values()].filter((k) => k.vault === vaultName)
       const ops: readonly (() => Promise<void>)[] = [
         async () => {
@@ -392,14 +392,14 @@ describe('Concurrency, multi-context convergence, notifications, and database li
         expect(norm(s0)).toBe(norm(s1))
 
         for (const sc of ['a', 'b'] as const) {
-          const { keys: l0, unreadable } = await tabs[0]!.vault(sc).list()
-          const l1 = (await tabs[1]!.vault(sc).list()).keys
+          const { keys: l0, unreadable } = await new Vault(tabs[0]!, sc).list()
+          const l1 = (await new Vault(tabs[1]!, sc).list()).keys
           expect(unreadable).toEqual([])
           expect(l0.map((k) => k.id)).toEqual(l1.map((k) => k.id))
           if (s0 === 'empty') expect(l0).toHaveLength(0)
           if (s0 === 'unlocked') {
             for (const k of l0) {
-              const sig = await tabs[0]!.vault(sc).sign(k, msg)
+              const sig = await new Vault(tabs[0]!, sc).sign(k, msg)
               if (k.type === 'ed25519' && sig.type === 'ed25519') {
                 expect(ed25519.verify(sig.bytes, msg, k.publicKey, { zip215: false })).toBe(true)
               }
@@ -407,7 +407,7 @@ describe('Concurrency, multi-context convergence, notifications, and database li
           } else {
             for (const k of l0) {
               if (k.type !== 'passkey') {
-                await expect(tabs[0]!.vault(sc).sign(k, msg)).rejects.toMatchObject({
+                await expect(new Vault(tabs[0]!, sc).sign(k, msg)).rejects.toMatchObject({
                   code: s0,
                 })
               }

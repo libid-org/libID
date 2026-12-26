@@ -106,7 +106,7 @@ export * from '@libid/popup'
 export { fakeConnection } from '@libid/popup/testing'
 export type { LedgerId } from '@libid/ledger'
 export { ensName, HandleError, type NameOptions, type Platform } from '@libid/ens'
-export { Lock, VaultError, type KeyInfo, type KeyTypeName, type Vault, type Signature } from '@libid/vault'
+export { Lock, Vault, VaultError, type KeyInfo, type KeyTypeName, type Signature } from '@libid/vault'
 `,
 )
 writeFileSync(

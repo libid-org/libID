@@ -8,7 +8,7 @@ import { ml_kem768 } from '@noble/post-quantum/ml-kem.js'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { type Bytes, copyBytes, encode, fromHex } from './bytes.js'
 import { beginTransaction, openDatabase, runTransaction } from './db.js'
-import { Lock, type Vault } from './index.js'
+import { Lock, Vault } from './index.js'
 import { keyAad } from './key-types/sealed.js'
 import { P256_SPKI_LENGTH, p256PointToSpki } from './p256-spki.js'
 import { methodAad } from './protection.js'
@@ -64,7 +64,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
   it('stores zero plaintext private keys: under one browser key, then under P-256 + ML-KEM-768 once protected', async () => {
     const name = uniqueDbName('pq-seal')
     const lock = await Lock.open({ name })
-    const vault = lock.vault('app')
+    const vault = new Vault(lock, 'app')
     const keys = [
       await vault.generate('ed25519'),
       await vault.generate('secp256k1'),
@@ -112,7 +112,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     const lock = await openProtected(name)
     const ivs = new Set<string>()
     const generate = async () => {
-      const { id } = await lock.vault('app').generate('secp256k1')
+      const { id } = await new Vault(lock, 'app').generate('secp256k1')
       const { sealed } = (await readRawKey(name, 'app', id)) as { sealed: Sealed }
       ivs.add(toHex(sealed.iv))
     }
@@ -129,7 +129,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
   it('detects tampering in either the P-256 or ML-KEM-768 half of hybrid sealed ciphertext', async () => {
     const name = uniqueDbName('hybrid-tamper')
     const lock = await openProtected(name)
-    const vault = lock.vault('app')
+    const vault = new Vault(lock, 'app')
     const key = await vault.generate('ml-dsa-65')
     const msg = new TextEncoder().encode('integrity check')
 
@@ -184,7 +184,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     // Nor does protect() open an envelope with one
     const plainName = uniqueDbName('hybrid-in-plain')
     const plain = await Lock.open({ name: plainName })
-    const plainKey = await plain.vault('app').generate('ml-dsa-65')
+    const plainKey = await new Vault(plain, 'app').generate('ml-dsa-65')
     const raw = (await readRawKey(plainName, 'app', plainKey.id)) as { sealed: object }
     await putRawKey(plainName, { ...raw, sealed: { ...raw.sealed, kem: original.sealed.kem } })
     await expectProtectFails(plain, 'corrupted')
@@ -194,7 +194,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
   it('detects AAD tampering (label, createdAt, cross-key ciphertext swap) and key substitution', async () => {
     const name = uniqueDbName('aad-tamper')
     const lock = await openProtected(name)
-    const vault = lock.vault('app')
+    const vault = new Vault(lock, 'app')
     const k1 = await vault.generate('secp256k1', { label: 'Wallet A' })
     const k2 = await vault.generate('secp256k1', { label: 'Wallet B' })
     const msg = new TextEncoder().encode('aad test')
@@ -223,7 +223,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
   it('fails closed on deleted header, extra fields, bad CryptoKey attributes, and bad public keys', async () => {
     const name = uniqueDbName('corrupt-shapes')
     const lock = await Lock.open({ name, rpId: 'lock.example' })
-    const vault = lock.vault('app')
+    const vault = new Vault(lock, 'app')
     const key = await vault.generate('ed25519')
     const validHeader = (await readRawHeader(name)) as Record<string, unknown>
     const validKey = (await readRawKey(name, 'app', key.id)) as Record<string, unknown>
@@ -364,7 +364,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
 
     // 9. Well-formed unknown key type -> incompatible in its vault only
     await putRawKey(name, validKey)
-    const futureVault = lock.vault('future')
+    const futureVault = new Vault(lock, 'future')
     await withRawStore(name, KEYS_STORE, 'readwrite', (store) => {
       store.put({
         v: 1,
@@ -407,7 +407,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
       expect(await unreadable(vault)).toEqual(['corrupted'])
       await vault.delete({ ...pkKey, id })
 
-      // A vault name that `lock.vault()` refuses, so that only protect() comes across it
+      // A vault name that `new Vault(lock, )` refuses, so that only protect() comes across it
       const nowhere = { ...rawPk, vault: '', id: keyId('', 'passkey', pkKey.credentialId) }
       await putRawKey(name, nowhere)
       await expect(lock.protect()).rejects.toMatchObject({ code: 'corrupted' })
@@ -416,7 +416,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     }
 
     // Non-empty array-valued malformed key id must be caught by the list() of its vault
-    const arrayVault = lock.vault('array-id-vault')
+    const arrayVault = new Vault(lock, 'array-id-vault')
     await withRawStore(name, KEYS_STORE, 'readwrite', (store) => {
       store.put({ v: 1, vault: 'array-id-vault', id: [1, 2], type: 'ed25519' })
       return undefined
@@ -514,7 +514,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     // Transaction abort from ConstraintError must preserve ConstraintError (not AbortError) as cause
     const name = uniqueDbName('constraint-cause')
     const lock = await Lock.open({ name })
-    await lock.vault('app').generate('ed25519')
+    await new Vault(lock, 'app').generate('ed25519')
     const db = await openRawDb(name)
     try {
       await expect(
@@ -537,7 +537,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     const webauthn = new FakeWebAuthn()
     webauthn.install()
     const lock = await Lock.open({ name })
-    const key = await lock.vault('app').generate('secp256k1', { label: 'L' })
+    const key = await new Vault(lock, 'app').generate('secp256k1', { label: 'L' })
     try {
       await lock.protect()
     } finally {
@@ -611,7 +611,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
   it('reports what a newer build wrote as incompatible, and does not wipe it', async () => {
     const name = uniqueDbName('newer')
     const lock = await openProtected(name)
-    const key = await lock.vault('app').generate('ed25519')
+    const key = await new Vault(lock, 'app').generate('ed25519')
     const header = (await readRawHeader(name)) as ProtectedHeader
     const passkey = passkeyOf(header)
     for (const newer of [
@@ -631,13 +631,13 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
 
     // One newer key does not get in the way of the others
     const record = (await readRawKey(name, 'app', key.id)) as KeyFields
-    const other = await lock.vault('app').generate('ed25519')
+    const other = await new Vault(lock, 'app').generate('ed25519')
     await putRawKey(name, { ...record, v: 2, unheardOf: 1 })
-    expect(await unreadable(lock.vault('app'))).toEqual(['incompatible'])
-    await expect(lock.vault('app').sign(key, new Uint8Array(1))).rejects.toMatchObject({
+    expect(await unreadable(new Vault(lock, 'app'))).toEqual(['incompatible'])
+    await expect(new Vault(lock, 'app').sign(key, new Uint8Array(1))).rejects.toMatchObject({
       code: 'incompatible',
     })
-    expect((await lock.vault('app').list()).keys).toEqual([other])
+    expect((await new Vault(lock, 'app').list()).keys).toEqual([other])
     lock.close()
   })
 
@@ -710,9 +710,9 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
   it('classifies transient WebCrypto and IndexedDB infrastructure errors as unavailable and preserves programming errors', async () => {
     const name = uniqueDbName('error-classification')
     const lock = await Lock.open({ name })
-    const vault = lock.vault('app')
+    const vault = new Vault(lock, 'app')
     await vault.generate('ed25519')
-    const signing = (await openProtected(uniqueDbName('error-classification-sign'))).vault('app')
+    const signing = new Vault(await openProtected(uniqueDbName('error-classification-sign')), 'app')
     const ed = await signing.generate('ed25519')
     const msg = new Uint8Array([1, 2, 3])
 
@@ -883,7 +883,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
   it('catches attacker-sealed key substitution, a swapped browser key, and invalid sealed secp256k1 scalar', async () => {
     const name = uniqueDbName('substitute')
     const lock = await openProtected(name)
-    const vault = lock.vault('app')
+    const vault = new Vault(lock, 'app')
     const victim = await vault.generate('secp256k1', { label: 'Victim' })
     const header = (await readRawHeader(name)) as ProtectedHeader
     const seal = sealHybrid(header.wrappingPublicKey)
@@ -926,7 +926,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
     // 3. An unprotected header whose key is not the one records were sealed under -> corrupted on protect()!
     const plainName = uniqueDbName('substitute-plain')
     const plain = await Lock.open({ name: plainName })
-    await plain.vault('app').generate('secp256k1')
+    await new Vault(plain, 'app').generate('secp256k1')
     const plainHeader = (await readRawHeader(plainName)) as object
     const key = await crypto.subtle.generateKey(
       { name: 'AES-GCM', length: 256 },
@@ -941,7 +941,7 @@ describe('Storage integrity, hybrid PQ sealing, fail-closed parsing, and version
   it('retries transient WebKit OperationError during Ed25519 key generation', async () => {
     const name = uniqueDbName('webkit-ed25519-retry')
     const lock = await Lock.open({ name })
-    const vault = lock.vault('app')
+    const vault = new Vault(lock, 'app')
     const origGenerateKey = crypto.subtle.generateKey.bind(crypto.subtle)
     let edCalls = 0
     const spy = (async (algorithm: unknown, extractable: boolean, usages: KeyUsage[]) => {
