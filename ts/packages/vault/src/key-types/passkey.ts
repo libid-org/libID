@@ -236,7 +236,7 @@ async function presentPasskey(
     )
     const userHandle = wanted?.userHandle ?? answer.userHandle
     passkey = { credentialId, rpId, userHandle, publicKeys: () => publicKeys }
-    if (wanted) learn(passkey)
+    learn(passkey)
   }
   const { userHandle = new Uint8Array(), publicKeys } = passkey!
   const appData = appDataFor(vault, userHandle)
@@ -258,7 +258,7 @@ async function presentPasskey(
       const [publicKey, other] = left
       if (!publicKey || other) throw addFailed('its two assertions share no unique public key')
       const settled = [copyBytes(publicKey)]
-      if (wanted) learn({ ...passkey!, publicKeys: () => settled })
+      learn({ ...passkey!, publicKeys: () => settled })
       return newPasskeyKey(publicKey, { credentialId, rpId, appData })
     },
   }

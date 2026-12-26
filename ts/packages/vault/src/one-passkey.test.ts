@@ -811,6 +811,21 @@ describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
     await device.protect({ type: 'passkey', use: 'existing' })
     expect([await count(device, 'a'), await count(device, 'b')]).toEqual([1, 0])
     device.close()
+
+    // Also from a call that let the user pick
+    const plain = await Lock.open({ name: uniqueDbName('learned-plain') })
+    await plain.protect({ type: 'passkey', use: 'existing' })
+    await new Vault(plain, 'a').add('passkey')
+    expect(await count(plain, 'b')).toBe(0)
+
+    // But not of a passkey that is no longer the last one
+    const { unlock } = internalsOf(plain)
+    const older = unlock.seen!
+    webauthn.config.forceCredentialId = undefined
+    await plain.addUnlockMethod({ type: 'passkey' }, { type: 'passkey' })
+    unlock.learn(older)
+    expect(unlock.seen!.credentialId).toEqual(last().id)
+    plain.close()
   })
 
   it('takes no word of a stored key for the public key of the passkey', async () => {

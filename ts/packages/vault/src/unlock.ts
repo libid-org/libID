@@ -110,6 +110,12 @@ export class Unlock {
     this.#seen = isSame ? { ...seen, userHandle: seen.userHandle ?? before.userHandle } : seen
   }
 
+  /** Keeps what a prompt told of the passkey remembered here, unless another one is by now. */
+  learn(passkey: SeenPasskey): void {
+    const { seen } = this
+    if (seen && equalBytes(seen.credentialId, passkey.credentialId)) this.seen = passkey
+  }
+
   /**
    * Whether this passkey unlocks the lock, as storage was last read. `undefined` if none does.
    */

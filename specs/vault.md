@@ -177,7 +177,7 @@ prompt, or without any if it has unlocked the lock before or was just created
 for it. That takes no passkey the lock does not have, unless it has none, and
 ends with `cancelled` if the lock is locked or wiped before the key is stored.
 If its key is not settled yet, or the authenticator left out the user handle, it
-prompts again, once for however many vaults. What it goes by without a prompt of
+prompts again, but only the first time. What it goes by without a prompt of
 its own is the key returned at creation, or that a signature made with UV for
 the relying party fits a key in `publicKeys`; the origin and challenge of the
 prompt that unlocks are not checked, as nothing depends on them.

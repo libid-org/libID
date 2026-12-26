@@ -132,9 +132,7 @@ export class Vault {
     if (addSeen && !this.#unlock.unlocked) await this.#unlock.unlockByPasskey()
     session.throwIfAborted()
     const { rpId, seen } = this.#unlock
-    const learn = (passkey: SeenPasskey) => {
-      if (!session.aborted) this.#unlock.seen = passkey
-    }
+    const learn = (passkey: SeenPasskey) => this.#unlock.learn(passkey)
     const context = { rpId, signal: session, seen, addSeen, learn }
     const presented = await this.#fromKeyType(kind.add(this.#name, context), ADD_FAILED)
     const mayAdd = () => {
