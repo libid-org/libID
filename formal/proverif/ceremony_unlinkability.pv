@@ -18,12 +18,18 @@
  *   - Right world binds FOUR DISTINCT unlisted identities `(u_x, h_x)`,
  *     `(u_gh, h_gh)`, `(u_g, h_g)`, `(u_tg, h_tg)` of the same public lengths.
  *
+ * Entropy qualification (`ASM-HASH-01`, `SP-PRIV-01`):
+ *   All identity terms (`u_*`, `h_*`) are fresh high-entropy names (`new`), so
+ *   this equivalence holds ONLY for unguessable identifiers. Guessable handles,
+ *   emails, or low-entropy/sequential UIDs are offline-confirmable via unsalted
+ *   `idNode`/`handleNode` as demonstrated in `ceremony_weaksecret.pv`.
+ *
  * Sensitivity controls:
- *   - `ceremony_plaintext_leak_negative.pv`: leaking plaintext `sub`/`email`
- *     breaks equivalence immediately.
- *   - `ceremony_length_leak_negative.pv`: differing public commitment range
- *     lengths break equivalence immediately (documenting the equal-length
- *     qualification of `specs/ceremony-common.md:2009-2010`).
+ *   - `ceremony_plaintext_leak_negative.pv`: exact copy of this file with one
+ *     added `out(net, (ug, hg));` in the Google branch; breaks equivalence.
+ *   - `ceremony_length_leak_negative.pv`: exact copy of this file with
+ *     `LEN_HANDLE` varied per world (`choice[LEN_HANDLE_SHORT, LEN_HANDLE_LONG]`)
+ *     on X; breaks equivalence (documenting `specs/ceremony-common.md:2009-2010`).
  * ============================================================================ *)
 
 free net : channel.

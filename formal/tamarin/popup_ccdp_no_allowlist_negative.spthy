@@ -1,0 +1,778 @@
+/* ============================================================================
+ * libID 1B Popup Transport + CCDP Multi-Origin Browser Security Model (Tamarin)
+ * Target specifications (pinned at libid@4c6738e3):
+ *   - specs/popup-transport.md (SP-POPUP-01..06, REQ-POPUP-ALLOW-01..06,
+ *                               REQ-POPUP-CONT-01..08, REQ-POPUP-CONTROL-01..08,
+ *                               REQ-POPUP-FAIL-02)
+ *   - specs/ccdp.md            (SP-CCDP-01, REQ-CCDP-03..08)
+ *   - specs/ceremony-common.md (SP-DELIVERY-01)
+ *   - specs/oauth-bridge.md    (REQ-BRIDGE-01..04)
+ *   - specs/platform-ceremonies.md (REQ-PLAT-34A GitHub `iss` mix-up defense)
+ * Implementation references (libid@4c6738e3, pre-#401 PortKeeper):
+ *   - ts/packages/popup/src/{port.ts, keeper.ts, worker.ts, connection.ts}
+ *   - ts/packages/ceremony/src/ccdp/documents/{prefetch.ts, callback.ts, prover.ts}
+ *   - ts/packages/ceremony/src/platforms/{oauthReturn.ts, index.ts, notarized/validation.ts}
+ *
+ * Deployment scope: models the split-origin deployment (`bridgeOrigin != ccdpOrigin`,
+ * `specs/ccdp.md:1029-1034`), where Bridge ("bridge") and CCDP ("ccdp") are
+ * separate browser origins. Browser-channel verifier secrecy (`sp_ccdp_01_code_verifier_secrecy`)
+ * covers browser transport confidentiality prior to authorized token-exchange
+ * disclosure (`specs/ceremony-common.md:1034-1050`).
+ *
+ * Non-vacuous active multi-origin browser model:
+ *   - Initial Prefetch handshake & binding on BOTH direct and native-anchor
+ *     launches (`AppUnbound` binds at Prefetch on `'ccdp'`), separated
+ *     `App_Receive_PrefetchDone` (uses Prefetch carrier) -> `App_NavigateAway_To_OAuth`
+ *     (explicitly retires Prefetch carrier and keeps `pkce_ch(~cv)` private per
+ *     `REQ-POPUP-CONTROL-04A`)
+ *   - Genuine 3-step MessagePort handshake with one-shot per-generation honest
+ *     handshake requests (`PrefetchCanSendHs` + `HonestDocGenAnsweredOnce`,
+ *     preventing fictitious replay supersession), single-use generation-tagged
+ *     port offers (`PortOfferToken(~portId)` + `!WinMsgPort`), linear
+ *     `AppPendingPort` & `!PortAck`, `SupersededPendingCannotComplete`
+ *     (`port.ts:89-95`), and strict carrier retirement (`#u < #r` / `#u < #j`)
+ *   - Load-bearing `AppPopupAllowlist`: active evil popups (both fresh windows
+ *     and navigated retained popups) plus `Attack_EvilPopup_Accepts_Transferred_Port`
+ *   - Active Bridge forgery + port-read eavesdropping on Bridge & attacker ports
+ *   - Linear one-shot return consumption (`ProverCanClaim(~popWin)`,
+ *     `ProverCanConsumeReturn(~popWin, ~connId)`, `ProverCanRedeem(~popWin, ~connId)`)
+ *     across mutually exclusive admission (`Prover_Admit_Return_Code`), denial
+ *     (`Prover_Validate_Return_And_Deliver_Denial`), and invalid-return rejection
+ *     (`Prover_Reject_Invalid_Return`) transitions (`specs/ccdp.md:363-366, 470-477`,
+ *     `prover.ts:135-143, 211-214, 255-267`), asserting `REQ-PLAT-34A`
+ *     (`iss = 'github_oauth'`) before redemption or denial classification (note
+ *     that `OAuthServerCode(..., 'github_oauth')` independently prevents non-GitHub
+ *     code redemption in `sp_ccdp_01_proof_matches_issued_oauth_code`)
+ *   - Receiver-side `App_Accept_IdentityProof` accepts an independent symbolic
+ *     proof challenge `proofCc` (matching `notarized/validation.ts:43-52`, which
+ *     does not compare `pkce_ch(~cv)` in browser assembly); `proofCc = pkce_ch(cv)`
+ *     is PROVED as part of `sp_ccdp_01_proof_matches_issued_oauth_code`!
+ *   - End-to-end formalization of the cross-tab `PortKeeper` claim race
+ *     (`worker.ts:40-46, 108-118`, `prover.ts:46-53`, `oauthReturn.ts:75-125`):
+ *     `Attack_Open_Rogue_Fallback_Tab` flows strictly through genuine
+ *     `ProverFallback_Claim_From_Keeper`, `App_Send_ProveIdentity`, and
+ *     `Prover_Validate_Return_And_Deliver_Denial` (`finding_crosstab_public_connid_forges_denial`).
+ * ============================================================================ */
+
+theory libID_Popup_CCDP
+begin
+
+functions:
+  state_v1/1,
+  pkce_ch/1
+
+tactic: origin_tactic
+presort: s
+prio:
+  regex "RogueFallbackTabOpened|HonestPopupWindow|!Prover\(|!Callback\(|!PopupAtOAuth\(|PopupOAuthPending\(|AppReadyToAuthorize\(|AppPhasePrefetch\(|!AppListener\(|!Prefetch\(|!WinMsg\("
+deprio:
+  regex "!WinMsgPort\(|PortOfferToken\(|!PortAck\(|!KU\("
+
+tactic: keeper_tactic
+presort: s
+prio:
+  regex "SWHeldPort\(|PortOfferToken\("
+deprio:
+  regex "ProverCanClaim\(|!WinMsgPort\(|!Callback\(|!ProverFallback\(|!KU\("
+
+tactic: return_tactic
+presort: s
+prio:
+  regex "ProverConsumedReturn\(|ProverCanConsumeReturn\(|ProverCanClaim\("
+deprio:
+  regex "SWHeldPort\(|PortOfferToken\(|!WinMsgPort\(|!Callback\(|!ProverFallback\(|!ProverReady\(|!PortProve\(|!KU\("
+
+tactic: oauth_tactic
+presort: s
+prio:
+  regex "HonestOAuthDecision\(|PopupOAuthPending\(|AppReadyToAuthorize\(|AppPhasePrefetch\("
+deprio:
+  regex "!PopupAtOAuth\(|!AppCeremony\(|!AppListener\(|!Prefetch\(|!WinMsg|!PortAck\(|!KU\("
+
+tactic: ack_tactic
+presort: s
+prio:
+  regex "AppCarrierEstablished\(|AppPendingPort\("
+deprio:
+  regex "!PortAck\(|!WinMsg|!AppListener|AppUnbound|!Opener|!KU\("
+
+tactic: proof_tactic
+presort: s
+prio:
+  regex "!KU\( pkce_ch\(~cv|!KU\( ~cv|AppAwaitProof\(|AppCanSendProve\(|!PortProof\(|!ProverAdmitted\(|!PortProve\(|!AppCarrier\(|AppPendingPort\(|!AttackerPort\(|!BridgePort\("
+prio:
+  regex "OAuthServerCode\(|!PopupAtOAuth\(|PopupOAuthPending\(|AppReadyToAuthorize\(|AppPhasePrefetch\(|!AppCeremony\(|!WinMsgPort\(|PortOfferToken\("
+deprio:
+  regex "!ProverReady\(|ProverCanRedeem\(|ProverCanConsumeReturn\(|ProverCanClaim\(|!ProverFallback\(|!Prover\(|SWHeldPort\(|!Callback\(|!PortPrefetchDone\(|!Prefetch\(|PrefetchCanAuth\(|!WinMsg\(|!PortAck\(|!PortProverStarted|!KU\("
+
+tactic: exec_tactic
+presort: s
+prio:
+  regex "!OpenerEvil\(|!AttackerPort\(|!BridgePort\(|!WinMsgPort\([^)]*'evil'|ProverAuthenticatedPeer\(|DirectLaunchStarted\(|SecretCodeVerifier\(|!AppCeremony\(|!Prefetch\(|PrefetchCanSendHs\(|PrefetchCanAuth\(|AppPhasePrefetch\(|CeremonyStarted|ProverMode\(|AppBoundPopup\("
+prio:
+  regex "AppAwaitProof\(|AppCanSendProve\(|!AppCarrier\(|AppPendingPort\("
+prio:
+  regex "!PortProof\(|!PortDenied\(|!ProverAdmitted\(|!PortProve\(|OAuthServerCode\("
+prio:
+  regex "SWHeldPort\(|ProverCanRedeem\(|ProverCanConsumeReturn\(|ProverCanClaim\(|!ProverReady\(|!ProverFallback\(|!Prover\(|!Callback\(|!PopupAtOAuth\(|PopupOAuthPending\(|AppReadyToAuthorize\(|!PortPrefetchDone\("
+prio:
+  regex "!WinMsgPort\(|!Opener\(|!AppListener\(|AppUnbound"
+prio:
+  regex "PortOfferToken\(|!WinMsg\([^)]*'prefetch'|!WinMsg\([^)]*'prover'|!WinMsg\([^)]*'callback'"
+deprio:
+  regex "!WinMsg\(|!PortAck\(|!PortProverStarted|!KU\("
+
+tactic: popup_tactic
+presort: s
+prio:
+  regex "SWHeldPort\(|OAuthServerCode\(|!OpenerEvil\(|!KU\( pkce_ch\(|!KU\( ~cv"
+prio:
+  regex "ProverConsumedReturn\(|ProverCanConsumeReturn\(|ProverCanRedeem\(|ProverCanClaim\("
+prio:
+  regex "AppAwaitProof\(|AppCanSendProve\(|!PortProof\(|!PortDenied\(|!ProverAdmitted\(|!ProverReady\(|!PortProve\(|!AppCarrier\(|AppPendingPort\(|!AttackerPort\(|!BridgePort\("
+prio:
+  regex "!WinMsgPort\(|PortOfferToken\("
+prio:
+  regex "!ProverFallback\(|!Prover\(|!PortPrefetchDone\(|AppReadyToAuthorize\(|AppPhasePrefetch\(|!PopupAtOAuth\(|PopupOAuthPending\(|!AppCeremony\(|!Prefetch\(|PrefetchCanSendHs\(|PrefetchCanAuth\("
+prio:
+  regex "!Callback\(|SWPortClaimed|AppUnbound|!AppListener\("
+prio:
+  regex "!WinMsg\([^)]*'prefetch'|!WinMsg\([^)]*'prover'|!WinMsg\([^)]*'callback'|!Opener\("
+deprio:
+  regex "!WinMsg\(|!PortAck\(|!PortProverStarted|!KU\("
+
+/* --- Restrictions ----------------------------------------------------------- */
+
+restriction Equality:
+  "All x y #i. Eq(x, y) @ #i ==> x = y"
+
+restriction Inequality:
+  "All x y #i. Neq(x, y) @ #i ==> not(x = y)"
+
+/* Once opener navigates away from 'app', 'app' cannot act afterwards */
+restriction OpenerNavigationOrdering:
+  "All win #l #a. OpenerLeft(win) @ #l & OpenerAtApp(win) @ #a ==> #a < #l"
+
+/* NEGATIVE SENSITIVITY CONTROL: `AppPopupAllowlist` intentionally removed;
+ * `sp_popup_01_06_no_evil_origin_carrier` MUST falsify (8 steps). */
+
+/* Bridge deployment allowlist: admits honest 'app' AND compromised sibling 'sib' */
+restriction BridgeAllowlist:
+  "All orig #i. BridgeCheckAllow(orig) @ #i ==> (orig = 'app' | orig = 'sib')"
+
+/* Each honest document generation (`'prefetch'|'callback'|'prover'`) sends one
+ * request and produces at most one Application response (`port.ts:99-138, 169-217`),
+ * preventing stale-request replay supersession! */
+restriction HonestDocGenAnsweredOnce:
+  "All popWin docGen #i #j.
+    HonestDocGenHsAnswered(popWin, docGen) @ #i
+    & HonestDocGenHsAnswered(popWin, docGen) @ #j
+    ==> #i = #j"
+
+/* Superseded pending handshake attempts (`port.ts:89-95`): once a newer port `p2`
+ * is sent for `c`, an earlier pending attempt `p1` can never complete afterwards. */
+restriction SupersededPendingCannotComplete:
+  "All c p1 p2 pop1 pop2 o1 o2 o3 #s1 #s2 #e1.
+    AppSentPort('app', c, pop1, o1, p1) @ #s1
+    & AppSentPort('app', c, pop2, o2, p2) @ #s2
+    & #s1 < #s2
+    & AppCarrierEstablished('app', c, o3, p1) @ #e1
+    ==> #e1 < #s2"
+
+/* Single active carrier (`connection.ts:299-301, 625-641`): once a carrier is
+ * explicitly retired (e.g., on navigateAway) OR superseded by a newer carrier,
+ * the retired carrier can never be used afterwards (`#u < #r` and `#u < #j`). */
+restriction ExplicitlyRetiredCarrierCannotBeUsed:
+  "All c p1 #u #r.
+    AppUsedCarrier(c, p1) @ #u
+    & AppCarrierRetired(c, p1) @ #r
+    ==> #u < #r"
+
+restriction SupersededCarrierCannotBeUsed:
+  "All c p1 p2 o1 o2 #u #i #j.
+    AppUsedCarrier(c, p1) @ #u
+    & AppCarrierEstablished('app', c, o1, p1) @ #i
+    & AppCarrierEstablished('app', c, o2, p2) @ #j
+    & #i < #j
+    ==> #u < #j"
+
+/* Single-shot document-authentication assumptions for Callback & Prover
+ * (App-side phase progression and Prefetch auth are modeled via linear state facts
+ * `PrefetchCanAuth`, `AppPhasePrefetch`, `AppReadyToAuthorize`, `AppCanSendProve`,
+ * and `AppAwaitProof` rather than restrictions). */
+restriction CallbackAuthenticatesOnce:
+  "All popWin #i #j. CallbackDone(popWin) @ #i & CallbackDone(popWin) @ #j ==> #i = #j"
+
+restriction ProverAuthenticatesOnce:
+  "All popWin #i #j. ProverDone(popWin) @ #i & ProverDone(popWin) @ #j ==> #i = #j"
+
+/* ============================================================================
+ * 1. Application Launch -> Prefetch Binding -> Receive Done -> Direct navigateAway
+ * ============================================================================ */
+
+rule App_Start_Direct:
+  [ Fr(~appWin), Fr(~popWin), Fr(~connId), Fr(~cv) ]
+  --[ CeremonyStarted('app', ~appWin, ~popWin, ~connId),
+      HonestPopupWindow(~popWin),
+      DirectLaunchStarted('app', ~connId),
+      AppBoundPopup('app', ~connId, ~popWin),
+      SecretCodeVerifier('app', ~connId, ~cv) ]->
+  [ !Opener(~appWin, ~connId),
+    !AppListener(~appWin, ~connId, ~popWin),
+    !AppCeremony(~appWin, ~connId, ~cv),
+    AppPhasePrefetch(~connId),
+    !Prefetch(~popWin, ~appWin, ~connId),
+    PrefetchCanSendHs(~popWin),
+    PrefetchCanAuth(~popWin),
+    Out(~connId), Out(~appWin), Out(~popWin) ]
+
+rule App_Start_NativeAnchor:
+  [ Fr(~appWin), Fr(~popWin), Fr(~connId), Fr(~cv) ]
+  --[ CeremonyStarted('app', ~appWin, ~popWin, ~connId),
+      HonestPopupWindow(~popWin),
+      NativeAnchorStarted('app', ~connId),
+      SecretCodeVerifier('app', ~connId, ~cv) ]->
+  [ !Opener(~appWin, ~connId),
+    AppUnbound(~appWin, ~connId),
+    !AppCeremony(~appWin, ~connId, ~cv),
+    AppPhasePrefetch(~connId),
+    !Prefetch(~popWin, ~appWin, ~connId),
+    PrefetchCanSendHs(~popWin),
+    PrefetchCanAuth(~popWin),
+    Out(~connId), Out(~appWin), Out(~popWin) ]
+
+rule Prefetch_Send_Handshake:
+  [ !Prefetch(~popWin, ~appWin, ~connId)[no_precomp],
+    PrefetchCanSendHs(~popWin)[no_precomp] ]
+  -->
+  [ !WinMsg(~appWin, ~popWin, 'ccdp', 'prefetch', ~connId) ]
+
+rule Prefetch_Verify_And_Ready:
+  [ !Prefetch(~popWin, ~appWin, ~connId)[no_precomp],
+    PrefetchCanAuth(~popWin)[no_precomp],
+    !WinMsgPort(~popWin, ~appWin, $peer, 'ccdp', 'prefetch', ~connId, ~portId)[no_precomp],
+    PortOfferToken(~portId)[no_precomp] ]
+  --[ PrefetchAuthenticated('ccdp', ~connId, $peer, ~popWin, ~portId) ]->
+  [ !PortAck(~portId, ~connId),
+    !PortPrefetchDone(~portId) ]
+
+/* Phase 1 receipt (`ceremony.ts:226-231`): Application receives prefetch-dispatch
+ * on the active Prefetch carrier (`AppUsedCarrier` happens strictly BEFORE retirement!). */
+rule App_Receive_PrefetchDone:
+  [ !AppCeremony(~appWin, ~connId, ~cv)[no_precomp],
+    AppPhasePrefetch(~connId)[no_precomp],
+    !AppListener(~appWin, ~connId, ~popWin)[no_precomp],
+    !AppCarrier(~appWin, ~connId, 'ccdp', ~portId)[no_precomp],
+    !PortPrefetchDone(~portId)[no_precomp] ]
+  --[ OpenerAtApp(~appWin),
+      AppUsedCarrier(~connId, ~portId) ]->
+  [ AppReadyToAuthorize(~appWin, ~connId, ~popWin, ~portId) ]
+
+/* Direct navigateAway (`REQ-POPUP-CONTROL-04A`, `ceremony.ts:242-251`, `connection.ts:625-641`):
+ * Retires Prefetch's carrier (`AppCarrierRetired`) and navigates popup directly
+ * to OAuth carrying `pkce_ch(~cv)` privately! */
+rule App_NavigateAway_To_OAuth:
+  [ !AppCeremony(~appWin, ~connId, ~cv)[no_precomp],
+    AppReadyToAuthorize(~appWin, ~connId, ~popWin, ~portId)[no_precomp] ]
+  --[ OpenerAtApp(~appWin),
+      HonestPopupWindow(~popWin),
+      AppCarrierRetired(~connId, ~portId),
+      AppNavigatedToOAuth('app', ~connId, ~popWin) ]->
+  [ AppCanSendProve(~connId),
+    !PopupAtOAuth(~popWin, ~appWin, ~connId, pkce_ch(~cv)),
+    PopupOAuthPending(~popWin, ~connId) ]
+
+/* ============================================================================
+ * 2. Decoupled OAuth Issuance, User Denial & Active RFC 9207 Mix-Up Oracles
+ * ============================================================================ */
+
+rule OAuth_Issue_Code_Honest:
+  [ !PopupAtOAuth(~popWin, ~appWin, ~connId, cc)[no_precomp],
+    PopupOAuthPending(~popWin, ~connId)[no_precomp],
+    Fr(~code) ]
+  --[ HonestPopupWindow(~popWin),
+      HonestOAuthDecision('app', ~connId),
+      OAuthReturnIssued('app', ~connId, ~code, 'github_oauth'),
+      SecretOAuthCode('app', ~connId, ~code) ]->
+  [ OAuthServerCode(~code, cc, 'github_oauth'),
+    !Callback(~popWin, ~appWin, state_v1(~connId), ~code, 'github_oauth'),
+    !WinMsg(~appWin, ~popWin, 'bridge', 'callback', ~connId) ]
+
+rule OAuth_User_Denies_Honest:
+  [ !PopupAtOAuth(~popWin, ~appWin, ~connId, cc)[no_precomp],
+    PopupOAuthPending(~popWin, ~connId)[no_precomp] ]
+  --[ HonestPopupWindow(~popWin),
+      HonestOAuthDecision('app', ~connId),
+      HonestUserDenied('app', ~connId) ]->
+  [ !Callback(~popWin, ~appWin, state_v1(~connId), 'access_denied', 'github_oauth'),
+    !WinMsg(~appWin, ~popWin, 'bridge', 'callback', ~connId) ]
+
+rule OAuth_Issue_Code_Attacker_GitHub:
+  [ In(atkCc), Fr(~atkCode) ]
+  --[ AttackerOAuthCodeIssued(~atkCode, 'github_oauth') ]->
+  [ OAuthServerCode(~atkCode, atkCc, 'github_oauth'),
+    Out(~atkCode) ]
+
+/* RFC 9207 Mix-Up Oracle: malicious issuer `'evil_oauth'` issues a code bound
+ * to `cc` without leaking `cc` via `Out(cc)` (see README on `cc` confidentiality
+ * scope for `sp_ccdp_01_proof_matches_issued_oauth_code`). */
+rule OAuth_Issue_Code_EvilIss_Mixup:
+  [ !PopupAtOAuth(~popWin, ~appWin, ~connId, cc)[no_precomp],
+    Fr(~evilCode) ]
+  --[ AttackerOAuthCodeIssued(~evilCode, 'evil_oauth') ]->
+  [ OAuthServerCode(~evilCode, cc, 'evil_oauth'),
+    Out(~evilCode) ]
+
+/* Active OAuth Mix-Up / Login-CSRF / Code-Injection Attack:
+ * Callback extracts connectionId STRICTLY from `state_v1(~inConnId)` (`callback.ts:24, 86-90`). */
+rule Attack_Redirect_Callback_Arbitrary:
+  [ !PopupAtOAuth(~popWin, ~appWin, ~connId, cc)[no_precomp],
+    In(~inConnId), In(inRet) ]
+  --[ HonestPopupWindow(~popWin),
+      AttackerInjectedCallback(~popWin, state_v1(~inConnId), inRet, $iss) ]->
+  [ !Callback(~popWin, ~appWin, state_v1(~inConnId), inRet, $iss),
+    !WinMsg(~appWin, ~popWin, 'bridge', 'callback', ~inConnId) ]
+
+/* ============================================================================
+ * 3. Genuine 3-Step MessagePort Handshake (One-Shot Per Generation + Linear Offer/Ack)
+ * ============================================================================ */
+
+rule App_Recv_Handshake_Bound:
+  [ !AppListener(~appWin, ~connId, ~popWin)[no_precomp],
+    !WinMsg(~appWin, ~popWin, $srcOrigin, $docGen, ~connId)[no_precomp],
+    Fr(~portId) ]
+  --[ OpenerAtApp(~appWin),
+      AppCheckPopupOrigin($srcOrigin),
+      HonestDocGenHsAnswered(~popWin, $docGen),
+      AppSentPort('app', ~connId, ~popWin, $srcOrigin, ~portId) ]->
+  [ AppPendingPort(~appWin, ~connId, ~popWin, $srcOrigin, ~portId),
+    PortOfferToken(~portId),
+    !WinMsgPort(~popWin, ~appWin, 'app', $srcOrigin, $docGen, ~connId, ~portId) ]
+
+rule App_Recv_Handshake_Unbound:
+  [ AppUnbound(~appWin, ~connId)[no_precomp],
+    !WinMsg(~appWin, ~popWin, $srcOrigin, $docGen, ~connId)[no_precomp],
+    Fr(~portId) ]
+  --[ OpenerAtApp(~appWin),
+      AppCheckPopupOrigin($srcOrigin),
+      HonestDocGenHsAnswered(~popWin, $docGen),
+      HonestPopupWindow(~popWin),
+      AppBoundPopup('app', ~connId, ~popWin),
+      AppSentPort('app', ~connId, ~popWin, $srcOrigin, ~portId) ]->
+  [ !AppListener(~appWin, ~connId, ~popWin),
+    AppPendingPort(~appWin, ~connId, ~popWin, $srcOrigin, ~portId),
+    PortOfferToken(~portId),
+    !WinMsgPort(~popWin, ~appWin, 'app', $srcOrigin, $docGen, ~connId, ~portId) ]
+
+rule App_Complete_Handshake:
+  [ AppPendingPort(~appWin, ~connId, ~popWin, $popOrigin, ~portId)[no_precomp],
+    !PortAck(~portId, ~connId)[no_precomp] ]
+  --[ OpenerAtApp(~appWin),
+      AppCarrierEstablished('app', ~connId, $popOrigin, ~portId) ]->
+  [ !AppCarrier(~appWin, ~connId, $popOrigin, ~portId) ]
+
+/* Callback (`callback.ts:19-30, 86-90`): platform-agnostic, checks Bridge
+ * allowlist, echoes !PortAck, and navigates to Prover pinning `$peerOrigin`. */
+rule Callback_Verify_And_Navigate_Prover:
+  [ !Callback(~popWin, ~appWin, state_v1(~connId), retVal, $iss)[no_precomp],
+    !WinMsgPort(~popWin, ~appWin, $peerOrigin, 'bridge', 'callback', ~connId, ~portId)[no_precomp],
+    PortOfferToken(~portId)[no_precomp] ]
+  --[ CallbackDone(~popWin),
+      HonestPopupWindow(~popWin),
+      BridgeCheckAllow($peerOrigin),
+      CallbackAuthenticatedPeer(~popWin, ~connId, $peerOrigin) ]->
+  [ !PortAck(~portId, ~connId),
+    !BridgePort(~portId),
+    !Prover(~popWin, ~appWin, ~connId, $peerOrigin, state_v1(~connId), retVal, $iss),
+    !WinMsg(~appWin, ~popWin, 'ccdp', 'prover', ~connId) ]
+
+/* ============================================================================
+ * 4. Prover Handshake, Isolation Paths, One-Shot Return Admission & Redemption
+ * ============================================================================ */
+
+rule Prover_Accept_DIP:
+  [ !Prover(~popWin, ~appWin, ~connId, $allowedApp, st, retVal, $iss)[no_precomp],
+    !WinMsgPort(~popWin, ~appWin, $peerOrigin, 'ccdp', 'prover', ~connId, ~portId)[no_precomp],
+    PortOfferToken(~portId)[no_precomp] ]
+  --[ Eq($peerOrigin, $allowedApp),
+      ProverDone(~popWin),
+      HonestPopupWindow(~popWin),
+      ProverMode(~popWin, ~connId, 'dip'),
+      ProverAuthenticatedPeer(~popWin, ~connId, $peerOrigin, ~portId) ]->
+  [ !PortAck(~portId, ~connId),
+    !PortProverStarted(~portId),
+    ProverCanConsumeReturn(~popWin, ~connId),
+    !ProverReady(~popWin, ~connId, $peerOrigin, ~portId, st, retVal, $iss) ]
+
+rule Prover_Unisolated_Keep_And_Hop:
+  [ !Prover(~popWin, ~appWin, ~connId, $allowedApp, st, retVal, $iss)[no_precomp],
+    !WinMsgPort(~popWin, ~appWin, $peerOrigin, 'ccdp', 'prover', ~connId, ~portId)[no_precomp],
+    PortOfferToken(~portId)[no_precomp] ]
+  --[ Eq($peerOrigin, $allowedApp),
+      ProverDone(~popWin),
+      HonestPopupWindow(~popWin),
+      ProverMode(~popWin, ~connId, 'fallback'),
+      SWPortKept(~connId, ~portId, $peerOrigin) ]->
+  [ !PortAck(~portId, ~connId),
+    SWHeldPort('ccdp', ~connId, ~portId, $peerOrigin),
+    ProverCanClaim(~popWin),
+    !ProverFallback(~popWin, ~connId, $allowedApp, st, retVal, $iss) ]
+
+rule ProverFallback_Claim_From_Keeper:
+  [ !ProverFallback(~popWin, ~connId, $allowedApp, st, retVal, $iss)[no_precomp],
+    ProverCanClaim(~popWin)[no_precomp],
+    SWHeldPort('ccdp', ~connId, ~portId, $peerOrigin)[no_precomp] ]
+  --[ Eq($peerOrigin, $allowedApp),
+      SWPortClaimed(~connId, ~portId, $peerOrigin),
+      ProverAuthenticatedPeer(~popWin, ~connId, $peerOrigin, ~portId) ]->
+  [ !PortProverStarted(~portId),
+    ProverCanConsumeReturn(~popWin, ~connId),
+    !ProverReady(~popWin, ~connId, $peerOrigin, ~portId, st, retVal, $iss) ]
+
+rule App_Send_ProveIdentity:
+  [ !AppCeremony(~appWin, ~connId, ~cv)[no_precomp],
+    AppCanSendProve(~connId)[no_precomp],
+    !AppCarrier(~appWin, ~connId, $popOrigin, ~portId)[no_precomp],
+    !PortProverStarted(~portId)[no_precomp] ]
+  --[ OpenerAtApp(~appWin),
+      AppUsedCarrier(~connId, ~portId),
+      Eq($popOrigin, 'ccdp'),
+      AppSentProveIdentity('app', ~connId, ~portId, ~cv) ]->
+  [ AppAwaitProof(~appWin, ~connId, ~portId, ~cv),
+    !PortProve(~portId, ~cv) ]
+
+/* Phase 4a — One-Shot Return Admission (`oauthReturn.ts:75-125`, `REQ-PLAT-34A`):
+ * Consumes linear `ProverCanConsumeReturn` and enforces `Eq($iss, 'github_oauth')`
+ * BEFORE any token-endpoint credential use! */
+rule Prover_Admit_Return_Code:
+  [ !ProverReady(~popWin, ~connId, $allowedApp, ~portId, state_v1(~connId), retCode, $iss)[no_precomp],
+    ProverCanConsumeReturn(~popWin, ~connId)[no_precomp],
+    !PortProve(~portId, cv)[no_precomp] ]
+  --[ Neq(retCode, 'access_denied'),
+      Eq($iss, 'github_oauth'),
+      ProverConsumedReturn(~popWin, ~connId),
+      ProverAdmittedCode(~popWin, ~connId, retCode, $iss, pkce_ch(cv)) ]->
+  [ ProverCanRedeem(~popWin, ~connId),
+    !ProverAdmitted(~popWin, ~connId, $allowedApp, ~portId, retCode, cv, $iss) ]
+
+/* Phase 4b — Token Redemption & Proof Delivery: consumes linear ProverCanRedeem & OAuthServerCode */
+rule Prover_Redeem_And_Deliver_Proof:
+  [ !ProverAdmitted(~popWin, ~connId, $allowedApp, ~portId, ~code, cv, $iss)[no_precomp],
+    ProverCanRedeem(~popWin, ~connId)[no_precomp],
+    OAuthServerCode(~code, pkce_ch(cv), 'github_oauth')[no_precomp] ]
+  --[ ProverDeliveredProof(~connId, $allowedApp, ~portId, ~code, pkce_ch(cv)) ]->
+  [ !PortProof(~portId, ~code, pkce_ch(cv)) ]
+
+/* Phase 4c — One-Shot Denial Classification (`prover.ts:135-143, 211-214`, `oauthReturn.ts:75-125`):
+ * Consumes linear `ProverCanConsumeReturn`; shared by honest denial AND rogue `/prover/fallback` tabs. */
+rule Prover_Validate_Return_And_Deliver_Denial:
+  [ !ProverReady(~popWin, ~connId, $allowedApp, ~portId, state_v1(~connId), 'access_denied', $iss)[no_precomp],
+    ProverCanConsumeReturn(~popWin, ~connId)[no_precomp],
+    !PortProve(~portId, cv)[no_precomp] ]
+  --[ Eq($iss, 'github_oauth'),
+      ProverConsumedReturn(~popWin, ~connId),
+      ProverAdmittedDenial(~popWin, ~connId, $iss),
+      ProverDeliveredDenial(~popWin, ~connId, $allowedApp, ~portId) ]->
+  [ !PortDenied(~portId) ]
+
+/* Phase 4d — One-Shot Invalid-Return Rejection (`prover.ts:135-143, 255-267`, `REQ-PLAT-34A`):
+ * Consumes linear `ProverCanConsumeReturn` when issuer does not match `'github_oauth'`. */
+rule Prover_Reject_Invalid_Return:
+  [ !ProverReady(~popWin, ~connId, $allowedApp, ~portId, st, retVal, $iss)[no_precomp],
+    ProverCanConsumeReturn(~popWin, ~connId)[no_precomp],
+    !PortProve(~portId, cv)[no_precomp] ]
+  --[ Neq($iss, 'github_oauth'),
+      ProverConsumedReturn(~popWin, ~connId),
+      ProverRejectedReturn(~popWin, ~connId, $iss) ]->
+  [ ]
+
+/* Application proof assembly (`notarized/validation.ts:43-52`, `specs/ccdp.md:501-509`):
+ * Accepts independent symbolic `proofCc` without comparing it against `pkce_ch(~cv)`;
+ * `proofCc = pkce_ch(cv)` is PROVED as a theorem in `sp_ccdp_01_proof_matches_issued_oauth_code`! */
+rule App_Accept_IdentityProof:
+  [ AppAwaitProof(~appWin, ~connId, ~portId, ~cv)[no_precomp],
+    !PortProof(~portId, ~code, proofCc)[no_precomp] ]
+  --[ OpenerAtApp(~appWin),
+      AppUsedCarrier(~connId, ~portId),
+      AppAcceptedProof('app', ~connId, ~code, ~cv, proofCc) ]->
+  [ ]
+
+rule App_Accept_UserDenied:
+  [ AppAwaitProof(~appWin, ~connId, ~portId, ~cv)[no_precomp],
+    !PortDenied(~portId)[no_precomp] ]
+  --[ OpenerAtApp(~appWin),
+      AppUsedCarrier(~connId, ~portId),
+      AppAcceptedDenied('app', ~connId) ]->
+  [ ]
+
+/* ============================================================================
+ * 5. Active Multi-Origin Browser Attacker Rules
+ * ============================================================================ */
+
+rule Attack_Opener_Navigates_To_Evil:
+  [ !Opener(~appWin, ~connId)[no_precomp] ]
+  --[ OpenerLeft(~appWin) ]->
+  [ !OpenerEvil(~appWin, 'evil', ~connId) ]
+
+rule Attack_Opener_Navigates_To_EvilSibling:
+  [ !Opener(~appWin, ~connId)[no_precomp] ]
+  --[ OpenerLeft(~appWin) ]->
+  [ !OpenerEvil(~appWin, 'sib', ~connId) ]
+
+rule Attack_EvilOpener_Answers_Popup:
+  [ !OpenerEvil(~appWin, $evilOrigin, ~connId)[no_precomp],
+    !WinMsg(~appWin, ~popWin, $popOrigin, $docGen, ~connId)[no_precomp],
+    Fr(~evilPort) ]
+  --[ EvilOpenerAnswered(~appWin, $evilOrigin, $popOrigin, ~evilPort) ]->
+  [ PortOfferToken(~evilPort),
+    !WinMsgPort(~popWin, ~appWin, $evilOrigin, $popOrigin, $docGen, ~connId, ~evilPort),
+    !AttackerPort(~evilPort) ]
+
+rule Attack_EvilPopup_Sends_Handshake_To_App:
+  [ In(~appWin), In(~connId), Fr(~evilPopWin) ]
+  --[ EvilPopupSentHandshake(~appWin, ~evilPopWin, ~connId) ]->
+  [ !WinMsg(~appWin, ~evilPopWin, 'evil', $docGen, ~connId) ]
+
+rule Attack_RetainedPopup_Navigates_To_Evil:
+  [ !Prefetch(~popWin, ~appWin, ~connId)[no_precomp] ]
+  --[ EvilPopupSentHandshake(~appWin, ~popWin, ~connId) ]->
+  [ !WinMsg(~appWin, ~popWin, 'evil', $docGen, ~connId) ]
+
+rule Attack_EvilPopup_Accepts_Transferred_Port:
+  [ !WinMsgPort(~popWin, ~appWin, $peer, 'evil', $docGen, ~connId, ~portId)[no_precomp],
+    PortOfferToken(~portId)[no_precomp] ]
+  --[ EvilPopupAcceptedPort(~popWin, ~connId, ~portId) ]->
+  [ !PortAck(~portId, ~connId),
+    !AttackerPort(~portId) ]
+
+rule Attack_NonOpener_Answers_Popup:
+  [ In(~popWin), In(~connId), Fr(~nonOpenerWin), Fr(~evilPort) ]
+  -->
+  [ PortOfferToken(~evilPort),
+    !WinMsgPort(~popWin, ~nonOpenerWin, $anyOrig, $targetOrig, $docGen, ~connId, ~evilPort),
+    !AttackerPort(~evilPort) ]
+
+rule Attack_Port_Sends_ProverStarted:
+  [ !AttackerPort(~portId)[no_precomp] ]
+  -->
+  [ !PortProverStarted(~portId) ]
+
+rule Attack_Port_Reads_ProveIdentity:
+  [ !AttackerPort(~portId)[no_precomp], !PortProve(~portId, ~cv)[no_precomp] ]
+  -->
+  [ Out(~cv) ]
+
+rule Attack_Port_Writes_ProveIdentity:
+  [ !AttackerPort(~portId)[no_precomp], In(cv) ]
+  -->
+  [ !PortProve(~portId, cv) ]
+
+rule Attack_Bridge_Forges_ProverStarted:
+  [ !BridgePort(~portId)[no_precomp] ]
+  -->
+  [ !PortProverStarted(~portId) ]
+
+rule Attack_Bridge_Reads_ProveIdentity:
+  [ !BridgePort(~portId)[no_precomp], !PortProve(~portId, ~cv)[no_precomp] ]
+  -->
+  [ Out(~cv) ]
+
+/* End-to-End Cross-Tab PortKeeper Finding (pre-#401 `worker.ts:40-46, 108-118`,
+ * `prover.ts:46-53`, `oauthReturn.ts:75-125`; assumes public `connId`, known
+ * Application origin `'app'`, and arbitrary attacker-chosen return/issuer). */
+rule Attack_Open_Rogue_Fallback_Tab:
+  [ In(~connId), Fr(~rogueWin), In(inRet) ]
+  --[ RogueFallbackTabOpened(~rogueWin, ~connId) ]->
+  [ ProverCanClaim(~rogueWin),
+    !ProverFallback(~rogueWin, ~connId, 'app', state_v1(~connId), inRet, $iss) ]
+
+/* ============================================================================
+ * 6. Lemmas: Provenance, Reachability, Security Guarantees & Finding (17 total)
+ * ============================================================================ */
+
+/* Inductive popup-window disjointness: no window bound to an honest Application
+ * listener or running OAuth/Callback/Prover can ever be an unrelated rogue tab
+ * (`~rogueWin`). Purely negative `[reuse]` form adds zero existential goals. */
+lemma rogue_tab_never_honest_popup [use_induction, reuse, heuristic={origin_tactic}]:
+  "All popWin connId #i #r.
+    HonestPopupWindow(popWin) @ #i
+    & RogueFallbackTabOpened(popWin, connId) @ #r
+    ==> F"
+
+/* SP-POPUP-01 & SP-POPUP-06 (load-bearing via Attack_EvilPopup_Accepts_Transferred_Port!) */
+lemma sp_popup_01_06_no_evil_origin_carrier [heuristic={popup_tactic}]:
+  "All app connId popOrigin portId #i.
+    AppCarrierEstablished(app, connId, popOrigin, portId) @ #i
+    ==> (popOrigin = 'bridge' | popOrigin = 'ccdp')"
+
+/* SP-CCDP-01 & REQ-CCDP-04 (browser-channel verifier secrecy before token exchange!) */
+lemma sp_ccdp_01_code_verifier_secrecy [reuse, heuristic={popup_tactic}]:
+  "All app connId cv #i.
+    SecretCodeVerifier(app, connId, cv) @ #i
+    ==> not(Ex #k. K(cv) @ #k)"
+
+lemma sp_popup_01_callback_never_authenticates_evil [heuristic={popup_tactic}]:
+  "All popWin connId peer #i.
+    CallbackAuthenticatedPeer(popWin, connId, peer) @ #i
+    ==> not(peer = 'evil')"
+
+lemma sp_ccdp_01_prover_pins_callback_origin [heuristic={popup_tactic}]:
+  "All popWin connId peer portId #i.
+    ProverAuthenticatedPeer(popWin, connId, peer, portId) @ #i
+    ==> (Ex origPop #cb. CallbackAuthenticatedPeer(origPop, connId, peer) @ #cb & #cb < #i)"
+
+lemma sp_popup_cont_one_shot_keeper_claim [reuse, heuristic={keeper_tactic}]:
+  "All connId1 connId2 portId peer1 peer2 #i #j.
+    SWPortClaimed(connId1, portId, peer1) @ #i
+    & SWPortClaimed(connId2, portId, peer2) @ #j
+    ==> #i = #j & connId1 = connId2 & peer1 = peer2"
+
+/* Per-document one-shot return consumption (`specs/ccdp.md:363-366, 470-477`, `prover.ts:135-143`) */
+lemma req_ccdp_prover_consumes_return_at_most_once [reuse, heuristic={return_tactic}]:
+  "All popWin connId #i #j.
+    ProverConsumedReturn(popWin, connId) @ #i
+    & ProverConsumedReturn(popWin, connId) @ #j
+    ==> #i = #j"
+
+/* REQ-PLAT-34A (direct pre-redemption and pre-denial issuer-guard assertions;
+ * `OAuthServerCode(..., 'github_oauth')` independently prevents non-GitHub code
+ * redemption in `sp_ccdp_01_proof_matches_issued_oauth_code`) */
+lemma req_plat_34a_prover_admits_only_expected_issuer [heuristic={popup_tactic}]:
+  "All popWin connId code iss cc #i.
+    ProverAdmittedCode(popWin, connId, code, iss, cc) @ #i
+    ==> iss = 'github_oauth'"
+
+lemma req_plat_34a_denial_admits_only_expected_issuer [heuristic={popup_tactic}]:
+  "All popWin connId iss #i.
+    ProverAdmittedDenial(popWin, connId, iss) @ #i
+    ==> iss = 'github_oauth'"
+
+/* SP-CCDP-01 & SP-DELIVERY-01: Injective 1-to-1 OAuth code & PKCE challenge correspondence
+ * (PROVES `proofCc = pkce_ch(cv)` without assuming it in `App_Accept_IdentityProof`!) */
+lemma sp_ccdp_01_proof_matches_issued_oauth_code [heuristic={proof_tactic}]:
+  "All app connId code cv proofCc #i.
+    AppAcceptedProof(app, connId, code, cv, proofCc) @ #i
+    ==> proofCc = pkce_ch(cv)
+        & (Ex #o. OAuthReturnIssued(app, connId, code, 'github_oauth') @ #o & #o < #i)
+        & not(Ex app2 connId2 cv2 proofCc2 #j. AppAcceptedProof(app2, connId2, code, cv2, proofCc2) @ #j & not(#i = #j))"
+
+/* Single-decision honest OAuth authorization (`specs/ccdp.md:824-831`,
+ * `specs/platform-ceremonies.md:1549`): one authorization yields at most one
+ * honest OAuth outcome (never two codes or contradictory code + denial). */
+lemma oauth_single_honest_outcome [heuristic={oauth_tactic}]:
+  "All app1 app2 connId #i #j.
+    HonestOAuthDecision(app1, connId) @ #i
+    & HonestOAuthDecision(app2, connId) @ #j
+    ==> #i = #j"
+
+/* Linear pending-port acknowledgement completion (`port.ts:89-95`): each
+ * offered `portId` establishes at most one Application carrier. */
+lemma app_pending_port_completes_at_most_once [reuse, heuristic={ack_tactic}]:
+  "All app1 app2 conn1 conn2 pop1 pop2 portId #i #j.
+    AppCarrierEstablished(app1, conn1, pop1, portId) @ #i
+    & AppCarrierEstablished(app2, conn2, pop2, portId) @ #j
+    ==> #i = #j & app1 = app2 & conn1 = conn2 & pop1 = pop2"
+
+/* Honest DIP witness explicitly requires direct launch, Callback Bridge carrier
+ * establishment, AND distinct fresh Prover carrier after Callback! */
+lemma exec_dip_honest [heuristic={exec_tactic}]:
+  exists-trace
+  "Ex connId code cv proofCc popWin pfPort cbPort prPort #dl #pf #o #cb #cbe #pr #m #sp #i.
+    DirectLaunchStarted('app', connId) @ #dl
+    & SecretCodeVerifier('app', connId, cv) @ #dl
+    & PrefetchAuthenticated('ccdp', connId, 'app', popWin, pfPort) @ #pf
+    & OAuthReturnIssued('app', connId, code, 'github_oauth') @ #o
+    & CallbackAuthenticatedPeer(popWin, connId, 'app') @ #cb
+    & AppCarrierEstablished('app', connId, 'bridge', cbPort) @ #cbe
+    & ProverMode(popWin, connId, 'dip') @ #m
+    & ProverAuthenticatedPeer(popWin, connId, 'app', prPort) @ #m
+    & AppCarrierEstablished('app', connId, 'ccdp', prPort) @ #pr
+    & AppSentProveIdentity('app', connId, prPort, cv) @ #sp
+    & AppAcceptedProof('app', connId, code, cv, proofCc) @ #i
+    & not(pfPort = prPort) & not(cbPort = pfPort) & not(cbPort = prPort)
+    & not(Ex c p a #k. SWPortKept(c, p, a) @ #k)
+    & not(Ex rw c #r. RogueFallbackTabOpened(rw, c) @ #r)
+    & not(Ex w s r iss #a. AttackerInjectedCallback(w, s, r, iss) @ #a)
+    & not(Ex w #l. OpenerLeft(w) @ #l)
+    & not(Ex aw pw c #e. EvilPopupSentHandshake(aw, pw, c) @ #e)
+    & #dl < #pf & #pf < #o & #o < #cb & #cb < #cbe & #cb < #m & #m < #pr & #pr < #sp & #sp < #i"
+
+lemma exec_portkeeper_isolation_fallback_honest [heuristic={exec_tactic}]:
+  exists-trace
+  "Ex connId code cv proofCc popWin pfPort cbPort prPort #dl #pf #o #cb #cbe #k #c #sp #i.
+    DirectLaunchStarted('app', connId) @ #dl
+    & SecretCodeVerifier('app', connId, cv) @ #dl
+    & PrefetchAuthenticated('ccdp', connId, 'app', popWin, pfPort) @ #pf
+    & OAuthReturnIssued('app', connId, code, 'github_oauth') @ #o
+    & CallbackAuthenticatedPeer(popWin, connId, 'app') @ #cb
+    & AppCarrierEstablished('app', connId, 'bridge', cbPort) @ #cbe
+    & ProverMode(popWin, connId, 'fallback') @ #k
+    & SWPortKept(connId, prPort, 'app') @ #k
+    & SWPortClaimed(connId, prPort, 'app') @ #c
+    & ProverAuthenticatedPeer(popWin, connId, 'app', prPort) @ #c
+    & AppSentProveIdentity('app', connId, prPort, cv) @ #sp
+    & AppAcceptedProof('app', connId, code, cv, proofCc) @ #i
+    & not(pfPort = prPort) & not(cbPort = pfPort) & not(cbPort = prPort)
+    & not(Ex rw c2 #r. RogueFallbackTabOpened(rw, c2) @ #r)
+    & not(Ex w s r iss #a. AttackerInjectedCallback(w, s, r, iss) @ #a)
+    & not(Ex w #l. OpenerLeft(w) @ #l)
+    & not(Ex aw pw c2 #e. EvilPopupSentHandshake(aw, pw, c2) @ #e)
+    & #dl < #pf & #pf < #o & #o < #cb & #cb < #cbe & #cb < #k & #k < #c & #c < #sp & #sp < #i"
+
+lemma exec_native_anchor_honest [heuristic={exec_tactic}]:
+  exists-trace
+  "Ex connId popWin pfPort cbPort prPort code cv proofCc #s #b #pf #o #cb #cbe #m #pr #sp #i.
+    NativeAnchorStarted('app', connId) @ #s
+    & SecretCodeVerifier('app', connId, cv) @ #s
+    & AppBoundPopup('app', connId, popWin) @ #b
+    & PrefetchAuthenticated('ccdp', connId, 'app', popWin, pfPort) @ #pf
+    & OAuthReturnIssued('app', connId, code, 'github_oauth') @ #o
+    & CallbackAuthenticatedPeer(popWin, connId, 'app') @ #cb
+    & AppCarrierEstablished('app', connId, 'bridge', cbPort) @ #cbe
+    & ProverMode(popWin, connId, 'dip') @ #m
+    & ProverAuthenticatedPeer(popWin, connId, 'app', prPort) @ #m
+    & AppCarrierEstablished('app', connId, 'ccdp', prPort) @ #pr
+    & AppSentProveIdentity('app', connId, prPort, cv) @ #sp
+    & AppAcceptedProof('app', connId, code, cv, proofCc) @ #i
+    & not(pfPort = prPort) & not(cbPort = pfPort) & not(cbPort = prPort)
+    & not(Ex c p a #k. SWPortKept(c, p, a) @ #k)
+    & not(Ex rw c #r. RogueFallbackTabOpened(rw, c) @ #r)
+    & not(Ex w s2 r iss #a. AttackerInjectedCallback(w, s2, r, iss) @ #a)
+    & not(Ex w #l. OpenerLeft(w) @ #l)
+    & not(Ex aw pw c #e. EvilPopupSentHandshake(aw, pw, c) @ #e)
+    & #s < #b & #b < #o & #o < #cb & #cb < #cbe & #cb < #m & #m < #pr & #pr < #sp & #sp < #i"
+
+lemma boundary_shared_bridge_admitted_sibling_before_callback [heuristic={exec_tactic}]:
+  exists-trace
+  "Ex popWin connId portId #i.
+    ProverAuthenticatedPeer(popWin, connId, 'sib', portId) @ #i
+    & not(Ex w s r iss #a. AttackerInjectedCallback(w, s, r, iss) @ #a)
+    & not(Ex aw pw c #e. EvilPopupSentHandshake(aw, pw, c) @ #e)"
+
+/* END-TO-END REAL SECURITY FINDING (`worker.ts:40-46, 108-118` + `prover.ts:46-53`
+ * + `oauthReturn.ts:75-125` vs `SP-POPUP-02/05/06`): honest user approves OAuth
+ * (`OAuthReturnIssued`), unisolated Prover keeps `portId` in `PortKeeper`, and a
+ * rogue top-level `'ccdp'` `/prover/fallback` tab claims `portId` using public
+ * `connId` and turns the honest approval into a forged `UserDenied`. */
+lemma finding_crosstab_public_connid_forges_denial [heuristic={exec_tactic}]:
+  exists-trace
+  "Ex rogueWin popWin connId pfPort portId code cv #pf #o #cb #k #r #c #p #d #a.
+    PrefetchAuthenticated('ccdp', connId, 'app', popWin, pfPort) @ #pf
+    & OAuthReturnIssued('app', connId, code, 'github_oauth') @ #o
+    & CallbackAuthenticatedPeer(popWin, connId, 'app') @ #cb
+    & ProverMode(popWin, connId, 'fallback') @ #k
+    & SWPortKept(connId, portId, 'app') @ #k
+    & RogueFallbackTabOpened(rogueWin, connId) @ #r
+    & SWPortClaimed(connId, portId, 'app') @ #c
+    & ProverAuthenticatedPeer(rogueWin, connId, 'app', portId) @ #c
+    & AppSentProveIdentity('app', connId, portId, cv) @ #p
+    & ProverDeliveredDenial(rogueWin, connId, 'app', portId) @ #d
+    & AppAcceptedDenied('app', connId) @ #a
+    & not(pfPort = portId)
+    & not(Ex #h. HonestUserDenied('app', connId) @ #h)
+    & not(Ex w s r2 iss #a2. AttackerInjectedCallback(w, s, r2, iss) @ #a2)
+    & not(Ex w #l. OpenerLeft(w) @ #l)
+    & not(Ex aw pw c2 #e. EvilPopupSentHandshake(aw, pw, c2) @ #e)
+    & #pf < #o & #o < #cb & #cb < #k & #k < #c & #r < #c & #c < #p & #p < #d & #d < #a"
+
+end

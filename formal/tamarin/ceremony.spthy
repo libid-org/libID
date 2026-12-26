@@ -88,6 +88,8 @@ functions:
 tactic: ceremony_tactic
 presort: s
 prio:
+  regex "UserAuthorizedRaw\("
+prio:
   regex "!NotaryTrusted|!GoogleRootTrusted|!TelegramRootTrusted|!SupportedVerifier|!UserAccount|!AttackerAccount|!NotaryKey|!GoogleKey|!GoogleGenuinePub|!TelegramKey|!TelegramGenuinePub|!TelegramBridgeSecret"
 prio:
   regex "ConsumerNullifier"
@@ -96,7 +98,7 @@ prio:
 prio:
   regex "BrowserCeremony|BrowserXHaveToken|BrowserGHHaveToken|!XActiveBearer|!GHActiveBearer|!TelegramBridgeSaw|!VerifiedClaim"
 prio:
-  regex "ProofAccepted\(|ProofCreated\(|ExchangeAttested\(|VerifierAcceptedClient\(|VerifierAcceptedCeremonyVersion\(|GoogleRootAdmitted\(|TelegramRootAdmitted\(|DupDomainOpListAuthorized\(|ConsumerBindAccepted\(|ConsumerChainOpDirectAccepted\(|ConsumerOpListBindAccepted\(|ConsumerOpListChainOpAccepted\(|AnyConsumerAccepted\(|TokenRedeemed\(|AttackerTokenRedeemed\(|HonestTokenRedeemed\(|PreRedemptionNonce\(|SecretBearer\(|SecretBlinder\(|SecretUid\(|SecretHandle\("
+  regex "ProofAccepted\(|ProofCreated\(|VerifierAcceptedClaim\(|ExchangeAttested\(|VerifierAcceptedClient\(|VerifierAcceptedCeremonyVersion\(|GoogleRootAdmitted\(|TelegramRootAdmitted\(|DupDomainOpListAuthorized\(|ConsumerBindAccepted\(|ConsumerChainOpDirectAccepted\(|ConsumerOpListBindAccepted\(|ConsumerOpListChainOpAccepted\(|AnyConsumerAccepted\(|TokenRedeemed\(|AttackerTokenRedeemed\(|HonestTokenRedeemed\(|PreRedemptionNonce\(|SecretBearer\(|SecretBlinder\(|SecretUid\(|SecretHandle\("
 prio:
   regex "!KU\( ~sk_notary|!KU\( ~sk_google|!KU\( ~sk_telegram|!KU\( ~tg_csec|!KU\( ~bearer|!KU\( ~r_tok|!KU\( ~r_id|!KU\( ~r_u|!KU\( ~r_h"
 prio:
@@ -111,7 +113,7 @@ presort: s
 prio:
   regex "!KU\( ~sk_notary|!KU\( ~sk_google|!KU\( ~sk_telegram|!KU\( ~tg_csec"
 prio:
-  regex "NotaryCompromised\(|HonestAccountCreated\(|AttackerOwnedIdentity\(|AttackerFetchedOwnIdentity\(|AttackerCodeIssued\(|UserAuth\(|UserAuthOpListEntry\(|UserAuthCode\(|HonestTokenRedeemed\(|NotaryReadGoogleJWKS\(|NotaryReadTelegramJWKS\(|GoogleRootAdmitted\(|TelegramRootAdmitted\(|ProofAcceptedWithKey\(|ConsumerBindProof\(|ConsumerBindAccepted\(|ConsumerChainOpDirectAccepted\(|ConsumerOpListBindAccepted\(|ConsumerOpListChainOpAccepted\(|NotaryOracleNonPinned\(|GitHubPublicLookupUsed\(|GoogleIdentityKnown\(|TelegramIdentityKnown\(|RefreshTokenCompromised\(|AttackerFetchedIdentity\(|AttackerTokenRedeemed\(|AttackerJwtIssued\(|GoogleUnverifiedJwtIssued\(|GoogleForeignIssJwtIssued\(|TelegramForeignIssJwtIssued\(|TelegramBridgeLeaked\(|TelegramBridgeSecretLeaked\(|AttackerProvedBearerLink\(|AttackerProvedOidcGoogle\(|AttackerProvedOidcTelegram\("
+  regex "NotaryCompromised\(|HonestAccountCreated\(|AttackerOwnedIdentity\(|AttackerFetchedOwnIdentity\(|AttackerCodeIssued\(|UserAuth\(|UserAuthOpListEntry\(|UserAuthCode\(|DupDomainOpListAuthorized\(|VerifierAcceptedCeremonyVersion\(|HonestTokenRedeemed\(|NotaryReadGoogleJWKS\(|NotaryReadTelegramJWKS\(|GoogleRootAdmitted\(|TelegramRootAdmitted\(|ProofAcceptedWithKey\(|ProofAccepted\(|ProofCreated\(|ConsumerBindProof\(|ConsumerBindAccepted\(|ConsumerChainOpDirectAccepted\(|ConsumerOpListBindAccepted\(|ConsumerOpListChainOpAccepted\(|NotaryOracleNonPinned\(|GitHubPublicLookupUsed\(|GoogleIdentityKnown\(|TelegramIdentityKnown\(|RefreshTokenCompromised\(|AttackerFetchedIdentity\(|AttackerTokenRedeemed\(|AttackerJwtIssued\(|GoogleUnverifiedJwtIssued\(|GoogleForeignIssJwtIssued\(|TelegramForeignIssJwtIssued\(|TelegramBridgeLeaked\(|TelegramBridgeSecretLeaked\(|AttackerProvedBearerLink\(|AttackerProvedOidcGoogle\(|AttackerProvedOidcTelegram\("
 prio:
   regex "!NotaryTrusted|!GoogleRootTrusted|!TelegramRootTrusted|!SupportedVerifier|!UserAccount|!AttackerAccount|!NotaryKey|!GoogleKey|!GoogleGenuinePub|!TelegramKey|!TelegramGenuinePub|!TelegramBridgeSecret|ConsumerNullifier"
 prio:
@@ -137,7 +139,9 @@ deprio:
 tactic: iso_tactic
 presort: s
 prio:
-  regex "AnyConsumerAccepted\(|ConsumerBindAccepted\(|ConsumerChainOpDirectAccepted\(|ConsumerOpListBindAccepted\(|ConsumerOpListChainOpAccepted\("
+  regex "UserAuthorizedRaw\("
+prio:
+  regex "AnyConsumerAccepted\(|VerifierAcceptedClaim\(|ConsumerBindAccepted\(|ConsumerChainOpDirectAccepted\(|ConsumerOpListBindAccepted\(|ConsumerOpListChainOpAccepted\("
 prio:
   regex "UserAuth\(|UserAuthOpListEntry\(|AnyUserAuth\("
 deprio:
@@ -407,6 +411,8 @@ rule User_Authorize_X_Direct:
     Fr(~nonce), Fr(~code) ]
   --[ UserAuth('x', dig, 'libid_bind', $target, $cid,
                node('tag_x_uid', ~uid), node('tag_x_handle', fold(~handle))),
+      UserAuthorizedRaw('x', dig, 'libid_bind', $target, $cid,
+                        node('tag_x_uid', ~uid), node('tag_x_handle', fold(~handle))),
       AnyUserAuth('x', dig),
       UserAuthCode('x', ~code, dig, $cid),
       PreRedemptionNonce('x', ~code, ~nonce),
@@ -427,6 +433,8 @@ rule User_Authorize_X_ChainOp_Direct:
     Fr(~nonce), Fr(~code) ]
   --[ UserAuth('x', dig, 'app_chain_op', op, $cid,
                node('tag_x_uid', ~uid), node('tag_x_handle', fold(~handle))),
+      UserAuthorizedRaw('x', dig, 'app_chain_op', op, $cid,
+                        node('tag_x_uid', ~uid), node('tag_x_handle', fold(~handle))),
       AnyUserAuth('x', dig),
       UserAuthCode('x', ~code, dig, $cid),
       PreRedemptionNonce('x', ~code, ~nonce),
@@ -449,6 +457,8 @@ rule User_Authorize_X_OpList:
                           node('tag_x_uid', ~uid), node('tag_x_handle', fold(~handle))),
       UserAuthOpListEntry('x', dig, 'app_chain_op', chainop($boundChain, $targetOp, $arg), $cid,
                           node('tag_x_uid', ~uid), node('tag_x_handle', fold(~handle))),
+      UserAuthorizedRaw('x', dig, 'libid_operations', op, $cid,
+                        node('tag_x_uid', ~uid), node('tag_x_handle', fold(~handle))),
       AnyUserAuth('x', dig),
       UserAuthCode('x', ~code, dig, $cid),
       PreRedemptionNonce('x', ~code, ~nonce),
@@ -471,6 +481,8 @@ rule User_Authorize_X_OpList_Reversed:
                           node('tag_x_uid', ~uid), node('tag_x_handle', fold(~handle))),
       UserAuthOpListEntry('x', dig, 'app_chain_op', chainop($boundChain, $targetOp, $arg), $cid,
                           node('tag_x_uid', ~uid), node('tag_x_handle', fold(~handle))),
+      UserAuthorizedRaw('x', dig, 'libid_operations', op, $cid,
+                        node('tag_x_uid', ~uid), node('tag_x_handle', fold(~handle))),
       AnyUserAuth('x', dig),
       UserAuthCode('x', ~code, dig, $cid),
       PreRedemptionNonce('x', ~code, ~nonce),
@@ -490,6 +502,8 @@ rule User_Authorize_DupDomain_OpList:
   [ !UserAccount($user, 'x', ~uid, ~handle),
     Fr(~nonce), Fr(~code) ]
   --[ DupDomainOpListAuthorized(dig),
+      UserAuthorizedRaw('x', dig, 'libid_operations', op, $cid,
+                        node('tag_x_uid', ~uid), node('tag_x_handle', fold(~handle))),
       AnyUserAuth('x', dig),
       UserAuthCode('x', ~code, dig, $cid),
       PreRedemptionNonce('x', ~code, ~nonce),
@@ -654,6 +668,8 @@ rule User_Authorize_GitHub_Direct:
     Fr(~nonce), Fr(~code) ]
   --[ UserAuth('github', dig, 'libid_bind', $target, $cid,
                node('tag_gh_uid', ~uid), node('tag_gh_handle', fold(~handle))),
+      UserAuthorizedRaw('github', dig, 'libid_bind', $target, $cid,
+                        node('tag_gh_uid', ~uid), node('tag_gh_handle', fold(~handle))),
       AnyUserAuth('github', dig),
       UserAuthCode('github', ~code, dig, $cid),
       PreRedemptionNonce('github', ~code, ~nonce),
@@ -674,6 +690,8 @@ rule User_Authorize_GitHub_ChainOp_Direct:
     Fr(~nonce), Fr(~code) ]
   --[ UserAuth('github', dig, 'app_chain_op', op, $cid,
                node('tag_gh_uid', ~uid), node('tag_gh_handle', fold(~handle))),
+      UserAuthorizedRaw('github', dig, 'app_chain_op', op, $cid,
+                        node('tag_gh_uid', ~uid), node('tag_gh_handle', fold(~handle))),
       AnyUserAuth('github', dig),
       UserAuthCode('github', ~code, dig, $cid),
       PreRedemptionNonce('github', ~code, ~nonce),
@@ -696,6 +714,8 @@ rule User_Authorize_GitHub_OpList:
                           node('tag_gh_uid', ~uid), node('tag_gh_handle', fold(~handle))),
       UserAuthOpListEntry('github', dig, 'app_chain_op', chainop($boundChain, $targetOp, $arg), $cid,
                           node('tag_gh_uid', ~uid), node('tag_gh_handle', fold(~handle))),
+      UserAuthorizedRaw('github', dig, 'libid_operations', op, $cid,
+                        node('tag_gh_uid', ~uid), node('tag_gh_handle', fold(~handle))),
       AnyUserAuth('github', dig),
       UserAuthCode('github', ~code, dig, $cid),
       PreRedemptionNonce('github', ~code, ~nonce),
@@ -718,6 +738,8 @@ rule User_Authorize_GitHub_OpList_Reversed:
                           node('tag_gh_uid', ~uid), node('tag_gh_handle', fold(~handle))),
       UserAuthOpListEntry('github', dig, 'app_chain_op', chainop($boundChain, $targetOp, $arg), $cid,
                           node('tag_gh_uid', ~uid), node('tag_gh_handle', fold(~handle))),
+      UserAuthorizedRaw('github', dig, 'libid_operations', op, $cid,
+                        node('tag_gh_uid', ~uid), node('tag_gh_handle', fold(~handle))),
       AnyUserAuth('github', dig),
       UserAuthCode('github', ~code, dig, $cid),
       PreRedemptionNonce('github', ~code, ~nonce),
@@ -889,6 +911,7 @@ rule User_Authorize_Google_Direct:
     !GoogleKey(~sk_google),
     Fr(~nonce), Fr(~exptime) ]
   --[ UserAuth('google', dig, 'libid_bind', $target, $cid, idN, hN),
+      UserAuthorizedRaw('google', dig, 'libid_bind', $target, $cid, idN, hN),
       AnyUserAuth('google', dig),
       OidcClientAuthenticated('google', $cid, dig, idN, hN),
       ProofCreated('google', pf) ]->
@@ -906,6 +929,7 @@ rule User_Authorize_Google_ChainOp_Direct:
     !GoogleKey(~sk_google),
     Fr(~nonce), Fr(~exptime) ]
   --[ UserAuth('google', dig, 'app_chain_op', op, $cid, idN, hN),
+      UserAuthorizedRaw('google', dig, 'app_chain_op', op, $cid, idN, hN),
       AnyUserAuth('google', dig),
       OidcClientAuthenticated('google', $cid, dig, idN, hN),
       ProofCreated('google', pf) ]->
@@ -924,6 +948,7 @@ rule User_Authorize_Google_OpList:
     Fr(~nonce), Fr(~exptime) ]
   --[ UserAuthOpListEntry('google', dig, 'libid_bind', $targetBind, $cid, idN, hN),
       UserAuthOpListEntry('google', dig, 'app_chain_op', chainop($boundChain, $targetOp, $arg), $cid, idN, hN),
+      UserAuthorizedRaw('google', dig, 'libid_operations', op, $cid, idN, hN),
       AnyUserAuth('google', dig),
       OidcClientAuthenticated('google', $cid, dig, idN, hN),
       ProofCreated('google', pf) ]->
@@ -942,6 +967,7 @@ rule User_Authorize_Google_OpList_Reversed:
     Fr(~nonce), Fr(~exptime) ]
   --[ UserAuthOpListEntry('google', dig, 'libid_bind', $targetBind, $cid, idN, hN),
       UserAuthOpListEntry('google', dig, 'app_chain_op', chainop($boundChain, $targetOp, $arg), $cid, idN, hN),
+      UserAuthorizedRaw('google', dig, 'libid_operations', op, $cid, idN, hN),
       AnyUserAuth('google', dig),
       OidcClientAuthenticated('google', $cid, dig, idN, hN),
       ProofCreated('google', pf) ]->
@@ -994,6 +1020,7 @@ rule User_Authorize_Telegram_Direct:
   [ !UserAccount($user, 'telegram', ~uid, ~handle),
     Fr(~nonce), Fr(~code) ]
   --[ UserAuth('telegram', dig, 'libid_bind', $target, $cid, idN, hN),
+      UserAuthorizedRaw('telegram', dig, 'libid_bind', $target, $cid, idN, hN),
       AnyUserAuth('telegram', dig),
       UserAuthCode('telegram', ~code, dig, $cid),
       PreRedemptionNonce('telegram', ~code, ~nonce),
@@ -1015,6 +1042,7 @@ rule User_Authorize_Telegram_ChainOp_Direct:
   [ !UserAccount($user, 'telegram', ~uid, ~handle),
     Fr(~nonce), Fr(~code) ]
   --[ UserAuth('telegram', dig, 'app_chain_op', op, $cid, idN, hN),
+      UserAuthorizedRaw('telegram', dig, 'app_chain_op', op, $cid, idN, hN),
       AnyUserAuth('telegram', dig),
       UserAuthCode('telegram', ~code, dig, $cid),
       PreRedemptionNonce('telegram', ~code, ~nonce),
@@ -1037,6 +1065,7 @@ rule User_Authorize_Telegram_OpList:
     Fr(~nonce), Fr(~code) ]
   --[ UserAuthOpListEntry('telegram', dig, 'libid_bind', $targetBind, $cid, idN, hN),
       UserAuthOpListEntry('telegram', dig, 'app_chain_op', chainop($boundChain, $targetOp, $arg), $cid, idN, hN),
+      UserAuthorizedRaw('telegram', dig, 'libid_operations', op, $cid, idN, hN),
       AnyUserAuth('telegram', dig),
       UserAuthCode('telegram', ~code, dig, $cid),
       PreRedemptionNonce('telegram', ~code, ~nonce),
@@ -1059,6 +1088,7 @@ rule User_Authorize_Telegram_OpList_Reversed:
     Fr(~nonce), Fr(~code) ]
   --[ UserAuthOpListEntry('telegram', dig, 'libid_bind', $targetBind, $cid, idN, hN),
       UserAuthOpListEntry('telegram', dig, 'app_chain_op', chainop($boundChain, $targetOp, $arg), $cid, idN, hN),
+      UserAuthorizedRaw('telegram', dig, 'libid_operations', op, $cid, idN, hN),
       AnyUserAuth('telegram', dig),
       UserAuthCode('telegram', ~code, dig, $cid),
       PreRedemptionNonce('telegram', ~code, ~nonce),
@@ -1175,6 +1205,7 @@ rule XPlatformVerifier_Verify:
       Eq(verify(sig_id, att_id, pk_n), true),
       Eq(pf, zk_bl_proof(c_tok, c_id, c_u, c_h, idN, hN, 'tag_x_uid', 'tag_x_handle')),
       VerifierAcceptedCeremonyVersion($ch, 'x', $vver, subVer, dig),
+      VerifierAcceptedClaim('x', dig, dom, tx, cid, idN, hN),
       ExchangeAttested('x', code, dig, cid, cv, c_tok, idN, hN),
       VerifierAcceptedClient('x', cid, dig, cv, idN, hN, c_tok),
       ProofAccepted('x', pf) ]->
@@ -1198,6 +1229,7 @@ rule GitHubPlatformVerifier_Verify:
       Eq(verify(sig_id, att_id, pk_n), true),
       Eq(pf, zk_bl_proof(c_tok, c_id, c_u, c_h, idN, hN, 'tag_gh_uid', 'tag_gh_handle')),
       VerifierAcceptedCeremonyVersion($ch, 'github', $vver, subVer, dig),
+      VerifierAcceptedClaim('github', dig, dom, tx, cid, idN, hN),
       ExchangeAttested('github', code, dig, cid, cv, c_tok, idN, hN),
       VerifierAcceptedClient('github', cid, dig, cv, idN, hN, c_tok),
       ProofAccepted('github', pf) ]->
@@ -1213,6 +1245,7 @@ rule GooglePlatformVerifier_Verify:
   --[ Eq(subVer, $cver),
       Eq(pf, zk_oidc_proof(dig, sha256(cid), idN, hN, exptime, pk_g)),
       VerifierAcceptedCeremonyVersion($ch, 'google', $vver, subVer, dig),
+      VerifierAcceptedClaim('google', dig, dom, tx, cid, idN, hN),
       VerifierAcceptedClient('google', cid, dig, 'oidc', idN, hN, 'oidc'),
       ProofAcceptedWithKey($ch, $keyList, 'google', pf, pk_g),
       ProofAccepted('google', pf) ]->
@@ -1228,6 +1261,7 @@ rule TelegramPlatformVerifier_Verify:
   --[ Eq(subVer, $cver),
       Eq(pf, zk_oidc_telegram(dig, sha256(cid), idN, hN, iat, pk_tg)),
       VerifierAcceptedCeremonyVersion($ch, 'telegram', $vver, subVer, dig),
+      VerifierAcceptedClaim('telegram', dig, dom, tx, cid, idN, hN),
       VerifierAcceptedClient('telegram', cid, dig, 'oidc', idN, hN, 'oidc'),
       ProofAcceptedWithKey($ch, $keyList, 'telegram', pf, pk_tg),
       ProofAccepted('telegram', pf) ]->
@@ -1303,7 +1337,7 @@ rule Consumer_ChainOp_OpList_Slot2:
   [ !ConsumerNullifierSpent('cons_chain_op', $ch, dig) ]
 
 /* ============================================================================
- * 9. Lemmas: Reuse Helpers, Reachability, Security & Blast-Radius Proofs (34 total)
+ * 9. Lemmas: Reuse Helpers, Reachability, Security & Blast-Radius Proofs (36 total)
  * ============================================================================ */
 
 /* SP-EXCHANGE-01 (pure uniqueness reuse helper: collapses duplicate redemptions
@@ -1327,17 +1361,19 @@ lemma req_common_14_pre_redemption_nonce_secrecy [reuse, heuristic={ceremony_tac
     PreRedemptionNonce(plat, code, n) @ #i & K(n) @ #k
     ==> (Ex user cv #r. HonestTokenRedeemed(plat, code, user, cv) @ #r & #r < #k)"
 
-/* Attacker can NEVER redeem ANY honest user's X, GitHub, or Telegram OAuth code! */
+/* Attacker can NEVER redeem ANY honest user's X, GitHub, or Telegram OAuth code!
+ * Leaves the honest challenge `cc` free so ignoring PKCE at the provider breaks
+ * this lemma rather than satisfying it vacuously. */
 lemma sp_exchange_01_no_attacker_honest_code_redemption [reuse, heuristic={ceremony_tactic}]:
-  "All plat code user cv #i #h.
+  "All plat code user cv cc #i #h.
     AttackerTokenRedeemed(plat, code, user, cv) @ #i
-    & HonestCodeIssued(plat, code, user, pkce_ch(cv)) @ #h
+    & HonestCodeIssued(plat, code, user, cc) @ #h
     ==> F"
 
 /* SP-EXCHANGE-01 (`specs/ceremony-common.md:313-316`):
  * Every verified token-exchange attestation corresponds to an actual redemption
  * of the exact ceremony code (binding code, cid, cv, c_tok, idN, hN, issuance,
- * and PKCE challenge), unless Notary is compromised. */
+ * and PKCE challenge), unless Notary was compromised strictly before `#i`. */
 lemma sp_exchange_01_attestation_matches_ceremony_code [heuristic={ceremony_tactic}]:
   "All plat code dig cid cv c_tok idN hN #i.
     ExchangeAttested(plat, code, dig, cid, cv, c_tok, idN, hN) @ #i
@@ -1346,12 +1382,14 @@ lemma sp_exchange_01_attestation_matches_ceremony_code [heuristic={ceremony_tact
             & CodeIssued(plat, code, user, pkce_ch(cv)) @ #u & #u < #r
             & ( (Ex #a. UserAuthCode(plat, code, dig, cid) @ #a & #a < #r)
               | (Ex #a. AttackerAuthCode(plat, code, cid) @ #a & #a < #r) ) )
-        | (Ex pk_n #c. NotaryCompromised(pk_n) @ #c)"
+        | (Ex pk_n #c. NotaryCompromised(pk_n) @ #c & #c < #i)"
 
 /* REQ-COMMON-16/16A (`specs/ceremony-common.md:1086-1096`):
  * Evidence-bound ledger client-ID authentication across ALL identities (both
  * honest AND attacker-owned): matches exact `(cv, c_tok, idN, hN)` on X/GitHub
- * and exact signed JWT projection `(cid, dig, idN, hN)` on Google/Telegram! */
+ * and exact signed JWT projection `(cid, dig, idN, hN)` on Google/Telegram,
+ * unless Notary or the applicable Google/Telegram platform key was compromised
+ * strictly before `#i`! */
 lemma req_common_16_ledger_client_id_authenticated [heuristic={ceremony_tactic}]:
   "All plat cid dig cv idN hN c_tok #i.
     VerifierAcceptedClient(plat, cid, dig, cv, idN, hN, c_tok) @ #i
@@ -1359,9 +1397,9 @@ lemma req_common_16_ledger_client_id_authenticated [heuristic={ceremony_tactic}]
           & Ex code #r. TokenExchangeRedeemed(plat, code, cid, cv, c_tok, idN, hN) @ #r & #r < #i )
         | ( (plat = 'google' | plat = 'telegram')
             & Ex #a. OidcClientAuthenticated(plat, cid, dig, idN, hN) @ #a & #a < #i )
-        | (Ex pk_n #c. NotaryCompromised(pk_n) @ #c)
-        | (plat = 'google' & Ex pk_g #c. GoogleCompromised(pk_g) @ #c)
-        | (plat = 'telegram' & Ex pk_tg #c. TelegramCompromised(pk_tg) @ #c)"
+        | (Ex pk_n #c. NotaryCompromised(pk_n) @ #c & #c < #i)
+        | (plat = 'google' & Ex pk_g #c. GoogleCompromised(pk_g) @ #c & #c < #i)
+        | (plat = 'telegram' & Ex pk_tg #c. TelegramCompromised(pk_tg) @ #c & #c < #i)"
 
 /* REQ-COMMON-01B & REQ-COMMON-06C (`specs/ceremony-common.md:423-427, 857-862`):
  * Submitted Platform Ceremony Version must match the chain-local registered version! */
@@ -1383,31 +1421,61 @@ lemma google_root_trust_source [reuse, heuristic={ceremony_tactic}]:
   "All ch kl pk_g #i.
     GoogleRootAdmitted(ch, kl, pk_g) @ #i
     ==> (Ex #g. GooglePubKey(pk_g) @ #g)
-        | (Ex pk_n #c. NotaryCompromised(pk_n) @ #c)"
+        | (Ex pk_n #c. NotaryCompromised(pk_n) @ #c & #c < #i)"
 
 lemma telegram_root_trust_source [reuse, heuristic={ceremony_tactic}]:
   "All ch kl pk_tg #i.
     TelegramRootAdmitted(ch, kl, pk_tg) @ #i
     ==> (Ex #g. TelegramPubKey(pk_tg) @ #g)
-        | (Ex pk_n #c. NotaryCompromised(pk_n) @ #c)"
+        | (Ex pk_n #c. NotaryCompromised(pk_n) @ #c & #c < #i)"
 
 /* --- Strictly Honest Non-Vacuous Reachability Witnesses (Proof-Joined!) ----- */
 
 lemma exec_x_direct [heuristic={exec_tactic}]:
   exists-trace
-  "Ex ch vver dig target txA cid idN hN #u #i.
-    UserAuth('x', dig, 'libid_bind', target, cid, idN, hN) @ #u
-    & ConsumerBindAccepted(ch, 'x', vver, dig, 'libid_bind', target, txA, cid, idN, hN) @ #i
-    & #u < #i
-    & not(Ex pk_n #c. NotaryCompromised(pk_n) @ #c)"
+  "Ex ch vver user uid h dig target txA cid code nonce bearer r_tok r_id r_u r_h pf #ac #u #t #id #i.
+    SecretUid('x', user, uid) @ #ac
+    & SecretHandle('x', user, h) @ #ac
+    & UserAuth('x', dig, 'libid_bind', target, cid, node('tag_x_uid', uid), node('tag_x_handle', fold(h))) @ #u
+    & UserAuthCode('x', code, dig, cid) @ #u
+    & PreRedemptionNonce('x', code, nonce) @ #u
+    & HonestTokenRedeemed('x', code, user, pkce_ver(dig, nonce)) @ #t
+    & SecretBearer('x', user, bearer) @ #t
+    & SecretBlinder('x', user, r_tok) @ #t
+    & SecretBlinder('x', user, r_id) @ #id
+    & SecretBlinder('x', user, r_u) @ #id
+    & SecretBlinder('x', user, r_h) @ #id
+    & ProofCreated('x', pf) @ #id
+    & ConsumerBindProof(ch, 'x', dig, pf) @ #i
+    & ConsumerBindAccepted(ch, 'x', vver, dig, 'libid_bind', target, txA, cid, node('tag_x_uid', uid), node('tag_x_handle', fold(h))) @ #i
+    & not(r_id = r_u) & not(r_id = r_h) & not(r_u = r_h)
+    & #ac < #u & #u < #t & #t < #id & #id < #i
+    & not(Ex pk_n #c. NotaryCompromised(pk_n) @ #c)
+    & not(Ex u2 #r. RefreshTokenCompromised('x', u2) @ #r)
+    & not(Ex p #z. AttackerProvedBearerLink(p) @ #z)"
 
 lemma exec_github_direct [heuristic={exec_tactic}]:
   exists-trace
-  "Ex ch vver dig target txA cid idN hN #u #i.
-    UserAuth('github', dig, 'libid_bind', target, cid, idN, hN) @ #u
-    & ConsumerBindAccepted(ch, 'github', vver, dig, 'libid_bind', target, txA, cid, idN, hN) @ #i
-    & #u < #i
-    & not(Ex pk_n #c. NotaryCompromised(pk_n) @ #c)"
+  "Ex ch vver user uid h dig target txA cid code nonce bearer r_tok r_id r_u r_h pf #ac #u #t #id #i.
+    SecretUid('github', user, uid) @ #ac
+    & SecretHandle('github', user, h) @ #ac
+    & UserAuth('github', dig, 'libid_bind', target, cid, node('tag_gh_uid', uid), node('tag_gh_handle', fold(h))) @ #u
+    & UserAuthCode('github', code, dig, cid) @ #u
+    & PreRedemptionNonce('github', code, nonce) @ #u
+    & HonestTokenRedeemed('github', code, user, pkce_ver(dig, nonce)) @ #t
+    & SecretBearer('github', user, bearer) @ #t
+    & SecretBlinder('github', user, r_tok) @ #t
+    & SecretBlinder('github', user, r_id) @ #id
+    & SecretBlinder('github', user, r_u) @ #id
+    & SecretBlinder('github', user, r_h) @ #id
+    & ProofCreated('github', pf) @ #id
+    & ConsumerBindProof(ch, 'github', dig, pf) @ #i
+    & ConsumerBindAccepted(ch, 'github', vver, dig, 'libid_bind', target, txA, cid, node('tag_gh_uid', uid), node('tag_gh_handle', fold(h))) @ #i
+    & not(r_id = r_u) & not(r_id = r_h) & not(r_u = r_h)
+    & #ac < #u & #u < #t & #t < #id & #id < #i
+    & not(Ex pk_n #c. NotaryCompromised(pk_n) @ #c)
+    & not(Ex u2 #r. RefreshTokenCompromised('github', u2) @ #r)
+    & not(Ex p #z. AttackerProvedBearerLink(p) @ #z)"
 
 /* Strictly honest Google witness joined on exact `(ch, kl, pk_g, pf, dig)`! */
 lemma exec_google_direct [heuristic={exec_tactic}]:
@@ -1531,47 +1599,74 @@ lemma exec_oauth_jwt_zk_oracles_reachable [heuristic={exec_tactic}]:
     & AttackerProvedOidcGoogle(pk('att_sk_g')) @ #r3
     & AttackerProvedOidcTelegram(pk('att_sk_tg')) @ #r4"
 
-/* --- Security Guarantees (Unconditional Consumer Checks + Scoped Compromises) --- */
+/* --- Security Guarantees (Unconditional Consumer Checks + Pre-Compromise Soundness) --- */
 
-lemma sp_bind_01_direct [reuse, heuristic={ceremony_tactic}]:
+/* Shared deductive reuse helper across all 4 platform verifiers: proves verifier
+ * claim authenticity with pre-compromise soundness (`#c < #i`) once, so all four
+ * Consumer binding lemmas and cross-platform digest isolation follow directly. */
+lemma verifier_claim_authenticity [reuse, heuristic={ceremony_tactic}]:
+  "All plat dig dom tx cid idN hN #i.
+    VerifierAcceptedClaim(plat, dig, dom, tx, cid, idN, hN) @ #i
+    ==> (Ex #u. UserAuthorizedRaw(plat, dig, dom, tx, cid, idN, hN) @ #u & #u < #i)
+      | (Ex #a. AttackerOwnedIdentity(plat, idN, hN) @ #a)
+      | (Ex pk_n #c. NotaryCompromised(pk_n) @ #c & #c < #i)
+      | (plat = 'google' & Ex pk_g #c. GoogleCompromised(pk_g) @ #c & #c < #i)
+      | (plat = 'telegram' & Ex pk_tg #c. TelegramCompromised(pk_tg) @ #c & #c < #i)"
+
+lemma sp_bind_01_direct [heuristic={ceremony_tactic}]:
   "All ch plat vver dig dom target txA cid idN hN #i.
     ConsumerBindAccepted(ch, plat, vver, dig, dom, target, txA, cid, idN, hN) @ #i
     ==> txA = target
         & ( (Ex #u. UserAuth(plat, dig, dom, target, cid, idN, hN) @ #u & #u < #i)
           | (Ex #a. AttackerOwnedIdentity(plat, idN, hN) @ #a)
-          | (Ex pk_n #c. NotaryCompromised(pk_n) @ #c)
-          | (plat = 'google' & Ex pk_g #c. GoogleCompromised(pk_g) @ #c)
-          | (plat = 'telegram' & Ex pk_tg #c. TelegramCompromised(pk_tg) @ #c) )"
+          | (Ex pk_n #c. NotaryCompromised(pk_n) @ #c & #c < #i)
+          | (plat = 'google' & Ex pk_g #c. GoogleCompromised(pk_g) @ #c & #c < #i)
+          | (plat = 'telegram' & Ex pk_tg #c. TelegramCompromised(pk_tg) @ #c & #c < #i) )"
 
-lemma sp_bind_01_chainop_direct [reuse, heuristic={ceremony_tactic}]:
+lemma sp_bind_01_chainop_direct [heuristic={ceremony_tactic}]:
   "All ch plat vver dig boundChain target arg cid idN hN #i.
     ConsumerChainOpDirectAccepted(ch, plat, vver, dig, boundChain, target, arg, cid, idN, hN) @ #i
     ==> boundChain = ch
         & ( (Ex #u. UserAuth(plat, dig, 'app_chain_op', chainop(boundChain, target, arg), cid, idN, hN) @ #u & #u < #i)
           | (Ex #a. AttackerOwnedIdentity(plat, idN, hN) @ #a)
-          | (Ex pk_n #c. NotaryCompromised(pk_n) @ #c)
-          | (plat = 'google' & Ex pk_g #c. GoogleCompromised(pk_g) @ #c)
-          | (plat = 'telegram' & Ex pk_tg #c. TelegramCompromised(pk_tg) @ #c) )"
+          | (Ex pk_n #c. NotaryCompromised(pk_n) @ #c & #c < #i)
+          | (plat = 'google' & Ex pk_g #c. GoogleCompromised(pk_g) @ #c & #c < #i)
+          | (plat = 'telegram' & Ex pk_tg #c. TelegramCompromised(pk_tg) @ #c & #c < #i) )"
 
-lemma sp_bind_01_oplist_bind [reuse, heuristic={ceremony_tactic}]:
+lemma sp_bind_01_oplist_bind [heuristic={ceremony_tactic}]:
   "All ch plat vver dig target txA cid idN hN #i.
     ConsumerOpListBindAccepted(ch, plat, vver, dig, target, txA, cid, idN, hN) @ #i
     ==> txA = target
         & ( (Ex #u. UserAuthOpListEntry(plat, dig, 'libid_bind', target, cid, idN, hN) @ #u & #u < #i)
           | (Ex #a. AttackerOwnedIdentity(plat, idN, hN) @ #a)
-          | (Ex pk_n #c. NotaryCompromised(pk_n) @ #c)
-          | (plat = 'google' & Ex pk_g #c. GoogleCompromised(pk_g) @ #c)
-          | (plat = 'telegram' & Ex pk_tg #c. TelegramCompromised(pk_tg) @ #c) )"
+          | (Ex pk_n #c. NotaryCompromised(pk_n) @ #c & #c < #i)
+          | (plat = 'google' & Ex pk_g #c. GoogleCompromised(pk_g) @ #c & #c < #i)
+          | (plat = 'telegram' & Ex pk_tg #c. TelegramCompromised(pk_tg) @ #c & #c < #i) )"
 
-lemma sp_bind_01_oplist_chain_bound [reuse, heuristic={ceremony_tactic}]:
+lemma sp_bind_01_oplist_chain_bound [heuristic={ceremony_tactic}]:
   "All ch plat vver dig boundChain target arg cid idN hN #i.
     ConsumerOpListChainOpAccepted(ch, plat, vver, dig, boundChain, target, arg, cid, idN, hN) @ #i
     ==> boundChain = ch
         & ( (Ex #u. UserAuthOpListEntry(plat, dig, 'app_chain_op', chainop(boundChain, target, arg), cid, idN, hN) @ #u & #u < #i)
           | (Ex #a. AttackerOwnedIdentity(plat, idN, hN) @ #a)
-          | (Ex pk_n #c. NotaryCompromised(pk_n) @ #c)
-          | (plat = 'google' & Ex pk_g #c. GoogleCompromised(pk_g) @ #c)
-          | (plat = 'telegram' & Ex pk_tg #c. TelegramCompromised(pk_tg) @ #c) )"
+          | (Ex pk_n #c. NotaryCompromised(pk_n) @ #c & #c < #i)
+          | (plat = 'google' & Ex pk_g #c. GoogleCompromised(pk_g) @ #c & #c < #i)
+          | (plat = 'telegram' & Ex pk_tg #c. TelegramCompromised(pk_tg) @ #c & #c < #i) )"
+
+/* Non-vacuity witness for `req_common_01i_dup_domain_oplist_rejected`: proves a
+ * duplicate-domain OpList reaches `XPlatformVerifier_Verify` (`!VerifiedClaim`)
+ * with zero Notary compromise, so rejection is enforced by the Consumer `Neq` guards. */
+lemma exec_dup_domain_oplist_reaches_verified_claim [heuristic={exec_tactic}]:
+  exists-trace
+  "Ex ch vver dig pf #d #id #v.
+    DupDomainOpListAuthorized(dig) @ #d
+    & ProofCreated('x', pf) @ #id
+    & ProofAccepted('x', pf) @ #v
+    & VerifierAcceptedCeremonyVersion(ch, 'x', vver, 'v1', dig) @ #v
+    & #d < #id & #id < #v
+    & not(Ex pk_n #c. NotaryCompromised(pk_n) @ #c)
+    & not(Ex u2 #r. RefreshTokenCompromised('x', u2) @ #r)
+    & not(Ex p #z. AttackerProvedBearerLink(p) @ #z)"
 
 lemma req_common_01i_dup_domain_oplist_rejected [heuristic={ceremony_tactic}]:
   "All ch dig #d #i.
@@ -1602,10 +1697,14 @@ lemma cross_platform_digest_isolation [heuristic={iso_tactic}]:
     & AnyUserAuth(plat2, dig) @ #u
     & not(plat1 = plat2)
     ==> (Ex #a. AttackerOwnedIdentity(plat1, idN1, hN1) @ #a)
-        | (Ex pk_n #c. NotaryCompromised(pk_n) @ #c)
-        | (plat1 = 'google' & Ex pk_g #c. GoogleCompromised(pk_g) @ #c)
-        | (plat1 = 'telegram' & Ex pk_tg #c. TelegramCompromised(pk_tg) @ #c)"
+        | (Ex pk_n #c. NotaryCompromised(pk_n) @ #c & #c < #i)
+        | (plat1 = 'google' & Ex pk_g #c. GoogleCompromised(pk_g) @ #c & #c < #i)
+        | (plat1 = 'telegram' & Ex pk_tg #c. TelegramCompromised(pk_tg) @ #c & #c < #i)"
 
+/* Symbolic secrecy of high-entropy/unguessable identifiers (`Fr(~uid)`, `Fr(~handle)`).
+ * Guessable handles, emails, or low-entropy/sequential UIDs remain offline-confirmable
+ * via unsalted `idNode`/`handleNode` as shown in `proverif/ceremony_weaksecret.pv`
+ * (`ASM-HASH-01`, `SP-PRIV-01`). */
 lemma sp_priv_01_uid_secrecy [heuristic={ceremony_tactic}]:
   "All plat u x #i. SecretUid(plat, u, x) @ #i
     ==> not(Ex #k. K(x) @ #k)

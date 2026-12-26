@@ -24,6 +24,11 @@
  *       * Telegram : id, preferred_username, r_zk (on-chain/network observer
  *                    model assuming honest non-logging Bridge per REQ-BRIDGE-07;
  *                    Bridge identity compromise is modeled in `ceremony.spthy`)
+ *     Entropy qualification (`ASM-HASH-01`, `SP-PRIV-01`): `sec_*_uid`,
+ *     `sec_*_handle`, `sec_g_sub`, and `sec_g_email` are high-entropy private
+ *     free names; guessable handles, emails, or low-entropy/sequential UIDs are
+ *     offline-confirmable via unsalted `idNode`/`handleNode` as shown in
+ *     `ceremony_weaksecret.pv`.
  *     Note: concrete circuit-level witness fields such as byte offsets and raw
  *     signed input buffers (`oidc_google/inputs.ts`, `oidc_telegram/inputs.ts`)
  *     are outside this symbolic abstraction.
