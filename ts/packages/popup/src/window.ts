@@ -402,9 +402,12 @@ export class CurrentWindow implements PopupWindow {
  * document's URL fragment as the host captured it, for a bootstrap that
  * clears the URL before importing the package; it defaults to the current
  * `location.hash`. Any internal transport continuity envelope is stripped
- * immediately so `window.fragment` exposes only the caller's opaque fragment,
- * which the package keeps only while an isolation fallback may still need it.
- * `scope` pins continuity to one registration, which need not exist yet.
+ * immediately from `window.fragment` (without mutating `location.hash`, so a
+ * host that did not already clear the URL should call `history.replaceState`
+ * if it does not want the already-spent token left in the address bar), leaving
+ * only the caller's opaque fragment, which the package keeps only while an
+ * isolation fallback may still need it. `scope` pins continuity to one
+ * registration, which need not exist yet.
  */
 export function currentWindow(fragment?: string, options: CurrentOptions = {}): PopupWindow {
   if (window.top !== window) throw new TypeError('current requires a top-level popup document')
