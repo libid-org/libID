@@ -485,7 +485,9 @@ amount and receiver of §2.1b, which no proof commits.
   arguments in either form.
   Necessity: the target is the one value the user authorized, and requiring
   the Transaction Author to be the target leaves a proof usable only by the
-  wallet it names.
+  wallet it names. Chain profiles REQ-CHAIN-07L makes one exception: an EVM
+  Consumer configured with a `WalletRegistry` also accepts
+  `libid.bind-wallet`, whose target is the identity's current wallet.
 - REQ-PLAT-08Q (upholds SP-BIND-01):
   The Consumer MUST reject a bind call whose fee amount is zero while its fee
   receiver is nonzero, or whose fee amount is nonzero while its fee receiver is
@@ -504,14 +506,15 @@ amount and receiver of §2.1b, which no proof commits.
   receiver.
 
 - TEST-PLAT-20E (exercises REQ-PLAT-08P, REQ-PLAT-08Q):
-  A bind call under another operation domain is rejected. Authorized
+  A bind call under another operation domain is rejected, apart from
+  `libid.bind-wallet` where chain profiles REQ-CHAIN-07L admits it. Authorized
   Transaction Data that is not exactly one encoded target, including a
   target followed by a chain identifier, is rejected, and so is a bind call
   whose Transaction Author is not the target. At a Consumer that accepts
-  Operation Lists, a list with no `libid.bind-identity` entry is rejected;
-  a list whose `libid.bind-identity` entry carries the encoded Transaction
-  Author binds that target; and the same list in a bind call by another
-  Transaction Author is rejected. One Submission is accepted by
+  Operation Lists, a list with no bind entry is rejected; a list whose
+  `libid.bind-identity` entry carries the encoded Transaction Author binds
+  that target; and the same list in a bind call by another Transaction
+  Author is rejected. One Submission is accepted by
   the Consumers of two Consumer Chains, once at each, and a second bind call
   of it on either is rejected. A fee amount without a receiver, and a
   receiver without an amount, are rejected. A native value one unit above

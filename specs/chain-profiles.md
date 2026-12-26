@@ -170,32 +170,44 @@ trailing byte           transactionData || 0x00
 
 ### 3.4 WebWallet login and link data
 
-The three `libid.webwallet.*` domains ([common](ceremony-common.md) §5,
+The four `libid.webwallet.*` domains ([common](ceremony-common.md) §5,
 operation domain table) share one Authorized Transaction Data tuple:
 
 ```text
 data = abi.encode(uint256 chainId, address wallet, address submitter, bytes key, bytes32 policyHash)
 ```
 
+| Domain string | What the entry does |
+|---|---|
+| `libid.webwallet.link-identity` | links the proven identity to `wallet` |
+| `libid.webwallet.add-session` | adds `key` as a session of that identity at `wallet` |
+| `libid.webwallet.remove-sessions` | ends every session of that identity at `wallet`, then adds `key` if there is one |
+| `libid.webwallet.release-identity` | takes that identity off `wallet`, which cannot or will not do it (REQ-CHAIN-07K) |
+
 `wallet` is the WebWallet the entry acts on, and its Transaction Author at
-`WalletRegistry` (REQ-CHAIN-05). `key` is the session key to add, empty for
-a link or a removal that adds none. `policyHash` is the hash of the session
+`WalletRegistry` (REQ-CHAIN-05). A release has no wallet to call for it: its
+Transaction Author is `submitter`, and `wallet` is the address it takes the
+identity off. `key` is the session key to add, empty for a link, a release,
+or a removal that adds none. `policyHash` is the hash of the session
 policy the wallet applies to `key`, and zero when `key` is empty. For
 `libid.webwallet.link-identity`, `submitter` is `wallet`: the wallet links
-only through its own call.
+only through its own call. An `add-session` entry may leave both addresses
+zero (REQ-CHAIN-07F).
 
 An entry acts on `wallet` on its own chain only, and the wallet's sessions
 on other chains stay. To remove sessions, the client submits a
-`libid.webwallet.remove-sessions` entry on every Consumer Chain where
-`wallet` exists, not only the current one. One list can carry them all
-(REQ-CHAIN-07E).
+`libid.webwallet.remove-sessions` entry on every Consumer Chain where the
+identity's record has a wallet (§3.5), not only the chain in use; each entry
+names the wallet of its chain. One list can carry them all (REQ-CHAIN-07E).
 
 - REQ-CHAIN-07C (upholds SP-BIND-01, SP-REPLAY-01):
   The WebWallet MUST pass its own immediate caller to `WalletRegistry` as
-  the submitter, and `WalletRegistry` MUST reject the entry unless
-  `submitter` is not zero and equals the submitter the wallet passed. Neither
-  may read the submitter from a forwarded-sender convention such as
-  ERC-2771. `WalletRegistry` MUST reject an entry whose `key` is empty and
+  the submitter. For a release, the submitter is the immediate caller of
+  `WalletRegistry`. `WalletRegistry` MUST reject the entry unless
+  `submitter` is not zero and equals that submitter; REQ-CHAIN-07F makes one
+  exception, for an entry that names no wallet. Neither may read the
+  submitter from a forwarded-sender convention such as ERC-2771.
+  `WalletRegistry` MUST reject an entry whose `key` is empty and
   `policyHash` is not zero, or whose `key` is not empty and `policyHash`
   differs from the hash of the policy the wallet applies to `key`.
   Necessity: an entry's `data` is public once submitted (common §5), so
@@ -204,13 +216,13 @@ on other chains stay. To remove sessions, the client submits a
   without the policy hash the user could consent to one policy and get
   another.
 - REQ-CHAIN-07D (upholds SP-BIND-01):
-  The Application MUST name as `submitter` only an address that only its
-  holder can call through: the wallet itself, an externally owned account,
-  or a contract that calls the wallet only on its holder's authority. It
-  MUST NOT name a public multicall or any contract that relays calls from
-  any caller. The rule
-  binds the Application operator, as platform REQ-PLAT-03A does. Necessity:
-  a contract that relays any caller makes every caller the submitter.
+  Where the Application names a `submitter`, it MUST name an address that
+  only its holder can call through: the wallet itself, an externally owned
+  account, or a contract that makes the call only on its holder's
+  authority. The Application MUST NOT name a public multicall or any
+  contract that relays calls from any caller. The rule binds the Application
+  operator, as platform REQ-PLAT-03A does. Necessity: a contract that relays
+  any caller makes every caller the submitter.
 - REQ-CHAIN-07E (upholds SP-BIND-01, SP-REPLAY-01):
   `WalletRegistry` selects its own entry of an Operation List by chain, as
   an exception to common REQ-COMMON-01I. Its candidates are the entries
@@ -224,13 +236,31 @@ on other chains stay. To remove sessions, the client submits a
   ceremony can log one identity into its wallets on several chains, and
   each `WalletRegistry` deployment applies only the entry for its own
   chain.
+- REQ-CHAIN-07F (upholds SP-BIND-01, SP-REPLAY-01):
+  An entry under `libid.webwallet.add-session` names no wallet when its
+  `key` is not empty and its `wallet` and `submitter` are both zero.
+  `WalletRegistry` MUST read both addresses of such an entry as the
+  identity's current wallet (§3.5), taken before the entry changes anything,
+  and apply every other rule to the entry so read. `WalletRegistry` MUST
+  reject any other entry whose `wallet` or `submitter` is zero.
+  Necessity: an Application that asks for a login before it knows who signs
+  in cannot name the wallet. Read as one address, the two words leave the
+  current wallet as the only account that can apply the entry, and only
+  through its own call; a zero `submitter` beside a named wallet would let
+  anyone submit it. Every other operation changes which wallet the identity
+  has, or ends sessions there, so its entry names the wallet.
+
+An entry that names no wallet still commits its chain, its key, and its
+policy. It never moves an identity from one wallet to another: the wallet it
+is read as naming is the one the identity already has.
 
 Conformance vector, on chain 8453, wallet `0x…1234`, submitter `0x…5678`:
 
 ```text
-libid.webwallet.link-identity   = 0xb76778e70fe9491d05f3d66a477c7f1cb97c40b477b88d0c00442e80bcc4e15c
-libid.webwallet.add-session     = 0xadc0929729a450db24efd5992bbc0f04693c7d8e9d706da31c8cca0a429d1d59
-libid.webwallet.remove-sessions = 0x7cabdd831000d819c7b2ae4f79b4d6b566aa21992764e735f944b1459cb43c1b
+libid.webwallet.link-identity    = 0xb76778e70fe9491d05f3d66a477c7f1cb97c40b477b88d0c00442e80bcc4e15c
+libid.webwallet.add-session      = 0xadc0929729a450db24efd5992bbc0f04693c7d8e9d706da31c8cca0a429d1d59
+libid.webwallet.remove-sessions  = 0x7cabdd831000d819c7b2ae4f79b4d6b566aa21992764e735f944b1459cb43c1b
+libid.webwallet.release-identity = 0x3d75475ea1de00ebfe0f2cea521a20e22a7c789c468d40ea495d2eef5ad5b161
 
 keyed: key = 0x1234, policyHash = 0xc51a04460ba256d1efcef52fde677904487eed95b705a198c65d40178196f7e8
   w0  0000000000000000000000000000000000000000000000000000000000002105  // chainId
@@ -253,6 +283,181 @@ keyless: key empty, policyHash = 0
 The policy behind `policyHash` and the same vector are in libID-contracts
 `solidity/contracts/wallet/test/fixtures/direct-execute-vector.json`.
 
+Two more forms derive from it:
+
+```text
+names no wallet   keyed with w1 = w2 = 0, under libid.webwallet.add-session
+release           keyless, under libid.webwallet.release-identity:
+                    0x…5678 takes the identity off 0x…1234
+```
+
+Each of these entries, derived from the vector, is one that REQ-CHAIN-07F
+rejects:
+
+```text
+one zero address   keyed with w1 = 0, or with w2 = 0, under libid.webwallet.add-session
+no key             keyless with w1 = w2 = 0, under any of the four domains
+other domain       keyed with w1 = w2 = 0, under libid.webwallet.remove-sessions
+```
+
+### 3.5 One wallet for each identity
+
+An identity here is a platform and an id node
+([platform ceremonies](platform-ceremonies.md) §2.1b). `WalletRegistry` keeps
+one **wallet record** for each identity: a wallet, or none, and a time, zero
+at first. The record is for its own Consumer Chain only.
+
+A **factory wallet** is a WebWallet deployed by the wallet factory that
+`WalletRegistry` names. The factory derives its address from one identity,
+the wallet's **genesis identity**, and a salt. The identity's **current
+wallet** is the wallet in its record, or, when the record has none, the
+address of its factory wallet at salt 0, deployed or not.
+
+- REQ-CHAIN-07G (upholds SP-BIND-01):
+  `WalletRegistry` MUST change the wallet in a record only as the table
+  below and REQ-CHAIN-07K say, and MUST reject an entry where the table says
+  "rejected". `W` is the immediate caller. `WalletRegistry` MUST let anyone
+  read an identity's current wallet. `WalletRegistry` MUST NOT change its
+  wallet factory once it has one.
+
+  | `W` submits | the record has no wallet | it has `W` | it has another wallet |
+  |---|---|---|---|
+  | `link-identity` | becomes `W` | stays | rejected |
+  | `add-session` | becomes `W` if `W` is a factory wallet of the identity, else rejected | stays | becomes `W` if both are factory wallets of the identity, else rejected |
+  | `remove-sessions`, with or without a key | rejected | stays | rejected |
+  | the clearing call of REQ-CHAIN-07I | no effect | cleared | no effect |
+
+  Necessity: a login names an identity, so it can find a wallet only if the
+  identity has one. An identity that had sessions in two wallets could not
+  end them with one removal. A login moves an identity only between its own
+  factory wallets, which is the way out of a lost one: their addresses
+  derive from the identity, so no other account can take over a record that
+  has a wallet. Another factory would change the current wallet of every
+  identity whose record has none.
+- REQ-CHAIN-07H (upholds SP-BIND-01):
+  `WalletRegistry` MUST take an address as a factory wallet of an identity
+  only when a contract there states that identity and a salt, and the
+  factory derives the same address from the two. An address without code, or
+  one that fails or answers in another shape, is no factory wallet.
+  `WalletRegistry` MUST NOT reach that answer because its caller supplied
+  too little gas. Necessity: a link can put any contract in a record, so
+  what that contract states proves nothing, and its failure must not stop
+  the release that takes the identity off it; and a caller who could make
+  the check fail would release an identity from a factory wallet
+  (REQ-CHAIN-07K).
+- REQ-CHAIN-07I (upholds SP-BIND-01):
+  `WalletRegistry` MUST offer a call, without a proof, that clears the
+  wallet of a record when that wallet is the caller, and that does nothing
+  and does not fail otherwise. A WebWallet MUST make this call in the same
+  transaction when it unlinks one identity, by its own operation or by a
+  removal without a key. Such a removal unlinks the identity unless it is
+  the wallet's genesis identity. A WebWallet MUST NOT let any batch or
+  session call `WalletRegistry`. Necessity: an identity the wallet no longer
+  links would otherwise stay in its record and could enter no other wallet;
+  and a batch that reached `WalletRegistry` could put the wallet in a record
+  without a link, or clear the record and keep the sessions.
+- REQ-CHAIN-07J (upholds SP-BIND-01, SP-FRESH-01):
+  An entry is newer than a record when its claim's `metadataObservedAt` is
+  strictly greater than the record's time. `WalletRegistry` MUST reject an
+  entry that is not newer where the table below says "must be newer", MUST
+  set the record's time to that `metadataObservedAt` where it says "set",
+  and MUST leave the time as it is otherwise. A record that loses its wallet
+  keeps a time.
+
+  | Accepted operation | must be newer | the record's time |
+  |---|---|---|
+  | `link-identity` or `add-session` that changes the record's wallet | yes | set |
+  | `link-identity` at the record's wallet | no | stays |
+  | `add-session` at the record's wallet | yes | stays |
+  | `remove-sessions`, with or without a key | yes | set |
+  | `release-identity` (REQ-CHAIN-07K) | yes | set |
+  | the clearing call of REQ-CHAIN-07I | it carries no proof | stays |
+
+  Necessity: an owner answers a login they were tricked into with a removal
+  or a release, and neither would hold if a login or link made before it
+  could still be applied after it. An added session leaves the time, so the
+  logins of two devices land in either order. The record's wallet is
+  authority, not mutable metadata, so common REQ-COMMON-25A does not ask
+  `WalletRegistry` to complete an entry that is not newer.
+- REQ-CHAIN-07K (upholds SP-BIND-01, SP-REPLAY-01):
+  `WalletRegistry` MUST apply a release only in a call its `submitter` makes
+  to it directly, and MUST reject an entry under
+  `libid.webwallet.release-identity` in any operation a wallet asks for.
+  `WalletRegistry` MUST reject a release unless `wallet` is the wallet in
+  the identity's record and `key` is empty. `WalletRegistry` MUST reject a
+  release when the record has no wallet, or has a factory wallet of any
+  identity. On accepting one, it MUST clear the record's wallet. Necessity:
+  a link can put in the record a contract that is no WebWallet, or an
+  account that stops being one, and no removal there clears it. That
+  contract sees the release before it lands; if it could ask for the same
+  operation, it would spend the digest first. A factory wallet accepts a
+  removal, which also ends the identity's sessions; a release would leave
+  them.
+
+An EIP-7702 account that starts over drops all its links at once and leaves
+their records as they are. A new link at that account, or a release, puts
+such a record right.
+
+### 3.6 Binding a handle to the identity's wallet
+
+`libid.bind-wallet` is a second transaction kind of the bind calls of
+[platform ceremonies](platform-ceremonies.md) §2.1b: it binds the proven
+identity to its current wallet, whichever that is. Its Authorized
+Transaction Data names the `WalletRegistry` that says so:
+
+```text
+data = abi.encode(address walletRegistry)
+```
+
+- REQ-CHAIN-07L (upholds SP-BIND-01, SP-REPLAY-01):
+  A Consumer that owns `libid.bind-identity` and is configured with a
+  `WalletRegistry` MUST also accept a bind call under `libid.bind-wallet`,
+  as an exception to platform REQ-PLAT-08P. The Consumer MUST reject the
+  call unless `walletRegistry` is the address it is configured with; without
+  one, it MUST reject every such call. The Consumer MUST take as the target
+  the identity's current wallet, read from that `WalletRegistry` in the same
+  call, and MUST reject the call unless the Transaction Author is the
+  target. The Consumer MUST reject the call when the id node has an owner
+  other than the Transaction Author. Every other rule of a bind call applies
+  unchanged. Necessity: an Application that asks for a login before it knows
+  who signs in cannot name the target. The address in the data keeps a
+  Consumer configured with another registry from choosing another target. An
+  id node that has an owner moves only under an entry that names the new
+  address, so a wallet that entered the record by a link the user was
+  tricked into cannot take an identity that is bound.
+- REQ-CHAIN-07M (upholds SP-BIND-01, SP-REPLAY-01):
+  In an Operation List, the candidates of a bind call are the entries under
+  `libid.bind-identity` and `libid.bind-wallet` together, as an exception to
+  common REQ-COMMON-01I. The Consumer MUST reject the list unless it holds
+  exactly one. Necessity: both entries bind the same identity and spend the
+  same digest, so whoever submits first would choose between them.
+- REQ-CHAIN-07N (upholds SP-BIND-01):
+  Before the Application gives any other party a Submission with an entry
+  that names no wallet (REQ-CHAIN-07F) or an entry under
+  `libid.bind-wallet`, it MUST read the identity's current wallet on the
+  Consumer Chain it submits to. The Application MUST NOT give the Submission
+  to any other party unless that wallet is the identity's factory wallet at
+  salt 0, or one the user confirms as theirs. The rule binds the Application operator, as platform
+  REQ-PLAT-03A does. Necessity: what the user approved before the ceremony
+  (common REQ-COMMON-01M) could not name the wallet, a link the user was
+  tricked into can have made it someone else's, and no Consumer can tell.
+
+A `libid.bind-wallet` entry names no chain. On every Consumer Chain whose
+Consumer is configured with a `WalletRegistry` at that address, it binds the
+identity to the current wallet it has there. The premise of common
+REQ-COMMON-01C, one controller on every chain, does not hold for those
+wallets. What limits the entry instead is that on each chain only the current
+wallet can submit it, and that it takes no id node another address owns. The
+risks that this section and §3.5 leave to the user are in libID-contracts
+`solidity/contracts/wallet/README.md`, "Accepted risks".
+
+Conformance vector:
+
+```text
+libid.bind-wallet = 0x9d9d9a9d80111c2012adacfe41c36b343047224ce9be0f5bbe63572590a6280f
+data              = entry 0 data of the §3.3 vector, for walletRegistry 0x1111…1111
+```
+
 ## 4. Conformance tests
 
 - TEST-CHAIN-01 (exercises REQ-CHAIN-01):
@@ -273,8 +478,8 @@ The policy behind `policyHash` and the same vector are in libID-contracts
   and rejects data naming another.
 - TEST-CHAIN-07 (exercises REQ-CHAIN-07C):
   At `WalletRegistry`, an entry under a `libid.webwallet.*` domain whose
-  `submitter` is zero, or differs from the caller the wallet passed, is
-  rejected and its digest stays unspent. Submitted through the wallet by
+  `submitter` alone is zero, or differs from the caller the wallet passed,
+  is rejected and its digest stays unspent. Submitted through the wallet by
   any other caller, it is rejected and its digest stays unspent. The same
   entry submitted through the wallet by the named submitter is applied. An
   entry with an empty `key` and a nonzero `policyHash`, and one whose
@@ -286,3 +491,49 @@ The policy behind `policyHash` and the same vector are in libID-contracts
   accepted once at each chain, which applies the entry naming it. At A, a
   list whose only such entry names B is rejected, and so is a list with
   two such entries naming A.
+- TEST-CHAIN-09 (exercises REQ-CHAIN-07F):
+  The §3.4 entry that names no wallet is applied when the identity's current
+  wallet submits it through its own call: for an identity with no record, at
+  its factory wallet at salt 0; for one linked to another identity's wallet,
+  at that wallet. Any other wallet, and any other submitter at the current
+  wallet, is rejected and the digest stays unspent. Each derived entry of
+  §3.4 is rejected, and so is the entry on a chain it does not name.
+- TEST-CHAIN-10 (exercises REQ-CHAIN-07G, REQ-CHAIN-07H, REQ-CHAIN-07I):
+  Each cell of the REQ-CHAIN-07G table holds. An identity linked at one
+  wallet is refused a link, a login, and a removal at every other. A login
+  at another salt of the genesis identity moves the record, and the old
+  wallet is then refused a link and a removal. An unlink and a removal
+  without a key clear the record; a removal with a key, and one of the
+  genesis identity, do not. The clearing call from any other address changes
+  nothing and does not fail. A batch that calls `WalletRegistry` is
+  rejected.
+- TEST-CHAIN-11 (exercises REQ-CHAIN-07J):
+  Each row of the REQ-CHAIN-07J table holds for evidence one second older
+  than the record's time, equal to it, and one second newer. A login and a
+  removal made before a removal are rejected after it, and so is a link made
+  before a removal that cleared the record, at the same wallet and at
+  another. Two logins newer than the record land at its wallet in either
+  order. Evidence with a zero time puts no wallet in a record.
+- TEST-CHAIN-12 (exercises REQ-CHAIN-07H, REQ-CHAIN-07K):
+  An identity linked at a contract that is no WebWallet is freed by a
+  release from the submitter it names, whatever the contract answers about
+  its genesis identity, and so is one linked at an EIP-7702 account that
+  started over. Neither can spend the release first, under its own domain or
+  another. A release is rejected for a record without a wallet, for a
+  factory wallet of the identity or of another one at any gas limit, from
+  another submitter, with another `wallet`, with a `key`, and when it is not
+  newer than the record. A link older than the release is rejected after it.
+- TEST-CHAIN-13 (exercises REQ-CHAIN-07L, REQ-CHAIN-07M):
+  A bind call under `libid.bind-wallet` from the identity's current wallet
+  binds the identity to it, alone and from an Operation List that also
+  carries an `add-session` entry naming no wallet. From another address it
+  is rejected. It is rejected when the data names another registry or the
+  zero address, when the Consumer is configured with none, and when another
+  address owns the id node; a `libid.bind-identity` entry then binds. A list
+  with an entry under each bind domain, or two under `libid.bind-wallet`, is
+  rejected. The §3.6 vector's domain and data reproduce.
+- TEST-CHAIN-14 (exercises REQ-CHAIN-07D, REQ-CHAIN-07N):
+  An Application whose login resolves to a wallet other than the identity's
+  factory wallet at salt 0 gives the Submission to no other party until the
+  user confirms that wallet, and names no submitter that relays calls from
+  any caller. Verification: Application tests.
