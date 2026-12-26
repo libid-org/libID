@@ -505,6 +505,17 @@ test.describe('Passkey keys and PRF protection (Chromium virtual authenticator)'
     const { credentials } = await cdp.send('WebAuthn.getCredentials', { authenticatorId })
     expect(credentials.map((credential) => credential.rpId)).toEqual([rpId])
 
+    // A new account takes one prompt to protect the lock and create its passkey
+    await cdp.send('WebAuthn.clearCredentials', { authenticatorId })
+    await open('b.wallet.localhost')
+    await run(async (v, Vault) => {
+      await v.protect({ type: 'passkey', label: '@bob', appData: new Uint8Array([8]) })
+      await new Vault(v, 'passkeys').add('passkey', { unlock: v })
+    })
+    expect(await prompts()).toBe(1)
+    expect(await signs()).toMatchObject({ valid: true, appData: [8] })
+    await run((v) => v.wipe())
+
     // A passkey that a lock created becomes a key later, with the prompt that unlocks
     await cdp.send('WebAuthn.clearCredentials', { authenticatorId })
     await run((v) => v.protect())

@@ -9,7 +9,7 @@ Browser-native private-key vault over IndexedDB with passkey or password protect
 - **No signature without protection:** keys can be generated silently right away, but a stored key signs only once `lock.protect()` has sealed all of them to a passkey (WebAuthn PRF) or a password (Argon2id). It commits the new header and every key in one `durability: 'strict'` transaction. `Lock.open({ requireProtection: true })` stores no private key before that either.
 - **Several ways to unlock:** add and remove passkeys, on this device or on a phone or security key, and one password, without touching the keys.
 - **Bound to the lock it opened:** once a `Lock` object has seen a protected lock, any other in storage (tampered with, evicted, or set up again) makes every call that reaches storage throw `replaced`, or `corrupted` or `incompatible` if it cannot be read, and nothing is written. Only `wipe()` still works, if the header is missing or damaged, but not if a newer version wrote it.
-- **One passkey for both:** a passkey can unlock the lock, be a signing key, or both. Protecting the lock and adding the key are separate, and either can come at any time. On a new device, protect the lock with the passkey first, so that each takes one prompt. After that, one prompt can unlock and sign, or unlock and add the key, at once.
+- **One passkey for both:** a passkey can unlock the lock, be a signing key, or both. Protecting the lock and adding the key are separate, and either can come at any time. One prompt can unlock and sign, or unlock and add the key, at once, and so can the one that creates a passkey for the lock. Only a passkey from another device takes two: protect the lock with it first.
 - **Cheap to add, gated to use:** generating sealed keys never prompts or unlocks, even while the lock is locked.
 - **Pluggable key types:** `ed25519` (RFC 8032), `secp256k1` (SHA-256 or prehashed 32-byte digest with `recovery` for EVM `ecrecover`), `ml-dsa-65` (FIPS 204 post-quantum), and `passkey` (WebAuthn ES256 over a message or, for on-chain verifiers, a prehashed 32-byte digest, with UV verification and fresh-device 2-assertion recovery).
 - **Fail-closed & multi-tab safe:** strict record validation, single-transaction ACID mutations, optimistic retry convergence, and `BroadcastChannel` change notifications.
@@ -73,11 +73,16 @@ onNewDeviceClick(() => lock.protect({ type: 'passkey', use: 'existing' }))
 onApproveClick((passkey) => vault.sign(passkey, msg, { unlock: lock }))
 // Or it unlocks and adds the passkey as a key. No prompt if that passkey has unlocked the lock
 onAddUnlockPasskeyClick(() => vault.add('passkey', { unlock: lock }))
+// So a new user needs one prompt for a protected lock and a passkey as a key
+onNewAccountClick(async () => {
+  await lock.protect({ type: 'passkey', label: '@alice', appData: address })
+  await vault.add('passkey', { unlock: lock })
+})
 ```
 
 Passkeys belong to the host name of the page. To use them on several subdomains, open each lock with their common domain, `Lock.open({ rpId: 'wallet.example' })`: every origin under it can then ask for them, so host nothing untrusted there. It cannot be changed for passkeys that exist: Vault remembers it with each, so keys go on signing if you change it, as long as the page may use both. One prompt only covers one domain, though. `unlock()` asks for passkeys of the current one, and for older ones only if the lock has none of it; `add()` and `'existing'` never find older ones. To use those, open the lock with their `rpId`, which `unlockMethods()` lists.
 
-Choose the name of a vault for good, the same on every device: keys and passkeys carry a hash of it, so under another name `add()` finds none of them. A passkey that `protect()` created belongs to no vault, and any can add it, but it carries no `appData`. The name of a lock, `Lock.open({ name })`, only names its database: another one has vaults and unlock methods of its own.
+Choose the name of a vault for good, the same on every device: keys and passkeys carry a hash of it, so under another name `add()` finds none of them. A passkey that `protect()` created belongs to no vault, and any can add it. The name of a lock, `Lock.open({ name })`, only names its database: another one has vaults and unlock methods of its own.
 
 **Keys can be lost for good.** They exist only in this browser profile, and Vault has no export or backup. Losing the last way to unlock loses every key sealed in the lock, so offer a second one. A user who clears the site's data, or a browser that evicts it, deletes all keys at once: ask for `navigator.storage.persist()`, which not every browser grants, and do not take an empty lock as proof of a new user. Never let such a key be the only way to something valuable. A passkey used as a key lives with its provider instead, and `add()` finds it again.
 

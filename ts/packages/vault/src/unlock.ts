@@ -267,9 +267,12 @@ export class Unlock {
     if (!this.#pinned.methods.some(is)) throw notUnlockedBy('passkey')
     const answer = await ask(session, {
       extension: prfExtension(this.#pinned.id),
-      unlock: async (result) => {
+      unlock: async (result, seen) => {
         const secret = result === undefined ? undefined : await importPrfSecret(result)
-        this.#hold(await this.open(await this.#find({ is, secret }, 'passkey', session)), session)
+        this.#hold(
+          await this.open(await this.#find({ is, seen, secret }, 'passkey', session)),
+          session,
+        )
       },
     })
     session.throwIfAborted()

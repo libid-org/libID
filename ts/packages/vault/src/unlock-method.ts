@@ -1,12 +1,13 @@
 import { type Bytes, copyBytes, encodeUtf8, isUint8Array } from './bytes.js'
 import type { PasskeyPart } from './key-types/passkey.js'
+import { readAppData, readLabel } from './keys.js'
 import { isRpId } from './webauthn.js'
 
 type PasskeyRef = Pick<PasskeyPart, 'credentialId' | 'rpId'>
 
 /**
  * A way to open a lock: what `protect()` and `addUnlockMethod()` set up, and `unlock()` asks for.
- * `external` and `use` only matter when it is set up.
+ * The options of a passkey only matter when it is set up.
  */
 export type UnlockMethod =
   | {
@@ -16,6 +17,13 @@ export type UnlockMethod =
        * Create it on a phone or a security key instead of on this device. Default: `false`.
        */
       readonly external?: boolean
+      /** Name for a new passkey, which the user sees when picking one: 1 to 256 code units. */
+      readonly label?: string
+      /**
+       * 1 to 40 bytes a new passkey carries for good, as with `generate()`, should it become a key
+       * by `add()`.
+       */
+      readonly appData?: Uint8Array
       /**
        * Unlock with a passkey there is, instead of creating one: that of a key of a vault, or with
        * `'existing'` one that the user picks, such as from another device. The passkey can be a key
@@ -38,6 +46,8 @@ export type UnlockRequest =
   | {
       readonly type: 'passkey'
       readonly external: boolean
+      readonly label?: string | undefined
+      readonly appData?: Bytes | undefined
       readonly use?: PasskeyRef | 'existing'
     }
   | { readonly type: 'password'; readonly password: Bytes }
@@ -50,15 +60,19 @@ export function readUnlockMethod(value: unknown): UnlockRequest {
   if (type !== 'passkey' && type !== 'password') {
     throw new TypeError(`Unknown unlock method: ${String(type)}`)
   }
-  const allowed = type === 'passkey' ? ['external', 'use'] : ['password']
+  const allowed = type === 'passkey' ? ['external', 'label', 'appData', 'use'] : ['password']
   for (const key of Object.keys(options)) {
     if (!allowed.includes(key)) throw new TypeError(`Unknown option of a ${type}: ${key}`)
   }
   if (type === 'passkey') {
     const { external = false, use } = options
     if (typeof external !== 'boolean') throw new TypeError('external must be a boolean')
-    if (use === undefined) return { type, external }
-    if (external) throw new TypeError('external is only for a new passkey')
+    const label = readLabel(options.label)
+    const appData = readAppData(options.appData)
+    if (use === undefined) return { type, external, label, appData }
+    if (external || label !== undefined || appData) {
+      throw new TypeError('external, label, and appData are only for a new passkey')
+    }
     return { type, external, use: readUse(use) }
   }
   const { password } = options

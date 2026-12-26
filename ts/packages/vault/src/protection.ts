@@ -26,6 +26,7 @@ import type {
   StoredUnlockMethod,
   UnlockIdentity,
 } from './types.js'
+import type { UnlockRequest } from './unlock-method.js'
 import { HEADER_VERSION, UNLOCK_METHOD_VERSION } from './versions.js'
 import {
   creationOptions,
@@ -150,21 +151,22 @@ async function passkeySecret(
  * `secondPrompt` when another passkey prompt came right before.
  */
 export async function createUnlockPasskey(
-  external: boolean,
+  { external, label, appData }: UnlockRequest & { type: 'passkey' },
   lockId: Bytes,
   context: PromptContext,
   ask: typeof prompt = prompt,
 ): Promise<UnlockSecret<PasskeyIdentity>> {
   const { rpId, signal } = context
-  const publicKey = creationOptions({
+  const userHandle = passkeyUserId(UNLOCK_MARK, appData)
+  const options = creationOptions({
     rpId,
-    userId: passkeyUserId(UNLOCK_MARK),
-    name: `Vault unlock (${new Date().toISOString().slice(0, 10)})`,
+    userId: userHandle,
+    name: label ?? `Vault unlock (${new Date().toISOString().slice(0, 10)})`,
     extensions: prfExtension(lockId),
     authenticatorAttachment: external ? 'cross-platform' : 'platform',
   })
   const credential = await ask(
-    (signal) => navigator.credentials.create({ publicKey, signal }),
+    (signal) => navigator.credentials.create({ publicKey: options, signal }),
     signal,
   )
   const prf = credential instanceof PublicKeyCredential ? readPrfExtension(credential) : undefined
@@ -178,11 +180,12 @@ export async function createUnlockPasskey(
       rpId,
       'The unlock passkey',
     )
-    if (result === undefined && prf?.enabled === true) {
-      return await unlockWithPasskey(credentialId, lockId, context, secondPrompt)
-    }
     const publicKeys = () => [publicKey() ?? []].flat()
-    return await passkeySecret({ credentialId, rpId, publicKeys }, result)
+    const seen = { credentialId, rpId, userHandle, publicKeys }
+    if (result === undefined && prf?.enabled === true) {
+      return { ...(await unlockWithPasskey(credentialId, lockId, context, secondPrompt)), seen }
+    }
+    return await passkeySecret(seen, result)
   } catch (error) {
     wipePrfResult(result)
     if (created) forgetCredential(rpId, created)

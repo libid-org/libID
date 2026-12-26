@@ -195,7 +195,8 @@ export const passkey: PasskeyKeyType = {
         if (userHandle?.byteLength && !carries(userHandle, record.appData)) {
           throw corrupted(`key ${record.id} does not match the app data in its passkey`)
         }
-        await also?.unlock(prf)
+        const publicKeys = () => [record.publicKey]
+        await also?.unlock(prf, { credentialId, rpId, userHandle, publicKeys })
         return { authenticatorData, clientDataJSON, signature }
       } finally {
         wipePrfResult(prf)
@@ -280,7 +281,7 @@ async function presentPasskey(
   }
 }
 
-/** The passkey that unlocked the lock, whose public key two prompts have settled by now. */
+/** A passkey of the lock whose public key is known by now, without another prompt. */
 function seenPasskey(
   vault: string,
   { credentialId, rpId }: SeenPasskey,

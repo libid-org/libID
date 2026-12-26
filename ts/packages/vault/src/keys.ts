@@ -69,9 +69,9 @@ export interface AddOptions {
   /** Well-formed UTF-16 string of 1 to 256 code units; immutable after creation. */
   readonly label?: string
   /**
-   * Add the passkey that unlocks this, the lock of the vault, by the same prompt. If a passkey
-   * unlocked it before, that one is added without a prompt. Another passkey needs a call without
-   * this.
+   * Add the passkey that unlocks this, the lock of the vault, by the same prompt. One that
+   * unlocked it before, or was just created for it, is added without a prompt. Another passkey
+   * needs a call without this.
    */
   readonly unlock?: Lock
 }
@@ -124,15 +124,26 @@ export function readKeyOptions(
   const { label, appData, unlock, ...others } = options as Record<string, unknown>
   const [unknown] = Object.keys(others)
   if (unknown !== undefined) throw new TypeError(`Unknown option: ${unknown}`)
-  if (label !== undefined && !isLabel(label)) {
-    throw new TypeError(
-      `A label must be a well-formed string of 1 to ${MAX_LABEL_LENGTH} UTF-16 code units`,
-    )
-  }
   if (unlock !== undefined && takes !== 'unlock') throw new TypeError('unlock is only for add()')
-  const read = { ...(label !== undefined && { label }), ...(unlock !== undefined && { unlock }) }
+  const read = {
+    ...(label !== undefined && { label: readLabel(label) }),
+    ...(unlock !== undefined && { unlock }),
+  }
   if (appData === undefined) return read
   if (takes !== 'appData') throw new TypeError('appData is only for a new passkey')
+  return { ...read, appData: readAppData(appData) }
+}
+
+export function readLabel(label: unknown): string | undefined {
+  if (label === undefined || isLabel(label)) return label
+  throw new TypeError(
+    `A label must be a well-formed string of 1 to ${MAX_LABEL_LENGTH} UTF-16 code units`,
+  )
+}
+
+/** Copies the bytes an app gives a new passkey to carry. */
+export function readAppData(appData: unknown): Bytes | undefined {
+  if (appData === undefined) return undefined
   if (
     !isUint8Array(appData) ||
     appData.byteLength < 1 ||
@@ -140,7 +151,7 @@ export function readKeyOptions(
   ) {
     throw new TypeError(`appData must be a Uint8Array of 1 to ${MAX_APP_DATA_LENGTH} bytes`)
   }
-  return { ...read, appData: copyBytes(appData) }
+  return copyBytes(appData)
 }
 
 export function keyInfo(record: KeyRecord<KeyTypeName>): KeyInfo {

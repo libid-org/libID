@@ -416,10 +416,10 @@ describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
       await lock.protect({ type: 'passkey', ...(use && { use }) })
       const [stored] = await lock.unlockMethods()
       if (stored?.type !== 'passkey') throw new Error('No passkey')
-      // Protecting is another matter: it takes a prompt of its own
-      webauthn.config.forceCredentialId = stored.credentialId
+      // One just created for the lock is known, and one there was takes two signatures
+      webauthn.config.forceCredentialId = use && stored.credentialId
       const [key, count] = await add(lock)
-      expect(count).toBe(1)
+      expect(count).toBe(use ? 1 : 0)
       expect(key.credentialId).toEqual(stored.credentialId)
       expect(key.appData).toEqual(use && ACCOUNT)
       expect(await signs(lock, key)).toBe(true)
@@ -475,6 +475,50 @@ describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
     webauthn.config.forceCredentialId = made.credentialId
     expect((await add(lock))[1]).toBe(2)
     lock.close()
+  })
+
+  it('takes one prompt for a new account, and none for more of them in the same popup', async () => {
+    const name = uniqueDbName('new-account')
+    const lock = await Lock.open({ name, requireProtection: true })
+    const appData = copyBytes(ACCOUNT)
+    const create = vi.spyOn(navigator.credentials, 'create')
+    const protecting = lock.protect({ type: 'passkey', label: '@alice', appData })
+    appData.fill(0)
+    await protecting
+    const key = await new Vault(lock, VAULT).add('passkey', { label: '@alice', unlock: lock })
+    expect(prompts()).toBe(1)
+    expect(create.mock.lastCall![0]!.publicKey!.user.name).toBe('@alice')
+    expect(key).toMatchObject({ appData: ACCOUNT, label: '@alice' })
+    expect(equalBytes(key.publicKey, last().publicKeySpki)).toBe(true)
+    lock.close()
+
+    // A later popup that starts with a signature, which unlocks too
+    const later = await Lock.open({ name })
+    let before = prompts()
+    await new Vault(later, VAULT).sign(key, DIGEST, { unlock: later })
+    const again = await new Vault(later, VAULT).add('passkey', { unlock: later })
+    const second = await new Vault(later, 'second').add('passkey', { unlock: later })
+    const device = await new Vault(later, 'second').generate('ed25519')
+    await new Vault(later, 'second').sign(device, DIGEST)
+    expect(prompts() - before).toBe(1)
+    expect(again).toEqual(key)
+    expect(second.publicKey).toEqual(key.publicKey)
+    expect(second.id).not.toBe(key.id)
+
+    // An unlock method added to a lock is no different
+    before = prompts()
+    await later.addUnlockMethod({ type: 'passkey' }, { type: 'passkey', appData: ACCOUNT })
+    const added = await new Vault(later, VAULT).add('passkey', { unlock: later })
+    expect(prompts() - before).toBe(2)
+    expect(added.credentialId).toEqual(last().id)
+    later.close()
+
+    // Another device learns whose passkey it is
+    const other = await Lock.open({ name: uniqueDbName('new-account-other') })
+    webauthn.config.forceCredentialId = key.credentialId
+    const found = await new Vault(other, VAULT).add('passkey')
+    expect(found).toMatchObject({ id: key.id, publicKey: key.publicKey, appData: ACCOUNT })
+    other.close()
   })
 
   it('prompts again if the unlocking passkey does not say which key it is', async () => {
@@ -688,6 +732,11 @@ describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
       { use: null },
       { use: 'other' },
       { use: 'existing', external: true },
+      { use: 'existing', label: '@alice' },
+      { use: 'existing', appData: ACCOUNT },
+      { label: '' },
+      { appData: new Uint8Array(41) },
+      { appData: 'text' },
       { use: [] },
       { use: { ...use, credentialId: 'id' } },
       { use: { ...use, rpId: '' } },

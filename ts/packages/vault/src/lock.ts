@@ -240,7 +240,7 @@ export class Lock {
           ? await (use === 'existing'
               ? unlockWithPasskey(undefined, lockId, { rpId, signal }, ask)
               : unlockWithPasskey(use.credentialId, lockId, { rpId: use.rpId, signal }, ask))
-          : await createUnlockPasskey(request.external, lockId, { rpId, signal }, ask)
+          : await createUnlockPasskey(request, lockId, { rpId, signal }, ask)
     const { identity } = created
     try {
       await store(created)

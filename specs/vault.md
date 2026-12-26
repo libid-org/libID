@@ -170,11 +170,12 @@ An unlock method stores what is known of the passkey's public key when it is set
 up, in `publicKeys`: the key itself if the passkey was just created, or the two
 that one signature leaves possible. They are public, and bound by the AAD, so a
 method edited to name another key no longer unlocks.
+
 The signature that unlocks the lock then leaves one key. So with
 `{ unlock: lock }`, `add()` stores the passkey that unlocks the lock as a key
-with that one prompt, or without any if it has unlocked the lock before. If the
-authenticator left out the user handle, or the browser gave no public key at
-creation, it prompts again.
+with that one prompt, or without any if it has unlocked the lock before or was
+just created for it. If the authenticator left out the user handle, or the
+browser gave no public key at creation, it prompts again.
 
 The `Lock` remembers all that in memory. Without `{ unlock }`, `add()` still has
 the user pick a passkey, but needs no second assertion if it is the one that last

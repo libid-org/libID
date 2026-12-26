@@ -106,7 +106,7 @@ export interface PromptContext {
 export interface SeenPasskey {
   readonly credentialId: Bytes
   readonly rpId: string
-  /** Not there before it has signed, and an authenticator may leave it out. */
+  /** An authenticator may leave it out. */
   readonly userHandle?: Bytes | undefined
   /** The public key, or the few that its signatures leave possible. */
   publicKeys(): readonly Bytes[]
@@ -124,8 +124,8 @@ export interface AddContext extends PromptContext {
 export interface AlsoUnlock {
   /** To ask the passkey for. */
   readonly extension: PrfExtensionInput
-  /** Unlocks with what the passkey returned for that, once the signature is known to be good. */
-  unlock(result: unknown): Promise<void>
+  /** Unlocks with what `passkey` returned for that, once its signature is known to be good. */
+  unlock(result: unknown, passkey: SeenPasskey): Promise<void>
 }
 
 /** What a key type needs to sign. */
