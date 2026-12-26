@@ -86,6 +86,8 @@ export type RelayerConfig = {
   queueWaitSeconds: number
   /// The most surcharge a quote may add, in percent of `minRefund`.
   feePercent: number
+  /// The most logins a batch may carry.
+  maxLogins: number
   /// The most gas of a session batch, and of a repay batch.
   sessionGasLimit: number
   repayGasLimit: number
@@ -223,16 +225,17 @@ export class MoreSignersNeeded extends Error {
   }
 }
 
-/// `wallet` takes logins of `threshold` platforms, more than the relayer relays
-/// in one batch: no login connects a new key to it here.
+/// `wallet` takes logins of `threshold` platforms, more than the `maxLogins` the
+/// relayer takes in one batch: no login connects a new key to it here.
 export class ThresholdTooHigh extends Error {
   override readonly name = 'ThresholdTooHigh'
   constructor(
     readonly wallet: Address,
     readonly threshold: number,
+    readonly maxLogins: number,
   ) {
     super(
-      `the wallet ${wallet} takes logins of ${threshold} platforms, the relayer at most ${MAX_LOGINS} a batch`,
+      `the wallet ${wallet} takes logins of ${threshold} platforms, the relayer at most ${maxLogins} a batch`,
     )
   }
 }
@@ -581,7 +584,8 @@ export async function connect(o: Connect): Promise<Connected> {
     : await walletState(o.client, chainId, wallet)
   const lands = deadlineOf(config, { validUntil: at + config.quoteValiditySeconds })
   landUnexpired(given, lands)
-  if (!created) await reachesThreshold(o.client, wallet, given, lands - at)
+  const limits = { landing: lands - at, maxLogins: config.maxLogins }
+  if (!created) await reachesThreshold(o.client, wallet, given, limits)
   // The first to see a payload is the node that answers this.
   const fees = await Promise.all(given.map((l) => feeOf(o.client, registry, l)))
   const routes = (o.routes ?? SWAP_ROUTES)[chainId] ?? []
@@ -791,9 +795,6 @@ async function sharedWallet(
   return { wallet, salt }
 }
 
-/// The most logins the relayer takes in a batch.
-const MAX_LOGINS = 2
-
 /// Throws `LoginExpired` for a login that ends by `deadline`.
 function landUnexpired(logins: readonly Login[], deadline: number) {
   for (const { expiresAt, proof } of logins) {
@@ -805,17 +806,17 @@ function landUnexpired(logins: readonly Login[], deadline: number) {
 
 /// Throws `MoreSignersNeeded` unless the keys of `logins` may sign `wallet`'s
 /// batch: keys of as many platforms as its threshold, or `ThresholdTooHigh`
-/// where no batch takes so many. A batch lands within `landing` seconds of the
-/// call.
+/// where no batch takes so many logins. A batch lands within `landing` seconds
+/// of the call.
 async function reachesThreshold(
   client: PublicClient,
   wallet: Address,
   logins: readonly Login[],
-  landing: number,
+  { landing, maxLogins }: { landing: number; maxLogins: number },
 ) {
   const read = { address: wallet, abi: webWalletAbi, functionName: 'threshold' } as const
   const threshold = await client.readContract(read)
-  if (threshold > MAX_LOGINS) throw new ThresholdTooHigh(wallet, threshold)
+  if (threshold > maxLogins) throw new ThresholdTooHigh(wallet, threshold, maxLogins)
   const counted = [...new Set(logins.map((l) => l.proof.platformId))]
   if (counted.length >= threshold) return
   const expiries = logins.flatMap((l) => l.expiresAt ?? [])

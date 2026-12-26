@@ -87,6 +87,7 @@ const config = {
   quoteValiditySeconds: 10,
   queueWaitSeconds: 60,
   feePercent: 10,
+  maxLogins: 2,
   sessionGasLimit: 1_000_000,
   repayGasLimit: 300_000,
 }
@@ -1480,12 +1481,23 @@ describe('connect with several logins', () => {
     expect(done.more.map((l) => l.handle)).toEqual(['unlinked'])
   })
 
-  test('a wallet of three platforms asks for no login: the relayer takes two a batch', async () => {
-    for (const more of [[], [github]]) {
-      const e = await refused(at2(x, more, { threshold: 3 }))
-      expect(e).toBeInstanceOf(ThresholdTooHigh)
-      expect(e).toMatchObject({ wallet: WALLET, threshold: 3 })
+  test('a wallet of more platforms than the relayer takes in a batch asks for no login', async () => {
+    const asked = async (maxLogins: number, threshold: number, more: Login[] = []) => {
+      const sent = relayer({ '/v1/config': [[200, { ...config, maxLogins }]] })
+      const e = await connect(at2(x, more, { threshold })).catch((e) => e)
+      expect(sent['/v1/quote']).toBeUndefined()
+      return e
     }
+    for (const [maxLogins, threshold, more] of [
+      [2, 3, []],
+      [2, 3, [github]],
+      [1, 2, []],
+    ] as const) {
+      const e = await asked(maxLogins, threshold, [...more])
+      expect(e).toBeInstanceOf(ThresholdTooHigh)
+      expect(e).toMatchObject({ wallet: WALLET, threshold, maxLogins })
+    }
+    expect(await asked(3, 3, [github])).toBeInstanceOf(MoreSignersNeeded)
   })
 
   test('what waits for either handle repays the relayer', async () => {

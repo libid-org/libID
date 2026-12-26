@@ -147,9 +147,9 @@ commits its own `connectTransactionData`, of its own key and policy.
 
 - For a wallet the page has yet to confirm, `WalletUnconfirmed` comes first.
 - Logins of one platform count once.
-- `ThresholdTooHigh { wallet, threshold }`: the relayer takes at most two
-  logins a batch, so no login connects a new key to a wallet with a `threshold`
-  of 3 or more. Its own keys can add one. Do not ask for another login.
+- `ThresholdTooHigh { wallet, threshold, maxLogins }`: the relayer takes at most
+  `maxLogins` logins a batch, so no login connects a new key to a wallet with a
+  higher `threshold`. Its own keys can add one. Do not ask for another login.
 - `DifferentWallets { logins }`: they do not share a wallet. An account linked
   to no wallet is one of them, with the address it would start.
 - `LoginExpired { platformId, expiresAt }`: a login ends before the batch must
