@@ -1103,8 +1103,8 @@ describe('connectTransactionData', () => {
     data: walletTransactionData(31337, wallet, wallet, k.address, ethOnly.policy),
   })
 
-  test("names no wallet: a login of the key, and the handle's link through the registry", () => {
-    const entries = [login(zeroAddress), bindWalletOperation(REGISTRY)]
+  test("names no wallet: a login of the key, and the handle's link through the chain's registry", () => {
+    const entries = [login(zeroAddress), bindWalletOperation(31337, REGISTRY)]
     expect(connectTransactionData(p)).toBe(encodeOperationList(entries))
   })
 
@@ -1752,18 +1752,27 @@ describe('connect to the next salt, leaving a lost wallet', () => {
   })
 
   test('may commit operations of other chains and apps too, but both of its own', async () => {
-    const elsewhere = (wallet: Address, key: Hex) =>
-      walletTransactionData(1, wallet, wallet, key, ethOnly.policy)
+    const on = (chainId: number, wallet: Address, key: Hex) =>
+      walletTransactionData(chainId, wallet, wallet, key, ethOnly.policy)
     const others = [
-      { domain: ADD_SESSION_DOMAIN, data: elsewhere(zeroAddress, k.address) },
+      { domain: ADD_SESSION_DOMAIN, data: on(1, zeroAddress, k.address) },
       { domain: keccak256('0x01'), data: '0x01' as Hex },
-      { domain: LINK_IDENTITY_DOMAIN, data: elsewhere(STRANGER, '0x') },
+      bindWalletOperation(1, REGISTRY),
+      // Of a chain that this login binds nothing on.
+      { domain: LINK_IDENTITY_DOMAIN, data: on(2, STRANGER, '0x') },
+      { domain: REMOVE_SESSIONS_DOMAIN, data: on(2, STRANGER, '0x') },
     ]
     for (const replacement of [undefined, next]) {
       const logged = (list: (own: readonly Operation[]) => readonly Operation[]) =>
         reading(proved({ ...ethOnly, replacement }, replacement, list), lost(LOST))
       relayer({ '/v1/quote': [[200, quote(1)]], '/v1/relay': [[202, { id: '0xab' }]] })
-      const mixed = logged(([session, link]) => [others[0], link, others[1], session, others[2]])
+      const mixed = logged(([session, link]) => [
+        others[0],
+        link,
+        others[1],
+        session,
+        ...others.slice(2),
+      ])
       await expect(connect(mixed)).resolves.toMatchObject({ id: '0xab' })
       for (const n of [0, 1]) {
         relayer({})
@@ -1786,7 +1795,8 @@ describe('connect to the next salt, leaving a lost wallet', () => {
       { domain: ADD_SESSION_DOMAIN, data: toHex(config.chainId, { size: 32 }) },
     ],
     ['a bind to a stranger', bindOperation(STRANGER)],
-    ['a bind to another registry', bindWalletOperation(STRANGER)],
+    ['a bind to another registry', bindWalletOperation(config.chainId, STRANGER)],
+    ["a bind to its registry's wallet", bindWalletOperation(config.chainId, REGISTRY)],
   ])('is refused where the login also commits %s on this chain', async (_, extra) => {
     for (const replacement of [undefined, next]) {
       const seen: string[] = []
@@ -1798,6 +1808,28 @@ describe('connect to the next salt, leaving a lost wallet', () => {
       expect([sent, seen]).toEqual([{}, []])
     }
   })
+
+  test.each([
+    ['a link', LINK_IDENTITY_DOMAIN],
+    ['a removal of sessions', REMOVE_SESSIONS_DOMAIN],
+    ['a release', RELEASE_IDENTITY_DOMAIN],
+    ['a session of a wallet it names', ADD_SESSION_DOMAIN],
+  ])(
+    "is refused where the login commits %s beside another chain's bind to the wallet",
+    async (_, domain) => {
+      const data = walletTransactionData(1, STRANGER, STRANGER, '0x', ethOnly.policy)
+      const pair = [bindWalletOperation(1, REGISTRY), { domain, data }]
+      for (const replacement of [undefined, next]) {
+        const seen: string[] = []
+        const sent = relayer({})
+        const o = proved({ ...ethOnly, replacement }, replacement, (own) => [...own, ...pair])
+        await expect(connect(watched(reading(o, lost(LOST)), seen))).rejects.toThrow(
+          'names a wallet of chain 1 beside a bind to whichever it has',
+        )
+        expect([sent, seen]).toEqual([{}, []])
+      }
+    },
+  )
 
   test('is refused where a chain would not take the list that the login commits', async () => {
     const list = encodeOperationList(operationsOf(ethOnly))

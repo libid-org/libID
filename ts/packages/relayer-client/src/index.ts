@@ -292,7 +292,7 @@ function connectOperations(p: Parameters<typeof connectTransactionData>[0]): Ope
       domain: ADD_SESSION_DOMAIN,
       data: walletTransactionData(p.chainId, wallet, wallet, p.key, p.policy),
     },
-    p.replacement ? bindOperation(wallet) : bindWalletOperation(p.registry),
+    p.replacement ? bindOperation(wallet) : bindWalletOperation(p.chainId, p.registry),
   ]
 }
 
@@ -730,28 +730,22 @@ const PAYLOAD = parseAbiParameters(
   '(uint16 ceremonyVersion, bytes32 operationDomain, bytes32 authorizationNonce, bytes transactionData)',
 )
 const OPERATION_LIST = parseAbiParameters('(bytes32 domain, bytes data)[]')
-/// The identity registry's, whose entries name no chain, and the wallets', whose data starts with it.
-const BIND_DOMAINS: Hex[] = [BIND_DOMAIN, WALLET_BIND_DOMAIN]
-const WALLET_DOMAINS: Hex[] = [
+/// The operations whose data starts with their chain's id: all but `BIND_DOMAIN`'s, which counts on every chain.
+const CHAIN_DOMAINS: Hex[] = [
+  WALLET_BIND_DOMAIN,
   ADD_SESSION_DOMAIN,
   LINK_IDENTITY_DOMAIN,
   REMOVE_SESSIONS_DOMAIN,
   RELEASE_IDENTITY_DOMAIN,
 ]
 
-/// The libID operations that `payload` commits for `chainId`, or none where a
-/// chain would refuse its list.
-function operationsOn(chainId: number, payload: Hex): Operation[] {
+/// The operations that `payload` commits, or none where a chain would refuse its list.
+function operationsIn(payload: Hex): readonly Operation[] {
   try {
     const [{ operationDomain, transactionData }] = decodeAbiParameters(PAYLOAD, payload)
     const [list] = decodeAbiParameters(OPERATION_LIST, transactionData)
     const canonical = encodeOperationList(list) === transactionData
-    if (operationDomain !== OPERATIONS_DOMAIN || !canonical) return []
-    const here = numberToHex(chainId, { size: 32 })
-    return list.filter(
-      ({ domain, data }) =>
-        BIND_DOMAINS.includes(domain) || (WALLET_DOMAINS.includes(domain) && data.startsWith(here)),
-    )
+    return operationDomain === OPERATIONS_DOMAIN && canonical ? list : []
   } catch {
     return []
   }
@@ -764,7 +758,12 @@ function commits(
   on: { chainId: number; registry: Address },
   replacement?: Replacement,
 ) {
-  const carried = operationsOn(on.chainId, proof.payload)
+  const list = operationsIn(proof.payload)
+  const here = numberToHex(on.chainId, { size: 32 })
+  const carried = list.filter(
+    ({ domain, data }) =>
+      domain === BIND_DOMAIN || (CHAIN_DOMAINS.includes(domain) && data.startsWith(here)),
+  )
   const own = connectOperations({ ...on, key: signer.key, policy, replacement })
   const has = ({ domain, data }: Operation) =>
     carried.some((c) => c.domain === domain && c.data === data.toLowerCase())
@@ -772,6 +771,19 @@ function commits(
   if (!own.every(has)) throw new Error(`${login} does not commit this key, policy and replacement`)
   if (carried.length > own.length)
     throw new Error(`${login} commits more on this chain than connectTransactionData gives`)
+  // No operation may name a wallet beside its chain's bind to whichever it has: until that one
+  // lands, the old wallet could use the bind. Stricter than REQ-CHAIN-07N, which allows a login
+  // that names the current wallet: other chains are not read here.
+  const chainOf = ({ data }: Operation) => data.slice(0, 66)
+  const binds = list.filter((c) => c.domain === WALLET_BIND_DOMAIN).map(chainOf)
+  const beside = list
+    .filter((c) => c.domain !== WALLET_BIND_DOMAIN && CHAIN_DOMAINS.includes(c.domain))
+    .filter((c) => c.data.slice(66, 130) !== zeroHash.slice(2))
+    .find((c) => binds.includes(chainOf(c)))
+  if (beside) {
+    const chain = BigInt(chainOf(beside))
+    throw new Error(`${login} names a wallet of chain ${chain} beside a bind to whichever it has`)
+  }
 }
 
 /// The wallet that the logins share, its salt when they create it, and `left`,

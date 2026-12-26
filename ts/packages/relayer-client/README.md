@@ -63,7 +63,8 @@ login whose proof does not carry the operations that `connectTransactionData`
 commits for its `signer`, `policy` and `replacement`, before it shows the login
 to anyone. Operations of other chains or apps may stand beside them, but no
 other wallet operation of this chain and no second bind: whoever sees the login
-could spend that one first.
+could spend that one first. On every chain the login names, a bind to the wallet
+(`bindWalletOperation`) may stand only beside a session that names no wallet.
 
 The wallet is the one the `WalletRegistry` gives the identity (`walletFor`):
 
@@ -220,10 +221,10 @@ const elsewhere = await walletsOf(networks, platformId, idNode) // [{ chainId, w
 `networks` is a `{ client, registry }` per network. It rejects when one cannot
 be read: unknown is not "none".
 
-The login's link names no network: until the login expires, a wallet that the
-account is tied to on another network, whose registry has the same address,
-can take the handle there. `connect` checks its own network alone, so have the
-user confirm a wallet `walletsOf` finds elsewhere too.
+For a login that names several networks, the first `connect` shows the
+operations of all, but checks its own network alone. So before it, have the user
+confirm any wallet that `walletsOf` finds on the others: a stranger's could take
+the handle there.
 
 The check can be raced: a phished link login, not used yet, may enter after it
 and before the batch. The batch then reverts with its payload public, and the
