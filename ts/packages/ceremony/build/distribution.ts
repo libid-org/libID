@@ -11,6 +11,7 @@ import {
   requestKey,
   route,
   VERSIONS_PATH,
+  WARM_PATH,
 } from '../src/assets/keys.ts'
 import { messages, popupErrorMessages } from '../src/ccdp/uiMessages.ts'
 import type { AssetManifest } from './assetPlugin.ts'
@@ -185,7 +186,7 @@ async function buildDistribution({
   tree.put(documentFontPath, documentFontBytes, 'asset')
   tree.put(documentFontLicensePath, documentFontLicense, 'asset')
   for (const [path, record] of data.local) tree.put(path, record.bytes, record.headers)
-  const [prover, callback, openerCause] = await Promise.all([
+  const [prover, callback, openerCause, renewal] = await Promise.all([
     bundle('src/ccdp/documents/prover.ts', data, {
       invoke: 'startProver',
       fragment: true,
@@ -197,6 +198,11 @@ async function buildDistribution({
     bundle('src/ccdp/documents/openerCause.ts', data, {
       selfContained: true,
       invoke: 'startOpenerCause',
+    }),
+    bundle('src/ccdp/documents/renewal.ts', data, {
+      selfContained: true,
+      invoke: 'startRenewal',
+      fragment: true,
     }),
   ])
   // Every prover the Prover can load is its own emitted chunk; the published set comes from them.
@@ -224,8 +230,15 @@ async function buildDistribution({
   const chunk = `/${primary.imports[0]}`
   const entryCode = importEntry(chunk)
   tree.put(VERSIONS_PATH, JSON.stringify(versions), 'versions')
+  // Framed by the Application: a title and nothing else, outside page() and its styles.
+  tree.put(
+    WARM_PATH,
+    `<!doctype html><html lang="en"><meta charset="utf-8"><title>${messages.brand}</title>`,
+    'warm',
+  )
   tree.document(route('prover'), entryCode, 'prover', [chunk])
   tree.document(route('prover/fallback'), entryCode, 'proverFallback', [chunk])
+  tree.document(route('prover/renewal'), singleEntry(renewal.output, 'Renewal'), 'renewal')
   const callbackCode = inlineScript(singleEntry(callback.output, 'Callback'))
   tree.put(
     CALLBACK_PATH,

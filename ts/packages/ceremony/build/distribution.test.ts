@@ -5,8 +5,9 @@ import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { brotliDecompressSync, gunzipSync } from 'node:zlib'
 import { parse, type TomlTable } from 'smol-toml'
+import { WARM_PATH } from '../src/assets/keys.ts'
 import type { DistributionMetadata } from './distribution.ts'
-import { cspHash, parseCsp, policyId } from './profiles.ts'
+import { cspHash, parseCsp, policyId, responseHeaders } from './profiles.ts'
 import { hash } from './sources.ts'
 import {
   documentFontBytes,
@@ -358,6 +359,21 @@ test('publishes one page per opener cause, painting the Callback failure before 
   assert.equal(pages[0], pages[1])
 })
 
+test('publishes the renewal page, which clears its fragment first and fetches nothing', () => {
+  const path = '/ccdp/v1/prover/renewal'
+  const html = readFileSync(join(out, 'public', metadata.files[path]), 'utf8')
+  const scripts = [...html.matchAll(/<script(?: type="module")?>([\s\S]*?)<\/script>/g)]
+  assert.equal(scripts.length, 2)
+  assert.match(scripts[0][1], /replaceState/)
+  const policy = parseCsp(metadata.headers[path]['content-security-policy'])
+  assert.deepEqual(
+    policy.get('script-src'),
+    scripts.map(([, code]) => cspHash(code)),
+  )
+  assert.equal(policy.get('connect-src'), undefined)
+  assert.equal(metadata.headers[path]['referrer-policy'], 'no-referrer')
+})
+
 test('versions.json names the bundled platform ceremony versions, readable from any origin under the Callback cache policy [KIT-023] [LIBID-ASSET-008]', async () => {
   const path = '/ccdp/versions.json'
   const body = readFileSync(join(out, 'public', metadata.files[path]), 'utf8')
@@ -400,6 +416,32 @@ test('versions.json names the bundled platform ceremony versions, readable from 
       if (index) assert.ok(list[index - 1] < version, platform)
     }
   }
+})
+
+test('publishes the warm page as a blank document under its own framable policy, and frames nothing else [LIBID-ASSET-028] [TEST-DIST-01]', () => {
+  assert.equal(metadata.files[WARM_PATH], WARM_PATH)
+  const body = readFileSync(join(out, 'public', WARM_PATH), 'utf8')
+  assert.equal(body, '<!doctype html><html lang="en"><meta charset="utf-8"><title>libID</title>')
+  for (const markup of ['<script', '<style', '<link', '<form', '<base', '<iframe', 'http-equiv'])
+    assert.ok(!body.toLowerCase().includes(markup), markup)
+  assert.deepEqual(
+    metadata.headers[WARM_PATH],
+    Object.fromEntries(new Headers(responseHeaders('warm'))),
+  )
+  // Unannounced: the version list keeps its exact keys.
+  const versions = readFileSync(join(out, 'public', metadata.files['/ccdp/versions.json']), 'utf8')
+  assert.ok(!versions.includes('warm'))
+  // Every other HTML response, the 404 included, refuses to be framed.
+  const html = Object.entries(metadata.headers).filter(
+    ([path, headers]) => path !== WARM_PATH && headers['content-type'].startsWith('text/html'),
+  )
+  assert.ok(html.some(([path]) => path === '/404.html'))
+  for (const [path, headers] of [...html, ['404', new Headers(errorHeaders)] as const])
+    assert.deepEqual(
+      parseCsp(new Headers(headers).get('content-security-policy') ?? '').get('frame-ancestors'),
+      ["'none'"],
+      String(path),
+    )
 })
 
 test('actual SWS exact-route HTTP policies [CSP-001] [CSP-018] [TEST-DIST-01] [LIBID-ASSET-014] [KIT-023]', {

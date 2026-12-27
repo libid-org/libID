@@ -299,6 +299,7 @@ export function fakeNotarization(
     const index = sessionCount++
     let transcript: Transcript
     return {
+      setupStarted: 1_000 * (index + 1),
       async send(request: ExactHttpRequest) {
         // As a real session, a send after the runtime's signal aborted fails at once.
         notarization.mock.calls.at(-1)?.[1].throwIfAborted()

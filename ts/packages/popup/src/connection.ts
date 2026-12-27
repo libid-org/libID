@@ -15,7 +15,9 @@ import {
 } from './diagnostics.js'
 import {
   activeRegistration,
+  attachClaimToken,
   CARRIER_CLAIM_TIMEOUT_MS,
+  createClaimToken,
   depart,
   KEEPER_REPLY_TIMEOUT_MS,
   PortKeeper,
@@ -172,7 +174,7 @@ function resolveIsolationFallback(value: string, location: Location, fragment: s
       'isolationFallbackUrl must be a same-origin HTTPS (or localhost HTTP) URL without fragment',
     )
   }
-  url.hash = fragment
+  url.hash = fragment === '' ? '' : `#${fragment}`
   return url
 }
 
@@ -703,6 +705,8 @@ class PopupEndpoint<Out extends Message, In extends Message> extends Endpoint<Ou
   private leaving = false
   /** A port on its way to the worker; closure before the transfer must still report departure. */
   private handoff: MessagePort | null = null
+  /** Per-hop continuity capability carried from a same-origin replacement, cleared after claim. */
+  private claimToken: string | null
   /** Its hash holds the captured fragment until this endpoint ends. */
   private readonly isolationFallback: URL | null
 
@@ -720,6 +724,7 @@ class PopupEndpoint<Out extends Message, In extends Message> extends Endpoint<Ou
       false,
       requireConnectionId(options.connectionId),
     )
+    this.claimToken = popup.claimToken
     this.isolationFallback =
       options.isolationFallbackUrl === undefined
         ? null
@@ -729,11 +734,13 @@ class PopupEndpoint<Out extends Message, In extends Message> extends Endpoint<Ou
             // Only a non-isolated document leaves for the fallback; it never installs here.
             popup.isolated ? '' : popup.fragment,
           )
-    // The endpoint takes the snapshot and drops it on ending; a hop reads it before releasing.
+    // The endpoint takes the snapshot and continuity capability and drops them on ending.
     popup.fragment = ''
+    popup.claimToken = null
     this.controller.signal.addEventListener(
       'abort',
       () => {
+        this.claimToken = null
         if (this.isolationFallback) this.isolationFallback.hash = ''
       },
       { once: true },
@@ -761,11 +768,18 @@ class PopupEndpoint<Out extends Message, In extends Message> extends Endpoint<Ou
     claim: boolean,
   ): Promise<void> {
     try {
-      // A preserved port can only be held by an already active worker.
-      if (claim) {
+      // Yield once so synchronous handlers and close() calls on the returned
+      // endpoint always precede carrier selection, even when no worker is queried.
+      await Promise.resolve()
+      if (this.ended) return
+      // A preserved port can only be claimed by the direct same-origin replacement
+      // carrying the per-hop capability, and only from an already active worker.
+      const claimToken = this.claimToken
+      this.claimToken = null
+      if (claim && claimToken !== null) {
         const workers = (await this.popup.registrations()).flatMap((r) => r.active ?? [])
         if (workers.length > 0) {
-          const port = await this.claimFrom(workers)
+          const port = await this.claimFrom(workers, claimToken)
           if (this.ended) return port ? this.discard(port) : undefined
           if (port) return this.admit(port, 'carrier-restored')
           this.report('claim-empty')
@@ -784,28 +798,33 @@ class PopupEndpoint<Out extends Message, In extends Message> extends Endpoint<Ou
         if (port) return this.admit(port, 'carrier-message-port')
         this.report('opener-timeout')
       }
-      if (!fallback) return this.fail('fallback-unavailable', true)
-      if (this.isolationFallback && !this.popup.isolated) {
-        if (this.ended) return
-        // Nothing exists to preserve yet, so the hop precedes the carrier:
-        // the destination establishes the only one from the same still-
-        // unused round, and no connection is spent on this document.
-        if (sameDocument(this.isolationFallback, this.popup.view.location)) {
-          return this.fail('isolation-unavailable', true)
-        }
-        this.report('isolation-fallback')
-        const { href } = this.isolationFallback
-        this.release()
-        this.popup.replace(href)
-        return
-      }
-      const carrier = await fallback(this.controller.signal)
-      if (this.ended) return this.discard(carrier)
-      return this.install(carrier, 'carrier-fallback')
+      return await this.selectFallback(fallback)
     } catch (error) {
       if (this.ended) return
       this.fail(error instanceof PopupError ? error.code : 'fallback-failed', true)
     }
+  }
+
+  private async selectFallback(fallback: CarrierConstructor | undefined): Promise<void> {
+    if (this.ended) return
+    if (!fallback) return this.fail('fallback-unavailable', true)
+    if (this.isolationFallback && !this.popup.isolated) {
+      // Nothing exists to preserve yet, so the hop precedes the carrier:
+      // the destination establishes the only one from the same still-
+      // unused round, and no connection is spent on this document.
+      if (sameDocument(this.isolationFallback, this.popup.view.location)) {
+        return this.fail('isolation-unavailable', true)
+      }
+      this.report('isolation-fallback')
+      if (this.ended) return
+      const { href } = this.isolationFallback
+      this.release()
+      this.popup.replace(href)
+      return
+    }
+    const carrier = await fallback(this.controller.signal)
+    if (this.ended) return this.discard(carrier)
+    return this.install(carrier, 'carrier-fallback')
   }
 
   /**
@@ -813,9 +832,12 @@ class PopupEndpoint<Out extends Message, In extends Message> extends Endpoint<Ou
    * malformed answer fails the claim, and any port another worker returned
    * then reports departure rather than leak.
    */
-  private async claimFrom(workers: ServiceWorker[]): Promise<PortCarrier | null> {
+  private async claimFrom(
+    workers: ServiceWorker[],
+    claimToken: string,
+  ): Promise<PortCarrier | null> {
     const answers = await Promise.allSettled(
-      workers.map((w) => new PortKeeper(w).claim(this.connectionId)),
+      workers.map((w) => new PortKeeper(w).claim(this.connectionId, claimToken)),
     )
     const claimed = answers.flatMap((a) => (a.status === 'fulfilled' && a.value ? [a.value] : []))
     if (answers.some((a) => a.status === 'rejected')) {
@@ -843,6 +865,7 @@ class PopupEndpoint<Out extends Message, In extends Message> extends Endpoint<Ou
     if (!this.isolationFallback || this.popup.isolated) return this.install(carrier, code)
     if (!this.checkPeer(carrier)) return
     this.report(code)
+    if (this.ended) return this.discard(carrier)
     if (sameDocument(this.isolationFallback, location)) {
       // Already the isolation fallback and still not isolated: the host's
       // policy is not taking effect. Never loop, and end the application's
@@ -852,6 +875,7 @@ class PopupEndpoint<Out extends Message, In extends Message> extends Endpoint<Ou
     }
     this.leaving = true
     this.report('isolation-fallback')
+    if (this.ended) return this.discard(carrier)
     this.carrier = carrier // retired by release(), never started for delivery
     try {
       await this.leaveFor(this.isolationFallback.href, true)
@@ -939,9 +963,21 @@ class PopupEndpoint<Out extends Message, In extends Message> extends Endpoint<Ou
       const peerOrigin = carrier.peerOrigin
       const { port, backlog } = carrier.detach()
       this.dropCarrier()
-      await this.keepThrough(port, backlog, peerOrigin, url, viaOperation)
+      const claimToken = createClaimToken()
+      const worker = await this.keepThrough(
+        port,
+        backlog,
+        peerOrigin,
+        claimToken,
+        url,
+        viaOperation,
+      )
+      if (this.ended) {
+        this.reclaimAndDepart(worker, claimToken)
+        throw new PopupError('connection-closed')
+      }
       this.release() // the port is the worker's now; this endpoint is done
-      this.popup.replace(url)
+      this.popup.replace(attachClaimToken(url, claimToken))
       return
     }
     if (!carrier || !isNavigationCarrier(carrier)) {
@@ -962,6 +998,15 @@ class PopupEndpoint<Out extends Message, In extends Message> extends Endpoint<Ou
     this.popup.replace(target)
   }
 
+  private reclaimAndDepart(worker: ServiceWorker, claimToken: string): void {
+    void new PortKeeper(worker)
+      .claim(this.connectionId, claimToken)
+      .then((claimed) => {
+        if (claimed) depart(claimed.port)
+      })
+      .catch(() => {})
+  }
+
   /**
    * Hands one port to the worker for the next same-origin document at `url`.
    * Fails the endpoint and throws when no worker is active, the keep is
@@ -971,9 +1016,10 @@ class PopupEndpoint<Out extends Message, In extends Message> extends Endpoint<Ou
     port: MessagePort,
     backlog: unknown[],
     peerOrigin: string,
+    claimToken: string,
     url: string,
     viaOperation: boolean,
-  ): Promise<void> {
+  ): Promise<ServiceWorker> {
     const failed: (code: PopupErrorCode) => never = (code) => {
       // Before the worker takes the port, end the application's side here; the worker then
       // ends it only on a duplicate keep, and an expired port closes silently.
@@ -1000,17 +1046,29 @@ class PopupEndpoint<Out extends Message, In extends Message> extends Endpoint<Ou
         this.connectionId,
         port,
         peerOrigin,
+        claimToken,
         backlog,
         this.controller.signal,
       )
       this.handoff = null
       await kept
     } catch {
-      if (this.ended) throw new PopupError('connection-closed')
+      if (this.ended) {
+        this.reclaimAndDepart(worker, claimToken)
+        throw new PopupError('connection-closed')
+      }
       failed('keep-failed')
     }
-    if (this.ended) throw new PopupError('connection-closed')
+    if (this.ended) {
+      this.reclaimAndDepart(worker, claimToken)
+      throw new PopupError('connection-closed')
+    }
     this.report('keep-acknowledged', performance.now() - startedAt)
+    if (this.ended) {
+      this.reclaimAndDepart(worker, claimToken)
+      throw new PopupError('connection-closed')
+    }
+    return worker
   }
 
   /**

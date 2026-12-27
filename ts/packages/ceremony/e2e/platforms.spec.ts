@@ -373,6 +373,8 @@ for (const platform of platformIds) {
             'crs-size': expect.any(Number),
             'crs-fetch-bytes': expect.any(Number),
           })
+        // The warm frame went at Prefetch readiness and does not come back after a proof.
+        await expect(page.locator('iframe')).toHaveCount(0)
         return verify(page)
       }
       expect(events.at(-1)).toMatchObject({ message: expect.stringContaining(failure.message) })

@@ -10,6 +10,8 @@ export type ResponseProfile =
   | 'asset'
   | 'versions'
   | 'openerCause'
+  | 'renewal'
+  | 'warm'
 
 import { createHash } from 'node:crypto'
 import * as shared from '../src/assets/headers.ts'
@@ -44,6 +46,7 @@ const documents: readonly ResponseProfile[] = [
   'prover',
   'proverFallback',
   'openerCause',
+  'renewal',
 ]
 
 /** Revalidated scripts; documents already declare both in `shared.documentHeaders`. */
@@ -59,6 +62,13 @@ export function responseHeaders(
   profile: ResponseProfile,
   { inline = [] }: { inline?: string[] } = {},
 ): Record<string, string> {
+  // The warm page: a document any Application may frame, with nothing to run, load or send.
+  if (profile === 'warm')
+    return {
+      ...shared.documentHeaders,
+      'Content-Security-Policy': shared.csp.frameable,
+      'Cross-Origin-Resource-Policy': 'same-origin',
+    }
   const html = documents.includes(profile)
   const immutable = profile === 'asset' || profile === 'worker' || isolatedWorkers.includes(profile)
   const headers: Record<string, string> = {
@@ -84,8 +94,8 @@ export function responseHeaders(
     }
   headers['Cross-Origin-Resource-Policy'] = 'same-origin'
   if (profile === 'asset') return headers
-  // A failure page: its own inline code and stylesheet, nothing to fetch, spawn or frame.
-  if (profile === 'openerCause') {
+  // Self-contained pages: their own inline code and stylesheet, nothing to fetch, spawn or frame.
+  if (profile === 'openerCause' || profile === 'renewal') {
     headers['Content-Security-Policy'] =
       `${base}; script-src ${inline.map(cspHash).join(' ')}; ${documentStyleSources}`
     return headers

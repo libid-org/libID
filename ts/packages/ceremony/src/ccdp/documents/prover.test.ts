@@ -2,8 +2,10 @@ import { PopupError } from '@libid/popup'
 import { type FakeConnection, fakeConnection } from '@libid/popup/testing'
 import { afterEach, beforeEach, expect, it, type Mock, vi } from 'vitest'
 import { CeremonyError } from '../../errors.js'
+import { deriveCodeChallenge } from '../../platforms/authorization.js'
 import type { ProverContext } from '../../platforms/context.js'
 import { type PlatformId, platforms, supportedPlatforms } from '../../platforms/index.js'
+import { FakeBroadcastChannel } from '../../testing/channels.js'
 import {
   CEREMONY_ID,
   type FakeDocumentUi,
@@ -24,6 +26,7 @@ const proofOf = (platformId: PlatformId = 'google'): Omit<IdentityProof, 'type'>
 
 const {
   accept,
+  currentWindow,
   claimRootWorker,
   drainJournal,
   pauseDownloads,
@@ -32,6 +35,10 @@ const {
   prove,
 } = vi.hoisted(() => ({
   accept: vi.fn(),
+  currentWindow: vi.fn((raw = '') => ({
+    opened: true,
+    fragment: raw.replace(/^#/, '').replace(/^!libid-popup-claim=[0-9a-f]{64}(?:&|$)/, ''),
+  })),
   claimRootWorker: vi.fn(),
   drainJournal: vi.fn<typeof import('../../assets/registration.js').drainJournal>(),
   pauseDownloads: vi.fn(),
@@ -48,7 +55,7 @@ const {
 vi.mock('@libid/popup', async (original) => ({
   ...(await original<typeof import('@libid/popup')>()),
   accept,
-  currentWindow: vi.fn(),
+  currentWindow,
 }))
 
 vi.mock('../../assets/registration.js', () => ({
@@ -125,6 +132,10 @@ beforeEach(() => {
   vi.stubGlobal('location', { origin: 'https://ccdp.test' })
   vi.stubGlobal('crossOriginIsolated', true)
   vi.stubGlobal('Worker', vi.fn())
+  currentWindow.mockImplementation((raw = '') => ({
+    opened: true,
+    fragment: raw.replace(/^#/, '').replace(/^!libid-popup-claim=[0-9a-f]{64}(?:&|$)/, ''),
+  }))
 })
 
 afterEach(() => {
@@ -140,7 +151,7 @@ it.each(supportedPlatforms)(
     vi.stubGlobal('Worker', vi.fn())
     await startProver(proverInput(platformId))
     expect(accept).toHaveBeenCalledWith(
-      undefined,
+      currentWindow.mock.results[0].value,
       expect.objectContaining({ allowedApplicationOrigins: ['https://app.test'] }),
     )
     expect(connection.on.mock.calls.map(([codec]) => codec.type)).toEqual(['prove-identity'])
@@ -620,21 +631,25 @@ it("releases the profile's held downloads once per run, however often the prover
   expect(releaseDownloads).toHaveBeenCalledExactlyOnceWith('x/1')
 })
 
-it("pauses the profile's downloads only before the run releases them [LIBID-BROWSER-029]", async () => {
+it("pauses the profile's downloads as often as the prover asks, but never after its run [LIBID-BROWSER-029]", async () => {
   prove.mockImplementationOnce(async (context) => {
-    context.pauseDownloads()
-    context.releaseDownloads()
-    context.pauseDownloads()
+    for (let i = 0; i < 2; i++) {
+      context.pauseDownloads()
+      context.releaseDownloads()
+    }
     return proofOf('x')
   })
   await startProver(proverInput('x'))
   const handler = connection.on.mock.calls.find(([codec]) => codec.type === 'prove-identity')?.[1]
   handler(proveIdentity('x'))
   await vi.waitFor(() => expect(sentTypes()).toContain('identity-proof'))
-  expect(pauseDownloads).toHaveBeenCalledExactlyOnceWith('x/1')
-  expect(pauseDownloads.mock.invocationCallOrder[0]).toBeLessThan(
-    releaseDownloads.mock.invocationCallOrder[0],
-  )
+  const { pauseDownloads: late } = prove.mock.calls[0][0]
+  await vi.waitFor(() => {
+    pauseDownloads.mockClear()
+    late()
+    expect(pauseDownloads).not.toHaveBeenCalled()
+  })
+  expect(releaseDownloads.mock.calls).toEqual([['x/1'], ['x/1']])
 })
 
 const crs = {
@@ -778,4 +793,108 @@ it('forwards a journaled stall while proving continues after a missing download 
   expect(drainJournal).toHaveBeenCalledExactlyOnceWith(worker, expect.any(AbortSignal))
   proof.resolve(proofOf('x'))
   await vi.waitFor(() => expect(sentTypes()).toContain('identity-proof'))
+})
+
+/** X's fragment from a Callback that began `ageMs` ago, or from one that doesn't say when. */
+const xInput = (ageMs?: number) =>
+  proverInput('x') + (ageMs === undefined ? '' : `&returnedAt=${Date.now() - ageMs}`)
+
+/** The renewal the Prover page hands X's prover. */
+async function renewalFor(fragment: string, platformId: PlatformId = 'x') {
+  prove.mockReturnValueOnce(new Promise(() => {}))
+  await startProver(fragment)
+  connection.receive(proveIdentity(platformId))
+  await vi.waitFor(() => expect(prove).toHaveBeenCalledOnce())
+  return prove.mock.calls[0][0].renewal
+}
+
+it('offers no renewal without a Callback that says when it began, nor for a long-lived code', async () => {
+  expect(await renewalFor(xInput())).toBeNull()
+  prove.mockClear()
+  connection = spiedConnection()
+  expect(await renewalFor(`${proverInput('github')}&returnedAt=${Date.now()}`, 'github')).toBeNull()
+})
+
+it.each([
+  ['the time since Callback began', 21_000, 0, false],
+  ['the time since Callback began', 22_000, 0, true],
+  ['its own running time, when the wall clock went back', -60_000, 22_000, true],
+])('measures the age of a code by %s: %i ms, %i ms', async (_name, ageMs, running, needed) => {
+  vi.spyOn(performance, 'now').mockReturnValue(running)
+  vi.spyOn(Date, 'now').mockReturnValue(1_798_174_800_000)
+  expect((await renewalFor(xInput(ageMs)))?.needed()).toBe(needed)
+})
+
+it.each(['accepted', 'denied'] as const)(
+  'asks X again for the same request, and settles a second answer: %s',
+  async (outcome) => {
+    vi.stubGlobal('BroadcastChannel', FakeBroadcastChannel)
+    const opened = { opener: 'prover', location: { href: '' } }
+    vi.stubGlobal('window', { close: vi.fn(), open: () => opened })
+    const renewal = await renewalFor(xInput(40_000))
+    const { signal } = prove.mock.calls[0][0]
+    const code = renewal!.renew({
+      setupStarted: performance.now(),
+      ready: Promise.resolve(),
+      signal,
+    })
+    const settled = Promise.allSettled([code])
+    await vi.waitFor(() =>
+      expect(ui.renewal).toMatchObject({ platform: 'X', site: 'app.test', shown: 'offered' }),
+    )
+    expect(pauseDownloads).not.toHaveBeenCalled()
+    ui.renewal!.press()
+    expect(pauseDownloads).toHaveBeenCalledExactlyOnceWith('x/1')
+    const { request } = prove.mock.calls[0][0]
+    const url = new URL(opened.location.href)
+    const state = url.searchParams.get('state')!
+    expect(url.origin + url.pathname).toBe('https://x.com/i/oauth2/authorize')
+    expect(Object.fromEntries(url.searchParams)).toMatchObject({
+      client_id: request.clientId,
+      redirect_uri: request.redirectUri,
+      code_challenge: deriveCodeChallenge(request.codeVerifier!),
+    })
+    const query = outcome === 'accepted' ? '?code=second' : '?error=access_denied'
+    const page = new FakeBroadcastChannel(`libid-renewal-${state.slice('v1.renew.'.length)}`)
+    page.postMessage({
+      type: 'renewed-return',
+      oauthReturn: { query: `${query}&state=${state}`, fragment: '' },
+      returnedAt: Date.now(),
+      waitedMs: 0,
+    })
+    page.close()
+    const [result] = await settled
+    // The value stays between the Prover and the renewal page.
+    expect(JSON.stringify(connection.sent)).not.toContain(state.slice('v1.renew.'.length))
+    if (outcome === 'accepted') {
+      expect(result).toMatchObject({ status: 'fulfilled', value: { credential: 'second' } })
+      expect(sentTypes()).not.toContain('user-denied')
+    } else {
+      expect(result.status).toBe('rejected')
+      expect(sentTypes().at(-1)).toBe('user-denied')
+      expect(signal.aborted).toBe(true)
+    }
+  },
+)
+
+it('unwraps a @libid/popup continuity envelope before parsing Prover fields', async () => {
+  const token = 'b'.repeat(64)
+  const wrapped = `#!libid-popup-claim=${token}&${proverInput('github')}`
+  await startProver(wrapped)
+  expect(currentWindow).toHaveBeenCalledWith(wrapped, { scope: '/' })
+  expect(accept).toHaveBeenCalledWith(
+    currentWindow.mock.results[0].value,
+    expect.objectContaining({
+      connectionId: CEREMONY_ID,
+      allowedApplicationOrigins: ['https://app.test'],
+    }),
+  )
+  connection.receive(proveIdentity('github'))
+  await vi.waitFor(() => expect(sentTypes()).toContain('identity-proof'))
+})
+
+it('still rejects malformed double-hash Prover fragments after unwrapping', async () => {
+  await startProver(`##${proverInput('github')}`)
+  expect(accept).not.toHaveBeenCalled()
+  expect(ui.failures).toEqual([messages.returnToApplication('Invalid navigation fields')])
 })
