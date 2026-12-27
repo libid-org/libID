@@ -26,6 +26,7 @@ const proofOf = (platformId: PlatformId = 'google'): Omit<IdentityProof, 'type'>
 
 const {
   accept,
+  currentWindow,
   claimRootWorker,
   drainJournal,
   pauseDownloads,
@@ -34,6 +35,10 @@ const {
   prove,
 } = vi.hoisted(() => ({
   accept: vi.fn(),
+  currentWindow: vi.fn((raw = '') => ({
+    opened: true,
+    fragment: raw.replace(/^#/, '').replace(/^!libid-popup-claim=[0-9a-f]{64}(?:&|$)/, ''),
+  })),
   claimRootWorker: vi.fn(),
   drainJournal: vi.fn<typeof import('../../assets/registration.js').drainJournal>(),
   pauseDownloads: vi.fn(),
@@ -50,7 +55,7 @@ const {
 vi.mock('@libid/popup', async (original) => ({
   ...(await original<typeof import('@libid/popup')>()),
   accept,
-  currentWindow: vi.fn(),
+  currentWindow,
 }))
 
 vi.mock('../../assets/registration.js', () => ({
@@ -127,6 +132,10 @@ beforeEach(() => {
   vi.stubGlobal('location', { origin: 'https://ccdp.test' })
   vi.stubGlobal('crossOriginIsolated', true)
   vi.stubGlobal('Worker', vi.fn())
+  currentWindow.mockImplementation((raw = '') => ({
+    opened: true,
+    fragment: raw.replace(/^#/, '').replace(/^!libid-popup-claim=[0-9a-f]{64}(?:&|$)/, ''),
+  }))
 })
 
 afterEach(() => {
@@ -142,7 +151,7 @@ it.each(supportedPlatforms)(
     vi.stubGlobal('Worker', vi.fn())
     await startProver(proverInput(platformId))
     expect(accept).toHaveBeenCalledWith(
-      undefined,
+      currentWindow.mock.results[0].value,
       expect.objectContaining({ allowedApplicationOrigins: ['https://app.test'] }),
     )
     expect(connection.on.mock.calls.map(([codec]) => codec.type)).toEqual(['prove-identity'])
@@ -857,3 +866,25 @@ it.each(['accepted', 'denied'] as const)(
     }
   },
 )
+
+it('unwraps a @libid/popup continuity envelope before parsing Prover fields', async () => {
+  const token = 'b'.repeat(64)
+  const wrapped = `#!libid-popup-claim=${token}&${proverInput('github')}`
+  await startProver(wrapped)
+  expect(currentWindow).toHaveBeenCalledWith(wrapped, { scope: '/' })
+  expect(accept).toHaveBeenCalledWith(
+    currentWindow.mock.results[0].value,
+    expect.objectContaining({
+      connectionId: CEREMONY_ID,
+      allowedApplicationOrigins: ['https://app.test'],
+    }),
+  )
+  connection.receive(proveIdentity('github'))
+  await vi.waitFor(() => expect(sentTypes()).toContain('identity-proof'))
+})
+
+it('still rejects malformed double-hash Prover fragments after unwrapping', async () => {
+  await startProver(`##${proverInput('github')}`)
+  expect(accept).not.toHaveBeenCalled()
+  expect(ui.failures).toEqual([messages.returnToApplication('Invalid navigation fields')])
+})

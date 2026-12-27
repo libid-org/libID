@@ -15,6 +15,7 @@ import { isCeremonyId } from '../navigation.js'
 import { type Ceremony, ClientCeremony } from './ceremony.js'
 import { type CeremonyConfig, fetchCeremonyConfig } from './config.js'
 import { fetchPlatformVersions, type PlatformVersions } from './versions.js'
+import { warm } from './warm.js'
 
 /** Application-scoped Bridge configuration used to construct independent ceremony runs. */
 export interface CCDPClient {
@@ -59,7 +60,9 @@ const liveIds = new Set<string>()
 /**
  * Fetch and validate the Bridge configuration, then the configured Distribution's version
  * list, once each. Rejects when either is unavailable or malformed, since every ceremony
- * needs both. An optional `signal` cancels either in-flight fetch.
+ * needs both. An optional `signal` cancels either in-flight fetch. Once both are read and a
+ * platform is enabled, the page frames a blank CCDP page for a while, so the popup's first
+ * document loads sooner.
  */
 export async function createCCDPClient(options: {
   oauthBridge: string
@@ -72,7 +75,9 @@ export async function createCCDPClient(options: {
     throw new TypeError('Invalid client options')
   const config = await fetchCeremonyConfig(options.oauthBridge, options.signal)
   const versions = await fetchPlatformVersions(config.ccdpOrigin, options.signal)
-  return ccdpClientFromConfig(config, versions)
+  const client = ccdpClientFromConfig(config, versions)
+  if (client.enabledPlatforms.length > 0) warm(config.ccdpOrigin)
+  return client
 }
 
 /** Construction from an already validated, frozen Bridge configuration and Distribution list. */

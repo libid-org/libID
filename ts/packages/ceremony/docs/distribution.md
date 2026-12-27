@@ -32,6 +32,7 @@ dist-artifacts/
 ├── public/
 │   ├── ccdp/callback.html
 │   ├── ccdp/versions.json
+│   ├── ccdp/warm.html
 │   ├── ccdp/v1/prefetch.html
 │   ├── ccdp/v1/prover.html
 │   ├── ccdp/v1/prover-fallback.html
@@ -168,8 +169,9 @@ lists; it never imports execution to discover dependencies.
 `immutable`, `javascript`, `wasm`, `json`, `documentHeaders`, `executionWorker`, `dip`
 and `isolated`. Resource declarations compose them with object spread and may
 add explicit headers. [profiles.ts](../build/profiles.ts) applies document,
-worker and `versions.json` policies using compiler-produced script hashes; these
-declarations are the only header source.
+worker, `versions.json` and warm-page policies using compiler-produced script
+hashes; these declarations are the only header source. The warm page alone omits
+`frame-ancestors 'none'` (`csp.frameable`): applications frame it.
 
 Declarations own MIME, caching, CSP and isolation policy. SWS owns ETags,
 Last-Modified, lengths, encoding negotiation and range metadata. Handwritten
@@ -221,6 +223,11 @@ Run the image behind transparent HTTPS ingress on a dedicated cookie-free CCDP
 origin. Preserve paths, response headers, validators and compression negotiation.
 The server may use plain HTTP internally. Browser HTTP is allowed only for the
 supported loopback origins; production platform requests still use HTTPS.
+
+Keep edge features that set cookies or answer with a challenge page (bot scores,
+managed challenges) off for the CCDP origin. Every application frames
+`/ccdp/warm.html`, a frame's navigation sends and stores cookies, and a challenge
+page would put script on the CCDP origin inside each of those pages.
 
 The container listens on 8787 and answers `GET /health` with 200; use that path
 for readiness and liveness probes. Terminate TLS and set HSTS at the ingress;

@@ -1,9 +1,11 @@
 /** Response policy and declared media types; the static server owns encoding, length and validators. */
-const base =
-  "default-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+const frameable = "default-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+const base = `${frameable}; frame-ancestors 'none'`
 
 export const csp = {
   base,
+  /** The warm page's whole policy: any Application may frame it, and it loads and runs nothing. */
+  frameable,
   fetch: "'self' https:",
   // Exact loopback hosts only; public notaries still require TLS.
   websocket: 'wss: ws://localhost:* ws://127.0.0.1:*',

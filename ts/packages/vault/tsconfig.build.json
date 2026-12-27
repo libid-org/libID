@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": [],
+    "declarationMap": false,
+    "inlineSources": true
+  },
+  "include": ["src/index.ts"]
+}
