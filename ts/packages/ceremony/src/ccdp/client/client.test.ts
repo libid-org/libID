@@ -2,6 +2,12 @@ import type { PopupConnection } from '@libid/popup'
 import { expect, it, vi } from 'vitest'
 import { VERSIONS_PATH } from '../../assets/keys.js'
 import { createCCDPClient } from './client.js'
+import { warm } from './warm.js'
+
+vi.mock('./warm.js', async (original) => {
+  const actual = await original<typeof import('./warm.js')>()
+  return { ...actual, warm: vi.fn(actual.warm) }
+})
 
 const wireConfig = {
   ccdpOrigin: 'https://ccdp.test',
@@ -140,6 +146,61 @@ it('forwards an optional AbortSignal to both discovery fetches and stops on abor
     ).rejects.toThrow('Setup timed out')
     expect(midFetch).toHaveBeenCalledTimes(2)
     expect(midFetch.mock.calls[1][1]?.signal).toBe(midAbort.signal)
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+it('frames the CCDP page only once the Bridge record and a usable version list are read [LIBID-MOD-022]', async () => {
+  const list = { ccdpVersions: [1], platforms: { google: [1] } }
+  const serve = (record: unknown, versions: unknown, status = 200) => {
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      init?.signal?.throwIfAborted()
+      return url.endsWith(VERSIONS_PATH)
+        ? Response.json(versions, { status })
+        : Response.json(record)
+    })
+    vi.stubGlobal('fetch', fetch)
+    return fetch
+  }
+  try {
+    vi.mocked(warm).mockClear()
+    const fetch = serve(wireConfig, list)
+    await createCCDPClient({ oauthBridge: 'https://bridge.test' })
+    expect(vi.mocked(warm).mock.calls).toEqual([['https://ccdp.test']])
+    expect(vi.mocked(warm).mock.invocationCallOrder[0]).toBeGreaterThan(
+      fetch.mock.invocationCallOrder[1],
+    )
+    vi.mocked(warm).mockClear()
+    // No platform both sides enable: no ceremony can run, so no frame.
+    serve(wireConfig, { ccdpVersions: [1], platforms: { x: [1] } })
+    await createCCDPClient({ oauthBridge: 'https://bridge.test' })
+    expect(warm).not.toHaveBeenCalled()
+    // @ts-expect-error Unknown options are rejected before anything else.
+    await expect(createCCDPClient({ oauthBridge: 'https://bridge.test', x: 1 })).rejects.toThrow()
+    for (const [record, versions, status] of [
+      ['Unavailable', list, 200],
+      [wireConfig, list, 503],
+      [wireConfig, { ...list, ccdpVersions: [2] }, 200],
+      [wireConfig, { ...list, platforms: { google: [1, 1] } }, 200],
+    ] as const) {
+      serve(record, versions, status)
+      await expect(createCCDPClient({ oauthBridge: 'https://bridge.test' })).rejects.toThrow()
+    }
+    // Aborted while the list is read.
+    const controller = new AbortController()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.endsWith(VERSIONS_PATH)) controller.abort(new Error('Setup timed out'))
+        init?.signal?.throwIfAborted()
+        return Response.json(wireConfig)
+      }),
+    )
+    await expect(
+      createCCDPClient({ oauthBridge: 'https://bridge.test', signal: controller.signal }),
+    ).rejects.toThrow('Setup timed out')
+    expect(warm).not.toHaveBeenCalled()
   } finally {
     vi.unstubAllGlobals()
   }

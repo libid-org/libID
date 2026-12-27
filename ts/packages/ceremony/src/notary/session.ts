@@ -53,11 +53,14 @@ export class NotaryRuntime {
   /**
    * Start target-specific setup without a bearer. `events` name the caller's fetch (setup and
    * send) and attestation (reveal) operations, so a failure names the operation it interrupts;
-   * `setup`, when named, times the notary connection and TLS setup on their own.
+   * `setup`, when named, times the notary connection and TLS setup on their own. `connectNext`
+   * says another session is prepared once this one is set up: its socket opens meanwhile, and its
+   * upload waits for this session's request.
    */
   async prepare(
     url: string,
     events?: { setup?: string; fetch: string; attestation: string },
+    { connectNext = false } = {},
   ): Promise<NotarySession> {
     const signal = this.signal
     signal.throwIfAborted()
@@ -77,7 +80,7 @@ export class NotaryRuntime {
       (error) => this.#failure.abort(error),
       events && { ...events, emit: this.emit && safeEmit(this.emit) },
     )
-    await session.prepare(this.#worker, this.notaryAddress)
+    await session.prepare(this.#worker, this.notaryAddress, connectNext)
     return session
   }
 }
@@ -99,6 +102,12 @@ class Session implements NotarySession {
   /** Replies currently awaited, oldest first; any other reply fails the session. */
   private readonly pending: Waiter[] = []
   private readonly abort = () => this.fail(this.signal.reason)
+  /** Whether this page was hidden or frozen while the session ran, a lost connection's likely cause. */
+  private paused?: 'hidden' | 'frozen'
+  private readonly watch = (event: Event) => {
+    if (event.type === 'resume') this.paused = 'frozen'
+    else if (document.hidden) this.paused ??= 'hidden'
+  }
 
   constructor(
     private readonly url: string,
@@ -113,6 +122,11 @@ class Session implements NotarySession {
     },
   ) {
     signal.addEventListener('abort', this.abort, { once: true })
+    if (typeof document !== 'undefined') {
+      if (document.hidden) this.paused = 'hidden'
+      document.addEventListener('visibilitychange', this.watch)
+      document.addEventListener('resume', this.watch)
+    }
     this.channel.port1.onmessageerror = () => this.fail(new Error('Invalid notarization message'))
     this.channel.port1.onmessage = (event: MessageEvent<FromWorker>) => {
       try {
@@ -123,7 +137,7 @@ class Session implements NotarySession {
     }
   }
 
-  async prepare(worker: Worker, notaryAddress: string): Promise<void> {
+  async prepare(worker: Worker, notaryAddress: string, connectNext: boolean): Promise<void> {
     const initialized = this.wait('initialized')
     const prepared = this.wait('prepared')
     try {
@@ -134,6 +148,7 @@ class Session implements NotarySession {
           moduleUrl: assetUrl(tlsnModule),
           wasmUrl: assetUrl(tlsnWasm),
           notaryAddress,
+          connectNext,
           port: this.channel.port2,
         } satisfies Prepare,
         [this.channel.port2],
@@ -223,9 +238,11 @@ class Session implements NotarySession {
   private receive(message: FromWorker): void {
     if (this.phase === 'ended') return
     if (message.type === 'error') {
-      this.fail(
-        new Error(typeof message.message === 'string' ? message.message : 'Notarization failed'),
-      )
+      let text = typeof message.message === 'string' ? message.message : 'Notarization failed'
+      // Only a lost connection's text grows: callers match other failures' text to its end.
+      if (this.paused && text.includes('notary connection closed: 1006'))
+        text += ` (page ${this.paused})`
+      this.fail(new Error(text))
       return
     }
     // In-order delivery also requires the final attestation to follow its openings.
@@ -245,6 +262,10 @@ class Session implements NotarySession {
     this.channel.port1.onmessageerror = null
     this.channel.port1.close()
     this.signal.removeEventListener('abort', this.abort)
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.watch)
+      document.removeEventListener('resume', this.watch)
+    }
   }
 
   private fail(error: unknown): void {

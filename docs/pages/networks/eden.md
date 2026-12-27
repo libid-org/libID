@@ -25,5 +25,3 @@ export HANDLE_ESCROW=0xf2731aB2c9451A9191e0Ef64D7fd5352068eB1b5
 export FROM_BLOCK=235206947
 ```
 <!-- /generated -->
-
-`GoogleJwtRoots` here runs earlier code; see [the deployed versions](/docs/reference/addresses/#deployed-versions).

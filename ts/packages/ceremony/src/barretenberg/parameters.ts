@@ -1,4 +1,4 @@
-/** bb.js 6.0.0 settings for verifierTarget: 'evm' (ZK-Honk/Keccak), shared with build checks. */
+/** bb.js settings for verifierTarget: 'evm' (ZK-Honk/Keccak), shared with build checks. */
 export const PROVING_SETTINGS = {
   ipaAccumulation: false,
   oracleHashType: 'keccak',
@@ -32,8 +32,16 @@ export const halves = (value: Uint8Array): bigint[] => [
   bytesToBigInt(value.subarray(HALF_BYTES)),
 ]
 
-/** bb.js browser CRS loader uses 4 MiB chunks of compressed G1 points. */
+/** bb.js sets up the BN254 SRS in whole chunks: 4 MiB of compressed G1 points. */
 export const G1_POINT_BYTES = 32
 export const CRS_CHUNK_BYTES = 4 * 1024 * 1024
 export const MIN_SRS_POINTS = CRS_CHUNK_BYTES / G1_POINT_BYTES
-export const G2_BYTES = 128
+
+/**
+ * SHA-256 of the decompressed G1 points of each published size, by count. For a new size,
+ * `pnpm test:distribution` decompresses its pinned file with bb.js and prints the value.
+ */
+export const DECOMPRESSED_G1_SHA256: Readonly<Record<number, string>> = {
+  [2 ** 17]: '3718ffbed583d8a279ccb2545196d5618e3fd97512b65aa051d2ebd0f57fb999',
+  [2 ** 18]: '75dd9d569337dc90417c5f50460bc7ac285e72139d49a1d8a3af929ec96943f0',
+}

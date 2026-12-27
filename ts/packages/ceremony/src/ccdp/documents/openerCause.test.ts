@@ -53,12 +53,12 @@ it('draws the Callback failure on a page that requests closure [LIBID-BROWSER-03
   ])
 })
 
-it('takes the note and goes nowhere when the window closes [TEST-CCDP-03C] [LIBID-BROWSER-035]', () => {
+it('takes the note and goes nowhere when the window closes [TEST-CCDP-03C] [LIBID-BROWSER-036]', () => {
   open(`#${CEREMONY_ID}`, 'accepted')
   expect(steps).toEqual([cleared, `take ${CEREMONY_ID}`, 'close'])
 })
 
-it('goes to the noted origin when the browser keeps the tab, naming no ceremony [TEST-CCDP-03C] [LIBID-BROWSER-035]', () => {
+it('goes to the noted origin when the browser keeps the tab, naming no ceremony [TEST-CCDP-03C] [LIBID-BROWSER-036]', () => {
   open(`#${CEREMONY_ID}`, 'refused')
   expect(steps).toEqual([
     cleared,
@@ -68,7 +68,7 @@ it('goes to the noted origin when the browser keeps the tab, naming no ceremony 
   ])
 })
 
-it('stays on the failure when no note is left [TEST-CCDP-03C] [LIBID-BROWSER-035]', () => {
+it('stays on the failure when no note is left [TEST-CCDP-03C] [LIBID-BROWSER-036]', () => {
   takeOpener.mockReturnValue(null)
   open(`#${CEREMONY_ID}`, 'refused')
   expect(steps).toEqual([cleared, 'close'])
@@ -76,7 +76,7 @@ it('stays on the failure when no note is left [TEST-CCDP-03C] [LIBID-BROWSER-035
 })
 
 it.each(['', '#', `#${CEREMONY_ID.toUpperCase()}`, `#${CEREMONY_ID}&x=1`, '#https://other.test'])(
-  'looks nothing up for a fragment that is no ceremony ID: %s [TEST-CCDP-03C] [LIBID-BROWSER-035]',
+  'looks nothing up for a fragment that is no ceremony ID: %s [TEST-CCDP-03C] [LIBID-BROWSER-036]',
   (hash) => {
     open(hash, 'refused')
     expect(steps).toEqual([cleared, 'close'])

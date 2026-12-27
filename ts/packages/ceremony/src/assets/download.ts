@@ -1,6 +1,6 @@
 import { readBody } from '../response.js'
+import { crsPin } from './crs.js'
 import type { AssetRequest } from './index.js'
-import { ASSETS_PREFIX } from './keys.js'
 
 /** Allow packet loss or a mobile handover to outlast the document's wait for OAuth. */
 const DOWNLOAD_SILENCE_MS = 30_000
@@ -21,28 +21,26 @@ export type PartialBody = {
   cached?: boolean
 }
 
-/** Reconstructed bytes must match the build pin for the complete decoded file. */
-export async function matchesPin(spec: AssetRequest, bytes: Uint8Array<ArrayBuffer>) {
+export async function sha256Hex(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
-  const hex = Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('')
-  return !!spec.mirror?.startsWith(`${ASSETS_PREFIX}mirror/${hex}/`)
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('')
 }
+
+/** Reconstructed bytes must match the build pin for the complete decoded file. */
+export const matchesPin = async (spec: AssetRequest, bytes: Uint8Array<ArrayBuffer>) =>
+  (await sha256Hex(bytes)) === crsPin(spec)
 
 /** A retrieval the network drops is tried this many more times, the nth after n seconds. */
 export const NETWORK_RETRIES = 2
 const RETRY_DELAY_MS = 1000
 
 /** Validate status and exposed metadata before accepting an asset response. */
-export function validateResponse(
-  response: Response,
-  spec: AssetRequest,
-  status = spec.range ? 206 : 200,
-): void {
+export function validateResponse(response: Response, spec: AssetRequest): void {
   if (
     response.redirected ||
     response.type === 'opaque' ||
     response.type === 'opaqueredirect' ||
-    response.status !== status
+    response.status !== (spec.range ? 206 : 200)
   )
     throw new Error('Invalid asset response')
   if (spec.mime && response.headers.get('content-type')?.split(';')[0].trim() !== spec.mime)
@@ -102,8 +100,7 @@ async function fetchedBody(
     await received.body?.cancel().catch(() => {})
     throw new ResumeRefused()
   }
-  // A mirror holds exactly the requested range, so it answers whole.
-  if (!resumed) validateResponse(received, spec, spec.mirror ? 200 : undefined)
+  if (!resumed) validateResponse(received, spec)
   const bytes = await readBody(
     received,
     spec.bytes ?? Number.MAX_SAFE_INTEGER,
@@ -116,7 +113,9 @@ async function fetchedBody(
     if (resumed) throw new ResumeRefused()
     throw new Error('Incomplete asset body')
   }
-  if (into?.cached && !(await matchesPin(spec, bytes).catch(() => false))) throw new ResumeRefused()
+  // The parts of a continued file may come from two answers, so its hash is checked whole.
+  if ((resumed || into?.cached) && !(await matchesPin(spec, bytes).catch(() => false)))
+    throw new ResumeRefused()
   const headers = new Headers(received.headers)
   headers.delete('content-encoding')
   // The stored copy describes the whole bytes, as an unpaused retrieval's does.
@@ -126,7 +125,7 @@ async function fetchedBody(
 }
 
 /**
- * Only an unencoded same-origin mirror can continue. Cloudflare answers a ranged request for a
+ * Only an unencoded same-origin CRS file can continue. Cloudflare answers a ranged request for a
  * compressed file with the whole file unencoded, which costs more than a compressed restart.
  */
 function resumable(
@@ -135,21 +134,24 @@ function resumable(
   response: Response,
 ): PartialBody | undefined {
   if (
-    spec.mirror &&
+    crsPin(spec) &&
     spec.bytes &&
     response.status === 200 &&
     response.type !== 'cors' &&
     !response.headers.has('content-encoding') &&
-    new URL(spec.mirror, origin).origin === origin
+    new URL(spec.url, origin).origin === origin
   )
     return { bytes: new Uint8Array(spec.bytes), from: 0 }
 }
 
-/** The Range a retrieval asks for: the rest of its copy after `from` bytes, else its own range. */
+/** The Range a retrieval asks for: the rest of its file after `from` bytes, else its own range. */
 function rangeFrom(spec: AssetRequest, from: number): string | undefined {
   if (from) return `bytes=${from}-${spec.bytes! - 1}`
-  return spec.mirror ? undefined : spec.range
+  return spec.range
 }
+
+/** The link that a Worker's downloads share: when any of them last received bytes. */
+export type Link = { lastBytes: number }
 
 /** One network retrieval, including the attempts that follow a pause or a dropped response. */
 export class Download {
@@ -162,30 +164,43 @@ export class Download {
   private prefix?: PartialBody
   private paused?: PromiseWithResolvers<void>
   private running?: AbortController
-  private watched = false
   private timer?: ReturnType<typeof setTimeout>
   private lastProgress = 0
   private readonly expired = Promise.withResolvers<never>()
 
-  /** A first-wave joiner can start the clock, but cannot extend an existing deadline. */
-  watch(): void {
-    if (this.watched) return
-    this.watched = true
-    this.arm()
+  /** `silent` is the download this one retries: it goes on from its bytes and its counts. */
+  constructor(
+    private readonly link: Link,
+    silent?: Download,
+  ) {
+    if (!silent) return
+    this.prefix = silent.held
+    this.reused = silent.reused
+    this.fetched = silent.fetched
+    this.attempts = silent.attempts
   }
 
+  /** The bytes held so far, where a new request can ask for the rest. */
+  private get held(): PartialBody | undefined {
+    return this.prefix && this.read ? { ...this.prefix, from: this.read } : undefined
+  }
+
+  /**
+   * Give up on the running attempt after `DOWNLOAD_SILENCE_MS` without bytes, headers included.
+   * A server sends some files after others, so bytes of any download restart the wait.
+   */
   private arm(): void {
-    if (!this.watched || !this.running || this.paused) return
+    if (!this.running || this.paused) return
     clearTimeout(this.timer)
     this.lastProgress = performance.now()
     const check = () => {
-      const silent = performance.now() - this.lastProgress
-      const left = DOWNLOAD_SILENCE_MS - silent
+      const now = performance.now()
+      const left = DOWNLOAD_SILENCE_MS - (now - Math.max(this.lastProgress, this.link.lastBytes))
       if (left > 0) {
         this.timer = setTimeout(check, left)
         return
       }
-      const error = new Stalled(this.read, silent)
+      const error = new Stalled(this.read, now - this.lastProgress)
       this.expired.reject(error)
       this.running?.abort(error)
     }
@@ -200,14 +215,20 @@ export class Download {
   }
 
   resume(): void {
-    this.paused?.resolve()
+    if (!this.paused) return
+    this.paused.resolve()
     this.paused = undefined
+    // A browser may never end the paused attempt.
+    this.arm()
   }
 
   run(spec: AssetRequest, origin: string, cached?: PartialBody) {
-    this.prefix = cached
+    // Bytes that a silent download fetched come first, and are no reuse.
+    if (!this.prefix) {
+      this.prefix = cached
+      this.reused = cached?.cached ? cached.from : 0
+    }
     this.read = this.prefix?.from ?? 0
-    if (this.prefix?.cached) this.reused = this.read
     // Retire the flight even if the browser delivers the abort to the body reader late.
     return Promise.race([this.retrieve(spec, origin), this.expired.promise])
   }
@@ -220,7 +241,7 @@ export class Download {
     const range = rangeFrom(spec, this.read)
     if (!this.read) this.reused = 0
     this.attempts++
-    const received = await fetch(spec.mirror ?? spec.url, {
+    const received = await fetch(spec.url, {
       credentials: 'omit',
       mode: 'cors',
       redirect: 'error',
@@ -240,7 +261,7 @@ export class Download {
       received,
       spec,
       (length) => {
-        if (this.watched && length > this.read) this.lastProgress = performance.now()
+        if (length > this.read) this.lastProgress = this.link.lastBytes = performance.now()
         this.fetched += length - this.read
         this.read = length
       },
@@ -263,7 +284,7 @@ export class Download {
         return await this.attempt(spec, origin, controller.signal)
       } catch (error) {
         if (controller.signal.reason instanceof Stalled) throw controller.signal.reason
-        // A pause does not spend a retry. A bad cached prefix gets one full fetch.
+        // A pause does not spend a retry. A refused continuation gets one full fetch.
         if (controller.signal.aborted && !(error instanceof ResumeRefused)) continue
         if (!(error instanceof TypeError) || retries >= NETWORK_RETRIES) {
           if (!this.prefix?.cached && !(error instanceof ResumeRefused)) throw error

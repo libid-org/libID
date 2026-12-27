@@ -1,9 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import { defineConfig, devices } from '@playwright/test'
-import { crsProxy, origins, runtime } from './e2e/topology.js'
+import { origins, proxy, runtime } from './e2e/topology.js'
 
 // A second invocation must never recreate another run's containers during startup.
 const compose = `docker compose -p ceremony-e2e-${randomUUID()} -f e2e/compose.yaml`
+
+// Playwright 1.66's WebKit can abort a page's process while bb.js proves: a JSC compiler thread
+// installs a WebAssembly function whose retired copy is still alive
+// (https://bugs.webkit.org/show_bug.cgi?id=337419). Keeping retired code avoids it at no cost.
+// Drop this with Playwright 1.67 (WebKit 2416), which has the fix.
+const webkitLaunch = { env: { ...process.env, JSC_freeRetiredWasmCode: '0' } }
 
 export default defineConfig({
   forbidOnly: Boolean(process.env.CI),
@@ -17,8 +23,8 @@ export default defineConfig({
   use: {
     baseURL: origins(true).app,
     ignoreHTTPSErrors: true,
-    // The CRS comes from the harness cache (e2e/crs.mjs), not Aztec's CDN.
-    proxy: { server: `http://127.0.0.1:${crsProxy}`, bypass: 'localhost,127.0.0.1' },
+    // Refuses Aztec's CRS hosts, which no browser may ask (e2e/aztec.mjs).
+    proxy: { server: `http://127.0.0.1:${proxy}`, bypass: 'localhost,127.0.0.1' },
     // Kept only for failures, which CI uploads.
     trace: 'retain-on-failure',
     video: 'off',
@@ -30,14 +36,10 @@ export default defineConfig({
       // Full proofs/runtime qualification run once per engine in the desktop HTTPS projects.
       testIgnore: 'runtime.spec.ts',
       grepInvert: /@proof/,
-      // The origins are plain HTTP; the only HTTPS left is the locally served CRS, whose harness
-      // certificate Chromium's Service Worker fetches accept only with the launch flag.
       use: {
         browserName,
         baseURL: origins(false).app,
-        ...(browserName === 'chromium' && {
-          launchOptions: { args: ['--ignore-certificate-errors'] },
-        }),
+        ...(browserName === 'webkit' && { launchOptions: webkitLaunch }),
       },
     })),
     {
@@ -45,7 +47,7 @@ export default defineConfig({
       use: { browserName: 'chromium', launchOptions: { args: ['--ignore-certificate-errors'] } },
     },
     { name: 'firefox', use: { browserName: 'firefox' } },
-    { name: 'webkit', use: { browserName: 'webkit' } },
+    { name: 'webkit', use: { browserName: 'webkit', launchOptions: webkitLaunch } },
     {
       name: 'android-emulated',
       testIgnore: 'runtime.spec.ts',
@@ -60,7 +62,7 @@ export default defineConfig({
       name: 'ios-emulated',
       testIgnore: 'runtime.spec.ts',
       grepInvert: /@proof/,
-      use: { ...devices['iPhone 15'], browserName: 'webkit' },
+      use: { ...devices['iPhone 15'], browserName: 'webkit', launchOptions: webkitLaunch },
     },
   ],
   webServer: [

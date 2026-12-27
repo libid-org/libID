@@ -312,7 +312,22 @@ for (const platform of platformIds) {
       })
       if (corrupt) await refuseClose(context)
       const popup = await launch(`?platform=${platform}`)
-      await page.waitForFunction(() => window.result, undefined, { timeout: 420000 })
+      // A popup whose process crashed never answers, and nothing tells the application.
+      const crashed = new Promise<never>((_, reject) =>
+        popup.once('crash', () => reject(new Error("The popup's page process crashed"))),
+      )
+      try {
+        await Promise.race([
+          page.waitForFunction(() => window.result, undefined, { timeout: 420000 }),
+          crashed,
+        ])
+      } catch (error) {
+        console.log(
+          'Fixture progress:',
+          await page.evaluate(() => window.events).catch(() => 'application unavailable'),
+        )
+        throw error
+      }
       const events = await page.evaluate(() => window.events)
       const status = await page.evaluate(() => window.result?.status)
       if (status !== (corrupt ? 'failed' : 'accepted')) console.log('Fixture progress:', events)
@@ -358,6 +373,8 @@ for (const platform of platformIds) {
             'crs-size': expect.any(Number),
             'crs-fetch-bytes': expect.any(Number),
           })
+        // The warm frame went at Prefetch readiness and does not come back after a proof.
+        await expect(page.locator('iframe')).toHaveCount(0)
         return verify(page)
       }
       expect(events.at(-1)).toMatchObject({ message: expect.stringContaining(failure.message) })

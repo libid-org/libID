@@ -47,6 +47,8 @@ test('Prover rejects a changed Application origin in the same opener window [TES
   ccdp,
   page,
   context,
+  request,
+  assetControl,
   googleProvider,
   launch,
 }) => {
@@ -66,19 +68,22 @@ test('Prover rejects a changed Application origin in the same opener window [TES
     </script>`,
     }),
   )
-  await context.route(`${ccdp}/ccdp/v1/prover`, async (route) => {
-    // Callback already authenticated and constructed the private fragment.
-    await page.goto(`${ccdp}/changed-application`)
-    await route.continue()
-  })
+  // The Worker serves the Prover document itself, so hold the code it preloads instead.
+  const prover = await (await request.get(`${ccdp}/ccdp/v1/prover`)).text()
+  const control = assetControl(/<link rel="modulepreload" href="([^"]+)">/.exec(prover)![1])
+  await request.get(`${control}&hold=1`)
   const popup = await launch()
+  await popup.waitForURL(`${ccdp}/ccdp/v1/prover**`, { waitUntil: 'commit' })
+  // Callback already authenticated and constructed the private fragment.
+  await page.goto(`${ccdp}/changed-application`)
+  await request.get(`${control}&release=1`)
   await expect(popup.locator('body')).toContainText('connection failed authentication')
   await expect.poll(() => popup.evaluate(() => window.closeCalls)).toBe(1)
   expect(await popup.evaluate(() => location.hash)).toBe('')
   expect(new URL(page.url()).origin).toBe(ccdp)
 })
 
-test('provider isolation ends Application and returning Callback reports its own connection failure [TEST-CCDP-08] [TEST-CCDP-03A] [LIBID-BROWSER-005] [LIBID-OAUTH-020] [LIBID-BROWSER-009] [LIBID-BROWSER-033] [LIBID-BROWSER-034] [TEST-CCDP-03C] [LIBID-BROWSER-035]', async ({
+test('provider isolation ends Application and returning Callback reports its own connection failure [TEST-CCDP-08] [TEST-CCDP-03A] [LIBID-BROWSER-005] [LIBID-OAUTH-020] [LIBID-BROWSER-009] [LIBID-BROWSER-033] [LIBID-BROWSER-034] [TEST-CCDP-03C] [LIBID-BROWSER-036]', async ({
   app,
   bridge,
   ccdp,
@@ -133,7 +138,7 @@ test('provider isolation ends Application and returning Callback reports its own
   await expect(popup.locator('[role="status"]')).toContainText('Close it yourself.')
 })
 
-test('the returning Callback moves to its cause page, which closes the provider-isolated window with no tap [TEST-CCDP-08A] [LIBID-BROWSER-033] [LIBID-BROWSER-034] [TEST-CCDP-03C] [LIBID-BROWSER-035]', async ({
+test('the returning Callback moves to its cause page, which closes the provider-isolated window with no tap [TEST-CCDP-08A] [LIBID-BROWSER-033] [LIBID-BROWSER-034] [TEST-CCDP-03C] [LIBID-BROWSER-036]', async ({
   app,
   bridge,
   ccdp,

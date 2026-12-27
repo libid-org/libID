@@ -40,10 +40,11 @@ type ProverState =
 export async function startProver(fragment: string): Promise<void> {
   const entered = performance.now()
   try {
-    const input = readProver(fragment)
+    const popup = currentWindow(fragment, { scope: '/' })
+    const input = readProver(`#${popup.fragment}`)
     // Popup reports the isolation hop just before it releases this page to the fallback.
     const hop = { leaving: false }
-    const connection = accept(currentWindow(fragment, { scope: '/' }), {
+    const connection = accept(popup, {
       connectionId: input.ceremonyId,
       allowedApplicationOrigins: [input.applicationOrigin],
       isolationFallbackUrl: location.origin + route('prover/fallback'),

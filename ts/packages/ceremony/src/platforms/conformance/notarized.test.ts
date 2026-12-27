@@ -745,11 +745,13 @@ describe.each(notarizedPlatforms)('%s notarized prover', async (platformId) => {
                 message: 'Final attestation failed',
               })
         await vi.waitFor(() => expect(log).toEqual(['token send']))
-        // Both sessions and the proof engine start before any HTTP; the engine first.
+        // Both sessions and the proof engine start before any HTTP; the engine first. A
+        // short-lived code's identity socket opens during token setup.
         expect(prepare.mock.calls).toEqual([
           [
             fixture.tokenRequest.url,
             { setup: 'token-setup', fetch: 'token-fetch', attestation: 'token-attestation' },
+            { connectNext: tokenSetupFirst },
           ],
           [
             fixture.identityRequest.url,

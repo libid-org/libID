@@ -6,15 +6,19 @@ import { startPrefetch } from './prefetch.js'
 
 vi.hoisted(() => vi.stubGlobal('document', {}))
 afterAll(() => vi.unstubAllGlobals())
-const { registerRootWorker, dispatchPrefetch, drainJournal } = vi.hoisted(() => ({
+const { registerRootWorker, dispatchPrefetch, drainJournal, currentWindow } = vi.hoisted(() => ({
   registerRootWorker: vi.fn(),
   dispatchPrefetch: vi.fn(),
   drainJournal: vi.fn(),
+  currentWindow: vi.fn((raw = '') => ({
+    opened: true,
+    fragment: raw.replace(/^#/, '').replace(/^!libid-popup-claim=[0-9a-f]{64}(?:&|$)/, ''),
+  })),
 }))
 vi.mock('@libid/popup', async (original) => ({
   ...(await original<typeof import('@libid/popup')>()),
   accept: () => connection,
-  currentWindow: vi.fn(),
+  currentWindow,
 }))
 vi.mock('../../assets/registration.js', () => ({
   registerRootWorker,
@@ -269,7 +273,7 @@ it('aborts worker registration, prefetch dispatch and journal drain when the con
 })
 
 it.each(['kept', 'refused'])(
-  'notes the authenticated opener once connected, and runs on when the note is %s [TEST-CCDP-03C] [LIBID-BROWSER-035]',
+  'notes the authenticated opener once connected, and runs on when the note is %s [TEST-CCDP-03C] [LIBID-BROWSER-036]',
   async (storage) => {
     const setItem = vi.fn(() => {
       if (storage === 'refused') throw new DOMException('full', 'QuotaExceededError')
@@ -292,3 +296,27 @@ it.each(['kept', 'refused'])(
     expect(ui.failures).toEqual([])
   },
 )
+
+it('unwraps a @libid/popup continuity envelope before parsing Prefetch fields', async () => {
+  const token = 'a'.repeat(64)
+  const wrapped = `#!libid-popup-claim=${token}&${fragment('github')}`
+  await startPrefetch(wrapped)
+  expect(currentWindow).toHaveBeenCalledWith(wrapped, { scope: '/' })
+  expect(dispatchPrefetch).toHaveBeenCalledWith(
+    undefined,
+    'github/1',
+    expect.any(AbortSignal),
+    expect.any(Function),
+  )
+  expect(connection.sent.at(-1)).toMatchObject({
+    type: 'event',
+    event: 'prefetch-dispatch',
+    phase: 'finished',
+  })
+})
+
+it('still rejects malformed double-hash Prefetch fragments after unwrapping', async () => {
+  await startPrefetch(`##${fragment('github')}`)
+  expect(dispatchPrefetch).not.toHaveBeenCalled()
+  expect(ui.failures).toEqual([messages.returnToApplication('Invalid navigation fields')])
+})

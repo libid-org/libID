@@ -25,12 +25,14 @@ of every supported profile: exact URL/range entries still referenced stay intact
 obsolete entries are deleted. Other origin storage is untouched. Storage denial
 or deletion failure never fails a ceremony. Install uses `skipWaiting`, except when it
 reinstalls the build already active, which WebKit's update check does; that copy waits so the
-active Worker keeps any port a Prover handed it. Where the
-browser supports static routing, routes page loads (`requestMode: 'navigate'`) to the
-network so no document load waits on this Worker to start or activate; it serves only
-allowlisted assets. Activation also uses `clients.claim`, and Prover
-explicitly joins root-worker control before readiness. Failure to establish the
-required registration or control is terminal.
+active Worker keeps any port a Prover handed it. The Worker serves only allowlisted assets
+and both Prover documents, which its script embeds: a Prover load it answers skips the
+network and comes from the build whose Prefetch registered it. A miss (no active Worker, a
+cache-bypassing reload, a refused route) loads from the network as before. Where the browser supports static routing,
+it routes every other page load (`requestMode: 'navigate'`) to the network, so no other
+document load waits on this Worker to start or activate. Activation also uses
+`clients.claim`, and Prover explicitly joins root-worker control before readiness. Failure
+to establish the required registration or control is terminal.
 
 The private Worker message accepts an asset profile, never caller-supplied URLs.
 The dispatch acknowledgement means every selected request has a cache hit, a
@@ -54,7 +56,8 @@ the first wave. The Prover also uses `tokenFirst` to pause competing downloads
 and stagger [session setup](provers.md#x-and-github). GitHub's 10-minute code
 allows all downloads to start together. The Worker tracks each Prover's pause
 by browser client ID. The last owner releases the profile. Each pause expires
-after one minute if its release never arrives. The first wave holds later
+after one minute if its release never arrives. The profile's next Prefetch
+drops the pauses of closed windows at once. The first wave holds later
 requests with the same pause. Another profile's prefetch lifts it for an asset
 that profile needs now.
 
@@ -69,14 +72,19 @@ missing, even when a new flight has already started at the same URL.
 
 Two independent clocks handle silence. Prefetch moves on to OAuth after
 **10 seconds** without progress, leaving downloads and their ordering intact.
-The Worker gives each first-wave network attempt **30 seconds** without new
-bytes, including the wait for headers. Each chunk resets that clock. A download
-can take minutes while bytes keep arriving. Paused time does not count.
+A download that begins anew counts as progress, though its byte count drops.
+The Worker gives each network attempt **30 seconds** without new
+bytes, including the wait for headers. A chunk of any download resets that clock,
+since a server can hold one file back until others are sent. A download
+can take minutes while bytes keep arriving. Paused time does not count: the
+clock starts anew when a pause ends.
 A profile without later requests has no first wave.
 
-At the Worker deadline the stalled attempt releases its place in the first
-wave and starts one retry from scratch, during consent too. Waiting and later
-readers share it. A second stall ends the retry. The Worker records each
+At the Worker deadline a stalled first-wave attempt releases its place in the
+wave. Every stalled download starts one retry, during consent too: an
+unencoded CRS file continues from its bytes, any other file starts from
+scratch. Waiting and later readers share the retry. A second stall ends it,
+and the next request for the file starts a new download. The Worker records each
 abandonment in its [journal](metrics.md#root-worker-journal).
 
 ## Delivery and lifetime
@@ -84,9 +92,10 @@ abandonment in its [journal](metrics.md#root-worker-journal).
 [AssetCache](../src/assets/cache.ts) schedules one pending fetch per exact URL and
 Range. [AssetStorage](../src/assets/storage.ts) looks up and validates stored
 responses, evicts invalid entries and handles writes. On a miss,
-[Download](../src/assets/download.ts) can resume an unencoded, same-origin
-mirror of known size after a pause or network failure. Its URL identifies the
-immutable bytes. Every other file restarts whole. The first response of a
+[Download](../src/assets/download.ts) can resume an unencoded CRS file of known
+size after a pause, a silence or a network failure. Its URL holds the hash of
+its bytes. A continued file that does not match it is fetched whole once. Every
+other file restarts whole. The first response of a
 compressed file advertises byte ranges, but a browser asks for a range without
 compression, and Cloudflare answers that with the whole file unencoded: 12.6 MB
 for X's notary client, against 2.4 MB for a compressed restart.
@@ -102,33 +111,34 @@ each reader gets a clone so later requests can still join. A failed Cache
 Storage write cannot delay or invalidate a valid response.
 
 Bodies are validated and length-tagged (with `Content-Encoding` stripped) before
-insertion, so both ordinary and ranged CRS cache hits validate stored metadata
-and stream directly without rereading or copying the body. Ranged CRS hits wrap
-the stored body stream as a `206` because Cache Storage cannot store `206`
-responses directly; invalid cached metadata is evicted and refetched. Range and
-byte-count checks prevent a full-file response or another prefix from
-masquerading as the requested resource.
+insertion, so cache hits validate stored metadata and stream directly without
+rereading or copying the body; invalid cached metadata is evicted and refetched.
+Byte-count checks prevent another G1 size from masquerading as the requested file.
 
-On an exact miss, the Worker can reuse a stored G1 prefix from another profile
-at the same URL. X and GitHub use the first 4 MiB. Google and Telegram use
-8 MiB. After X or GitHub, the Worker requests only bytes `4194304-8388607` from
-the 8 MiB mirror. In the other direction it reads just the first 4 MiB from a
-stored 8 MiB response. Both paths check the resulting bytes against the
-requested mirror's SHA-256 pin before delivery and save a separate exact entry.
-A cold Google or Telegram load still fetches one whole mirror. Missing or unusable cached bytes
+On an exact miss, the Worker can reuse another profile's stored G1 file. X and
+GitHub use the first 4 MiB. Google and Telegram use 8 MiB. After X or GitHub,
+the Worker requests only bytes `4194304-8388607` of the 8 MiB file. In the other
+direction it reads just the first 4 MiB of a stored 8 MiB file. Both paths check
+the resulting bytes against the SHA-256 pin in the requested file's URL before
+delivery and save a separate exact entry. A cold Google or Telegram load still
+fetches one whole file. Missing or unusable cached bytes
 and refused ranges fall back to a whole fetch. Simultaneous cold requests for
-different ranges remain independent.
+different G1 sizes remain independent.
 
 Fetches use `force-cache`, so Cache Storage misses or denial can still reuse the
 browser HTTP cache. The Worker fetches without credentials and only intercepts
-GETs in the build's exact URL/range allowlist. It does not cache OAuth, Bridge
-configuration/token exchange, platform HTTP requests or ceremony HTML. Native
-requests outside that allowlist remain untouched.
+GETs in the build's exact URL/range allowlist, and Prover page loads. It does not cache OAuth, Bridge
+configuration/token exchange, platform HTTP requests or ceremony HTML. Other native
+requests remain untouched.
 
 Completed bodies use one shared immutable-asset cache namespace; there is no
 per-release cache deletion. Repeated URLs remain reusable across platforms and
-rebuilds. bb.js independently owns its processed-CRS IndexedDB cache; ceremony
-caches the raw declared CRS responses and does not duplicate that processing.
+rebuilds. The proof worker keeps decompressed BN254 G1 points in IndexedDB under bb.js's
+`g1Data` key; Cache Storage keeps only the raw CRS files. What the prover takes from the
+browser's store is checked like a download: each CRS file against the SHA-256 in its URL,
+the decompressed points against `DECOMPRESSED_G1_SHA256` in
+[parameters.ts](../src/barretenberg/parameters.ts). A copy that does not match is dropped
+and loaded anew.
 
 Navigation destroys the Prefetch document, not the Worker's pending requests.
 If the Worker terminates, later requests reuse completed entries and fetch

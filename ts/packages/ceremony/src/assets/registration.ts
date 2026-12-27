@@ -205,7 +205,8 @@ export async function dispatchPrefetch(
           const { received, total, arrived } = data ?? {}
           if (isCount(received) && isCount(total)) {
             progress?.(received, total, performance.now() - waveStarted)
-            if (received > last) {
+            // A file that begins anew sets the count back, and its bytes are news again.
+            if (received !== last) {
               last = received
               clearTimeout(timer)
               timer = setTimeout(done, PREFETCH_SILENCE_MS)

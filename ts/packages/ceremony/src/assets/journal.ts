@@ -93,7 +93,7 @@ export class Journal {
   /** Snapshot the link at abandonment, then add the result of the single shared retry. */
   readonly stall: StallObserver = async (spec, error, retry) => {
     const timestamp = now()
-    const file = new URL(spec.mirror ?? spec.url, this.key).pathname.split('/').at(-1)!
+    const file = new URL(spec.url, this.key).pathname.split('/').at(-1)!
     const { downlink, rtt } =
       (navigator as { connection?: { downlink?: number; rtt?: number } }).connection ?? {}
     const result = retry && (await retry)

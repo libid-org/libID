@@ -141,7 +141,7 @@ Worker. Authorization is an external document, not a CCDP resource.
 
 | Property | Contract |
 |---|---|
-| Parameters | <table><tr><th>Name</th><td><code>#ceremonyId</code></td><td><code>#applicationOrigin</code></td><td><code>#oauthQuery</code></td><td><code>#oauthFragment</code></td></tr><tr><th>Values</th><td>lowercase UUIDv4</td><td>exact Application origin authenticated by Callback</td><td>captured OAuth query, including leading <code>?</code> when nonempty</td><td>captured OAuth fragment, including leading <code>#</code> when nonempty</td></tr></table> |
+| Parameters | <table><tr><th>Name</th><td><code>#ceremonyId</code></td><td><code>#applicationOrigin</code></td><td><code>#oauthQuery</code></td><td><code>#oauthFragment</code></td><td><code>#returnedAt</code>, optional</td></tr><tr><th>Values</th><td>lowercase UUIDv4</td><td>exact Application origin authenticated by Callback</td><td>captured OAuth query, including leading <code>?</code> when nonempty</td><td>captured OAuth fragment, including leading <code>#</code> when nonempty</td><td>when Callback began, in whole Unix milliseconds, in decimal without leading zeros</td></tr></table> |
 | Location and context | CCDP origin; versioned, top-level ceremony-popup participant; cross-origin isolated before protocol readiness |
 | Isolation replacement | `/prover/fallback` under the same versioned base path; the same Prover participant, parameters, and protocol, using the popup transport's isolation replacement when the primary response does not isolate |
 | Role | Accepts the logical Application connection during [Callback to Prover](#3-callback-to-prover), then validates the retained OAuth return under the Application-selected profile and runs [Prover execution](#4-prover-execution). The selected platform ceremony owns its proof and evidence semantics. |
@@ -152,7 +152,7 @@ Worker. Authorization is an external document, not a CCDP resource.
 | Property | Contract |
 |---|---|
 | Location and context | CCDP origin; one content-addressed module Service Worker per release, shared by all included CCDP versions. Its response sets `Service-Worker-Allowed: /`; every Prefetch registers its build-pinned URL with `scope: '/'`, following [Worker selection](ccdp-distribution.md#worker-selection). |
-| Role | Supports selected-profile fetches and the popup transport's same-origin continuity mechanism. It remains compatible with every included CCDP version, reconciles its asset cache under the [Distribution contract](ccdp-distribution.md#browser-cache-reconciliation), and does not intercept unrelated origin traffic. |
+| Role | Supports selected-profile fetches and the popup transport's same-origin continuity mechanism, and answers page loads of both Prover routes with its own release's documents. It remains compatible with every included CCDP version, reconciles its asset cache under the [Distribution contract](ccdp-distribution.md#browser-cache-reconciliation), and does not intercept unrelated origin traffic. |
 
 ### Version list `GET /ccdp/versions.json`
 
@@ -160,6 +160,13 @@ Worker. Authorization is an external document, not a CCDP resource.
 |---|---|
 | Location and context | CCDP origin; unversioned JSON that the Application fetches cross-origin before Prefetch |
 | Role | Names the included CCDP versions and the platform ceremony versions available through each. The [Distribution](ccdp-distribution.md#version-list) owns its grammar and response policy; the [OAuth Bridge contract](oauth-bridge.md#public-configuration) owns how the Application selects a version and client from it. |
+
+### Warm page `GET /ccdp/warm.html`
+
+| Property | Contract |
+|---|---|
+| Location and context | CCDP origin; unversioned, blank HTML that the Application frames in its own page |
+| Role | Not a Participant or Resource: it runs no code, sends no message and joins no connection, and no step of this protocol depends on it. The Application frames it once it has read the version list and removes it at Prefetch readiness. The popup keeps its opener, so a browser that gives each site one process within a browsing context group can then commit Prefetch into a process that has already started. The [Distribution](ccdp-distribution.md#protocol-resources) owns its bytes and response policy. |
 
 ### Common
 
@@ -250,9 +257,11 @@ participant relies on document-local state surviving it. These origins may all
 be cross-site, and same-site placement grants no protocol authority.
 
 Internal fragments use URL-search-parameter encoding after `#`. Producers emit
-each named field exactly once in the displayed order. Receivers require the
-exact field set, reject duplicates, and otherwise do not depend on parameter
-order.
+each named field exactly once in the displayed order; a field marked optional
+may be left out. Receivers unwrap at most one outer popup-transport continuity
+envelope (`REQ-POPUP-CONT-08`) when present, then require the exact CCDP field
+set, allow each optional field to be absent, reject duplicates, and otherwise
+do not depend on parameter order.
 
 The Prefetch and Prover routes have no query. Their fragments are never sent
 in HTTP requests and are copied and cleared before rendering, storage, or
@@ -281,7 +290,7 @@ ASCII, so each character in the first three rows is one byte.
 | Input | Bound | Enforced by |
 |---|---|---|
 | Captured OAuth return: query and fragment together, `?` and `#` included | 32768 characters | Callback before connecting; the selected profile's OAuth parser |
-| Prefetch or Prover navigation fragment, `#` included | 65536 characters | the receiving document; Callback before navigating to Prover |
+| Prefetch or Prover caller navigation fragment (after unwrapping at most one `@libid/popup` continuity envelope), `#` included | 65536 characters | the receiving document; Callback before navigating to Prover |
 | OAuth return field name | 64 characters | the selected profile's OAuth parser |
 | OAuth return field value, once decoded | 8192 UTF-16 code units | the selected profile's OAuth parser |
 
@@ -1026,7 +1035,8 @@ cryptographic properties delegated to the common and platform specifications.
   Separate query/fragment bytes survive private navigation and isolation replacement, are cleared before use, and never appear in Application/control/signaling records. Duplicate or malformed fields fail.
   Each fragment-model bound passes at its value and fails one past it:
   Callback captures a 32768-character return and refuses 32769; Prefetch and
-  Prover read a 65536-character fragment and refuse 65537; the OAuth parser
+  Prover read a 65536-character caller fragment (with or without one outer
+  `@libid/popup` continuity envelope) and refuse 65537; the OAuth parser
   accepts a 64-character field name and an 8192-unit decoded value and
   refuses 65 and 8193.
 - TEST-CCDP-03A (exercises REQ-CCDP-03A, REQ-CCDP-03B):

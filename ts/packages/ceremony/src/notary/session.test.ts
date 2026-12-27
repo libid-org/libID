@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EventMessage } from '../ccdp/index.js'
 import type { OperationEvent } from '../events.js'
 import { exactRequest } from '../testing/index.js'
@@ -67,10 +67,19 @@ it.each(['https://notary.lib.id', 'https://testnet.notary.lib.id', 'https://loca
     ports()[0].postMessage({ type: 'error' })
     await expect(pending).rejects.toThrow('Notarization failed')
     expect(workers).toHaveLength(1)
-    expect(prepares()).toEqual([expect.objectContaining({ type: 'prepare', notaryAddress })])
+    expect(prepares()).toEqual([
+      expect.objectContaining({ type: 'prepare', notaryAddress, connectNext: false }),
+    ])
     expect(workers[0].terminate).toHaveBeenCalledOnce()
   },
 )
+
+it("asks the worker to open the next session's socket only when told to [LIBID-PROVER-018]", () => {
+  const notary = new NotaryRuntime('https://notary.test', new AbortController().signal)
+  void notary.prepare(target, undefined, { connectNext: true })
+  void notary.prepare(target)
+  expect(prepares().map(({ connectNext }) => connectNext)).toEqual([true, false])
+})
 
 it('rejects invalid origins, targets and pre-aborted work before creating a worker', async () => {
   for (const address of ['http://notary.test', 'https://notary.test/', 'https://notary.test/path'])
@@ -347,6 +356,66 @@ it("names the failed session's own operation in the siblings its failure aborts"
   }
   await expect(identity).rejects.toMatchObject(failure)
   await expect(token).rejects.toMatchObject(failure)
+})
+
+describe('the page state a lost connection names [LIBID-PROVER-018]', () => {
+  const closed = 'unexpected end of file (notary connection closed: 1006 silent 3.0 s)'
+  const setupFailed = 'unexpected end of file (notary connection closed: 1011 SETUP_FAILED)'
+  let page: EventTarget & { hidden: boolean }
+  const show = (hidden: boolean) => {
+    page.hidden = hidden
+    page.dispatchEvent(new Event('visibilitychange'))
+  }
+  /** Prepare a session, run `during` while it runs, then fail it with `message`. */
+  const fail = (message: string, during: () => void) => {
+    const session = new NotaryRuntime('https://notary.test', new AbortController().signal).prepare(
+      target,
+    )
+    during()
+    ports().at(-1)?.postMessage({ type: 'error', message })
+    return session
+  }
+
+  beforeEach(() => {
+    page = Object.assign(new EventTarget(), { hidden: false })
+    vi.stubGlobal('document', page)
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  it.each([
+    ['visible throughout', () => {}, closed],
+    ['hidden, then shown', () => (show(true), show(false)), `${closed} (page hidden)`],
+    [
+      'hidden, frozen, resumed and hidden again',
+      () => (show(true), page.dispatchEvent(new Event('resume')), show(true)),
+      `${closed} (page frozen)`,
+    ],
+  ])('names a page %s', async (_, during, message) => {
+    await expect(fail(closed, during)).rejects.toMatchObject({ message })
+  })
+
+  it('names a page already hidden when the session started', async () => {
+    page.hidden = true
+    await expect(fail(closed, () => {})).rejects.toMatchObject({
+      message: `${closed} (page hidden)`,
+    })
+  })
+
+  it("leaves any other failure's text as the worker wrote it, which callers match to its end", async () => {
+    await expect(
+      fail(setupFailed, () => (show(true), page.dispatchEvent(new Event('resume')))),
+    ).rejects.toMatchObject({ message: setupFailed })
+  })
+
+  it('stops watching the page once the session ends', async () => {
+    const add = vi.spyOn(page, 'addEventListener')
+    const remove = vi.spyOn(page, 'removeEventListener')
+    await expect(fail(closed, () => {})).rejects.toThrow()
+    expect(add.mock.calls.map(([type, listener]) => [type, listener])).toEqual(
+      remove.mock.calls.map(([type, listener]) => [type, listener]),
+    )
+    expect(add.mock.calls.map(([type]) => type)).toEqual(['visibilitychange', 'resume'])
+  })
 })
 
 it('rejects reveal when its start event synchronously aborts the session', async () => {

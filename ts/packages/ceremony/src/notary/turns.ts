@@ -8,11 +8,17 @@
 
 /** tlsn-mux frame header (tlsn-utils `mux/mux/src/frame/header.rs`): tag, flags, length, stream. */
 const HEADER_BYTES = 14
-const DATA = 0
+export const DATA = 0
 const LENGTH_OFFSET = 2
 
 /** Turns with less than this many Data bytes each way carry no upload or download of note. */
-const SMALL_TURN_BYTES = 1024
+export const SMALL_TURN_BYTES = 1024
+
+/**
+ * TLS application_data (RFC 5246 section 6.2.1). A Proxy session's TLS client, TLS 1.2 only in
+ * the pinned SDK, writes its request as its first such record, each record opening a Data frame.
+ */
+const APPLICATION_DATA = 23
 
 /** A mux frame's tag and length, as one direction of the socket delivers them. */
 export interface Frame {
@@ -25,13 +31,19 @@ export class FrameReader {
   #header = new Uint8Array(HEADER_BYTES)
   #headerFill = 0
   #payloadLeft = 0
+  #payloadStart = false
 
-  /** The frames whose headers complete within `chunk`. */
-  frames(chunk: Uint8Array): Frame[] {
+  /**
+   * The frames whose headers complete within `chunk`; `opened` sees each Data payload's first
+   * byte, in whichever chunk it comes.
+   */
+  frames(chunk: Uint8Array, opened?: (first: number) => void): Frame[] {
     const frames: Frame[] = []
     let at = 0
     while (at < chunk.length) {
       if (this.#payloadLeft > 0) {
+        if (this.#payloadStart) opened?.(chunk[at]!)
+        this.#payloadStart = false
         const skipped = Math.min(this.#payloadLeft, chunk.length - at)
         this.#payloadLeft -= skipped
         at += skipped
@@ -46,7 +58,10 @@ export class FrameReader {
       const tag = this.#header[0]!
       const length = new DataView(this.#header.buffer).getUint32(LENGTH_OFFSET)
       // Only Data frames carry a payload; the other tags use the length field for a value.
-      if (tag === DATA) this.#payloadLeft = length
+      if (tag === DATA) {
+        this.#payloadLeft = length
+        this.#payloadStart = true
+      }
       frames.push({ tag, length })
     }
     return frames
@@ -60,17 +75,27 @@ interface Turn {
   returned: number
 }
 
-/** Records setup's turns from the socket's writes and arrivals, until `attributes` is read. */
+/**
+ * Records setup's turns from the socket's writes and arrivals, until `attributes` is read; after
+ * that, `request` resolves once the prover writes its request.
+ */
 export class SetupTurns {
   readonly #sent = new FrameReader()
   readonly #received = new FrameReader()
   readonly #turns: Turn[] = []
+  readonly #request = Promise.withResolvers<void>()
   #ended = false
+
+  /** Resolves at the first TLS application-data record written after setup: the request. */
+  readonly request = this.#request.promise
 
   /** Bytes the prover wrote to the socket at `time` (ms). */
   sent(chunk: Uint8Array, time: number): void {
+    const frames = this.#sent.frames(chunk, (first) => {
+      if (this.#ended && first === APPLICATION_DATA) this.#request.resolve()
+    })
     if (this.#ended) return
-    for (const { tag, length } of this.#sent.frames(chunk)) {
+    for (const { tag, length } of frames) {
       if (tag !== DATA) continue
       let turn = this.#turns.at(-1)
       if (turn === undefined || turn.answer !== undefined) {

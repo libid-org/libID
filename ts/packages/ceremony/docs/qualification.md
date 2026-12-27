@@ -11,8 +11,8 @@ Each pin lives in its declaration; change it there.
 
 | Input | Version | Declared in |
 |---|---|---|
-| Circuits | v0.8.0 | [bearerLink.assets.ts](../src/barretenberg/circuits/bearer-link/bearerLink.assets.ts), [oidc_google.assets.ts](../src/barretenberg/circuits/oidc_google/oidc_google.assets.ts) |
-| Noir / bb.js | 1.0.0 / 6.0.0 | [package.json](../package.json); EVM proof settings in [parameters.ts](../src/barretenberg/parameters.ts) |
+| Circuits | v0.8.0; v0.9.0 for Telegram | [bearerLink.assets.ts](../src/barretenberg/circuits/bearer-link/bearerLink.assets.ts), [oidc_google.assets.ts](../src/barretenberg/circuits/oidc_google/oidc_google.assets.ts), [oidc_telegram.assets.ts](../src/barretenberg/circuits/oidc_telegram/oidc_telegram.assets.ts) |
+| Noir / bb.js | 1.0.0 / 6.2.0 | [package.json](../package.json); EVM proof settings in [parameters.ts](../src/barretenberg/parameters.ts) |
 | Notary browser/runtime | v0.7.0, with the TLSN revision of that release | [notary.assets.ts](../src/notary/notary.assets.ts), [test services](../e2e/compose.yaml) |
 | Development Bridge | v0.5.0, one OAuth client per platform and no version list | [compose.yaml](../../../apps/dev/compose.yaml) |
 | SWS | 3.0.0-beta.1 | [ccdp.Dockerfile](../ccdp.Dockerfile) |
@@ -47,7 +47,7 @@ test is not evidence that the current revision passed it.
 | Coverage | What it establishes / limit |
 |---|---|
 | Unit and type checks | Client lifecycle, exact codecs, canonical vectors, parsers, concurrency ordering and public types; the bearer prover tests retain real selectors/correlation/circuit input construction while mocking external runtimes; they do not establish real proving or live-service behavior. |
-| Distribution/native-loader/SWS checks | Emitted policies, compression/ranges, immutable URLs and actual loader requests, including the running image and pinned native binary in CI. Live CDN availability is separate; local runs need the [explicit inputs](testing.md#distribution-checks). |
+| Distribution/native-loader/SWS checks | Emitted policies, compression/ranges, immutable URLs and actual loader requests, including the running image and pinned native binary in CI. Local runs need the [explicit inputs](testing.md#distribution-checks). |
 | Actual-popup browser flows | Private Callback handoff, exact Application origin, readiness, denial/failure, concurrency, root Worker control and progress across desktop engines and emulation. |
 | Google and bearer-link fixture proofs | Actual isolated browser workers generate proofs verified in Node against released keys, including altered-public-input rejection. Controlled Google token/time/JWKS inputs do not establish live consent or JWKS CORS; every engine substitutes the fixture JWKS at the page boundary, because WebKit's page fetch bypasses Playwright routing. |
 | X/GitHub browser ceremony fixtures | Actual emitted Callback/Prover, Popup connection, session worker and Client execute success and changed-final-attestation rejection. Real bearer-link proofs verify against the released key with public inputs built from the delivered fixture attestations' bearer, id and handle commitments, the identity's nodes and the platform's tags; digest/PKCE matches the frozen request. OAuth and the TLSN SDK/peer are substituted, and notary signatures are synthetic. This does not qualify real TLSN or authenticated provider evidence. |
@@ -73,8 +73,7 @@ test is not evidence that the current revision passed it.
   variants beyond the responses exercised by successful live runs.
 - Production Bridge conditional/compressed Callback refresh, redirect rejection,
   atomic last-good replacement and ingress log redaction. The browser harness does not implement that lifecycle.
-- Live CRS primary/fallback availability, readable CORS and Range under both
-  isolation policies; complete cold/partial/warm/update/restart/quota fault coverage.
+- Complete cold/partial/warm/update/restart/quota fault coverage.
 - Negative real-proof SRS-floor tests. Build-time gate/capacity checks do not
   establish runtime capacity qualification.
 - Production ledger definitions. Tests use synthetic `LedgerId` fixtures and

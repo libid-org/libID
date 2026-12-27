@@ -42,9 +42,7 @@ it('ships telegram/1 the libid-circuits v0.9.0 oidc_telegram circuit and key, pi
   const release =
     'https://github.com/libid-org/libid-circuits/releases/download/v0.9.0/libid-circuits-0.9.0-oidc-telegram.tar.gz'
   const pinned = profiles[profileKey('telegram', 1)].flatMap((asset) =>
-    asset.source === release &&
-    !asset.isExternal &&
-    /^sha256:[0-9a-f]{64}$/.test(String(asset.sha256))
+    asset.source === release && /^sha256:[0-9a-f]{64}$/.test(String(asset.sha256))
       ? [asset.member]
       : [],
   )
@@ -219,7 +217,7 @@ describe.each(supportedPlatforms)('%s catalog contract', (platformId) => {
     for (const event of events) expect(isCoreEvent(event)).toBe(true)
     const assets = profiles[profileKey(platformId, 1)]
     const proverAssets = fixture.proverKind === 'notarized' ? notaryAssets : []
-    const first = assets.filter((asset) => !asset.isExternal && asset.first)
+    const first = assets.filter((asset) => asset.first)
     expect(first).toEqual(
       ceremony.tokenFirst ? notaryAssets.map((asset) => ({ ...asset, first: true })) : [],
     )

@@ -48,6 +48,12 @@ Callback on the Bridge's
   the list lacks refuses the ceremony before the popup navigates
   ([REQ-DIST-06](/specs/ccdp-distribution/#version-list),
   [Public configuration](/specs/oauth-bridge/#public-configuration)).
+- **A blank page to frame.** `/ccdp/warm.html` has no script and no
+  content. The application frames it once it has read the version list, so
+  the browser has a process for the CCDP origin running before the popup
+  opens; extensions, wallets above all, have then already set up the scripts
+  they add to every page, and Prefetch starts sooner. It is the one page any
+  site may frame ([REQ-DIST-01](/specs/ccdp-distribution/#protocol-resources)).
 - **Prefetch starts the downloads.** Prefetch registers the one Service
   Worker its release names, `/ccdp/worker.{hash}.js`, and has it fetch the
   selected platform's assets while the user signs in. An older Worker is
@@ -60,8 +66,8 @@ Callback on the Bridge's
   ([REQ-DIST-03](/specs/ccdp-distribution/#prover-isolation)).
 - **Assets never change in place.** Each proving asset under
   `/ccdp/assets/` has one URL, one byte sequence and a one-year cache
-  lifetime. External assets declared with a content pin are mirrored there,
-  and the build refuses any other bytes
+  lifetime. Assets from elsewhere, such as the CRS, are copied there, and the
+  build refuses any bytes but their content pin
   ([REQ-DIST-04](/specs/ccdp-distribution/#proving-assets)).
 - **Releases switch whole.** A release becomes reachable only once every
   file it references is in place, and the version list last. Unchanged
@@ -81,7 +87,7 @@ Callback on the Bridge's
 - **Pages load only their own code.** Each page's content security policy
   starts from `default-src 'none'` and admits only the code the build
   generated, never `'unsafe-inline'` or `'unsafe-eval'` JavaScript; pages
-  cannot be framed and send no referrer
+  other than the blank warm page cannot be framed, and none sends a referrer
   ([REQ-DIST-01](/specs/ccdp-distribution/#protocol-resources)).
 - **Bridge inputs cannot add code.** What a Bridge inserts into the callback
   page is configuration: it cannot change script bytes or add markup
@@ -113,9 +119,6 @@ Callback on the Bridge's
 - **The Prover proves in zero-knowledge mode with fresh randomness.** The
   privacy of the account behind a binding rests on it
   ([System model](/specs/#system-model-and-specification-ownership)).
-- **External resources stay reachable.** An external asset with no content
-  pin is fetched from its own URL, so its outage can stop proving
-  ([Security Considerations](/specs/ccdp-distribution/#security-considerations)).
 
 A Distribution is not trusted to choose the account, change the operation a
 proof authorizes, or extend how long a proof is valid: the platform's

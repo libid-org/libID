@@ -44,14 +44,21 @@ const googleIdentity = {
 export const versionsUrl = `${ccdp}/ccdp/versions.json`
 export const bundled = { google: [1], x: [1], github: [2] }
 
-/** Answers the Distribution catalog request independently of Bridge registration. */
-export const serveVersions = (page: Page, versions: unknown = bundled) =>
-  page.route(versionsUrl, (route) =>
+/**
+ * Answers the Distribution catalog request independently of Bridge registration, and the blank
+ * page the client then frames.
+ */
+export const serveVersions = async (page: Page, versions: unknown = bundled) => {
+  await page.route(`${ccdp}/ccdp/warm.html`, (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>libID</title>' }),
+  )
+  await page.route(versionsUrl, (route) =>
     route.fulfill({
       json: { ccdpVersions: [1], platforms: versions },
       headers: { 'Access-Control-Allow-Origin': '*' },
     }),
   )
+}
 
 /** Answers the Bridge configuration request with `platforms` in place of the default set. */
 export const serveBridge = (page: Page, platforms: object = config.platforms) =>
@@ -163,8 +170,10 @@ export async function servePopup(context: BrowserContext) {
 export const fixtureDocument = (popupModule: string, title: string, script: string) =>
   `<!doctype html><title>${title}</title><script type="module">
     import { PopupConnection, PopupWindow } from '${popupModule}';
-    const accept = () => PopupConnection.accept(PopupWindow.current(location.hash, { scope: '/' }), {
-      connectionId: new URLSearchParams(location.hash.slice(1)).get('ceremonyId'),
+    const popup = PopupWindow.current(location.hash, { scope: '/' });
+    const fragment = popup.fragment;
+    const accept = () => PopupConnection.accept(popup, {
+      connectionId: new URLSearchParams(fragment).get('ceremonyId'),
       allowedApplicationOrigins: ['http://localhost:4692'],
     });
     ${script}
@@ -228,7 +237,7 @@ export async function serveCeremony(context: BrowserContext) {
         `const connection = accept();
         await connection.ready;
         connection.send(${JSON.stringify({ ...event('authorization', 'finished'), timestamp })});
-        await connection.navigate(${JSON.stringify(`${ccdp}${url.pathname}${url.search}`)}, new URLSearchParams(location.hash.slice(1)));`,
+        await connection.navigate(${JSON.stringify(`${ccdp}${url.pathname}${url.search}`)}, new URLSearchParams(fragment));`,
       ),
     })
   })

@@ -32,6 +32,7 @@ dist-artifacts/
 ├── public/
 │   ├── ccdp/callback.html
 │   ├── ccdp/versions.json
+│   ├── ccdp/warm.html
 │   ├── ccdp/v1/prefetch.html
 │   ├── ccdp/v1/prover.html
 │   ├── ccdp/v1/prover-fallback.html
@@ -54,9 +55,9 @@ Unknown routes return 404 with no SPA fallback and an explicit error policy
 leave a 404 heuristically cacheable.
 
 The Worker is built before Prefetch and named by the full lowercase SHA-256 of
-its final uncompressed script, including its resource graph. Prefetch embeds that
-exact URL. The Worker response is immutable; unrelated document changes do not
-change it. Its one registration remains at root scope across replacements.
+its final uncompressed script, including its resource graph and the Prover documents it
+serves. Prefetch embeds that exact URL. The Worker response is immutable; other document
+changes do not change it. Its one registration remains at root scope across replacements.
 
 ## Version catalog
 
@@ -69,7 +70,8 @@ in [catalog](../src/platforms/index.ts) order and fails by pair name unless the
 emitted [platform provers](../src/platforms/provers.ts) and asset profiles name
 exactly the same pairs. It describes the Distribution, so its path is unversioned.
 
-The response is JSON with `nosniff`, `Cache-Control: no-cache` and a native ETag.
+The response is JSON with `nosniff`, `Cache-Control: no-cache, no-transform` and a
+native ETag.
 It supports `GET` and `HEAD` without redirect. It alone carries
 `Access-Control-Allow-Origin: *` and `Cross-Origin-Resource-Policy: cross-origin`.
 It needs no origin-dependent `Vary`; SWS may add `Vary: accept-encoding`.
@@ -79,7 +81,7 @@ it. Bridge and CCDP documents do not. Asset discovery remains build-owned.
 ## Source declarations
 
 Declare a dependency once in its owner's `*.assets.ts`. The internal
-[assets API](../src/assets/index.ts) supplies three declaration forms:
+[assets API](../src/assets/index.ts) supplies two declaration forms:
 
 ```ts
 import * as assets from '../assets/index.js'
@@ -99,19 +101,20 @@ const spawn = release.member('snippets/web-spawn-*/js/spawn.js', {
 })
 const acvm = assets.file(
   'npm:@noir-lang/acvm_js/web/acvm_js_bg.wasm',
-  'noir/{version}/acvm_js_bg.wasm',
+  'noir/acvm_js_bg.wasm',
   { ...assets.headers.immutable, ...assets.headers.wasm },
 )
-const crs = assets.external('https://crs.aztec-cdn.foundation/g1_compressed.dat', {
-  range: 'bytes=0-8388607',
-  fallback: ['https://crs.aztec-labs.com/g1_compressed.dat'],
-  // Optional: the build mirrors these exact bytes on the CCDP origin.
-  sha256: 'sha256:5107a7926d504236331b4872b7218a1ca18921b5358d894822576e1aeb684934',
-})
+// Just the first 8 MiB of the source, published under the pin of those bytes.
+const g1 = assets.file(
+  'https://crs.aztec-cdn.foundation/g1_compressed.dat',
+  'crs/5107a7926d504236331b4872b7218a1ca18921b5358d894822576e1aeb684934/g1_compressed.dat',
+  assets.headers.immutable,
+  'sha256:5107a7926d504236331b4872b7218a1ca18921b5358d894822576e1aeb684934',
+  'bytes=0-8388607',
+)
 
 // Execution resolves the same handle synchronously; this does not fetch.
 const moduleUrl = assets.assetUrl(module)
-const crsUrl = assets.assetUrl(crs) // The original external URL.
 ```
 
 The real declarations live in [notary.assets.ts](../src/notary/notary.assets.ts)
@@ -127,29 +130,22 @@ conflicting bodies/policies and sidecar collisions fail the build.
 
 Mounted files become servable, but only selected profile dependencies are
 prefetched. Standalone files accept installed `npm:` paths or declared sources;
-installed package integrity comes from the workspace lockfile. An installed file's
-mount spells `{version}`, which the build replaces with the installed package's
-version, so upgrading the package moves the file to a new immutable path. Every HTTPS source
+installed package integrity comes from the workspace lockfile. The build publishes
+an installed file under a short hash of the bytes it serves, before the filename, such as
+`/ccdp/assets/noir/<hash>/acvm_js_bg.wasm`; a gzipped WASM file is hashed decoded. A
+package upgrade that ships the same bytes keeps the URL and every cached copy, and changed
+bytes move to a new immutable path. Every HTTPS source
 declares its `sha256:` digest, and the build refuses bytes that do not match, from
 a fresh download or the cache. To upgrade a release, change its URL, mount and
 digest together; `gh release view <tag> -R <repo> --json assets` and the release
 page show each asset's digest. Developers own release URLs and immutable mounts.
 Browsers do no asset hashing.
 
-External declarations retain their URL, range, optional exact byte count and
-fallback URLs. They contribute to the request lists, the fetch allowlist and
-generated CSP. Native bb.js chooses its fallback on failure; Prefetch does not
-speculatively download both hosts. The
-[pinned browser loader limitation](proving.md#dependency-asset-resolution)
-means current CRS resources keep their external URLs. For a declaration with a
-`sha256` pin the build verifies the exact bytes and publishes them at
-`/ccdp/assets/mirror/<sha256>/<name>`. When the build has already read a larger
-range starting at byte zero from the same URL, it can reuse a shorter prefix
-if it matches the shorter range's own pin. Otherwise it fetches the declared
-range. Each range keeps its own download cache entry and mirror. Its
-requests, and the allowlist's fallback entries, name that path as `mirror`, and
-the root worker fetches it whole in the request's place, storing the response
-under the request itself.
+A download may take a `bytes=<first>-<last>` range of its source; the published
+file holds just those bytes. When the build has already read a larger range
+starting at byte zero from the same URL, it reuses its prefix if that matches the
+shorter range's pin. Otherwise it fetches the declared range. Browsers fetch
+only the CCDP origin.
 
 Each platform/version composes shared handles and its circuit/key in an asset
 leaf; X and GitHub share the bearer-link leaf.
@@ -173,8 +169,9 @@ lists; it never imports execution to discover dependencies.
 `immutable`, `javascript`, `wasm`, `json`, `documentHeaders`, `executionWorker`, `dip`
 and `isolated`. Resource declarations compose them with object spread and may
 add explicit headers. [profiles.ts](../build/profiles.ts) applies document,
-worker and `versions.json` policies using compiler-produced script hashes and
-external origins; these declarations are the only header source.
+worker, `versions.json` and warm-page policies using compiler-produced script
+hashes; these declarations are the only header source. The warm page alone omits
+`frame-ancestors 'none'` (`csp.frameable`): applications frame it.
 
 Declarations own MIME, caching, CSP and isolation policy. SWS owns ETags,
 Last-Modified, lengths, encoding negotiation and range metadata. Handwritten
@@ -227,6 +224,11 @@ origin. Preserve paths, response headers, validators and compression negotiation
 The server may use plain HTTP internally. Browser HTTP is allowed only for the
 supported loopback origins; production platform requests still use HTTPS.
 
+Keep edge features that set cookies or answer with a challenge page (bot scores,
+managed challenges) off for the CCDP origin. Every application frames
+`/ccdp/warm.html`, a frame's navigation sends and stores cookies, and a challenge
+page would put script on the CCDP origin inside each of those pages.
+
 The container listens on 8787 and answers `GET /health` with 200; use that path
 for readiness and liveness probes. Terminate TLS and set HSTS at the ingress;
 the server emits neither. The container only reads, so run it read-only with
@@ -245,8 +247,8 @@ The runnable reference configuration is in
 
 Client derives fixed `/auth/callback` from the supplied Bridge origin and
 freezes the redirect URI once; public configuration carries no callback path. X and GitHub use the supplied notary
-origin's Proxy WebSocket for both token and identity sessions. Prover performs no
-Bridge fetch; its HTTPS fetch sources serve proving assets and Google's JWKS, while WSS (or the
+origin's Proxy WebSocket for both token and identity sessions. Prover's only
+Bridge fetches are Telegram's token swap and key set; its HTTPS fetch sources serve those and Google's JWKS, while WSS (or the
 exact loopback WS exception) serves notarization. Bridge owns Callback refresh.
 
 The documents accept the popup connection without a fallback carrier; ceremony
@@ -293,7 +295,11 @@ older image; either way a ceremony already running the rolled-back build may
 fail once and restart. A browser that already holds the newer
 document revalidates correctly against the older one, because its changed ETag
 wins over the older `Last-Modified`
-([native SWS test](../build/sws.test.ts)).
+([native SWS test](../build/sws.test.ts)). Without the ETag it asks by
+`Last-Modified` alone, SWS answers 304, and the browser keeps the newer document,
+whose changed chunks answer 404. Check that the ETag arrives through the CDN before
+redeploying an older image; where it does not, build the older commit again, so
+that its files are the newer ones.
 
 A CDN in front of SWS works with the responses as they are; configure it to:
 
@@ -306,7 +312,9 @@ A CDN in front of SWS works with the responses as they are; configure it to:
   `Content-Security-Policy` and `Service-Worker-Allowed`;
 - never transform bodies: HTML or script rewriting (minification, injected or
   deferred scripts, email obfuscation) breaks the documents' inline-script
-  hashes, and they stop running;
+  hashes, and they stop running. Any rewrite, an inserted `<meta>` included, can
+  also drop the ETag. The documents and `versions.json` send `no-transform`
+  against it; a CDN feature that ignores it must be off for this origin;
 - forward `Range` requests and key compressed variants by `Accept-Encoding`
   (SWS sends `Vary: Accept-Encoding`).
 
@@ -319,7 +327,7 @@ Application, Callback, Prover and root Worker must remain compatible.
 
 Before an image goes to a deployment, run
 [distribution and browser checks](testing.md), including the actual dependency
-loaders and served headers. A compiler-only build does not qualify live CRS,
+loaders and served headers. A compiler-only build does not qualify
 consent, production Bridge behavior or physical devices.
 The current [qualification gaps](qualification.md) remain release gates; the
 published image is continuous-integration output, and promoting it to a

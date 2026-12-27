@@ -365,6 +365,27 @@ it("waits for the profile's first wave, passing its progress, without a deadline
   ])
 })
 
+it('waits on while a file that began anew catches up [LIBID-BROWSER-029]', async () => {
+  vi.useFakeTimers()
+  const worker = serviceWorker('activated')
+  let reply!: MessagePort
+  worker.postMessage.mockImplementation((_message, [port]) => {
+    reply = port
+  })
+  let ended = false
+  void dispatchPrefetch(worker, 'x/1').then(() => {
+    ended = true
+  })
+  reply.postMessage({ dispatched: true, firstWave: true })
+  for (const received of [6, 1, 2, 3]) {
+    reply.postMessage({ received, total: 8 })
+    await vi.advanceTimersByTimeAsync(9_000)
+  }
+  expect(ended).toBe(false)
+  await vi.advanceTimersByTimeAsync(1_000)
+  expect(ended).toBe(true)
+})
+
 it('ends the first-wave wait after ten seconds without progress, or at once on abort', async () => {
   vi.useFakeTimers()
   const silent = serviceWorker('activated')

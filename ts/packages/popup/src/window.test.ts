@@ -572,7 +572,19 @@ describe('PopupWindow', () => {
       const captured = PopupWindow.current('#c=1&t=2') as CurrentWindow
       view.location.hash = ''
       expect(captured.fragment).toBe('c=1&t=2')
+      expect(captured.claimToken).toBeNull()
       expect((PopupWindow.current() as CurrentWindow).fragment).toBe('')
+
+      const token = 'a'.repeat(64)
+      const enveloped = PopupWindow.current(
+        `#!libid-popup-claim=${token}&c=1&x=y%20z&x=2`,
+      ) as CurrentWindow
+      expect(enveloped.fragment).toBe('c=1&x=y%20z&x=2')
+      expect(enveloped.claimToken).toBe(token)
+
+      const emptyEnveloped = PopupWindow.current(`#!libid-popup-claim=${token}`) as CurrentWindow
+      expect(emptyEnveloped.fragment).toBe('')
+      expect(emptyEnveloped.claimToken).toBe(token)
     } finally {
       vi.unstubAllGlobals()
     }

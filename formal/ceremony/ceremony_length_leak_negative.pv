@@ -1,0 +1,199 @@
+(* ============================================================================
+ * Negative Control 3 (ProVerif 2.05): Public Commitment Range-Length Leakage
+ *
+ * Direct 1-line mutation of `ceremony_unlinkability.pv`: varies only the public
+ * committed handle range length (`choice[LEN_HANDLE_SHORT, LEN_HANDLE_LONG]`)
+ * on X (`specs/ceremony-common.md:2009-2010`, `specs/platform-ceremonies.md:1016-1025`).
+ * Equivalence breaks immediately even though the commitments themselves are hiding.
+ *
+ * Expected ProVerif output:
+ *   A trace has been found.
+ *   RESULT Observational equivalence cannot be proved.
+ * ============================================================================ *)
+
+free net : channel.
+
+type skey.
+type pkey.
+
+const PLAT_X          : bitstring.
+const PLAT_GITHUB     : bitstring.
+const PLAT_GOOGLE     : bitstring.
+const PLAT_TELEGRAM   : bitstring.
+
+const HOST_X          : bitstring.
+const HOST_GH_TOK     : bitstring.
+const HOST_GH_API     : bitstring.
+const METHOD_POST     : bitstring.
+const METHOD_GET      : bitstring.
+const PATH_X_TOK      : bitstring.
+const PATH_X_ID       : bitstring.
+const PATH_GH_TOK     : bitstring.
+const PATH_GH_ID      : bitstring.
+
+const TAG_X_UID       : bitstring.
+const TAG_X_HANDLE    : bitstring.
+const TAG_GH_UID      : bitstring.
+const TAG_GH_HANDLE   : bitstring.
+const TAG_G_UID       : bitstring.
+const TAG_G_HANDLE    : bitstring.
+const TAG_TG_UID      : bitstring.
+const TAG_TG_HANDLE   : bitstring.
+
+const DOMAIN_BIND     : bitstring.
+const VER_V1          : bitstring.
+const GRANT_AUTH_CODE : bitstring.
+const ISS_GOOGLE      : bitstring.
+const ISS_TELEGRAM    : bitstring.
+const EV_TRUE         : bitstring.
+
+const CID_X           : bitstring.
+const CID_GH          : bitstring.
+const CID_GOOGLE      : bitstring.
+const CID_TELEGRAM    : bitstring.
+const CSEC_GH         : bitstring.
+const RURI_X          : bitstring.
+const RURI_GH         : bitstring.
+const TARGET_A        : bitstring.
+const TARGET_B        : bitstring.
+const TARGET_C        : bitstring.
+const TARGET_D        : bitstring.
+
+(* Public commitment range-length metadata; mutated on X handle length across worlds *)
+const LEN_BEARER      : bitstring.
+const LEN_UID         : bitstring.
+const LEN_HANDLE      : bitstring.
+const LEN_HANDLE_SHORT : bitstring.
+const LEN_HANDLE_LONG  : bitstring.
+
+fun pk(skey) : pkey.
+fun sign(bitstring, skey) : bitstring.
+reduc forall m : bitstring, k : skey; checksign(sign(m, k), pk(k)) = m.
+
+fun sha256(bitstring) : bitstring.
+fun keccak256(bitstring) : bitstring.
+fun fold(bitstring) : bitstring.
+fun commit(bitstring, bitstring) : bitstring.
+
+fun zk_bearer_link(
+  bitstring, bitstring, bitstring,
+  bitstring, bitstring, bitstring, bitstring,
+  bitstring, bitstring, bitstring
+) : bitstring.
+
+reduc forall b:bitstring, rt:bitstring, ri:bitstring,
+             u:bitstring, ru:bitstring, h:bitstring, rh:bitstring,
+             rzk:bitstring, tu:bitstring, th:bitstring;
+  verify_bearer_link(
+    zk_bearer_link(b, rt, ri, u, ru, h, rh, rzk, tu, th),
+    commit(b, rt), commit(b, ri), commit(u, ru), commit(h, rh),
+    sha256((tu, u)), sha256((th, fold(h))), tu, th
+  ) = true.
+
+fun zk_oidc_google(
+  bitstring, bitstring, bitstring, bitstring, bitstring, bitstring, bitstring, pkey
+) : bitstring.
+
+reduc forall sk_g:skey, u:bitstring, em:bitstring, aud:bitstring,
+             rzk:bitstring, dig:bitstring, expt:bitstring;
+  verify_oidc_google(
+    zk_oidc_google(
+      sign((ISS_GOOGLE, aud, u, em, EV_TRUE, dig, expt), sk_g),
+      u, em, aud, rzk, dig, expt, pk(sk_g)
+    ),
+    dig, sha256(aud),
+    sha256((TAG_G_UID, u)), sha256((TAG_G_HANDLE, fold(em))),
+    expt, pk(sk_g)
+  ) = true.
+
+fun zk_oidc_telegram(
+  bitstring, bitstring, bitstring, bitstring, bitstring, bitstring, bitstring, pkey
+) : bitstring.
+
+reduc forall sk_tg:skey, u:bitstring, h:bitstring, aud:bitstring,
+             rzk:bitstring, dig:bitstring, iat:bitstring;
+  verify_oidc_telegram(
+    zk_oidc_telegram(
+      sign((ISS_TELEGRAM, aud, u, h, dig, iat), sk_tg),
+      u, h, aud, rzk, dig, iat, pk(sk_tg)
+    ),
+    dig, sha256(aud),
+    sha256((TAG_TG_UID, u)), sha256((TAG_TG_HANDLE, fold(h))),
+    iat, pk(sk_tg)
+  ) = true.
+
+process
+  new sk_notary   : skey;
+  new sk_google   : skey;
+  new sk_telegram : skey;
+  out(net, (pk(sk_notary), pk(sk_google), pk(sk_telegram)));
+
+  (* Only cross-platform unlisted identity linkage varies across worlds *)
+  new u_same : bitstring; new h_same : bitstring;
+  new u_x    : bitstring; new h_x    : bitstring;
+  new u_gh   : bitstring; new h_gh   : bitstring;
+  new u_g    : bitstring; new h_g    : bitstring;
+  new u_tg   : bitstring; new h_tg   : bitstring;
+
+  (* --- X Ceremony --- *)
+  let ux = choice[u_same, u_x] in
+  let hx = choice[h_same, h_x] in
+  let len_hx = choice[LEN_HANDLE_SHORT, LEN_HANDLE_LONG] in
+  new bx : bitstring;
+  new nx : bitstring; new code_x : bitstring;
+  new rt_x : bitstring; new ri_x : bitstring;
+  new ru_x : bitstring; new rh_x : bitstring;
+  new rzk_x : bitstring; new t1_x : bitstring; new t2_x : bitstring;
+  let dig_x = keccak256((DOMAIN_BIND, VER_V1, nx, TARGET_A)) in
+  let cv_x  = sha256((dig_x, nx)) in
+  let att_x_tok = (HOST_X, METHOD_POST, PATH_X_TOK, t1_x, (GRANT_AUTH_CODE, CID_X, code_x, RURI_X, cv_x), (LEN_BEARER, commit(bx, rt_x))) in
+  let att_x_id  = (HOST_X, METHOD_GET,  PATH_X_ID,  t2_x, (LEN_BEARER, commit(bx, ri_x)), ((LEN_UID, commit(ux, ru_x)), (len_hx, commit(hx, rh_x)))) in
+  let idN_x = sha256((TAG_X_UID, ux)) in
+  let hN_x  = sha256((TAG_X_HANDLE, fold(hx))) in
+  let pf_x  = zk_bearer_link(bx, rt_x, ri_x, ux, ru_x, hx, rh_x, rzk_x, TAG_X_UID, TAG_X_HANDLE) in
+  out(net, (PLAT_X, VER_V1, DOMAIN_BIND, nx, TARGET_A,
+            att_x_tok, sign(att_x_tok, sk_notary),
+            att_x_id,  sign(att_x_id,  sk_notary),
+            idN_x, hN_x, pf_x));
+
+  (* --- GitHub Ceremony --- *)
+  let ugh = choice[u_same, u_gh] in
+  let hgh = choice[h_same, h_gh] in
+  new bgh : bitstring;
+  new ngh : bitstring; new code_gh : bitstring;
+  new rt_gh : bitstring; new ri_gh : bitstring;
+  new ru_gh : bitstring; new rh_gh : bitstring;
+  new rzk_gh : bitstring; new t1_gh : bitstring; new t2_gh : bitstring;
+  let dig_gh = keccak256((DOMAIN_BIND, VER_V1, ngh, TARGET_B)) in
+  let cv_gh  = sha256((dig_gh, ngh)) in
+  let att_gh_tok = (HOST_GH_TOK, METHOD_POST, PATH_GH_TOK, t1_gh, (CID_GH, code_gh, RURI_GH, cv_gh, CSEC_GH), (LEN_BEARER, commit(bgh, rt_gh))) in
+  let att_gh_id  = (HOST_GH_API, METHOD_GET,  PATH_GH_ID,  t2_gh, (LEN_BEARER, commit(bgh, ri_gh)), ((LEN_UID, commit(ugh, ru_gh)), (LEN_HANDLE, commit(hgh, rh_gh)))) in
+  let idN_gh = sha256((TAG_GH_UID, ugh)) in
+  let hN_gh  = sha256((TAG_GH_HANDLE, fold(hgh))) in
+  let pf_gh  = zk_bearer_link(bgh, rt_gh, ri_gh, ugh, ru_gh, hgh, rh_gh, rzk_gh, TAG_GH_UID, TAG_GH_HANDLE) in
+  out(net, (PLAT_GITHUB, VER_V1, DOMAIN_BIND, ngh, TARGET_B,
+            att_gh_tok, sign(att_gh_tok, sk_notary),
+            att_gh_id,  sign(att_gh_id,  sk_notary),
+            idN_gh, hN_gh, pf_gh));
+
+  (* --- Google OIDC Ceremony --- *)
+  let ug = choice[u_same, u_g] in
+  let hg = choice[h_same, h_g] in
+  new ng : bitstring; new expt_g : bitstring; new rzk_g : bitstring;
+  let dig_g = keccak256((DOMAIN_BIND, VER_V1, ng, TARGET_C)) in
+  let jwt_g = sign((ISS_GOOGLE, CID_GOOGLE, ug, hg, EV_TRUE, dig_g, expt_g), sk_google) in
+  let idN_g = sha256((TAG_G_UID, ug)) in
+  let hN_g  = sha256((TAG_G_HANDLE, fold(hg))) in
+  let pf_g  = zk_oidc_google(jwt_g, ug, hg, CID_GOOGLE, rzk_g, dig_g, expt_g, pk(sk_google)) in
+  out(net, (PLAT_GOOGLE, VER_V1, DOMAIN_BIND, ng, TARGET_C, CID_GOOGLE, idN_g, hN_g, expt_g, pf_g));
+
+  (* --- Telegram OIDC Ceremony --- *)
+  let utg = choice[u_same, u_tg] in
+  let htg = choice[h_same, h_tg] in
+  new ntg : bitstring; new iat_tg : bitstring; new rzk_tg : bitstring;
+  let dig_tg = keccak256((DOMAIN_BIND, VER_V1, ntg, TARGET_D)) in
+  let jwt_tg = sign((ISS_TELEGRAM, CID_TELEGRAM, utg, htg, dig_tg, iat_tg), sk_telegram) in
+  let idN_tg = sha256((TAG_TG_UID, utg)) in
+  let hN_tg  = sha256((TAG_TG_HANDLE, fold(htg))) in
+  let pf_tg  = zk_oidc_telegram(jwt_tg, utg, htg, CID_TELEGRAM, rzk_tg, dig_tg, iat_tg, pk(sk_telegram)) in
+  out(net, (PLAT_TELEGRAM, VER_V1, DOMAIN_BIND, ntg, TARGET_D, CID_TELEGRAM, idN_tg, hN_tg, iat_tg, pf_tg))

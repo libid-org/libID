@@ -46,6 +46,7 @@ export class ProofEngine {
       const resolvedThreads = workerThreads(threads)
       if (!Number.isInteger(resolvedThreads) || resolvedThreads < MIN_PROOF_THREADS)
         throw new Error('Multithreaded backend unavailable')
+      const [g1, g2] = srs(srsPoints)
       const preload: Preload = {
         type: 'preload',
         circuitUrl: url,
@@ -55,9 +56,8 @@ export class ProofEngine {
         abiUrl: assetUrl(abi),
         wasmPath: bbWasmPath(),
         srsPoints,
-        // Pinned bb.js ignores this until its pending CRS-base patch lands upstream;
-        // build/loaders.test.ts fails once the loaders honor a base.
-        crsPath: new URL('.', assetUrl(srs(srsPoints)[0])).href,
+        g1Url: assetUrl(g1),
+        g2Url: assetUrl(g2),
       }
       this.#worker = this.#spawn()
       // Queued natively until the worker finishes booting, avoiding a main-thread round trip.

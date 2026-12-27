@@ -17,9 +17,22 @@ export default defineConfig({
       theme: 'base',
       autoTheme: false,
       mermaidConfig: {
+        // Keep Mermaid 11's drawing, which the diagram styles are written for: Mermaid 12 lays out
+        // with ELK, draws the neo look, and wraps labels at 120px with 120px-wide nodes.
+        layout: 'dagre',
+        look: 'classic',
         fontFamily: "'JetBrains Mono', monospace",
         themeVariables: { fontFamily: "'JetBrains Mono', monospace", fontSize: '14px' },
-        flowchart: { curve: 'basis', padding: 12, nodeSpacing: 40, rankSpacing: 44, useMaxWidth: false },
+        flowchart: {
+          curve: 'basis',
+          padding: 12,
+          nodeSpacing: 40,
+          rankSpacing: 44,
+          useMaxWidth: false,
+          wrappingWidth: 200,
+          minNodeWidth: 0,
+        },
+        state: { wrappingWidth: 200, minNodeWidth: 0 },
         sequence: { mirrorActors: false, actorMargin: 40, messageMargin: 32, useMaxWidth: false },
       },
     }),

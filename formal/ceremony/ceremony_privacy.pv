@@ -1,0 +1,381 @@
+(* ============================================================================
+ * libID 1A Phased Secrecy & Full-Witness Inventory Model (ProVerif 2.05)
+ * Target specifications:
+ *   - specs/ceremony-common.md     (SP-PRIV-01, REQ-COMMON-14, REQ-COMMON-45A)
+ *   - specs/platform-ceremonies.md (Google, X, GitHub, Telegram launch profiles;
+ *                                   §6a.1 authorization request)
+ *   - specs/oauth-bridge.md        (REQ-BRIDGE-07 Telegram token relay)
+ *
+ * Fixed-instance honest ceremonies (one per launch platform) under an unbounded
+ * Dolev-Yao adversary (unbounded multi-session stateful verification is in
+ * `formal/ceremony/ceremony.spthy`):
+ *   - Phase 0 (pre-redemption, REQ-COMMON-14, REQ-COMMON-02A, §6a.1): verifies
+ *     secrecy of BOTH `nonce` AND derived `code_verifier` (`cv`) for X, GitHub,
+ *     AND Telegram — including Telegram's subtler case where `authorizationDigest`
+ *     (`dig`) IS public in the Phase-0 authorization URL AND even when the
+ *     Bridge's confidential `client_secret` (`csec_tg`) is compromised — with
+ *     replicated active Phase-0 PKCE redemption oracles (`AttackerRedeemedCode`
+ *     unreachable on all 3!).
+ *   - Phase 1 (post-submission): verifies secrecy of 22 modeled symbolic private
+ *     secrets across ALL FOUR launch platforms:
+ *       * X        : bearer, r_tok, r_id, r_uid, r_handle, r_zk, uid, handle
+ *       * GitHub   : bearer, r_tok, r_id, r_uid, r_handle, r_zk, uid, handle
+ *       * Google   : sub, email, r_zk
+ *       * Telegram : id, preferred_username, r_zk (on-chain/network observer
+ *                    model assuming honest non-logging Bridge per REQ-BRIDGE-07;
+ *                    Bridge identity compromise is modeled in `ceremony.spthy`)
+ *     Entropy qualification (`ASM-HASH-01`, `SP-PRIV-01`): `sec_*_uid`,
+ *     `sec_*_handle`, `sec_g_sub`, and `sec_g_email` are high-entropy private
+ *     free names; guessable handles, emails, or low-entropy/sequential UIDs are
+ *     offline-confirmable via unsalted `idNode`/`handleNode` as shown in
+ *     `ceremony_weaksecret.pv`.
+ *     Note: concrete circuit-level witness fields such as byte offsets and raw
+ *     signed input buffers (`oidc_google/inputs.ts`, `oidc_telegram/inputs.ts`)
+ *     are outside this symbolic abstraction.
+ *   - Non-vacuous reachability witnesses confirm valid Submissions verify for
+ *     X, GitHub, Google, and Telegram in Phase 1.
+ *
+ * Phase-boundary note: ProVerif's global `phase 0 -> phase 1` transition models
+ * the separation between pre-redemption secrecy and post-submission publication;
+ * overlapping multi-session ceremonies at different redemption stages are
+ * verified statefully in `formal/ceremony/ceremony.spthy`.
+ * ============================================================================ *)
+
+free net : channel.
+
+type skey.
+type pkey.
+
+const PLAT_X          : bitstring.
+const PLAT_GITHUB     : bitstring.
+const PLAT_GOOGLE     : bitstring.
+const PLAT_TELEGRAM   : bitstring.
+
+const HOST_X          : bitstring.
+const HOST_GH_TOK     : bitstring.
+const HOST_GH_API     : bitstring.
+const METHOD_POST     : bitstring.
+const METHOD_GET      : bitstring.
+const PATH_X_TOK      : bitstring.
+const PATH_X_ID       : bitstring.
+const PATH_GH_TOK     : bitstring.
+const PATH_GH_ID      : bitstring.
+
+const TAG_X_UID       : bitstring.
+const TAG_X_HANDLE    : bitstring.
+const TAG_GH_UID      : bitstring.
+const TAG_GH_HANDLE   : bitstring.
+const TAG_G_UID       : bitstring.
+const TAG_G_HANDLE    : bitstring.
+const TAG_TG_UID      : bitstring.
+const TAG_TG_HANDLE   : bitstring.
+
+const DOMAIN_BIND     : bitstring.
+const VER_V1          : bitstring.
+const GRANT_AUTH_CODE : bitstring.
+const ISS_GOOGLE      : bitstring.
+const ISS_TELEGRAM    : bitstring.
+const EV_TRUE         : bitstring.
+
+const CID_X           : bitstring.
+const CID_GH          : bitstring.
+const CID_GOOGLE      : bitstring.
+const CID_TELEGRAM    : bitstring.
+const CSEC_GH         : bitstring.
+const CSEC_TG_LEAKED  : bitstring. (* worst-case: Bridge confidential client_secret leaked *)
+const RURI_X          : bitstring.
+const RURI_GH         : bitstring.
+const RURI_TG         : bitstring.
+const TARGET_X        : bitstring.
+const TARGET_GH       : bitstring.
+const TARGET_G        : bitstring.
+const TARGET_TG       : bitstring.
+
+fun pk(skey) : pkey.
+fun sign(bitstring, skey) : bitstring.
+reduc forall m:bitstring, k:skey; checksign(sign(m, k), pk(k)) = m.
+
+fun sha256(bitstring) : bitstring.
+fun keccak256(bitstring) : bitstring.
+fun fold(bitstring) : bitstring.
+fun commit(bitstring, bitstring) : bitstring.
+
+fun zk_bearer_link(
+  bitstring, bitstring, bitstring,
+  bitstring, bitstring, bitstring, bitstring,
+  bitstring, bitstring, bitstring
+) : bitstring.
+
+reduc forall b:bitstring, rt:bitstring, ri:bitstring,
+             u:bitstring, ru:bitstring, h:bitstring, rh:bitstring,
+             rzk:bitstring, tu:bitstring, th:bitstring;
+  verify_bearer_link(
+    zk_bearer_link(b, rt, ri, u, ru, h, rh, rzk, tu, th),
+    commit(b, rt), commit(b, ri), commit(u, ru), commit(h, rh),
+    sha256((tu, u)), sha256((th, fold(h))), tu, th
+  ) = true.
+
+fun zk_oidc_google(
+  bitstring, bitstring, bitstring, bitstring, bitstring, bitstring, bitstring, pkey
+) : bitstring.
+
+reduc forall sk_g:skey, u:bitstring, em:bitstring, aud:bitstring,
+             rzk:bitstring, dig:bitstring, expt:bitstring;
+  verify_oidc_google(
+    zk_oidc_google(
+      sign((ISS_GOOGLE, aud, u, em, EV_TRUE, dig, expt), sk_g),
+      u, em, aud, rzk, dig, expt, pk(sk_g)
+    ),
+    dig, sha256(aud),
+    sha256((TAG_G_UID, u)), sha256((TAG_G_HANDLE, fold(em))),
+    expt, pk(sk_g)
+  ) = true.
+
+fun zk_oidc_telegram(
+  bitstring, bitstring, bitstring, bitstring, bitstring, bitstring, bitstring, pkey
+) : bitstring.
+
+reduc forall sk_tg:skey, u:bitstring, h:bitstring, aud:bitstring,
+             rzk:bitstring, dig:bitstring, iat:bitstring;
+  verify_oidc_telegram(
+    zk_oidc_telegram(
+      sign((ISS_TELEGRAM, aud, u, h, dig, iat), sk_tg),
+      u, h, aud, rzk, dig, iat, pk(sk_tg)
+    ),
+    dig, sha256(aud),
+    sha256((TAG_TG_UID, u)), sha256((TAG_TG_HANDLE, fold(h))),
+    iat, pk(sk_tg)
+  ) = true.
+
+(* Complete witness inventory across all four launch platforms *)
+free sec_x_nonce     : bitstring [private].
+free sec_x_bearer    : bitstring [private].
+free sec_x_rtok      : bitstring [private].
+free sec_x_rid       : bitstring [private].
+free sec_x_ruid      : bitstring [private].
+free sec_x_rhandle   : bitstring [private].
+free sec_x_rzk       : bitstring [private].
+free sec_x_uid       : bitstring [private].
+free sec_x_handle    : bitstring [private].
+
+free sec_gh_nonce    : bitstring [private].
+free sec_gh_bearer   : bitstring [private].
+free sec_gh_rtok     : bitstring [private].
+free sec_gh_rid      : bitstring [private].
+free sec_gh_ruid     : bitstring [private].
+free sec_gh_rhandle  : bitstring [private].
+free sec_gh_rzk      : bitstring [private].
+free sec_gh_uid      : bitstring [private].
+free sec_gh_handle   : bitstring [private].
+
+free sec_g_sub       : bitstring [private].
+free sec_g_email     : bitstring [private].
+free sec_g_rzk       : bitstring [private].
+
+free sec_tg_nonce    : bitstring [private].
+free sec_tg_uid      : bitstring [private].
+free sec_tg_handle   : bitstring [private].
+free sec_tg_rzk      : bitstring [private].
+
+(* Events *)
+event AttackerRedeemedCode(bitstring).
+event SubmissionVerified(bitstring).
+
+(* --- Phase 0 (Pre-Redemption): nonce & derived code_verifier secrecy (REQ-COMMON-14) --- *)
+query attacker(sec_x_nonce) phase 0.
+query attacker(sha256((keccak256((DOMAIN_BIND, VER_V1, sec_x_nonce, TARGET_X)), sec_x_nonce))) phase 0.
+query attacker(sec_gh_nonce) phase 0.
+query attacker(sha256((keccak256((DOMAIN_BIND, VER_V1, sec_gh_nonce, TARGET_GH)), sec_gh_nonce))) phase 0.
+query attacker(sec_tg_nonce) phase 0.
+query attacker(sha256((keccak256((DOMAIN_BIND, VER_V1, sec_tg_nonce, TARGET_TG)), sec_tg_nonce))) phase 0.
+query event(AttackerRedeemedCode(PLAT_X)).
+query event(AttackerRedeemedCode(PLAT_GITHUB)).
+query event(AttackerRedeemedCode(PLAT_TELEGRAM)).
+
+(* --- Phase 1 (Post-Submission): 22 modeled symbolic secrecy queries (SP-PRIV-01) --- *)
+query attacker(sec_x_bearer) phase 1.
+query attacker(sec_x_rtok) phase 1.
+query attacker(sec_x_rid) phase 1.
+query attacker(sec_x_ruid) phase 1.
+query attacker(sec_x_rhandle) phase 1.
+query attacker(sec_x_rzk) phase 1.
+query attacker(sec_x_uid) phase 1.
+query attacker(sec_x_handle) phase 1.
+
+query attacker(sec_gh_bearer) phase 1.
+query attacker(sec_gh_rtok) phase 1.
+query attacker(sec_gh_rid) phase 1.
+query attacker(sec_gh_ruid) phase 1.
+query attacker(sec_gh_rhandle) phase 1.
+query attacker(sec_gh_rzk) phase 1.
+query attacker(sec_gh_uid) phase 1.
+query attacker(sec_gh_handle) phase 1.
+
+query attacker(sec_g_sub) phase 1.
+query attacker(sec_g_email) phase 1.
+query attacker(sec_g_rzk) phase 1.
+
+query attacker(sec_tg_uid) phase 1.
+query attacker(sec_tg_handle) phase 1.
+query attacker(sec_tg_rzk) phase 1.
+
+(* --- Non-vacuity reachability witnesses (expect FALSE = reachable) --- *)
+query event(SubmissionVerified(PLAT_X)).
+query event(SubmissionVerified(PLAT_GITHUB)).
+query event(SubmissionVerified(PLAT_GOOGLE)).
+query event(SubmissionVerified(PLAT_TELEGRAM)).
+
+let CeremonyX(sk_notary : skey) =
+  let dig = keccak256((DOMAIN_BIND, VER_V1, sec_x_nonce, TARGET_X)) in
+  let cv  = sha256((dig, sec_x_nonce)) in
+  let cc  = sha256(cv) in
+  new code_x : bitstring;
+  (* Phase 0: code_challenge & intercepted code visible; replicated active PKCE oracle open *)
+  out(net, (CID_X, RURI_X, cc, code_x));
+  (
+    !(
+      in(net, (c_try : bitstring, cv_try : bitstring));
+      if c_try = code_x && sha256(cv_try) = cc then
+        event AttackerRedeemedCode(PLAT_X);
+        out(net, sec_x_bearer)
+    )
+    |
+    (
+      phase 1;
+      new t1 : bitstring; new t2 : bitstring;
+      let att_tok = (HOST_X, METHOD_POST, PATH_X_TOK, t1, (GRANT_AUTH_CODE, CID_X, code_x, RURI_X, cv), commit(sec_x_bearer, sec_x_rtok)) in
+      let att_id  = (HOST_X, METHOD_GET,  PATH_X_ID,  t2, commit(sec_x_bearer, sec_x_rid), (commit(sec_x_uid, sec_x_ruid), commit(sec_x_handle, sec_x_rhandle))) in
+      let idN = sha256((TAG_X_UID, sec_x_uid)) in
+      let hN  = sha256((TAG_X_HANDLE, fold(sec_x_handle))) in
+      let pf  = zk_bearer_link(sec_x_bearer, sec_x_rtok, sec_x_rid, sec_x_uid, sec_x_ruid, sec_x_handle, sec_x_rhandle, sec_x_rzk, TAG_X_UID, TAG_X_HANDLE) in
+      out(net, (VER_V1, DOMAIN_BIND, sec_x_nonce, TARGET_X,
+                att_tok, sign(att_tok, sk_notary),
+                att_id,  sign(att_id,  sk_notary),
+                idN, hN, pf))
+    )
+  ).
+
+let CeremonyGitHub(sk_notary : skey) =
+  let dig = keccak256((DOMAIN_BIND, VER_V1, sec_gh_nonce, TARGET_GH)) in
+  let cv  = sha256((dig, sec_gh_nonce)) in
+  let cc  = sha256(cv) in
+  new code_gh : bitstring;
+  (* Phase 0: public client_secret, code_challenge & code exposed; replicated active PKCE oracle open *)
+  out(net, (CID_GH, CSEC_GH, RURI_GH, cc, code_gh));
+  (
+    !(
+      in(net, (c_try : bitstring, csec_try : bitstring, cv_try : bitstring));
+      if c_try = code_gh && csec_try = CSEC_GH && sha256(cv_try) = cc then
+        event AttackerRedeemedCode(PLAT_GITHUB);
+        out(net, sec_gh_bearer)
+    )
+    |
+    (
+      phase 1;
+      new t1 : bitstring; new t2 : bitstring;
+      let att_tok = (HOST_GH_TOK, METHOD_POST, PATH_GH_TOK, t1, (CID_GH, code_gh, RURI_GH, cv, CSEC_GH), commit(sec_gh_bearer, sec_gh_rtok)) in
+      let att_id  = (HOST_GH_API, METHOD_GET,  PATH_GH_ID,  t2, commit(sec_gh_bearer, sec_gh_rid), (commit(sec_gh_uid, sec_gh_ruid), commit(sec_gh_handle, sec_gh_rhandle))) in
+      let idN = sha256((TAG_GH_UID, sec_gh_uid)) in
+      let hN  = sha256((TAG_GH_HANDLE, fold(sec_gh_handle))) in
+      let pf  = zk_bearer_link(sec_gh_bearer, sec_gh_rtok, sec_gh_rid, sec_gh_uid, sec_gh_ruid, sec_gh_handle, sec_gh_rhandle, sec_gh_rzk, TAG_GH_UID, TAG_GH_HANDLE) in
+      out(net, (VER_V1, DOMAIN_BIND, sec_gh_nonce, TARGET_GH,
+                att_tok, sign(att_tok, sk_notary),
+                att_id,  sign(att_id,  sk_notary),
+                idN, hN, pf))
+    )
+  ).
+
+let CeremonyGoogle(sk_google : skey) =
+  phase 1;
+  new ng : bitstring; new expt : bitstring;
+  let dig = keccak256((DOMAIN_BIND, VER_V1, ng, TARGET_G)) in
+  let jwt = sign((ISS_GOOGLE, CID_GOOGLE, sec_g_sub, sec_g_email, EV_TRUE, dig, expt), sk_google) in
+  let idN = sha256((TAG_G_UID, sec_g_sub)) in
+  let hN  = sha256((TAG_G_HANDLE, fold(sec_g_email))) in
+  let pf  = zk_oidc_google(jwt, sec_g_sub, sec_g_email, CID_GOOGLE, sec_g_rzk, dig, expt, pk(sk_google)) in
+  out(net, (VER_V1, DOMAIN_BIND, ng, TARGET_G, CID_GOOGLE, idN, hN, expt, pf)).
+
+let CeremonyTelegram(sk_telegram : skey) =
+  let dig = keccak256((DOMAIN_BIND, VER_V1, sec_tg_nonce, TARGET_TG)) in
+  let cv  = sha256((dig, sec_tg_nonce)) in
+  let cc  = sha256(cv) in
+  new code_tg : bitstring;
+  (* Phase 0 (REQ-COMMON-14, REQ-COMMON-02A, §6a.1): BOTH `dig` (in OIDC nonce)
+   * AND `cc` + `code_tg` are exposed in Phase 0, and even if the Bridge's
+   * confidential `client_secret` leaks (`CSEC_TG_LEAKED`), `sec_tg_nonce` keeps
+   * `cv` secret pre-redemption! *)
+  out(net, (CID_TELEGRAM, RURI_TG, dig, cc, code_tg, CSEC_TG_LEAKED));
+  (
+    !(
+      in(net, (c_try : bitstring, csec_try : bitstring, cv_try : bitstring));
+      if c_try = code_tg && csec_try = CSEC_TG_LEAKED && sha256(cv_try) = cc then
+        event AttackerRedeemedCode(PLAT_TELEGRAM);
+        out(net, (sec_tg_uid, sec_tg_handle))
+    )
+    |
+    (
+      phase 1;
+      new iat : bitstring;
+      let jwt = sign((ISS_TELEGRAM, CID_TELEGRAM, sec_tg_uid, sec_tg_handle, dig, iat), sk_telegram) in
+      let idN = sha256((TAG_TG_UID, sec_tg_uid)) in
+      let hN  = sha256((TAG_TG_HANDLE, fold(sec_tg_handle))) in
+      let pf  = zk_oidc_telegram(jwt, sec_tg_uid, sec_tg_handle, CID_TELEGRAM, sec_tg_rzk, dig, iat, pk(sk_telegram)) in
+      out(net, (VER_V1, DOMAIN_BIND, sec_tg_nonce, TARGET_TG, CID_TELEGRAM, idN, hN, iat, pf))
+    )
+  ).
+
+let Verifiers(pk_notary : pkey, pk_google : pkey, pk_telegram : pkey) =
+  (
+    in(net, (=VER_V1, dom:bitstring, n:bitstring, tx:bitstring,
+             att_tok:bitstring, sig_tok:bitstring,
+             att_id:bitstring,  sig_id:bitstring,
+             idN:bitstring, hN:bitstring, pf:bitstring));
+    if checksign(sig_tok, pk_notary) = att_tok && checksign(sig_id, pk_notary) = att_id then
+      let (=HOST_X, =METHOD_POST, =PATH_X_TOK, t1:bitstring, (=GRANT_AUTH_CODE, cid:bitstring, cd:bitstring, ru:bitstring, cv:bitstring), c_tok:bitstring) = att_tok in
+      let (=HOST_X, =METHOD_GET,  =PATH_X_ID,  t2:bitstring, c_id:bitstring, (c_u:bitstring, c_h:bitstring)) = att_id in
+      let dig = keccak256((dom, VER_V1, n, tx)) in
+      if cv = sha256((dig, n)) && verify_bearer_link(pf, c_tok, c_id, c_u, c_h, idN, hN, TAG_X_UID, TAG_X_HANDLE) = true then
+        event SubmissionVerified(PLAT_X)
+  )
+  |
+  (
+    in(net, (=VER_V1, dom:bitstring, n:bitstring, tx:bitstring,
+             att_tok:bitstring, sig_tok:bitstring,
+             att_id:bitstring,  sig_id:bitstring,
+             idN:bitstring, hN:bitstring, pf:bitstring));
+    if checksign(sig_tok, pk_notary) = att_tok && checksign(sig_id, pk_notary) = att_id then
+      let (=HOST_GH_TOK, =METHOD_POST, =PATH_GH_TOK, t1:bitstring, (cid:bitstring, cd:bitstring, ru:bitstring, cv:bitstring, csec:bitstring), c_tok:bitstring) = att_tok in
+      let (=HOST_GH_API, =METHOD_GET,  =PATH_GH_ID,  t2:bitstring, c_id:bitstring, (c_u:bitstring, c_h:bitstring)) = att_id in
+      let dig = keccak256((dom, VER_V1, n, tx)) in
+      if cv = sha256((dig, n)) && verify_bearer_link(pf, c_tok, c_id, c_u, c_h, idN, hN, TAG_GH_UID, TAG_GH_HANDLE) = true then
+        event SubmissionVerified(PLAT_GITHUB)
+  )
+  |
+  (
+    in(net, (=VER_V1, dom:bitstring, n:bitstring, tx:bitstring,
+             cid:bitstring, idN:bitstring, hN:bitstring, expt:bitstring, pf:bitstring));
+    let dig = keccak256((dom, VER_V1, n, tx)) in
+    if verify_oidc_google(pf, dig, sha256(cid), idN, hN, expt, pk_google) = true then
+      event SubmissionVerified(PLAT_GOOGLE)
+  )
+  |
+  (
+    in(net, (=VER_V1, dom:bitstring, n:bitstring, tx:bitstring,
+             cid:bitstring, idN:bitstring, hN:bitstring, iat:bitstring, pf:bitstring));
+    let dig = keccak256((dom, VER_V1, n, tx)) in
+    if verify_oidc_telegram(pf, dig, sha256(cid), idN, hN, iat, pk_telegram) = true then
+      event SubmissionVerified(PLAT_TELEGRAM)
+  ).
+
+process
+  new sk_notary   : skey;
+  new sk_google   : skey;
+  new sk_telegram : skey;
+  out(net, (pk(sk_notary), pk(sk_google), pk(sk_telegram)));
+  (
+    CeremonyX(sk_notary)
+    | CeremonyGitHub(sk_notary)
+    | CeremonyGoogle(sk_google)
+    | CeremonyTelegram(sk_telegram)
+    | (phase 1; !Verifiers(pk(sk_notary), pk(sk_google), pk(sk_telegram)))
+  )

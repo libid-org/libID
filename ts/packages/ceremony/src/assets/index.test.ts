@@ -20,8 +20,5 @@ it('resolves exact build matches at the executing origin without fetching [LIBID
   expect(assets.assetUrl(member)).toBe(
     'https://ccdp.test/ccdp/assets/tlsn/v1/snippets/web-spawn-abcd/js/spawn.js',
   )
-  const external = assets.external('https://cdn.test/g1.dat', { range: 'bytes=0-31' })
-  expect(assets.assetUrl(external)).toBe(external.source)
-  expect(external.range).toBe('bytes=0-31')
   expect(fetch).not.toHaveBeenCalled()
 })

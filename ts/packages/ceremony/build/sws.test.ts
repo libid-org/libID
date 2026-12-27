@@ -109,16 +109,16 @@ test('rebuild removes obsolete compression sidecars and skips already-compressed
   }
 })
 
-test('only mirrored CRS data skips compression in both wire sizing and publication', async () => {
+test('only pinned CRS data skips compression in both wire sizing and publication', async () => {
   mkdirSync(cache, { recursive: true })
   const dir = mkdtempSync(join(cache, 'sws-crs-'))
-  const mirror = `/ccdp/assets/mirror/${'a'.repeat(64)}`
-  const points = [`${mirror}/g1_compressed.dat`, `${mirror}/g2.dat`]
-  const other = [`${mirror}/other.dat`, '/ccdp/assets/g2.dat']
+  const crs = `/ccdp/assets/crs/${'a'.repeat(64)}`
+  const points = [`${crs}/g1_compressed.dat`, `${crs}/g2.dat`]
+  const other = [`${crs}/other.dat`, '/ccdp/assets/g2.dat']
   // Compressible stand-ins make an accidental attempt visible in both results.
   const bytes = Buffer.alloc(1024)
   try {
-    mkdirSync(join(dir, 'public', mirror), { recursive: true })
+    mkdirSync(join(dir, 'public', crs), { recursive: true })
     for (const path of points) {
       const file = join(dir, 'public', path)
       for (const extension of ['br', 'gz']) writeFileSync(`${file}.${extension}`, 'stale')
