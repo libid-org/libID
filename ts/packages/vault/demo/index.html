@@ -3,6 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
     <title>@libid/vault — Browser Key Vault Demo</title>
     <link rel="stylesheet" href="./style.css" />
   </head>
@@ -25,10 +26,6 @@
             <dt>Passkey on this device</dt>
             <dd id="protection-support" class="badge">…</dd>
           </div>
-          <div>
-            <dt>Unlocks with</dt>
-            <dd id="unlock-methods" class="badge">…</dd>
-          </div>
         </dl>
       </header>
 
@@ -43,9 +40,13 @@
             <span>Password (empty: use a passkey)</span>
             <input id="password" type="password" autocomplete="off" />
           </label>
-          <label class="checkbox-field">
-            <input id="external" type="checkbox" />
-            <span>New passkey on a phone or security key</span>
+          <label class="field">
+            <span>Passkey to set up</span>
+            <select id="passkey-source">
+              <option value="device">New, on this device</option>
+              <option value="external">New, on a phone or security key</option>
+              <option value="existing">One there is already</option>
+            </select>
           </label>
           <div class="actions">
             <button id="btn-protect" type="button">Protect</button>
@@ -54,10 +55,16 @@
             <button id="btn-wipe" type="button" class="danger">Wipe Lock</button>
           </div>
         </div>
+        <h3>Unlocks with</h3>
+        <ul id="unlock-methods" class="key-list"></ul>
+        <div class="actions">
+          <button id="btn-add-method" type="button">Add Passkey (proved by the password or a passkey)</button>
+          <button id="btn-set-password" type="button">Set Password (proved by a passkey)</button>
+        </div>
       </section>
 
       <section class="card" aria-labelledby="key-create-heading">
-        <h2 id="key-create-heading">Generate or Adopt Key</h2>
+        <h2 id="key-create-heading">Generate or Add Key</h2>
         <div class="row wrap">
           <label class="field">
             <span>Key Type</span>
@@ -72,9 +79,13 @@
             <span>Label (optional)</span>
             <input id="key-label" type="text" placeholder="e.g. Session key" autocomplete="off" />
           </label>
+          <label class="checkbox-field">
+            <input id="one-prompt" type="checkbox" />
+            <span>Passkeys: add or sign, and unlock, with one prompt</span>
+          </label>
           <div class="actions">
             <button id="btn-generate" type="button" class="primary">Generate Key</button>
-            <button id="btn-add-passkey" type="button">Adopt Passkey (Fresh Device)</button>
+            <button id="btn-add-passkey" type="button">Add Passkey There Is</button>
           </div>
         </div>
       </section>
@@ -104,6 +115,7 @@
 
       <section class="card" aria-labelledby="log-heading">
         <h2 id="log-heading">Activity Log</h2>
+        <button id="btn-copy" type="button">Copy Log</button>
         <pre id="output" class="output" aria-live="polite">Ready.</pre>
       </section>
     </main>

@@ -63,6 +63,11 @@ h2 {
   font-size: 1.05rem;
 }
 
+h3 {
+  margin: 1rem 0 0.5rem;
+  font-size: 0.9rem;
+}
+
 .subtitle {
   margin: 0.25rem 0 0;
   color: var(--muted);
@@ -239,4 +244,9 @@ select:focus-visible {
   white-space: pre-wrap;
   word-break: break-word;
   max-height: 300px;
+}
+
+#unlock-methods,
+#btn-copy {
+  margin-bottom: 0.6rem;
 }
