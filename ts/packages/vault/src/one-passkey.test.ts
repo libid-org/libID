@@ -828,6 +828,33 @@ describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
     plain.close()
   })
 
+  it('does not add another passkey of the lock than the one that unlocked it', async () => {
+    const name = uniqueDbName('other-of-the-lock')
+    const made = await Lock.open({ name })
+    await made.protect()
+    const first = last().id
+    await made.addUnlockMethod({ type: 'passkey' }, { type: 'passkey' })
+    const second = last().id
+    made.close()
+
+    const lock = await Lock.open({ name })
+    const vault = new Vault(lock, VAULT)
+    // Without the user handle, `add()` has to ask, and cannot say for which passkey
+    webauthn.config.omitUserHandle = true
+    webauthn.config.forceCredentialId = second
+    await lock.unlock()
+    webauthn.config.omitUserHandle = undefined
+
+    webauthn.config.forceCredentialId = first
+    await expect(vault.add('passkey', { unlock: lock })).rejects.toMatchObject({
+      code: 'not-found',
+    })
+    expect((await vault.list()).keys).toEqual([])
+    webauthn.config.forceCredentialId = second
+    expect((await vault.add('passkey', { unlock: lock })).credentialId).toEqual(second)
+    lock.close()
+  })
+
   it('takes no word of a stored key for the public key of the passkey', async () => {
     const name = uniqueDbName('edited-key')
     const lock = await Lock.open({ name })
