@@ -56,7 +56,7 @@ the first wave. The Prover also uses `tokenFirst` to pause competing downloads
 and stagger [session setup](provers.md#x-and-github). GitHub's 10-minute code
 allows all downloads to start together. The Worker tracks each Prover's pause
 by browser client ID. The last owner releases the profile. Each pause expires
-after one minute if its release never arrives. The profile's next Prefetch
+one minute after its Prover last asked for it, if no release arrives. The profile's next Prefetch
 drops the pauses of closed windows at once. The first wave holds later
 requests with the same pause. Another profile's prefetch lifts it for an asset
 that profile needs now.

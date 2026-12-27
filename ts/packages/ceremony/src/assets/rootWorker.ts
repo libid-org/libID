@@ -10,7 +10,7 @@ import { requestKey } from './keys.js'
 
 /** How often a first-wave report repeats; Prefetch ends its wait after far longer silence. */
 const PROGRESS_INTERVAL_MS = 250
-/** Only codes with a lifetime under a minute can need a pause. A vanished client cannot renew it. */
+/** Only codes with a lifetime under a minute can need a pause. Its Prover may pause again. */
 const MAX_PAUSE_MS = 60_000
 
 /**
@@ -240,13 +240,12 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
     if (!pause) release(profile, owner, later)
     else if (cache.pause(later) && later.length) {
       const owners = held.get(profile) ?? new Map<string, ReturnType<typeof setTimeout>>()
-      if (!owners.has(owner)) {
-        owners.set(
-          owner,
-          setTimeout(() => release(profile, owner, later), MAX_PAUSE_MS),
-        )
-        held.set(profile, owners)
-      }
+      clearTimeout(owners.get(owner))
+      owners.set(
+        owner,
+        setTimeout(() => release(profile, owner, later), MAX_PAUSE_MS),
+      )
+      held.set(profile, owners)
     }
     const [reply] = event.ports
     reply.postMessage(pause ? { paused: true } : { released: true })

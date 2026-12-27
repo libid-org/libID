@@ -32,6 +32,14 @@ test('an opener-cause page is a document that runs only its pinned code and fetc
   })
 })
 
+test('the renewal page has the policy of a page that fetches nothing', () => {
+  const inline = ['void 0', 'void 1']
+  assert.deepEqual(
+    responseHeaders('renewal', { inline }),
+    responseHeaders('openerCause', { inline }),
+  )
+})
+
 test('all asset-fetching contexts explicitly admit their own origin [CSP-003]', () => {
   const policies = [
     ...(

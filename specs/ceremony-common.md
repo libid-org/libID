@@ -1043,9 +1043,11 @@ code_challenge = BASE64URL_NOPAD(SHA256(ASCII(code_verifier)))
   revealed verifier.
 
 The fresh `authorizationNonce` gives each ceremony both a unique Authorization
-Digest and an unpredictable `code_verifier`. A new OAuth attempt is a new
-ceremony and therefore receives a new nonce, digest, and verifier. The verifier
-and nonce are published after the exchange, which is what lets the Platform Verifier check
+Digest and an unpredictable `code_verifier`. A new ceremony receives a new
+nonce, digest, and verifier. A renewed authorization within a ceremony
+([CCDP](ccdp.md#proveidentity)) keeps all three: the verifier has not been
+disclosed to the platform, and the authorization code it replaces was never
+sent. The verifier and nonce are published after the exchange, which is what lets the Platform Verifier check
 this binding itself instead of trusting a proof statement about
 values it cannot see. Both verifier and challenge are exactly 43 unpadded
 base64url characters.

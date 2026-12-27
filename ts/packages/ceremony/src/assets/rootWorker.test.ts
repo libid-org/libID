@@ -953,17 +953,13 @@ it('continues later downloads once the rest arrive when the pausing window is cl
   expect(resume).toHaveBeenCalledExactlyOnceWith([proof])
 })
 
-it('keeps overlapping Provers paused independently and expires a lost release [LIBID-BROWSER-029]', async () => {
+/** The pause that `take` leaves held ends a minute after it, and leaves no timer. */
+async function expiresAfterAMinute(take: (dispatch: ReturnType<typeof start>) => Promise<void>) {
   vi.useFakeTimers()
   try {
     const dispatch = start({ clients: { get: async (id: string) => ({ id }) } })
     pause.mockReturnValue(true)
-    message(dispatch, 'ceremony-pause', 'x/2', 'first')
-    message(dispatch, 'ceremony-pause', 'x/2', 'second')
-    gatedPrefetch(Promise.resolve())
-    await message(dispatch, 'ceremony-prefetch', 'x/2', 'next').waits[0]
-    message(dispatch, 'ceremony-release', 'x/2', 'first')
-    message(dispatch, 'ceremony-release', 'x/2', 'first')
+    await take(dispatch)
     await vi.advanceTimersByTimeAsync(59_999)
     expect(resume).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(1)
@@ -972,4 +968,21 @@ it('keeps overlapping Provers paused independently and expires a lost release [L
   } finally {
     vi.useRealTimers()
   }
-})
+}
+
+it('holds a pause for a minute from the last time its Prover asked', () =>
+  expiresAfterAMinute(async (dispatch) => {
+    message(dispatch, 'ceremony-pause', 'x/2', 'first')
+    await vi.advanceTimersByTimeAsync(50_000)
+    message(dispatch, 'ceremony-pause', 'x/2', 'first')
+  }))
+
+it('keeps overlapping Provers paused independently and expires a lost release [LIBID-BROWSER-029]', () =>
+  expiresAfterAMinute(async (dispatch) => {
+    message(dispatch, 'ceremony-pause', 'x/2', 'first')
+    message(dispatch, 'ceremony-pause', 'x/2', 'second')
+    gatedPrefetch(Promise.resolve())
+    await message(dispatch, 'ceremony-prefetch', 'x/2', 'next').waits[0]
+    message(dispatch, 'ceremony-release', 'x/2', 'first')
+    message(dispatch, 'ceremony-release', 'x/2', 'first')
+  }))

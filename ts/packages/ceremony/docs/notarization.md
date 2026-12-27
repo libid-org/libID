@@ -37,7 +37,8 @@ soon as both attestations arrive, even if proving continues. The platform's
 finalization take as long as the network needs, because a slow link is not a
 failed one. The Application bounds the whole ceremony: closing its connection
 closes the popup, and Prover's cleanup aborts this signal. X enforces its own
-30-second code deadline by rejecting a token request that arrives late. Abort
+30-second code deadline by rejecting a token request that arrives late. A prepared
+session may wait for its request; it fails as soon as its connection closes. Abort
 rejects pending calls and terminates the shared worker without waiting for SDK
 completion. The platform retires its proof engine, and Prover reports one failure
 and stops its UI. Types and exact method constraints stay beside the implementation.
