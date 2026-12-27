@@ -155,10 +155,13 @@ class ProverDocument {
     if (accepted === null) return this.deny()
     const profile = profileKey(prover.platformId, prover.version)
     void this.observeDownloads(profile)
-    // Once per run, and no pause after it: a late call could act on the next run in the same Worker.
+    // Once per pause, and no pause after the run: nothing would release it.
     let released = false
+    let over = false
     const pause = () => {
-      if (!released) pauseDownloads(profile)
+      if (over) return
+      released = false
+      pauseDownloads(profile)
     }
     const release = () => {
       if (!released) releaseDownloads(profile)
@@ -172,17 +175,28 @@ class ProverDocument {
     }
     const module = await prover.load()
     this.signal.throwIfAborted()
-    const result = await module.prove({
-      request,
-      ...accepted,
-      tokenFirst,
-      renewal: this.renewalOf(prover.platformId, prover.version, request, input),
-      signal: this.signal,
-      emit: (event) => this.emit(event),
-      pauseDownloads: pause,
-      releaseDownloads: release,
-    })
-    await this.deliver(result)
+    // A wrong wall clock can make the code older than it is, never younger than this page.
+    const { returnedAt = Infinity } = input
+    const credentialAge = () => Math.max(Date.now() - returnedAt, performance.now())
+    try {
+      const result = await module.prove({
+        request,
+        ...accepted,
+        credentialAge,
+        tokenFirst,
+        renewal: this.renewalOf(prover.platformId, prover.version, request, input, {
+          age: credentialAge,
+          pauseDownloads: pause,
+        }),
+        signal: this.signal,
+        emit: (event) => this.emit(event),
+        pauseDownloads: pause,
+        releaseDownloads: release,
+      })
+      await this.deliver(result)
+    } finally {
+      over = true
+    }
   }
 
   /** Null where the platform's codes live long, or its Callback handles no renewed return. */
@@ -191,22 +205,21 @@ class ProverDocument {
     version: SupportedCeremonyVersion<P>,
     request: ProveIdentity,
     { returnedAt, applicationOrigin }: ReturnType<typeof readProver>,
+    run: { age(): number; pauseDownloads(): void },
   ): CodeRenewal | null {
     const { renewal }: PlatformCeremonyVersion = ceremonyFor(platformId, version)
     const { clientId, redirectUri, codeVerifier } = request
     if (!renewal || returnedAt === undefined || codeVerifier === null) return null
     const lifetimeMs = renewal.codeLifetimeSeconds * 1000
-    // A wrong wall clock can make the code older than it is, never younger than this page.
-    const age = () => Math.max(Date.now() - returnedAt, performance.now())
     return {
-      needed: () => isTooOld(age(), lifetimeMs),
+      needed: () => isTooOld(run.age(), lifetimeMs),
       renew: async (options) => {
         const code = await renewAuthorization({
           ...options,
+          ...run,
           platform: messages.platformNames[platformId],
           site: new URL(applicationOrigin).host,
           lifetimeMs,
-          age,
           view: this.ui,
           authorizationUrl: (state) =>
             renewal.buildAuthorizationUrl({

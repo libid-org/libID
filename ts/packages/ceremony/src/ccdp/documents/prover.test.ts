@@ -631,21 +631,25 @@ it("releases the profile's held downloads once per run, however often the prover
   expect(releaseDownloads).toHaveBeenCalledExactlyOnceWith('x/1')
 })
 
-it("pauses the profile's downloads only before the run releases them [LIBID-BROWSER-029]", async () => {
+it("pauses the profile's downloads as often as the prover asks, but never after its run [LIBID-BROWSER-029]", async () => {
   prove.mockImplementationOnce(async (context) => {
-    context.pauseDownloads()
-    context.releaseDownloads()
-    context.pauseDownloads()
+    for (let i = 0; i < 2; i++) {
+      context.pauseDownloads()
+      context.releaseDownloads()
+    }
     return proofOf('x')
   })
   await startProver(proverInput('x'))
   const handler = connection.on.mock.calls.find(([codec]) => codec.type === 'prove-identity')?.[1]
   handler(proveIdentity('x'))
   await vi.waitFor(() => expect(sentTypes()).toContain('identity-proof'))
-  expect(pauseDownloads).toHaveBeenCalledExactlyOnceWith('x/1')
-  expect(pauseDownloads.mock.invocationCallOrder[0]).toBeLessThan(
-    releaseDownloads.mock.invocationCallOrder[0],
-  )
+  const { pauseDownloads: late } = prove.mock.calls[0][0]
+  await vi.waitFor(() => {
+    pauseDownloads.mockClear()
+    late()
+    expect(pauseDownloads).not.toHaveBeenCalled()
+  })
+  expect(releaseDownloads.mock.calls).toEqual([['x/1'], ['x/1']])
 })
 
 const crs = {
@@ -829,12 +833,18 @@ it.each(['accepted', 'denied'] as const)(
     vi.stubGlobal('window', { close: vi.fn(), open: () => opened })
     const renewal = await renewalFor(xInput(40_000))
     const { signal } = prove.mock.calls[0][0]
-    const code = renewal!.renew({ setupStarted: performance.now(), signal })
+    const code = renewal!.renew({
+      setupStarted: performance.now(),
+      ready: Promise.resolve(),
+      signal,
+    })
     const settled = Promise.allSettled([code])
     await vi.waitFor(() =>
       expect(ui.renewal).toMatchObject({ platform: 'X', site: 'app.test', shown: 'offered' }),
     )
+    expect(pauseDownloads).not.toHaveBeenCalled()
     ui.renewal!.press()
+    expect(pauseDownloads).toHaveBeenCalledExactlyOnceWith('x/1')
     const { request } = prove.mock.calls[0][0]
     const url = new URL(opened.location.href)
     const state = url.searchParams.get('state')!
@@ -857,7 +867,7 @@ it.each(['accepted', 'denied'] as const)(
     // The value stays between the Prover and the renewal page.
     expect(JSON.stringify(connection.sent)).not.toContain(state.slice('v1.renew.'.length))
     if (outcome === 'accepted') {
-      expect(result).toEqual({ status: 'fulfilled', value: 'second' })
+      expect(result).toMatchObject({ status: 'fulfilled', value: { credential: 'second' } })
       expect(sentTypes()).not.toContain('user-denied')
     } else {
       expect(result.status).toBe('rejected')

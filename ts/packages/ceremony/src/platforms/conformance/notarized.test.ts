@@ -725,17 +725,23 @@ describe.each(notarizedPlatforms)('%s notarized prover', async (platformId) => {
       },
     )
 
+    const tokenRequestEvent = (ageMs: number, renewed: boolean) => ({
+      event: 'token-request',
+      timestamp: expect.any(Number),
+      instrumentation: { attributes: { 'code-age-ms': ageMs, renewed } },
+    })
+
     describe('a code that ran out before the token session was ready', () => {
       const renewed = 'second-code'
       const staleRun = (renew: () => Promise<string>) => {
-        const calls: { setupStarted: number; signal: AbortSignal }[] = []
+        const calls: Parameters<CodeRenewal['renew']>[0][] = []
         const staged = stageNotarized(platformId, 'accepted', {
           change: {
             renewal: {
               needed: () => true,
-              renew: (options) => {
+              renew: async (options) => {
                 calls.push(options)
-                return renew()
+                return { credential: await renew(), age: () => 4_000.4 }
               },
             },
           },
@@ -748,7 +754,9 @@ describe.each(notarizedPlatforms)('%s notarized prover', async (platformId) => {
         await expect((await proverOf(platformId)).prove(staged.context)).resolves.toMatchObject({
           identity,
         })
-        expect(calls).toHaveLength(1)
+        // The token session's own start, not the identity session's.
+        expect(calls).toEqual([expect.objectContaining({ setupStarted: 1_000 })])
+        expect(staged.events).toContainEqual(tokenRequestEvent(4_000, true))
         expect(staged.notarized.log.filter((entry) => entry === 'token send')).toHaveLength(1)
         const { request } = staged.context
         const form = fixture.tokenRequest.form({
@@ -762,6 +770,33 @@ describe.each(notarizedPlatforms)('%s notarized prover', async (platformId) => {
         expect(sent).toContain(new URLSearchParams(form).toString())
         expect(sent).not.toContain(`code=${returnSamples(platformId).accepted.credential}`)
       })
+
+      it.runIf(tokenSetupFirst)(
+        'keeps the downloads paused until the identity session is ready too',
+        async () => {
+          const answer = Promise.withResolvers<string>()
+          const { staged, calls } = staleRun(() => answer.promise)
+          const real = prepare.getMockImplementation()!
+          const identitySetup = Promise.withResolvers<void>()
+          prepare.mockImplementation(async (...args) => {
+            const session = await real(...args)
+            if (prepare.mock.calls.length > 1) await identitySetup.promise
+            return session
+          })
+          const pending = (await proverOf(platformId)).prove(staged.context)
+          await vi.waitFor(() => expect(calls).toHaveLength(1))
+          const ready = vi.fn()
+          void calls[0].ready.then(ready)
+          await new Promise((resolve) => setTimeout(resolve))
+          expect(ready).not.toHaveBeenCalled()
+          expect(releaseDownloads).not.toHaveBeenCalled()
+          identitySetup.resolve()
+          await vi.waitFor(() => expect(ready).toHaveBeenCalledOnce())
+          expect(releaseDownloads).toHaveBeenCalledOnce()
+          answer.resolve(renewed)
+          await pending
+        },
+      )
 
       it('sends nothing while the person has not confirmed, and lets the downloads go on', async () => {
         const answer = Promise.withResolvers<string>()
@@ -811,10 +846,11 @@ describe.each(notarizedPlatforms)('%s notarized prover', async (platformId) => {
     it('sends the first code, asking nobody, while it is young enough', async () => {
       const renew = vi.fn()
       const staged = stageNotarized(platformId, 'accepted', {
-        change: { renewal: { needed: () => false, renew } },
+        change: { credentialAge: () => 12_345.6, renewal: { needed: () => false, renew } },
       })
       await (await proverOf(platformId)).prove(staged.context)
       expect(renew).not.toHaveBeenCalled()
+      expect(staged.events).toContainEqual(tokenRequestEvent(12_346, false))
       expect(text(staged.notarized.transcripts[0].sent)).toContain(
         returnSamples(platformId).accepted.credential,
       )
@@ -1128,20 +1164,36 @@ describe.each(notarizedPlatforms)('%s notarized prover', async (platformId) => {
         },
       )
 
-      it('does not call a renewed code expired, however old the page is', async () => {
-        const proverMs = expiredCode.lifetimeSeconds * 1000 + 60_000
-        const { failure, events } = await refusedAt('token-refused', proverMs, {
-          renewal: { needed: () => true, renew: async () => 'second-code' },
-        })
-        expect(failure).toMatchObject({ event: 'token-fetch', message: platformSaid })
-        expect(events).toContainEqual(
-          refusalEvent({
-            status: Number(answer.statusLine.slice(0, 3)),
-            error: JSON.parse(answer.body).error,
-            'prover-ms': proverMs,
-          }),
-        )
-      })
+      it.each([
+        [false, -1],
+        [true, 0],
+      ])(
+        'judges a renewed code by its own age, not the page: expired %s',
+        async (expired, past) => {
+          const proverMs = expiredCode.lifetimeSeconds * 1000 + 60_000
+          const age = () => expiredCode.lifetimeSeconds * 1000 + past
+          const { failure, events } = await refusedAt('token-refused', proverMs, {
+            renewal: {
+              needed: () => true,
+              renew: async () => ({ credential: 'second-code', age }),
+            },
+          })
+          expect(failure).toMatchObject({
+            event: 'token-fetch',
+            message: expired
+              ? expect.stringContaining(`it expired after ${expiredCode.lifetimeSeconds} s`)
+              : platformSaid,
+          })
+          expect(events).toContainEqual(
+            refusalEvent({
+              status: Number(answer.statusLine.slice(0, 3)),
+              error: JSON.parse(answer.body).error,
+              'prover-ms': proverMs,
+              ...(expired && { reason: 'authorization-expired' }),
+            }),
+          )
+        },
+      )
 
       it(tagged('never calls another answer expired, however late', tags), async () => {
         const proverMs = expiredCode.lifetimeSeconds * 1000 + 1500

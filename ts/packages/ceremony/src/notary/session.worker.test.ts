@@ -119,7 +119,9 @@ it('ends a prepared session whose connection closes before its request', async (
   await expect.poll(() => port.replied('error')).toBe(true)
   expect(port.postMessage).toHaveBeenLastCalledWith({
     type: 'error',
-    message: 'Notary WebSocket closed (notary connection closed: 1006)',
+    message: expect.stringMatching(
+      /^Notary WebSocket closed \(notary connection closed: 1006 silent [\d.]+ s\)$/,
+    ),
   })
 })
 

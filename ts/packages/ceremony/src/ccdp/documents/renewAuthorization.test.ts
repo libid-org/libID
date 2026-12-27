@@ -8,6 +8,7 @@ const START = 1_798_174_800_000
 let ui: FakeDocumentUi
 let windows: { opener: unknown; location: { href: string } }[]
 let blocked: boolean
+let pauseDownloads: ReturnType<typeof vi.fn<() => void>>
 
 beforeEach(() => {
   vi.useFakeTimers({ now: START })
@@ -15,6 +16,7 @@ beforeEach(() => {
   ui = fakeDocumentUi()
   windows = []
   blocked = false
+  pauseDownloads = vi.fn()
   vi.stubGlobal('window', {
     open: (url: string) => {
       expect(url).toBe('about:blank')
@@ -33,26 +35,33 @@ afterEach(() => {
 })
 
 /** A renewal whose dropped code is `codeAge` old, `setup` ms after the token session's start. */
-function renewal({ codeAge = 40_000, setup = 40_000 } = {}) {
+function renewal({
+  codeAge = 40_000,
+  setup = 40_000,
+  ready = Promise.resolve() as Promise<unknown>,
+} = {}) {
   const controller = new AbortController()
   const began = performance.now()
   const accept = vi.fn(({ query }: { query: string }, _state: string) =>
     query === '?denied' ? null : `code of ${query}`,
   )
-  const outcome = renewAuthorization({
+  const renewed = renewAuthorization({
     platform: 'X',
     site: 'app.test',
     lifetimeMs: 25_000,
     age: () => codeAge + performance.now() - began,
     setupStarted: began - setup,
+    ready,
+    pauseDownloads,
     signal: controller.signal,
     view: ui,
     authorizationUrl: (state) => `https://x.test/authorize?state=${state}`,
     accept,
   })
+  const outcome = renewed.then((code) => code && code.credential)
   const settled = vi.fn()
   outcome.then(settled, settled)
-  return { controller, accept, outcome, settled }
+  return { controller, accept, renewed, outcome, settled }
 }
 
 const stateOf = (index: number) =>
@@ -89,6 +98,54 @@ it('offers the button only once the first code is surely dead, and opens no wind
   expect(settled).not.toHaveBeenCalled()
   controller.abort(new Error('ended'))
   await vi.advanceTimersByTimeAsync(0)
+})
+
+it('offers the button only once both sessions are ready', async () => {
+  const ready = Promise.withResolvers<void>()
+  const { outcome } = renewal({ ready: ready.promise })
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(ui.renewal).toBeUndefined()
+  ready.resolve()
+  await vi.advanceTimersByTimeAsync(0)
+  ui.renewal!.press()
+  expect(returnTo(0)).toEqual(['taken'])
+  await outcome
+})
+
+it('offers no button once the wait has ended', async () => {
+  const ready = Promise.withResolvers<void>()
+  const { controller, settled } = renewal({ ready: ready.promise })
+  await vi.advanceTimersByTimeAsync(1_000)
+  controller.abort(new Error('ended'))
+  await vi.advanceTimersByTimeAsync(0)
+  expect(settled).toHaveBeenCalledOnce()
+  ready.resolve()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(ui.renewal).toBeUndefined()
+})
+
+it('pauses the downloads from the press on, and anew for the code it takes', async () => {
+  const { outcome } = renewal()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(pauseDownloads).not.toHaveBeenCalled()
+  ui.renewal!.press()
+  expect(pauseDownloads).toHaveBeenCalledTimes(1)
+  returnTo(0)
+  expect(pauseDownloads).toHaveBeenCalledTimes(2)
+  await outcome
+})
+
+it('hands on the new code with an age of its own, past a clock that was set back', async () => {
+  const { renewed } = renewal()
+  await vi.advanceTimersByTimeAsync(0)
+  ui.renewal!.press()
+  returnTo(0, { ageMs: 4_000, waitedMs: 1_000 })
+  const code = await renewed
+  expect(code!.age()).toBe(4_000)
+  vi.advanceTimersByTime(6_000)
+  expect(code!.age()).toBe(10_000)
+  vi.setSystemTime(START - 60_000)
+  expect(code!.age()).toBe(7_000)
 })
 
 it('takes the return of the window a press opened, which has no opener', async () => {
@@ -195,6 +252,49 @@ it('ends 200 s after the setup began when no window is open', async () => {
   expect(settled).not.toHaveBeenCalled()
   await vi.advanceTimersByTimeAsync(1)
   expect(settled).toHaveBeenCalledWith(new Error('X did not confirm in time. Please start again.'))
+})
+
+it.each([
+  ['too late', { ageMs: 22_000 }, 'stale'],
+  ['with a denial, a newer window having come back too late', { query: '?denied' }, 'refused'],
+])(
+  'ends 200 s after the setup began when every window came back: %s',
+  async (_name, input, answer) => {
+    const { settled } = renewal()
+    await vi.advanceTimersByTimeAsync(0)
+    ui.renewal!.press()
+    ui.renewal!.press()
+    returnTo(1, { ageMs: 22_000 })
+    expect(returnTo(0, input)).toEqual([answer])
+    await vi.advanceTimersByTimeAsync(159_999)
+    expect(settled).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(settled).toHaveBeenCalledWith(
+      new Error('X did not confirm in time. Please start again.'),
+    )
+  },
+)
+
+it('ends at once when the last open window comes back too late after 200 s', async () => {
+  const { settled } = renewal()
+  await vi.advanceTimersByTimeAsync(0)
+  ui.renewal!.press()
+  await vi.advanceTimersByTimeAsync(170_000)
+  expect(settled).not.toHaveBeenCalled()
+  expect(returnTo(0, { ageMs: 22_000 })).toEqual(['stale'])
+  await vi.advanceTimersByTimeAsync(0)
+  expect(settled).toHaveBeenCalledWith(new Error('X did not confirm in time. Please start again.'))
+})
+
+it('waits past 200 s for an earlier window when the latest comes back too late', async () => {
+  const { outcome } = renewal()
+  await vi.advanceTimersByTimeAsync(0)
+  ui.renewal!.press()
+  ui.renewal!.press()
+  await vi.advanceTimersByTimeAsync(170_000)
+  expect(returnTo(1, { ageMs: 22_000 })).toEqual(['stale'])
+  expect(returnTo(0)).toEqual(['taken'])
+  await expect(outcome).resolves.toBe('code of ?code=b')
 })
 
 it('lets an open window return until 240 s, and offers no other one after 200 s', async () => {

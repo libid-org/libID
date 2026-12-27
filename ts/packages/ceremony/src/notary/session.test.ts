@@ -131,6 +131,17 @@ it('shares one worker, routes overlapping replies per session and keeps it alive
   await expect(notary.prepare(target)).rejects.toThrow()
 })
 
+it('counts a session from its loaded runtime, not from its downloads', async () => {
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(5_000)
+  const notary = new NotaryRuntime('https://notary.test', new AbortController().signal)
+  const ready = notary.prepare(target)
+  clock.mockReturnValue(90_000)
+  ports()[0].postMessage({ type: 'initialized' })
+  ports()[0].postMessage({ type: 'prepared' })
+  expect((await ready).setupStarted).toBe(90_000)
+  clock.mockRestore()
+})
+
 it('posts the exact request once and fails a send to another URL before sending [LIBID-PROVER-017]', async () => {
   const abort = new AbortController()
   const notary = new NotaryRuntime('https://notary.test', abort.signal)

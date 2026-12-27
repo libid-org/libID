@@ -25,6 +25,11 @@ only token request: a code within 3 s of its end is dropped unsent, and
 button that opens the platform again for the same request. The answer returns through
 `/ccdp/v1/prover/renewal`.
 
+The new code gets the link to itself. The button comes once the identity session is set up
+too, and downloads pause from the press until the token request is answered. The last window
+opens 200 s after the token session's setup began, and the wait ends at 240 s. Loading the
+notary runtime does not count.
+
 Validate the return, state and required inputs before credential use. Each
 version declares its return rules (transport, credential field, rejected
 fields, issuer). [One parser](../src/platforms/oauthReturn.ts) decodes every value

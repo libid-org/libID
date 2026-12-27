@@ -154,7 +154,7 @@ Worker. Authorization is an external document, not a CCDP resource.
 | Parameters | <table><tr><th>Name</th><td><code>#oauthQuery</code></td><td><code>#oauthFragment</code></td><td><code>#returnedAt</code></td></tr><tr><th>Values</th><td colspan="3">as Prover's</td></tr></table> |
 | Location and context | CCDP origin; versioned, top-level document in a window that Prover opened; not a ceremony participant |
 | Role | Hands the return of a [renewed authorization](#proveidentity) to the Prover that asked for it, over a same-origin broadcast channel named by the UUID of `state`. It connects to no Application. |
-| Outcome and cleanup | It drops the return once Prover answers, or once the return is 22 seconds old, and then requests closure or says what to do. |
+| Outcome and cleanup | It drops the return once Prover answers, or once the return is 60 seconds old, and then requests closure or says what to do. |
 
 ### Worker `GET /ccdp/worker.{hash}.js`
 

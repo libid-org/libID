@@ -953,6 +953,24 @@ it('continues later downloads once the rest arrive when the pausing window is cl
   expect(resume).toHaveBeenCalledExactlyOnceWith([proof])
 })
 
+it('holds a pause for a minute from the last time its Prover asked', async () => {
+  vi.useFakeTimers()
+  try {
+    const dispatch = start({ clients: { get: async (id: string) => ({ id }) } })
+    pause.mockReturnValue(true)
+    message(dispatch, 'ceremony-pause', 'x/2', 'first')
+    await vi.advanceTimersByTimeAsync(50_000)
+    message(dispatch, 'ceremony-pause', 'x/2', 'first')
+    await vi.advanceTimersByTimeAsync(59_999)
+    expect(resume).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(resume).toHaveBeenCalledExactlyOnceWith([proof])
+    expect(vi.getTimerCount()).toBe(0)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 it('keeps overlapping Provers paused independently and expires a lost release [LIBID-BROWSER-029]', async () => {
   vi.useFakeTimers()
   try {

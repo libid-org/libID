@@ -1,16 +1,13 @@
+import { SHORT_CODE_SECONDS } from '../../platforms/notarized/profile.js'
 import { readRenewal, readRenewalState } from '../navigation.js'
 import { messages } from '../uiMessages.js'
-import {
-  ageOf,
-  isRenewalAnswer,
-  openRenewalChannel,
-  RENEWED_RETURN_MS,
-  type RenewalAnswer,
-} from './renewalChannel.js'
+import { ageOf, isRenewalAnswer, openRenewalChannel, type RenewalAnswer } from './renewalChannel.js'
 import { adoptShell, failView } from './ui.js'
 
-/** A tab that slept hears nothing, so the return is offered again until it is too old. */
+/** A tab that slept hears nothing, so the return is offered again. */
 const OFFER_EVERY_MS = 1_000
+/** No code that Prover renews lives longer. Prover judges by the platform's own lifetime. */
+const LAST_OFFER_AGE_MS = SHORT_CODE_SECONDS * 1000
 /** Offers without an answer before the page asks the person to go back to the other tab. */
 const QUIET_OFFERS = 2
 
@@ -41,7 +38,7 @@ export function startRenewal(fragment: string): void {
     const send = () => {
       if (ended) return
       const waitedMs = performance.now()
-      if (ageOf({ ...input, waitedMs }) >= RENEWED_RETURN_MS) return end('stale')
+      if (ageOf({ ...input, waitedMs }) >= LAST_OFFER_AGE_MS) return end('stale')
       channel.postMessage({ type: 'renewed-return', ...input, waitedMs })
       if (++offers > QUIET_OFFERS) shell.label.textContent = messages.renewalUnanswered
     }

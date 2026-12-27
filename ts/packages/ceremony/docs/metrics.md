@@ -144,18 +144,25 @@ When a platform answers a notarized token or identity request with anything but 
 - `operation`: `token-fetch` or `identity-fetch`.
 - `status`: the HTTP status the platform sent.
 - `error`: its OAuth `error` code, when it sent one.
-- `prover-ms`: how long the Prover document had run, a lower bound on how long the
-  authorization code waited; not of a renewed code, which is younger than the page.
+- `prover-ms`: how long the Prover document had run.
 - `reason`: `authorization-expired` when the token request's refusal is the platform's own
   answer to an expired code (its status, `error` and, where declared, description, as
-  measured and declared in its `provider.ts`) and `prover-ms` is at least the code's
-  measured lifetime. Never from timing alone, and never for a renewed code. Its failure
+  measured and declared in its `provider.ts`) and the code it answers, first or renewed,
+  is at least as old as its measured lifetime. Never from timing alone. Its failure
   text then says the sign-in expired while the connection set up the proof, and the
   Client's `CeremonyError` carries `reason: 'authorization-expired'`.
 
 The failure text keeps the platform's status line and body, with the code, code
 verifier, client credential and bearer the request carried removed. It is display
 text and stays out of telemetry; the event's attributes are what to export.
+
+### Token requests
+
+`token-request` marks the moment the Prover sends its one token request:
+
+- `code-age-ms`: the age of the code it carries. It counts from the Callback's start where the
+  Callback said when that was, else from the Prover document's, a lower bound.
+- `renewed`: whether the code came from a renewed authorization.
 
 ### Renewed authorizations
 
