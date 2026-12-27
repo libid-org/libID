@@ -153,7 +153,7 @@ describe.each(supportedPlatforms)('%s OAuth return', (platformId) => {
     oauthReturn = samples.accepted.oauthReturn,
   ) =>
     acceptReturn(platformId, 1, proveIdentity(platformId, request), {
-      ceremonyId: CEREMONY_ID,
+      state: oauthState(CEREMONY_ID),
       oauthReturn,
     })
   const accept = (oauthReturn: OAuthReturn) => admit({}, oauthReturn)?.credential ?? null
@@ -285,7 +285,7 @@ describe.each(supportedPlatforms)('%s OAuth return', (platformId) => {
     delete request.clientCredential
     const missing = () =>
       acceptReturn(platformId, 1, request, {
-        ceremonyId: CEREMONY_ID,
+        state: oauthState(CEREMONY_ID),
         oauthReturn: samples.accepted.oauthReturn,
       })
     if (platforms[platformId].requiresClientCredential) {

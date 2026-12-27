@@ -18,6 +18,7 @@ import {
   ceremonyFor,
   commonVersions,
   isPlatformId,
+  type PlatformCeremonyVersion,
   platforms,
   supportedPlatforms,
 } from '../index.js'
@@ -91,9 +92,28 @@ describe.each(supportedPlatforms)('%s catalog contract', (platformId) => {
       'events',
       'pkce',
       'progressWeights',
+      ...(platformId === 'x' ? ['renewal'] : []),
       'returnRules',
       'tokenFirst',
     ])
+  })
+
+  it('asks again for the same request, its state alone changed, exactly where a code dies within a minute', () => {
+    const { renewal }: PlatformCeremonyVersion = ceremony
+    expect(renewal?.codeLifetimeSeconds).toBe(platformId === 'x' ? 25 : undefined)
+    if (!renewal) return
+    const input = {
+      clientId: fixture.config.clientId,
+      redirectUri: 'https://bridge.test/auth/callback',
+      codeChallenge: 'A'.repeat(43),
+    }
+    const authorizationDigest = new Uint8Array(AUTHORIZATION_DIGEST_BYTES)
+    const again = new URL(renewal.buildAuthorizationUrl({ ...input, state: 'second' }))
+    expect(again.searchParams.get('state')).toBe('second')
+    again.searchParams.set('state', 'first')
+    expect(String(again)).toBe(
+      ceremony.buildAuthorizationUrl({ ...input, authorizationDigest, state: 'first' }),
+    )
   })
 
   it('requests exactly its authorization endpoint and fields, in order, with the digest binding [TEST-PLAT-12]', () => {

@@ -21,6 +21,8 @@ interface FakeElement {
   addEventListener(type: string, listener: () => void): void
   append(...nodes: FakeElement[]): void
   after(...nodes: FakeElement[]): void
+  prepend(...nodes: FakeElement[]): void
+  replaceWith(node: FakeElement): void
   replaceChildren(...nodes: FakeElement[]): void
   remove(): void
   querySelector(selector: string): FakeElement | null
@@ -55,6 +57,14 @@ function element(
       const siblings = el.parent!.children
       for (const node of nodes) node.parent = el.parent
       siblings.splice(siblings.indexOf(el) + 1, 0, ...nodes)
+    },
+    prepend(...nodes) {
+      for (const node of nodes) node.parent = el
+      el.children.unshift(...nodes)
+    },
+    replaceWith(node) {
+      el.after(node)
+      el.parent!.children = el.parent!.children.filter((child) => child !== el)
     },
     replaceChildren(...nodes) {
       for (const node of nodes) node.parent = el
@@ -187,6 +197,45 @@ it.each([
     expect(close).toHaveBeenCalledOnce()
   },
 )
+
+it('puts the renewal button in the place of the bar, and the bar back when it ends', () => {
+  const root = element('main')
+  const label = element('p', { role: 'status' }, messages.notarization)
+  const bar = element('progress')
+  root.append(label, bar)
+  stubDocument(root)
+  const feed = new EventFeed()
+  const view = eventView(feed)
+  const press = vi.fn()
+  const offer = view.offerRenewal('X', 'app.test', press)
+  const needed =
+    'Your connection took longer than X allows. Everything is ready: X only has to confirm once more, for app.test.'
+  expect(label.textContent).toBe(needed)
+  const [, button] = root.children
+  expect(button).toMatchObject({ tag: 'button', textContent: 'Continue with X' })
+  expect(root.children).not.toContain(bar)
+  button.listeners.click()
+  expect(press).toHaveBeenCalledOnce()
+  offer.blocked()
+  expect(label.textContent).toBe("Your browser blocked X's window. Allow it, then press again.")
+  offer.opened()
+  expect(label.textContent).toBe(needed)
+  offer.close()
+  expect(button.removed).toBe(true)
+  expect(label.textContent).toBe(
+    'Confirm in the X window that is open. If you closed it, please start again.',
+  )
+  offer.end()
+  expect(button.removed).toBe(true)
+  expect(root.children[1]).toBe(bar)
+  expect(label.textContent).toBe(messages.notarization)
+  // Ended by a failure, the page keeps the failure's text and shows no bar again.
+  const last = view.offerRenewal('X', 'app.test', press)
+  feed.emit({ status: 'failed', event: 'token-fetch', message: 'Lost.', timestamp: 1 })
+  last.end()
+  expect(label.textContent).toBe('Lost. Return to your application.')
+  expect(root.children).not.toContain(bar)
+})
 
 it('offers no close while a run proves or once it has delivered [TEST-CCDP-08A] [LIBID-BROWSER-033]', async () => {
   const root = element('main')

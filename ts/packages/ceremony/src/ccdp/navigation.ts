@@ -19,6 +19,16 @@ export function readOAuthState(state: string): { ccdpVersion: string; ceremonyId
   return match && isCeremonyId(match[2]) ? { ccdpVersion: match[1], ceremonyId: match[2] } : null
 }
 
+/** The state of a renewed authorization: a value of its own that names no ceremony. */
+export const renewalState = (value: string) => `v${CCDP_VERSION}.renew.${value}`
+
+/** The value of a renewed authorization's state, or null for any other state. */
+export function readRenewalState(state: string): string | null {
+  const prefix = renewalState('')
+  const value = state.slice(prefix.length)
+  return state.startsWith(prefix) && isCeremonyId(value) ? value : null
+}
+
 function fields<K extends string, O extends string = never>(
   fragment: string,
   keys: readonly K[],
@@ -61,6 +71,11 @@ export function readPrefetch(fragment: string) {
   return { ceremonyId, platformId, platformCeremonyVersion: Number(version) }
 }
 
+const isTime = (value: string) => /^[1-9][0-9]*$/.test(value) && Number.isSafeInteger(Number(value))
+
+const isReturn = ({ query, fragment }: OAuthReturn) =>
+  (query === '' || query.startsWith('?')) && (fragment === '' || fragment.startsWith('#'))
+
 export function proverFragment(
   ceremonyId: string,
   applicationOrigin: string,
@@ -79,21 +94,45 @@ export function readProver(fragment: string) {
     ceremonyId,
     applicationOrigin,
     oauthQuery: query,
-    oauthFragment: hash,
+    oauthFragment,
     returnedAt,
   } = fields(
     fragment,
     ['ceremonyId', 'applicationOrigin', 'oauthQuery', 'oauthFragment'],
     ['returnedAt'],
   )
+  const oauthReturn = { query, fragment: oauthFragment }
   if (
     !isCeremonyId(ceremonyId) ||
     !isOrigin(applicationOrigin) ||
-    (query !== '' && !query.startsWith('?')) ||
-    (hash !== '' && !hash.startsWith('#')) ||
-    (returnedAt !== undefined &&
-      !(/^[1-9][0-9]*$/.test(returnedAt) && Number.isSafeInteger(Number(returnedAt))))
+    !isReturn(oauthReturn) ||
+    (returnedAt !== undefined && !isTime(returnedAt))
   )
     throw new TypeError('Invalid Prover input')
-  return { ceremonyId, applicationOrigin, oauthReturn: { query, fragment: hash } }
+  return {
+    ceremonyId,
+    applicationOrigin,
+    oauthReturn,
+    /** When Callback began, in Unix milliseconds; only a Callback that handles a renewed return says. */
+    ...(returnedAt !== undefined && { returnedAt: Number(returnedAt) }),
+  }
+}
+
+export function renewalFragment(input: OAuthReturn, returnedAt: number): URLSearchParams {
+  return new URLSearchParams({
+    oauthQuery: input.query,
+    oauthFragment: input.fragment,
+    returnedAt: String(returnedAt),
+  })
+}
+
+export function readRenewal(fragment: string) {
+  const {
+    oauthQuery: query,
+    oauthFragment,
+    returnedAt,
+  } = fields(fragment, ['oauthQuery', 'oauthFragment', 'returnedAt'])
+  const oauthReturn = { query, fragment: oauthFragment }
+  if (!isReturn(oauthReturn) || !isTime(returnedAt)) throw new TypeError('Invalid renewal input')
+  return { oauthReturn, returnedAt: Number(returnedAt) }
 }

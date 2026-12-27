@@ -22,13 +22,21 @@ import {
   now,
   type OperationEvent,
 } from '../../events.js'
-import { ceremonyFor } from '../../platforms/index.js'
+import { deriveCodeChallenge } from '../../platforms/authorization.js'
+import type { CodeRenewal } from '../../platforms/context.js'
+import {
+  ceremonyFor,
+  type PlatformCeremonyVersion,
+  type PlatformId,
+  type SupportedCeremonyVersion,
+} from '../../platforms/index.js'
 import { acceptReturn } from '../../platforms/oauthReturn.js'
 import { type ProverResult, proverFor } from '../../platforms/provers.js'
 import { ccdpError, endError, reportFailure } from '../failure.js'
 import { EventMessage, IdentityProof, ProveIdentity } from '../index.js'
-import { readProver } from '../navigation.js'
+import { oauthState, readProver } from '../navigation.js'
 import { messages, popupErrorMessages } from '../uiMessages.js'
+import { isTooOld, renewAuthorization } from './renewAuthorization.js'
 import { loadTiming } from './timing.js'
 import { eventView, failView } from './ui.js'
 
@@ -140,14 +148,20 @@ class ProverDocument {
     const { input } = this.state
     this.state = { phase: 'proving' }
     // Every prover starts from an admitted return, before loading it or using the network.
-    const accepted = acceptReturn(prover.platformId, prover.version, request, input)
+    const accepted = acceptReturn(prover.platformId, prover.version, request, {
+      state: oauthState(input.ceremonyId),
+      oauthReturn: input.oauthReturn,
+    })
     if (accepted === null) return this.deny()
     const profile = profileKey(prover.platformId, prover.version)
     void this.observeDownloads(profile)
-    // Once per run, and no pause after it: a late call could act on the next run in the same Worker.
+    // Once per pause, and no pause after the run: nothing would release it.
     let released = false
+    let over = false
     const pause = () => {
-      if (!released) pauseDownloads(profile)
+      if (over) return
+      released = false
+      pauseDownloads(profile)
     }
     const release = () => {
       if (!released) releaseDownloads(profile)
@@ -161,16 +175,70 @@ class ProverDocument {
     }
     const module = await prover.load()
     this.signal.throwIfAborted()
-    const result = await module.prove({
-      request,
-      ...accepted,
-      tokenFirst,
-      signal: this.signal,
-      emit: (event) => this.emit(event),
-      pauseDownloads: pause,
-      releaseDownloads: release,
-    })
-    await this.deliver(result)
+    // A wrong wall clock can make the code older than it is, never younger than this page.
+    const { returnedAt = Infinity } = input
+    const credentialAge = () => Math.max(Date.now() - returnedAt, performance.now())
+    try {
+      const result = await module.prove({
+        request,
+        ...accepted,
+        credentialAge,
+        tokenFirst,
+        renewal: this.renewalOf(prover.platformId, prover.version, request, input, {
+          age: credentialAge,
+          pauseDownloads: pause,
+        }),
+        signal: this.signal,
+        emit: (event) => this.emit(event),
+        pauseDownloads: pause,
+        releaseDownloads: release,
+      })
+      await this.deliver(result)
+    } finally {
+      over = true
+    }
+  }
+
+  /** Null where the platform's codes live long, or its Callback handles no renewed return. */
+  private renewalOf<P extends PlatformId>(
+    platformId: P,
+    version: SupportedCeremonyVersion<P>,
+    request: ProveIdentity,
+    { returnedAt, applicationOrigin }: ReturnType<typeof readProver>,
+    run: { age(): number; pauseDownloads(): void },
+  ): CodeRenewal | null {
+    const { renewal }: PlatformCeremonyVersion = ceremonyFor(platformId, version)
+    const { clientId, redirectUri, codeVerifier } = request
+    if (!renewal || returnedAt === undefined || codeVerifier === null) return null
+    const lifetimeMs = renewal.codeLifetimeSeconds * 1000
+    return {
+      needed: () => isTooOld(run.age(), lifetimeMs),
+      renew: async (options) => {
+        const code = await renewAuthorization({
+          ...options,
+          ...run,
+          platform: messages.platformNames[platformId],
+          site: new URL(applicationOrigin).host,
+          lifetimeMs,
+          view: this.ui,
+          authorizationUrl: (state) =>
+            renewal.buildAuthorizationUrl({
+              clientId,
+              redirectUri,
+              state,
+              codeChallenge: deriveCodeChallenge(codeVerifier),
+            }),
+          accept: (oauthReturn, state) =>
+            acceptReturn(platformId, version, request, { state, oauthReturn })?.credential ?? null,
+        })
+        if (code === null) {
+          this.deny()
+          this.signal.throwIfAborted()
+          throw new Error(messages.authorizationDeclined)
+        }
+        return code
+      },
+    }
   }
 
   /**

@@ -21,6 +21,8 @@ export interface RevealResult {
 }
 
 export interface NotarySession {
+  /** When setup began, the runtime loaded, on the `performance.now` clock. */
+  readonly setupStarted: number
   /** Send once after setup. */
   send(request: ExactHttpRequest): Promise<Transcript>
   /** Reveal once after send; proof preparation may use openings before attestation completes. */
@@ -98,6 +100,7 @@ interface Waiter {
 class Session implements NotarySession {
   /** `busy` covers an in-flight prepare or send, failing as the fetch; `revealing` as the attestation. */
   private phase: 'busy' | 'prepared' | 'sent' | 'revealing' | 'ended' = 'busy'
+  setupStarted = Infinity
   private readonly channel = new MessageChannel()
   /** Replies currently awaited, oldest first; any other reply fails the session. */
   private readonly pending: Waiter[] = []
@@ -154,6 +157,7 @@ class Session implements NotarySession {
         [this.channel.port2],
       )
       await initialized
+      this.setupStarted = performance.now()
       const { setup: event, emit } = this.events ?? {}
       if (event && emit) emit({ event, phase: 'started', timestamp: now() })
       const { attributes } = await prepared
