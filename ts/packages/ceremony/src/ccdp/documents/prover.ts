@@ -34,7 +34,8 @@ import { acceptReturn } from '../../platforms/oauthReturn.js'
 import { type ProverResult, proverFor } from '../../platforms/provers.js'
 import { ccdpError, endError, reportFailure } from '../failure.js'
 import { EventMessage, IdentityProof, ProveIdentity } from '../index.js'
-import { oauthState, readProver } from '../navigation.js'
+import { type CeremonyId, oauthState, readProver } from '../navigation.js'
+import { takeOpener } from '../openerNote.js'
 import { messages, popupErrorMessages } from '../uiMessages.js'
 import { isTooOld, renewAuthorization } from './renewAuthorization.js'
 import { loadTiming } from './timing.js'
@@ -75,6 +76,7 @@ class ProverDocument {
   private readonly ui = eventView(this.feed)
   private readonly controller = new AbortController()
   private state: ProverState
+  private readonly ceremonyId: CeremonyId
 
   constructor(
     private readonly connection: PopupConnection<Message>,
@@ -83,6 +85,7 @@ class ProverDocument {
     private readonly entered: number,
   ) {
     this.state = { phase: 'connecting', input }
+    this.ceremonyId = input.ceremonyId
   }
 
   /** Aborted once the run ends, retiring the work it started. */
@@ -334,5 +337,7 @@ class ProverDocument {
     this.state = { phase: 'ended' }
     this.ui.stop()
     this.controller.abort()
+    // This page has its opener: nothing needs the way back any more.
+    takeOpener(this.ceremonyId)
   }
 }

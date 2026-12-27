@@ -146,12 +146,14 @@ class CallbackDocument {
   }
 
   /**
-   * Moves to the CCDP page that shows this same failure under a path naming the cause and nothing
-   * else. The OAuth return is gone by now, and this document sends no Referer.
+   * Moves to the CCDP page that shows this same failure under a path naming the cause. Without an
+   * opener the fragment names the ceremony, by which that page finds the way back. The OAuth
+   * return is gone by now, and this document sends no Referer.
    */
   private showOpenerCause(cause: OpenerCause): void {
     try {
-      location.replace(this.ccdpOrigin + openerCausePath(cause))
+      const ceremony = cause === 'no-opener' ? `#${this.id}` : ''
+      location.replace(this.ccdpOrigin + openerCausePath(cause) + ceremony)
     } catch {
       // The failure stays drawn here and closes like any other.
       window.close()

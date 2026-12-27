@@ -618,6 +618,22 @@ it.each([
   expect(ui.events.some((e) => 'event' in e && e.event === event)).toBe(!core)
 })
 
+it.each(['delivers', 'fails'])(
+  'drops the note of its opener when the run %s [LIBID-BROWSER-036]',
+  async (end) => {
+    const removeItem = vi.fn()
+    vi.stubGlobal('localStorage', Object.create({ getItem: () => null, removeItem }))
+    if (end === 'fails') prove.mockRejectedValueOnce(new Error('proof failed'))
+    await startProver(proverInput('github'))
+    expect(removeItem).not.toHaveBeenCalled()
+    connection.receive(proveIdentity('github'))
+    await vi.waitFor(() =>
+      expect(removeItem).toHaveBeenCalledExactlyOnceWith(`libid-ccdp/opener/${CEREMONY_ID}`),
+    )
+    expect(sentTypes()).toContain(end === 'fails' ? 'ceremony-failed' : 'identity-proof')
+  },
+)
+
 it("releases the profile's held downloads once per run, however often the prover asks [LIBID-BROWSER-029]", async () => {
   prove.mockImplementationOnce(async (context) => {
     context.releaseDownloads()

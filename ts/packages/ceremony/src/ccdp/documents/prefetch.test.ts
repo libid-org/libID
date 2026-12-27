@@ -272,6 +272,34 @@ it('aborts worker registration, prefetch dispatch and journal drain when the con
   expect(journalSignal.aborted).toBe(true)
 })
 
+it.each(['kept', 'refused'])(
+  'notes the authenticated opener once it is done, and runs on when the note is %s [TEST-CCDP-03C] [LIBID-BROWSER-036]',
+  async (storage) => {
+    let sentBefore = 0
+    const setItem = vi.fn(() => {
+      sentBefore = connection.sent.length
+      if (storage === 'refused') throw new DOMException('full', 'QuotaExceededError')
+    })
+    vi.stubGlobal(
+      'localStorage',
+      Object.create({ setItem, getItem: () => null, removeItem: () => {} }),
+    )
+    connection = fakeConnection({ peerOrigin: 'https://app.test', ready: 'pending' })
+    const run = startPrefetch(fragment())
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(setItem).not.toHaveBeenCalled()
+    connection.settle()
+    await run
+    expect(setItem).toHaveBeenCalledExactlyOnceWith(
+      `libid-ccdp/opener/${CEREMONY_ID}`,
+      expect.stringMatching(/^{"origin":"https:\/\/app\.test","at":[0-9]+}$/),
+    )
+    expect(sentBefore).toBe(1)
+    expect(connection.sent).toMatchObject([{ event: 'prefetch-dispatch', phase: 'finished' }])
+    expect(ui.failures).toEqual([])
+  },
+)
+
 it('unwraps a @libid/popup continuity envelope before parsing Prefetch fields', async () => {
   const token = 'a'.repeat(64)
   const wrapped = `#!libid-popup-claim=${token}&${fragment('github')}`
