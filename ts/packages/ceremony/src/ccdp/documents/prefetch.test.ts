@@ -273,9 +273,11 @@ it('aborts worker registration, prefetch dispatch and journal drain when the con
 })
 
 it.each(['kept', 'refused'])(
-  'notes the authenticated opener once connected, and runs on when the note is %s [TEST-CCDP-03C] [LIBID-BROWSER-036]',
+  'notes the authenticated opener once it is done, and runs on when the note is %s [TEST-CCDP-03C] [LIBID-BROWSER-036]',
   async (storage) => {
+    let sentBefore = 0
     const setItem = vi.fn(() => {
+      sentBefore = connection.sent.length
       if (storage === 'refused') throw new DOMException('full', 'QuotaExceededError')
     })
     vi.stubGlobal(
@@ -292,6 +294,7 @@ it.each(['kept', 'refused'])(
       `libid-ccdp/opener/${CEREMONY_ID}`,
       expect.stringMatching(/^{"origin":"https:\/\/app\.test","at":[0-9]+}$/),
     )
+    expect(sentBefore).toBe(1)
     expect(connection.sent).toMatchObject([{ event: 'prefetch-dispatch', phase: 'finished' }])
     expect(ui.failures).toEqual([])
   },

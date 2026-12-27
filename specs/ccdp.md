@@ -118,7 +118,7 @@ Worker. Authorization is an external document, not a CCDP resource.
 |---|---|
 | Parameters | <table><tr><th>Name</th><td><code>#ceremonyId</code></td><td><code>#platformId</code></td><td><code>#ceremonyVersion</code></td></tr><tr><th>Values</th><td>lowercase UUIDv4</td><td>exact identifier from the selected platform profile</td><td>unsigned 16-bit platform ceremony version</td></tr></table> |
 | Location and context | CCDP origin; versioned, top-level, and non-isolated ceremony-popup document |
-| Role | Starts the selected profile's fetches before the Application continues through [Prefetch to Authorization](#1-prefetch-to-authorization). It receives no authorization URL, OAuth return, or proof input. Once connected, it notes the opener's authenticated origin for a Callback that returns without its opener ([REQ-CCDP-03C](#popup-and-fragment-model)). |
+| Role | Starts the selected profile's fetches before the Application continues through [Prefetch to Authorization](#1-prefetch-to-authorization). It receives no authorization URL, OAuth return, or proof input. Once it has acknowledged dispatch, it notes the opener's authenticated origin for a Callback that returns without its opener ([REQ-CCDP-03C](#popup-and-fragment-model)). |
 
 ### Authorization `GET platformAuthorizationUrl`
 
@@ -250,8 +250,9 @@ as well.
 - REQ-CCDP-03C (upholds SP-CCDP-01): Prefetch MUST take the origin of an opener
   note only from its authenticated connection. The note is stored at the CCDP
   origin and holds that origin and the time, under the ceremony ID. A second
-  origin with the same ID MUST NOT replace it. A ceremony continues without a
-  note when storage is unavailable.
+  origin with the same ID MUST NOT replace it. Prover removes the note of its
+  ceremony when its run ends. A ceremony continues without a note when storage
+  is unavailable.
 - REQ-CCDP-03D (upholds SP-CCDP-01): The opener-cause page MUST clear its
   fragment, remove the opener note of that ceremony and request closure of its
   window, in this order. If the browser refuses the closure and the note is
@@ -1073,8 +1074,9 @@ cryptographic properties delegated to the common and platform specifications.
   return. The fragment is the ceremony ID with no opener, and empty otherwise.
   Every other Callback failure stays on Callback.
 - TEST-CCDP-03C (exercises REQ-CCDP-03C, REQ-CCDP-03D):
-  Prefetch notes the authenticated opener after connecting, and completes when
-  storage throws. A second origin with the same ceremony ID leaves the note.
+  Prefetch notes the authenticated opener after acknowledging dispatch, and
+  completes when storage throws. Prover removes the note when its run ends. A
+  second origin with the same ceremony ID leaves the note.
   When the window closes, the opener-cause page navigates nowhere and the note
   is gone. When the browser refuses the closure, the page opens the noted
   origin with the fixed fragment. An unknown ID, the same ID a second time, a

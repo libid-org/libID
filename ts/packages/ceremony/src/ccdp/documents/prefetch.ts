@@ -32,8 +32,6 @@ export async function startPrefetch(fragment: string): Promise<void> {
     await connection.ready
     controller.signal.throwIfAborted()
     const connected = performance.now()
-    // The provider's page can come back after the browser discarded the opener.
-    noteOpener(input.ceremonyId, connection.peerOrigin)
     // Registered only now, after the connection's registration lookup: Firefox can build this
     // document's registration from a lookup answered before the new Worker installs, and if
     // that Worker's claim arrives first, the Worker stays redundant here though active.
@@ -77,6 +75,9 @@ export async function startPrefetch(fragment: string): Promise<void> {
       },
     }
     connection.send(ready)
+    // The provider's page can come back after the browser discarded the opener. Only now: the first
+    // touch of localStorage loads it, and no navigation takes this page before its script ends.
+    noteOpener(input.ceremonyId, connection.peerOrigin)
     return
   } catch (error) {
     const failure = ccdpError(error, 'prefetch-dispatch')

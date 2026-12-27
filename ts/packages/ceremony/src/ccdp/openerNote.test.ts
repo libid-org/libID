@@ -84,6 +84,14 @@ it.each([
   expect(Object.keys(localStorage)).toEqual([key(2)])
 })
 
+it('sweeps the old notes of other ceremonies as it takes one [LIBID-BROWSER-036]', () => {
+  noteOpener(ceremony(1), 'https://app.test')
+  vi.advanceTimersByTime(minutes(10) + 1)
+  localStorage.setItem(key(2), JSON.stringify({ origin: 'https://app.test', at: Date.now() }))
+  expect(takeOpener(ceremony(3))).toBeNull()
+  expect(Object.keys(localStorage)).toEqual([key(2)])
+})
+
 it('keeps the eight newest notes and touches no other key [LIBID-BROWSER-036]', () => {
   localStorage.setItem('other', 'kept')
   for (let n = 1; n <= 9; n++) {

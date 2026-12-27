@@ -27,6 +27,18 @@ function readNote(key: string): OpenerNote | null {
   }
 }
 
+/** The notes that are still good; all others go. */
+function sweep(): { key: string; at: number }[] {
+  const live: { key: string; at: number }[] = []
+  for (const key of Object.keys(localStorage)) {
+    if (!key.startsWith(KEY_PREFIX)) continue
+    const note = readNote(key)
+    if (note) live.push({ key, at: note.at })
+    else localStorage.removeItem(key)
+  }
+  return live
+}
+
 /**
  * Note the authenticated origin that opened a ceremony. The first origin stays: a second one with
  * the same ID changes nothing. Storage that is off or full changes nothing for the ceremony.
@@ -34,13 +46,7 @@ function readNote(key: string): OpenerNote | null {
 export function noteOpener(ceremonyId: CeremonyId, origin: unknown): void {
   if (!isOrigin(origin)) return
   try {
-    const live: { key: string; at: number }[] = []
-    for (const key of Object.keys(localStorage)) {
-      if (!key.startsWith(KEY_PREFIX)) continue
-      const note = readNote(key)
-      if (note) live.push({ key, at: note.at })
-      else localStorage.removeItem(key)
-    }
+    const live = sweep()
     const key = KEY_PREFIX + ceremonyId
     if (live.some((note) => note.key === key)) return
     live.sort((a, b) => b.at - a.at)
@@ -57,6 +63,7 @@ export function takeOpener(ceremonyId: CeremonyId): string | null {
   const note = readNote(key)
   try {
     localStorage.removeItem(key)
+    sweep()
   } catch {
     return null
   }
