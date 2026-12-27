@@ -1,0 +1,26 @@
+(* ============================================================================
+ * libID 1A Observational Equivalence 3 (ProVerif 2.05):
+ * Independent-Blinder Commitment Unlinkability (REQ-COMMON-44)
+ *
+ * Independent single-relationship biprocess:
+ *   Without a published linking proof, two commitments to the same bearer
+ *   using fresh independent blinders (r1 != r2) are indistinguishable from
+ *   commitments to two unrelated bearers (conditioned on equal public range
+ *   length `LEN_BEARER`).
+ *   Directly negatively controlled by `ceremony_shared_blinder_negative.pv`.
+ * ============================================================================ *)
+
+free net : channel.
+
+const LEN_BEARER : bitstring.
+
+fun commit(bitstring, bitstring) : bitstring.
+
+process
+  new b_same  : bitstring;
+  new b_diff1 : bitstring;
+  new b_diff2 : bitstring;
+  new r1 : bitstring;
+  new r2 : bitstring;
+  out(net, ((LEN_BEARER, commit(choice[b_same, b_diff1], r1)),
+            (LEN_BEARER, commit(choice[b_same, b_diff2], r2))))

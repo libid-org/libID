@@ -119,7 +119,9 @@ it('ends a prepared session whose connection closes before its request', async (
   await expect.poll(() => port.replied('error')).toBe(true)
   expect(port.postMessage).toHaveBeenLastCalledWith({
     type: 'error',
-    message: 'Notary WebSocket closed (notary connection closed: 1006)',
+    message: expect.stringMatching(
+      /^Notary WebSocket closed \(notary connection closed: 1006 silent [\d.]+ s\)$/,
+    ),
   })
 })
 
@@ -749,7 +751,7 @@ it.each([
     await expect.poll(() => w.b.replied('error')).toBe(true)
     expect(w.b.postMessage).toHaveBeenLastCalledWith({
       type: 'error',
-      message: 'unexpected end of file (notary connection closed: 1006)',
+      message: 'unexpected end of file (notary connection closed: 1006 silent 0.0 s)',
     })
   },
 )

@@ -13,6 +13,39 @@ in the application. It returns the ordinary popup connection for application
 composition. The application creates the window. CCDP documents also
 [request closure](#closure-and-retries) when their work ends.
 
+### The warm frame
+
+Once both reads succeed and a platform is enabled, the client frames
+`/ccdp/warm.html`, a blank page of the CCDP origin, in your page. The frame is one inert, transparent pixel, added
+after the page's `load` event and loaded without a referrer. The page has no
+script.
+
+The popup keeps its opener, so Chromium and Firefox open Prefetch in the process
+the frame started. Browser extensions, wallets above all, have already set up
+the scripts they inject into every page there. Without the frame, a wallet
+extension can hold Prefetch for most of a second on a slow computer. With it,
+that wait drops to about a third when the person starts within half a minute;
+Chromium sheds some of the process's compiled extension code as it idles, so
+after two minutes the frame saves about 30% of the extension's work.
+
+WebKit (Safari and every iOS browser) gives no site its own process, so it gets
+no frame. Neither do browsers built into another app (`PopupWindow.embedded`).
+Android Chromium gets it as desktop Chromium does, unmeasured on devices.
+
+The frame goes when Prefetch is ready and does not come back. It leaves five
+minutes after the client was ready. All clients of one CCDP origin share it. It
+costs one more renderer process while it lives: about 10 MB without
+extensions, 30 to 45 MB with wallet extensions, which inject into it too. There
+is no option to turn it off.
+
+Page code that counts frames, through `window.length` or `iframe` elements,
+sees it. If your Content-Security-Policy restricts frames, list the CCDP origin
+in `frame-src`. A refused frame costs the head start and logs a console error
+each time a client is prepared, plus a violation report under a reporting CSP.
+A page that sends Cross-Origin-Embedder-Policy refuses it too. Your
+Distribution must serve `/ccdp/warm.html` before you update to a package that
+frames it.
+
 ## Launch a ceremony
 
 This example connects an existing anchor and status element. Call it during

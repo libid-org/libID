@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { posted, stubWorkerScope } from '../testing/workers.js'
@@ -13,6 +14,9 @@ const mocks = vi.hoisted(() => ({
   destroy: vi.fn(),
   stored: vi.fn(),
   store: vi.fn(),
+  forget: vi.fn(),
+  /** The pins of decompressed points, by count. */
+  pins: {} as Record<number, string>,
   srsInit: vi.fn(),
 }))
 
@@ -31,10 +35,21 @@ vi.mock('@aztec-foundation/bb.js', () => ({
   Barretenberg: { new: mocks.create },
 }))
 
-vi.mock('idb-keyval', () => ({ get: mocks.stored, set: mocks.store }))
+vi.mock('idb-keyval', () => ({ get: mocks.stored, set: mocks.store, del: mocks.forget }))
+
+vi.mock('./parameters.js', async (original) => ({
+  ...(await original<typeof import('./parameters.js')>()),
+  DECOMPRESSED_G1_SHA256: mocks.pins,
+}))
 
 const g1 = Uint8Array.of(1)
 const g2 = Uint8Array.of(2)
+
+const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
+
+/** Decompressed points of twice the preload's size, whose leading half is pinned. */
+const points = new Uint8Array(2 ** 18 * 64).map((_, i) => i % 251)
+mocks.pins[2 ** 17] = sha256(points.subarray(0, 2 ** 17 * 64))
 
 /** Requests that fail: with a network error to throw, or a refused response. */
 const failing = new Map<string, Error | Response>()
@@ -60,8 +75,8 @@ const preload = {
   abiUrl: '/abi.wasm',
   wasmPath: '/bb.wasm',
   srsPoints: 2 ** 17,
-  g1Url: 'https://ccdp.test/crs/g1_compressed.dat',
-  g2Url: 'https://ccdp.test/crs/g2.dat',
+  g1Url: `https://ccdp.test/ccdp/assets/crs/${sha256(g1)}/g1_compressed.dat`,
+  g2Url: `https://ccdp.test/ccdp/assets/crs/${sha256(g2)}/g2.dat`,
 }
 
 /** Whether `url` was fetched. */
@@ -83,7 +98,7 @@ async function worker(
   const request = vi.fn(async (url: string) => {
     const failure = failing.get(url)
     if (failure instanceof Error) throw failure
-    if (failure) return failure
+    if (failure) return failure.clone()
     if (url === preload.g1Url) return new Response(g1)
     if (url === preload.g2Url) return new Response(g2)
     if (url.endsWith('/vk')) return key
@@ -91,7 +106,10 @@ async function worker(
       JSON.stringify({ bytecode: gzipSync(Uint8Array.of(1, 2, 3)).toString('base64') }),
     )
   })
-  const scope = stubWorkerScope({ crossOriginIsolated: isolated })
+  const scope = stubWorkerScope({
+    crossOriginIsolated: isolated,
+    location: { origin: 'https://ccdp.test' },
+  })
   vi.stubGlobal('fetch', request)
   mocks.create.mockImplementation(async () => {
     await mocks.initialize()
@@ -100,6 +118,7 @@ async function worker(
   mocks.load.mockRejectedValue(new Error('missing assignment for witness index 0'))
   mocks.stored.mockResolvedValue(undefined)
   mocks.store.mockResolvedValue(undefined)
+  mocks.forget.mockResolvedValue(undefined)
   mocks.srsInit.mockResolvedValue({ pointsBuf: new Uint8Array() })
   mocks.execute.mockResolvedValue(witness())
   mocks.destroy.mockResolvedValue(undefined)
@@ -435,8 +454,7 @@ it.each([
 ])(
   'proves from decompressed points stored at %s its size without downloading G1',
   async (_, size, expected) => {
-    const stored = new Uint8Array(size).map((_, i) => i % 251)
-    mocks.stored.mockResolvedValueOnce(stored)
+    mocks.stored.mockResolvedValueOnce(points.slice(0, size))
     const w = await worker()
     await expect.poll(() => w.finished('proof-backend-initialization')).toBe(true)
     expect(mocks.stored).toHaveBeenCalledExactlyOnceWith('g1Data')
@@ -446,7 +464,7 @@ it.each([
     expect(numPoints).toBe(2 ** 17)
     // Compared as buffers: a diff of megabytes of points would take minutes.
     expect(pointsBuf.length).toBe(expected)
-    expect(Buffer.from(stored.buffer, 0, expected).equals(pointsBuf)).toBe(true)
+    expect(Buffer.from(points.buffer, 0, expected).equals(pointsBuf)).toBe(true)
   },
 )
 
@@ -466,6 +484,83 @@ it.each([
   expect(fetched(w.request, preload.g1Url)).toBe(true)
   expect(mocks.srsInit.mock.calls[0][0].pointsBuf).toEqual(g1)
   expect(w.errors()).toEqual([])
+})
+
+it.each([
+  ['exactly', 2 ** 17 * 64],
+  ['more than', 2 ** 18 * 64],
+])(
+  'drops decompressed points stored at %s its size that do not match their pin, and downloads G1',
+  async (_, size) => {
+    const stored = points.slice(0, size)
+    stored[2 ** 17 * 64 - 1] ^= 1
+    mocks.stored.mockResolvedValueOnce(stored)
+    // A refused deletion holds nothing back.
+    mocks.forget.mockRejectedValueOnce(new DOMException('denied', 'InvalidStateError'))
+    const w = await worker()
+    await expect.poll(() => w.finished('proof-backend-initialization')).toBe(true)
+    expect(mocks.forget).toHaveBeenCalledExactlyOnceWith('g1Data')
+    expect(fetched(w.request, preload.g1Url)).toBe(true)
+    expect(mocks.srsInit.mock.calls[0][0].pointsBuf).toEqual(g1)
+    expect(w.errors()).toEqual([])
+  },
+)
+
+it('deletes wrong stored points, proves with fresh ones, and finds the good copy the next time', async () => {
+  const size = 2 ** 17 * 64
+  const store = new Map([['g1Data', new Uint8Array(size)]])
+  const boot = async () => {
+    mocks.stored.mockImplementationOnce(async (key) => store.get(key))
+    mocks.forget.mockImplementationOnce(async (key) => void store.delete(key))
+    mocks.store.mockImplementationOnce(async (key, value) => void store.set(key, value))
+    const w = await worker()
+    w.prove({ fixture: 1 })
+    await expect.poll(() => w.has('result')).toBe(true)
+    expect(w.errors()).toEqual([])
+    return w
+  }
+  mocks.srsInit.mockResolvedValueOnce({ pointsBuf: points.slice(0, size) })
+  const first = await boot()
+  expect(mocks.forget).toHaveBeenCalledOnce()
+  expect(fetched(first.request, preload.g1Url)).toBe(true)
+  await expect.poll(() => store.has('g1Data')).toBe(true)
+  vi.resetModules()
+  const next = await boot()
+  expect(fetched(next.request, preload.g1Url)).toBe(false)
+  expect(mocks.forget).toHaveBeenCalledOnce()
+})
+
+it.each(['g1Url', 'g2Url'] as const)(
+  'drops a stored %s copy that does not match its pin and loads it anew',
+  async (file) => {
+    const url = preload[file]
+    const drop = vi.fn(async () => {
+      failing.delete(url)
+      return true
+    })
+    vi.stubGlobal('caches', { open: async () => ({ delete: drop }) })
+    failing.set(url, new Response(Uint8Array.of(9)))
+    const w = await worker()
+    await expect.poll(() => w.finished('proof-backend-initialization')).toBe(true)
+    expect(drop).toHaveBeenCalledExactlyOnceWith(
+      `https://ccdp.test/__libid_ceremony_cache__/${encodeURIComponent(`${url}\n`)}`,
+    )
+    expect(mocks.srsInit).toHaveBeenCalledExactlyOnceWith({
+      pointsBuf: g1,
+      numPoints: 2 ** 17,
+      g2Point: g2,
+    })
+    expect(w.errors()).toEqual([])
+  },
+)
+
+it('fails when a file loaded anew does not match its pin either', async () => {
+  failing.set(preload.g1Url, new Response(Uint8Array.of(9)))
+  const w = await worker()
+  await expect.poll(() => w.has('error')).toBe(true)
+  expect(w.request.mock.calls.filter(([url]) => url === preload.g1Url)).toHaveLength(2)
+  expect(mocks.srsInit).not.toHaveBeenCalled()
+  expect(mocks.prove).not.toHaveBeenCalled()
 })
 
 /** The instrumentation of the worker's `proof-backend-initialization` finish. */

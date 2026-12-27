@@ -85,7 +85,10 @@ const popupPage = html(`
     // sees it; the captured value is handed to PopupWindow.current().
     const captured = location.hash
     history.replaceState(null, '', location.pathname + location.search)
-    const id = new URLSearchParams(captured.slice(1)).get('c') ?? ''
+    // ?scope=/ pins continuity to the root registration, as Ceremony does.
+    const scope = new URLSearchParams(location.search).get('scope') ?? undefined
+    const popup = PopupWindow.current(captured, { scope })
+    const id = new URLSearchParams(popup.fragment).get('c') ?? ''
     window.__isolated = crossOriginIsolated
     // /p-any is the same document deployed for any opener origin. /dip and
     // /dip-broken require isolation and name their COOP isolation fallback.
@@ -97,9 +100,7 @@ const popupPage = html(`
         : undefined
     // Accept first: the claim must run before any other network work, and
     // handlers registered before yielding precede every delivery.
-    // ?scope=/ pins continuity to the root registration, as Ceremony does.
-    const scope = new URLSearchParams(location.search).get('scope') ?? undefined
-    const connection = PopupConnection.accept(PopupWindow.current(captured, { scope }), {
+    const connection = PopupConnection.accept(popup, {
       connectionId: id,
       allowedApplicationOrigins,
       isolationFallbackUrl,
@@ -142,10 +143,19 @@ const externalPage = html(`
     const params = new URLSearchParams(location.search)
     const next = params.get('next')
     const delay = Number(params.get('delay') ?? '0')
+    const forwardHash = params.has('forwardHash')
     const button = document.getElementById('return')
     // A provider page that cuts its opener, as some do.
     if (params.has('disown')) window.opener = null
-    button.onclick = () => location.replace(next)
+    button.onclick = () => {
+      if (forwardHash && location.hash) {
+        const [base, nextHash = ''] = next.split('#')
+        const sep = nextHash ? '&' : ''
+        location.replace(base + location.hash + sep + nextHash)
+      } else {
+        location.replace(next)
+      }
+    }
     if (next) setTimeout(() => { button.disabled = false }, delay)
   </script>
 `)
@@ -171,37 +181,81 @@ const DIP = {
 // browsing context group: the first `hangs` requests with a `stall` token get no response.
 const stalls = new Map()
 
+// Deterministic in-flight response gate: tests can pause a same-origin replacement
+// after PortKeeper.keep() has completed and before the destination document commits.
+const holds = new Map()
+const getHold = (key) => {
+  let entry = holds.get(key)
+  if (!entry) {
+    entry = { arrived: false, waiters: [], responses: [], released: false }
+    holds.set(key, entry)
+  }
+  return entry
+}
+
+const handleHoldControl = (url, res) => {
+  if (url.pathname !== '/held' && url.pathname !== '/release') return false
+  const key = url.searchParams.get('hold')
+  if (!key) {
+    send(res, 400, {}, 'missing hold')
+    return true
+  }
+  const entry = getHold(key)
+  if (url.pathname === '/held') {
+    if (entry.arrived || entry.released) send(res, 200, {}, 'held')
+    else entry.waiters.push(() => send(res, 200, {}, 'held'))
+    return true
+  }
+  entry.released = true
+  for (const resume of entry.responses.splice(0)) resume()
+  for (const notify of entry.waiters.splice(0)) notify()
+  send(res, 200, {}, 'released')
+  return true
+}
+
+const sendMaybeHeld = (url, res, status, headers, body) => {
+  const hold = url.searchParams.get('hold')
+  if (hold === null) return send(res, status, headers, body)
+  const entry = getHold(hold)
+  entry.arrived = true
+  for (const notify of entry.waiters.splice(0)) notify()
+  if (entry.released) return send(res, status, headers, body)
+  entry.responses.push(() => send(res, status, headers, body))
+}
+
 function popupHandler(req, res, page = popupPage) {
   const url = new URL(req.url, 'https://popup.invalid')
+  if (handleHoldControl(url, res)) return
   const stall = url.searchParams.get('stall')
   if (stall !== null) {
     const seen = (stalls.get(stall) ?? 0) + 1
     stalls.set(stall, seen)
     if (seen <= Number(url.searchParams.get('hangs') ?? '1')) return
   }
+  const respond = (status, headers, body) => sendMaybeHeld(url, res, status, headers, body)
   switch (url.pathname) {
     case '/health':
-      return send(res, 200, {}, 'ok')
+      return respond(200, {}, 'ok')
     case '/popup.js':
       return send(res, 200, JS, popupModule)
     case '/sw.js':
       return send(res, 200, { ...JS, 'Service-Worker-Allowed': '/' }, workerModule)
     case '/p':
     case '/p-any':
-      return send(res, 200, { ...HTML, 'Cross-Origin-Opener-Policy': 'unsafe-none' }, page)
+      return respond(200, { ...HTML, 'Cross-Origin-Opener-Policy': 'unsafe-none' }, page)
     case '/isolated':
     case '/dip/fallback':
-      return send(res, 200, { ...HTML, ...ISOLATED }, page)
+      return respond(200, { ...HTML, ...ISOLATED }, page)
     case '/dip':
     case '/dip-broken':
-      return send(res, 200, { ...HTML, ...DIP }, page)
+      return respond(200, { ...HTML, ...DIP }, page)
     case '/dip-broken/fallback':
       // COOP without COEP: never isolated, so the isolation fallback must not loop.
-      return send(res, 200, { ...HTML, 'Cross-Origin-Opener-Policy': 'same-origin' }, page)
+      return respond(200, { ...HTML, 'Cross-Origin-Opener-Policy': 'same-origin' }, page)
     case '/external-isolated':
-      return send(res, 200, { ...HTML, ...ISOLATED }, externalPage)
+      return respond(200, { ...HTML, ...ISOLATED }, externalPage)
     case '/external':
-      return send(res, 200, HTML, externalPage)
+      return respond(200, HTML, externalPage)
     default:
       return send(res, 404, {}, '')
   }

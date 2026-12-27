@@ -1,0 +1,123 @@
+/*
+ * How a passkey opens the locks of `@libid/vault` (`src/protection.ts`), for Tamarin Prover.
+ *
+ * Its secret for a lock is PRF(passkey, lock id). `crypto.spthy` treats the secret of every unlock
+ * method as random bytes nobody else has, fresh for each lock. This shows that a passkey gives that,
+ * although one passkey opens many locks, their ids are public, and storage says which lock it is
+ * asked for: a secret that leaked opens no other lock.
+ *
+ * The one private key stands for both hybrid halves, which `crypto.spthy` keeps apart.
+ *
+ * `-D=PRF_INPUT_WITHOUT_LOCK` and `-D=AAD_WITHOUT_LOCK` leave the lock id out of either place it is
+ * in. `secrecy_private_key` has to fail then.
+ */
+theory LibidVaultPasskey
+begin
+
+builtins: symmetric-encryption
+
+functions:
+  prf/2,
+  /* hkdf_kek(secret, salt) */
+  hkdf_kek/2,
+  /* AES-256-GCM: senc(plaintext, aead_k(key, iv, aad)) */
+  aead_k/3,
+  public_key/1
+
+#ifdef PRF_INPUT_WITHOUT_LOCK
+macros: prf_input(lock) = 'vault_v1_unlock'
+#else
+macros: prf_input(lock) = <'vault_v1_unlock', lock>
+#endif
+
+/* `methodAad()` */
+#ifdef AAD_WITHOUT_LOCK
+macros: method_aad(lock, wp, salt) = <'vault_v1_header', wp, salt>
+#else
+macros: method_aad(lock, wp, salt) = <'vault_v1_header', lock, wp, salt>
+#endif
+
+restriction Equality:
+  "All x y #i. Eq(x, y) @ #i ==> x = y"
+
+rule Create_Passkey:
+  [ Fr(~passkey) ]--[ Secret(~passkey) ]->[ !Passkey(~passkey) ]
+
+/* `protect()` with a passkey that may open other locks as well. */
+rule Protect_With_Passkey:
+  let
+    wp = public_key(~private_key)
+    kek = hkdf_kek(prf(~passkey, prf_input(~lock)), ~salt)
+    ct = senc(~private_key, aead_k(kek, ~iv, method_aad(~lock, wp, ~salt)))
+  in
+  [ !Passkey(~passkey), Fr(~lock), Fr(~private_key), Fr(~salt), Fr(~iv) ]
+  --[ Protected(~lock, ~private_key), PasskeySetUp(~passkey, ~lock, wp, ~salt) ]->
+  [ Out(<~lock, wp, ~salt, ~iv, ct>) ]
+
+/* `protect()` with a password, whose secret is random here (`password.spthy`). */
+rule Protect_With_Password:
+  let
+    wp = public_key(~private_key)
+    ct = senc(~private_key, aead_k(hkdf_kek(~secret, ~salt), ~iv, method_aad(~lock, wp, ~salt)))
+  in
+  [ Fr(~lock), Fr(~private_key), Fr(~secret), Fr(~salt), Fr(~iv) ]
+  --[ Protected(~lock, ~private_key), Secret(~secret) ]->
+  [ !Password(~secret), Out(<~lock, wp, ~salt, ~iv, ct>) ]
+
+/* `addUnlockMethod()`: a password opens the lock that storage names, and a passkey is set up for it. */
+rule Add_Passkey:
+  let
+    ct = senc(~private_key, aead_k(hkdf_kek(~secret, salt), iv, method_aad(lock, wp, salt)))
+    kek = hkdf_kek(prf(~passkey, prf_input(lock)), ~new_salt)
+    new_ct = senc(~private_key, aead_k(kek, ~new_iv, method_aad(lock, wp, ~new_salt)))
+  in
+  [ !Password(~secret), !Passkey(~passkey), In(<lock, wp, salt, iv, ct>), Fr(~new_salt), Fr(~new_iv) ]
+  --[ Eq(public_key(~private_key), wp), PasskeySetUp(~passkey, lock, wp, ~new_salt) ]->
+  [ Out(<~new_salt, ~new_iv, new_ct>) ]
+
+rule Unlock:
+  let
+    kek = hkdf_kek(prf(~passkey, prf_input(lock)), salt)
+    ct = senc(~private_key, aead_k(kek, iv, method_aad(lock, wp, salt)))
+  in
+  [ !Passkey(~passkey), In(<lock, wp, salt, iv, ct>) ]
+  --[ Eq(public_key(~private_key), wp), Unlocked(~passkey, lock, wp, salt) ]->
+  [ ]
+
+/* A script on the page reads what one prompt returns, for the lock id it asks for. */
+rule Leak_Secret:
+  [ !Passkey(~passkey), In(lock) ]
+  --[ Leaked(~passkey, lock) ]->
+  [ Out(prf(~passkey, prf_input(lock))) ]
+
+lemma secrecy_passkey_and_password [reuse, use_induction, heuristic=C]:
+  "All secret #i #k. Secret(secret) @ #i & KU(secret) @ #k ==> F"
+
+lemma secrecy_private_key:
+  "All lock private_key #i #k. Protected(lock, private_key) @ #i & KU(private_key) @ #k
+    ==> (Ex passkey #r. Leaked(passkey, lock) @ #r)"
+
+lemma unlocked_lock_is_the_users:
+  "All passkey lock wp salt #i. Unlocked(passkey, lock, wp, salt) @ #i
+    ==> (Ex #j. PasskeySetUp(passkey, lock, wp, salt) @ #j & #j < #i)
+        | (Ex #r. Leaked(passkey, lock) @ #r)"
+
+lemma reach_unlock_added_passkey:
+  exists-trace
+  "Ex passkey lock private_key wp salt #i #j #k.
+    Protected(lock, private_key) @ #i & PasskeySetUp(passkey, lock, wp, salt) @ #j
+    & Unlocked(passkey, lock, wp, salt) @ #k & #i < #j
+    & not(Ex p l #r. Leaked(p, l) @ #r)"
+
+lemma reach_one_passkey_opens_two_locks:
+  exists-trace
+  "Ex passkey lock1 wp1 salt1 lock2 wp2 salt2 #i #j.
+    Unlocked(passkey, lock1, wp1, salt1) @ #i & Unlocked(passkey, lock2, wp2, salt2) @ #j
+    & not(lock1 = lock2)
+    & not(Ex p l #r. Leaked(p, l) @ #r)"
+
+lemma reach_leak_opens_its_lock:
+  exists-trace
+  "Ex lock private_key #i #k. Protected(lock, private_key) @ #i & K(private_key) @ #k"
+
+end

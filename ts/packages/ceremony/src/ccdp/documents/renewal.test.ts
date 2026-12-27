@@ -56,8 +56,8 @@ it.each([
   expect(close).toHaveBeenCalledTimes(closes)
 })
 
-it('offers its return to a tab that sleeps until it is 22 s old, then drops it', () => {
-  start(oauthReturn, NOW - 2_000)
+it('offers its return to a tab that sleeps until no code lives any more, then drops it', () => {
+  start(oauthReturn, NOW - 40_000)
   vi.advanceTimersByTime(19_999)
   expect(heard).toHaveLength(20)
   expect(ui.label).toBe('Go back to the other tab to finish.')
@@ -67,10 +67,10 @@ it('offers its return to a tab that sleeps until it is 22 s old, then drops it',
   expect(ui.failures).toEqual(['This confirmation ran out. Go back to the other tab.'])
 })
 
-it('drops a return after 22 s of its own, though the clock was set back meanwhile', () => {
+it('drops a return after a minute of its own, though the clock was set back meanwhile', () => {
   start()
-  vi.setSystemTime(NOW - 60_000)
-  vi.advanceTimersByTime(22_000)
+  vi.setSystemTime(NOW - 90_000)
+  vi.advanceTimersByTime(60_000)
   expect(ui.failures).toEqual(['This confirmation ran out. Go back to the other tab.'])
 })
 
