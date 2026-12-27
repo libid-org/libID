@@ -191,7 +191,7 @@ Whatever goes wrong in storage, WebCrypto, or a prompt is a `VaultError` with a
 | `unavailable` | Try again. The only one with `retryable: true` |
 | `cancelled` | The user declined, or the passkey is not there: offer another way. Or your own `lock()` or `wipe()` ended the call |
 | `wrong-password` | Ask again |
-| `method-failed` | This passkey or password no longer opens the lock, but others still may. Offer another one, or the device that the passkey was set up on. Never `wipe()` for this. `removeUnlockMethod()` says it when only a password that no longer works would be left |
+| `method-failed` | This passkey or password no longer opens the lock, but others still may. Offer another one, or the device that the passkey was set up on. A password may work again once the browser is restarted. Never `wipe()` for this. `removeUnlockMethod()` says it when only a password that no longer works would be left |
 | `not-found` | There is no such key, or the lock has no such passkey or password. Offer another way, or list again |
 | `locked`, `unprotected`, `protected`, `last-method` | The call does not fit the state of the lock |
 | `unsupported` | Offer a password, or another browser |
