@@ -2,7 +2,7 @@ import { hasExactKeys, isRecord } from '../../primitives.js'
 import type { OAuthReturn } from '../navigation.js'
 
 /** What the renewal page offers Prover, over a channel only their shared value names. */
-export interface RenewedReturn {
+interface RenewedReturn {
   type: 'renewed-return'
   oauthReturn: OAuthReturn
   returnedAt: number

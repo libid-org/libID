@@ -65,7 +65,7 @@ function reportRefusal<T>(
 }
 
 /** One code's token request and the input it was built from. */
-export interface TokenExchange {
+interface TokenExchange {
   input: TokenRequestInput
   request: ExactHttpRequest
   /** The code's age now, in milliseconds. */
