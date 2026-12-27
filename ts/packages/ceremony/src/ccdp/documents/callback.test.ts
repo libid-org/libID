@@ -30,11 +30,17 @@ let locationInput: {
   replace: Mock<(url: string) => void>
 }
 
+const BEGAN = 1_798_174_800_000
+const LOADED_MS = 4_000.5
+
 const cleared = () => expect(locationInput.search + locationInput.hash).toBe('')
 
 beforeEach(() => {
   vi.stubGlobal('window', { close: vi.fn() })
   vi.clearAllMocks()
+  // Loading the document took 4 s of the code's time.
+  vi.spyOn(Date, 'now').mockReturnValue(BEGAN + 4_001)
+  vi.spyOn(performance, 'now').mockReturnValue(LOADED_MS)
   vi.spyOn(console, 'error').mockImplementation(() => {})
   connection = fakeConnection({ peerOrigin: 'https://app.test' })
   ui = fakeDocumentUi()
@@ -95,6 +101,7 @@ it('clears before acceptance and preserves exact private return with shared depl
         applicationOrigin: 'https://other-app.test',
         oauthQuery: '',
         oauthFragment: original,
+        returnedAt: String(BEGAN),
       }).toString(),
       away: false,
     },
@@ -103,6 +110,43 @@ it('clears before acceptance and preserves exact private return with shared depl
     { type: 'event', event: 'authorization', phase: 'finished', timestamp: expect.any(Number) },
   ])
   expect(send.mock.invocationCallOrder[0]).toBeLessThan(navigate.mock.invocationCallOrder[0])
+})
+
+it('takes a renewed return to its page, clears it first and asks for no Application', () => {
+  const query = `?code=b&state=v1.renew.${id}`
+  locationInput.hash = ''
+  locationInput.search = query
+  locationInput.replace.mockImplementation(cleared)
+  startCallback()
+  expect(locationInput.replace).toHaveBeenCalledExactlyOnceWith(
+    `https://ccdp.test/ccdp/v1/prover/renewal#${new URLSearchParams({
+      oauthQuery: query,
+      oauthFragment: '',
+      returnedAt: String(BEGAN),
+    })}`,
+  )
+  expect(accept).not.toHaveBeenCalled()
+  expect(window.close).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['another value beside its state', `?code=b&state=v1.renew.${id}&state=v1.renew.${id}`],
+  ['a malformed value', '?code=b&state=v1.renew.x'],
+])('refuses a renewed return with %s', (_name, query) => {
+  locationInput.hash = ''
+  locationInput.search = query
+  startCallback()
+  expect(locationInput.replace).not.toHaveBeenCalled()
+  expect(ui.failView).toHaveBeenCalledOnce()
+})
+
+it('takes a renewed return only to an admitted CCDP origin', () => {
+  config = [['https://app.test'], 'https://ccdp.test']
+  locationInput.hash = ''
+  locationInput.search = `?code=b&state=v1.renew.${id}`
+  startCallback()
+  expect(locationInput.replace).not.toHaveBeenCalled()
+  expect(ui.failView).toHaveBeenCalledOnce()
 })
 
 it.each(['2', '99', '99999999999999999999'])(
