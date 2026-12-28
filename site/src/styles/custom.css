@@ -102,6 +102,15 @@
   white-space: nowrap;
 }
 
+/* A drawing is its light export followed by its dark one; the page shows the one for its theme, dark without `data-theme`. */
+:root:not([data-theme='light']) .sl-markdown-content img:has(+ img[src*='.dark.']),
+:root[data-theme='light'] .sl-markdown-content img[src*='.dark.'] {
+  display: none;
+}
+.sl-markdown-content :is(img[src*='.dark.'], img:has(+ img[src*='.dark.'])) {
+  margin-inline: auto;
+}
+
 /* Diagrams: colours come from the palette, so they follow the theme. */
 .sl-markdown-content pre.mermaid[data-processed] {
   --scroll-cover: var(--surface);

@@ -33,4 +33,4 @@ export FROM_BLOCK=26287671
 <!-- /generated -->
 
 Names under `handles.link` resolve through ENS on Ethereum; see
-[ENS names](/docs/ens/names/).
+[ENS names](/docs/use-handles/ens/names/).

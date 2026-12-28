@@ -1,14 +1,12 @@
 ---
 title: HandleEscrow
 description: Functions, events and errors of the contract that pays handles.
-sidebar:
-  order: 2
 ---
 
 `HandleEscrow` sends ETH or ERC-20 tokens to a handle. It pays the handle's
 holder at once, or holds the funds until someone proves the handle and
 claims them. It reads holders from `IdentityRegistry`. See
-[Send funds to a handle](/docs/guides/pay-a-handle/) for a walkthrough.
+[Send funds to a handle](/docs/use-handles/pay-a-handle/) for a walkthrough.
 
 The full source is
 [HandleEscrow.sol](https://github.com/libid-org/libID-contracts/blob/main/solidity/contracts/escrow/HandleEscrow.sol).
@@ -207,4 +205,4 @@ The owner of the contract can upgrade it with `upgradeToAndCall`. The new
 code can read another registry or move the funds the escrow holds. So you
 trust the owner with every held deposit. `renounceOwnership` always reverts.
 
-See [Security](/docs/resources/security/#admin-keys) for who the owner is.
+See [The owner key](/docs/security/whom-you-trust/#the-owner-key) for who the owner is.

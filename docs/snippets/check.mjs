@@ -44,12 +44,12 @@ const SENDER = '0x70997970C51812dc3A010C7d01b50e0d17dc79C8';
 
 const PAGES = [
   'get-started/quickstart',
-  'get-started/link-an-account',
-  'guides/lookup-wallet',
-  'guides/resolve-handle',
-  'guides/gate-contract',
-  'guides/pay-a-handle',
-  'guides/events',
+  'link-accounts/link-an-account',
+  'use-handles/lookup-wallet',
+  'use-handles/resolve-handle',
+  'use-handles/gate-contract',
+  'use-handles/pay-a-handle',
+  'use-handles/events',
 ];
 
 function blocks(markdown) {
@@ -78,7 +78,7 @@ async function startFork() {
   for (let i = 0; i < 60; i++) {
     try {
       execFileSync('cast', ['block-number', '--rpc-url', ENV.RPC_URL], { stdio: 'ignore' });
-      // The local-chain guide's step: drop the EIP-7702 code Sepolia holds for the test key.
+      // The local-chain page's step: drop the EIP-7702 code Sepolia holds for the test key.
       execFileSync('cast', ['rpc', 'anvil_setCode', SENDER, '0x', '--rpc-url', ENV.RPC_URL], { stdio: 'ignore' });
       return anvil;
     } catch {

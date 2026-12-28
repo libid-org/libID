@@ -1,8 +1,6 @@
 ---
 title: IdentityRegistry
 description: Functions, events and errors of the contract that stores which holder has which identity.
-sidebar:
-  order: 1
 ---
 
 `IdentityRegistry` stores which holder has which identity. It is an
@@ -17,9 +15,9 @@ Terms used below:
 - `platformId` is `keccak256` of the platform key: `"github"`, `"x"`,
   `"google"` or `"telegram"`.
 - `idNode` and `handleNode` are the keys an id and a handle are stored under.
-  See [Platforms and nodes](/docs/concepts/platforms-and-nodes/).
+  See [Platforms and nodes](/docs/link-accounts/platforms/).
 - `observedAt` is a Unix time in seconds. See
-  [Freshness](/docs/concepts/freshness/).
+  [Freshness](/docs/link-accounts/freshness/).
 
 The full source is
 [IdentityRegistry.sol](https://github.com/libid-org/libID-contracts/blob/main/solidity/contracts/identity/IdentityRegistry.sol).
@@ -58,7 +56,7 @@ function resolveHandleAndId(bytes32 platformId, string handle, bytes32 idNode)
 holds the handle and `idNode` is the identity that last proved it. A handle
 that moved between two identities of the same holder disagrees with the
 earlier one. Use it with an id node you saved earlier; see
-[Resolve a handle](/docs/guides/resolve-handle/#notice-a-new-holder).
+[Resolve a handle](/docs/use-handles/resolve-handle/#notice-a-new-holder).
 
 ### resolveHandleNodeAndId
 
@@ -99,7 +97,7 @@ function primaryHandleOf(address holder) view returns (bytes32 platformId, strin
 
 The one handle the holder chose to show as its name, and the platform it is
 on. `(0, "")` if it chose none, or if it no longer holds that handle. See
-[Primary handle](/docs/concepts/primary-handle/).
+[Primary handle](/docs/use-handles/primary-handle/).
 
 ### identityCount
 
@@ -165,7 +163,7 @@ Always `true`: the registry stores bindings under SHA-256 nodes.
 
 A holder binds an identity by calling `bind` with a proof. Your app normally
 does not build the proof by hand; the [libID ceremony](/docs/reference/packages/#typescript-libidceremony) does, and your app
-sends it. [Link an account from your app](/docs/get-started/link-an-account/)
+sends it. [Link an account from your app](/docs/link-accounts/link-an-account/)
 quotes, shows the price and sends `bind` with viem. See
 [How binding works](/docs/how-binding-works/).
 
@@ -386,4 +384,4 @@ ownership and upgrade events.
 
 The owner of the contract can call `setProofVerifier`, `upgradeToAndCall`
 and the ownership functions. See
-[What a binding proves](/docs/concepts/trust/) for what this means for you.
+[The owner key](/docs/security/whom-you-trust/#the-owner-key) for what this means for you.

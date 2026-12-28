@@ -13,20 +13,8 @@ transport checks which pages are talking. It does not check the user, or
 anything the popup did
 ([§13](/specs/popup-transport/#13-security-considerations)).
 
-```mermaid
-flowchart TD
-  App["App page<br/>one end for the whole ceremony"]
-  Pre["1. Prefetch page<br/>(CCDP)"]
-  Sign["2. Platform sign-in<br/>not connected"]
-  Cb["3. Callback page<br/>(OAuth Bridge)"]
-  Prov["4. Prover page<br/>(CCDP)"]
-  Pre -->|app sends the popup away| Sign
-  Sign -->|platform redirects| Cb
-  Cb -->|page moves itself on| Prov
-  App <-.->|channel 1| Pre
-  App <-.->|channel 2| Cb
-  App <-.->|"channel 3: proof request, proof"| Prov
-```
+![Your app keeps one end for the whole ceremony, while the popup shows four pages in turn. 1: the Prefetch page, from the CCDP, on channel 1; then the app sends the popup away. 2: the platform's sign-in, not connected; then the platform sends the popup back. 3: the Callback page, from the OAuth Bridge, on channel 2; then the page moves itself on. 4: the Prover page, from the CCDP, on channel 3, over which the app asks for the proof and gets it.](../diagrams/popup-transport.svg)
+![Your app keeps one end for the whole ceremony, while the popup shows four pages in turn. 1: the Prefetch page, from the CCDP, on channel 1; then the app sends the popup away. 2: the platform's sign-in, not connected; then the platform sends the popup back. 3: the Callback page, from the OAuth Bridge, on channel 2; then the page moves itself on. 4: the Prover page, from the CCDP, on channel 3, over which the app asks for the proof and gets it.](../diagrams/popup-transport.dark.svg)
 
 Each dotted line is a browser channel that both ends check before it carries
 anything. A channel moves to the next page only when both pages are on the

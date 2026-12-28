@@ -1,0 +1,8 @@
+# No package runs an install script: esbuild's binary comes from its platform package.
+allowBuilds:
+  esbuild: false
+# Supply-chain policy shared with site/, ts/ and the grndd-systems repos.
+minimumReleaseAge: 10080
+minimumReleaseAgeIgnoreMissingTime: false
+trustLockfile: false
+strictDepBuilds: true
