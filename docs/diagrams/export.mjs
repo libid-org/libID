@@ -1,5 +1,5 @@
-// Writes <name>.svg and <name>.dark.svg beside each <name>.excalidraw in docs/pages/diagrams/, or with `draft
-// <draft.json> <name>`, a first <name>.excalidraw there from `{ "skeletons": [...], "elements": [...] }`: element
+// Writes <name>.svg and <name>.dark.svg in docs/pages/diagrams/ from the scene inside each <name>.svg there, or with
+// `draft <draft.json> <name>`, both for a new drawing from `{ "skeletons": [...], "elements": [...] }`: element
 // skeletons, and whole elements such as a library's figures. Chromium runs offline: the page, Excalidraw's code and
 // its fonts come from this folder, and every other request is refused.
 import { readFile, readdir, writeFile } from "node:fs/promises";
@@ -45,20 +45,21 @@ try {
   await page.goto(`${origin}/`);
   await page.waitForFunction(() => typeof window.exportScene === "function");
 
+  const write = async (name, scene) => {
+    for (const [suffix, dark] of [["", false], [".dark", true]]) {
+      const svg = await page.evaluate(([s, d]) => window.exportScene(s, d), [scene, dark]);
+      await writeFile(join(drawings, `${name}${suffix}.svg`), `${svg}\n`);
+    }
+    console.log(`wrote ${name}`);
+  };
   const [mode, from, name] = process.argv.slice(2);
   if (mode === "draft") {
     const draft = JSON.parse(await readFile(from, "utf8"));
-    await writeFile(join(drawings, `${name}.excalidraw`), await page.evaluate(d => window.draftScene(d), draft));
-    console.log(`wrote ${name}.excalidraw`);
+    await write(name, await page.evaluate(d => window.draftScene(d), draft));
   } else {
-    for (const file of (await readdir(drawings)).filter(f => f.endsWith(".excalidraw")).sort()) {
-      const name = basename(file, ".excalidraw");
-      const text = await readFile(join(drawings, file), "utf8");
-      for (const [suffix, dark] of [["", false], [".dark", true]]) {
-        const svg = await page.evaluate(([t, d]) => window.exportScene(t, d), [text, dark]);
-        await writeFile(join(drawings, `${name}${suffix}.svg`), `${svg}\n`);
-      }
-      console.log(`exported ${name}`);
+    for (const file of (await readdir(drawings)).filter(f => f.endsWith(".svg") && !f.endsWith(".dark.svg")).sort()) {
+      const picture = await readFile(join(drawings, file), "utf8");
+      await write(basename(file, ".svg"), await page.evaluate(p => window.readScene(p), picture));
     }
   }
   if (refused.length) throw new Error(`refused requests: ${refused.join(", ")}`);
