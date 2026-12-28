@@ -3,12 +3,14 @@ import { bytesToHex } from '@noble/hashes/utils.js'
 import initACVM, { executeProgram } from '@noir-lang/acvm_js'
 import { Noir } from '@noir-lang/noir_js'
 import initAbi from '@noir-lang/noirc_abi'
-import { get, set } from 'idb-keyval'
+import { del, get, set } from 'idb-keyval'
+import { matchesPin, sha256Hex } from '../assets/download.js'
+import { AssetStorage } from '../assets/storage.js'
 import { errorMessage, toCeremonyError } from '../errors.js'
 import { now, type OperationEvent, operation } from '../events.js'
 import { loading } from '../response.js'
 import { MIN_PROOF_THREADS, workerThreads } from '../threads.js'
-import { FIELD_BYTES, PROVING_SETTINGS } from './parameters.js'
+import { DECOMPRESSED_G1_SHA256, FIELD_BYTES, PROVING_SETTINGS } from './parameters.js'
 import type { FromWorker, Preload, RawProof, ToWorker } from './protocol.js'
 
 type Circuit = ConstructorParameters<typeof Noir>[0]
@@ -36,26 +38,44 @@ const CACHE_GRACE_MS = 1000
 const DECOMPRESSED_G1 = 'g1Data'
 const DECOMPRESSED_POINT_BYTES = 64
 
-/** One SRS file of the profile, which the root worker answers from its store. */
+/**
+ * One SRS file of the profile, which the root worker answers from its store. A stored copy that
+ * does not match the pin in `url` is dropped and the file fetched anew.
+ */
 const download = (url: string) =>
   loading(url, async () => {
-    const response = await fetch(url, { credentials: 'same-origin', redirect: 'error' })
-    if (!response.ok) throw new Error('SRS request failed')
-    return new Uint8Array(await response.arrayBuffer())
+    const request = async (init?: RequestInit) => {
+      const response = await fetch(url, { credentials: 'same-origin', redirect: 'error', ...init })
+      if (!response.ok) throw new Error('SRS request failed')
+      const bytes = new Uint8Array(await response.arrayBuffer())
+      return (await matchesPin({ url }, bytes)) ? bytes : undefined
+    }
+    const kept = await request()
+    if (kept) return kept
+    await new AssetStorage(self.location.origin, []).drop({ url })
+    const fetched = await request({ cache: 'reload' })
+    if (!fetched) throw new Error('SRS file does not match its pin')
+    return fetched
   })
 
-/** Stored decompressed points, a larger set's prefix included; else the compressed download. */
+/**
+ * Stored decompressed points, a larger set's prefix included, if they match their pin; else the
+ * compressed download.
+ */
 async function g1Points(points: number, url: string): Promise<Uint8Array> {
   const size = points * DECOMPRESSED_POINT_BYTES
-  let stored: Uint8Array | undefined
+  let stored: Uint8Array<ArrayBuffer> | undefined
   try {
-    stored = await get<Uint8Array>(DECOMPRESSED_G1)
+    stored = await get(DECOMPRESSED_G1)
   } catch {
     // idb-keyval opens IndexedDB synchronously, so a missing or refused one can throw here too.
   }
-  // bb tells the two forms apart by length, so it takes exactly this many points.
-  if (stored && stored.length >= size)
-    return stored.length === size ? stored : stored.slice(0, size)
+  if (stored instanceof Uint8Array && stored.length >= size) {
+    // bb tells the two forms apart by length, so it takes exactly this many points.
+    const own = stored.length === size ? stored : stored.slice(0, size)
+    if ((await sha256Hex(own)) === DECOMPRESSED_G1_SHA256[points]) return own
+    await del(DECOMPRESSED_G1).catch(() => {})
+  }
   return download(url)
 }
 
@@ -64,19 +84,29 @@ async function g1Points(points: number, url: string): Promise<Uint8Array> {
  * which ZK-Honk/Keccak proofs never read, and requests Aztec's hosts; this repeats the rest of
  * that setup with the profile's SRS files, overlapping WASM thread-pool startup with loading them
  * and keeping decompressed-point caching off the proving critical path. A failed setup releases
- * the backend, including one that resolves afterwards.
+ * the backend, including one that resolves afterwards. `retried` names the error of a first
+ * attempt that only the retry recovered from.
  */
 async function bn254Backend(
   threads: number,
   { wasmPath, srsPoints, g1Url, g2Url }: Preload,
-): Promise<{ api: Api; caching: Promise<void> }> {
+): Promise<{ api: Api; caching: Promise<void>; retried?: string }> {
   const options = { backend: BackendType.Wasm, threads, wasmPath, skipSrsInit: true }
   // bb.js reserves 4 GiB of shared memory unless the user agent names an iPhone or iPad. Safari on
   // an iPad asking for desktop sites names a Mac, and WebKit throws RangeError "Out of memory" at
-  // that reservation. Retry with the 1 GiB bb.js gives iOS, where every circuit proves.
+  // that reservation. Chrome on Android never refuses it: it reserves less, down to the 2.5 MiB
+  // bb.js starts with, and bb's first allocation traps, RuntimeError "unreachable". That trap
+  // comes before bb starts its threads, so the failed attempt holds only memory the collector
+  // frees. Retry once with the 1 GiB bb.js gives iOS, where every circuit proves. On 64-bit, V8
+  // then steps down through 768, 513 and 258 MiB, which the 4 GiB request skips: X and GitHub
+  // (145 MiB peak) prove at each, Google and Telegram need 513 and fail while proving at 258.
+  // 32-bit Chrome already caps the first request at 1 GiB, so there the retry repeats it and
+  // helps only if memory was freed meanwhile.
+  let retried: string | undefined
   const creating = loading(wasmPath, () =>
     Barretenberg.new(options).catch((error: unknown) => {
-      if (!(error instanceof RangeError)) throw error
+      if (!(error instanceof RangeError || error instanceof WebAssembly.RuntimeError)) throw error
+      retried = error instanceof RangeError ? 'RangeError' : 'RuntimeError'
       return Barretenberg.new({ ...options, memory: { maximum: IOS_MAX_MEMORY_PAGES } })
     }),
   )
@@ -102,7 +132,7 @@ async function bn254Backend(
             .then(() => set(DECOMPRESSED_G1, pointsBuf))
             .catch(() => {})
         : Promise.resolve()
-    return { api, caching }
+    return { api, caching, retried }
   } catch (error) {
     await api.destroy().catch(() => {})
     throw error
@@ -173,7 +203,21 @@ class EngineWorker {
     const threads = workerThreads(message.threads)
     if (!Number.isInteger(threads) || threads < MIN_PROOF_THREADS)
       throw new Error('Multithreaded backend unavailable')
-    this.#backend = span('proof-backend-initialization', () => bn254Backend(threads, message))
+    // An operation() span whose finish names the error a retried backend recovered from.
+    const event = 'proof-backend-initialization'
+    emit({ event, phase: 'started', timestamp: now() })
+    this.#backend = bn254Backend(threads, message).then(
+      ({ retried, ...backend }) => {
+        const recovered = retried !== undefined && {
+          instrumentation: { attributes: { error: retried } },
+        }
+        emit({ event, phase: 'finished', timestamp: now(), ...recovered })
+        return backend
+      },
+      (error: unknown) => {
+        throw toCeremonyError(error, event)
+      },
+    )
     this.#resources = loadResources(message)
     const [, { compiled }] = await Promise.all([this.#backend, this.#resources])
     if (this.#proving || this.#done) return

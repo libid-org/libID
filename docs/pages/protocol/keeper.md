@@ -84,8 +84,7 @@ response and the reading's time before applying it whole
   days after the last reading that listed it
   ([REQ-PLAT-72](/specs/platform-ceremonies/#34-signing-key-lifecycle),
   [`JwtRootsBase.sol:800-801`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L800-L801)).
-  `GoogleJwtRoots` runs an earlier build, which keeps such a key longer
-  ([Deployed versions](/docs/reference/addresses/#deployed-versions)).
+  `GoogleJwtRoots` keeps a Google key by the same rule.
 - **An old reading cannot roll a list back.** Anyone may submit, so a
   reading must be at most an hour old and strictly newer than that list's
   current reading. Within its hour the same reading can update any list

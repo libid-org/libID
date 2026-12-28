@@ -17,6 +17,7 @@ import {
   text,
   utf8,
 } from '../../testing/index.js'
+import type { CodeRenewal } from '../context.js'
 import { ceremonyFor, platforms } from '../index.js'
 import { parseOAuthReturn } from '../oauthReturn.js'
 import {
@@ -28,6 +29,7 @@ import {
   pauseDownloads,
   prepare,
   releaseDownloads,
+  runtimeSignal,
 } from './mocks.js'
 import {
   fieldsOf,
@@ -723,6 +725,137 @@ describe.each(notarizedPlatforms)('%s notarized prover', async (platformId) => {
       },
     )
 
+    const tokenRequestEvent = (ageMs: number, renewed: boolean) => ({
+      event: 'token-request',
+      timestamp: expect.any(Number),
+      instrumentation: { attributes: { 'code-age-ms': ageMs, renewed } },
+    })
+
+    describe('a code that ran out before the token session was ready', () => {
+      const renewed = 'second-code'
+      const staleRun = (renew: () => Promise<string>) => {
+        const calls: Parameters<CodeRenewal['renew']>[0][] = []
+        const staged = stageNotarized(platformId, 'accepted', {
+          change: {
+            renewal: {
+              needed: () => true,
+              renew: async (options) => {
+                calls.push(options)
+                return { credential: await renew(), age: () => 4_000.4 }
+              },
+            },
+          },
+        })
+        return { staged, calls }
+      }
+
+      it('is never sent: the one token request carries the new code and nothing else changes', async () => {
+        const { staged, calls } = staleRun(async () => renewed)
+        await expect((await proverOf(platformId)).prove(staged.context)).resolves.toMatchObject({
+          identity,
+        })
+        // The token session's own start, not the identity session's.
+        expect(calls).toEqual([expect.objectContaining({ setupStarted: 1_000 })])
+        expect(staged.events).toContainEqual(tokenRequestEvent(4_000, true))
+        expect(staged.notarized.log.filter((entry) => entry === 'token send')).toHaveLength(1)
+        const { request } = staged.context
+        const form = fixture.tokenRequest.form({
+          clientId: request.clientId,
+          code: renewed,
+          redirectUri: request.redirectUri,
+          codeVerifier: request.codeVerifier!,
+          clientCredential: request.clientCredential,
+        })
+        const sent = text(staged.notarized.transcripts[0].sent)
+        expect(sent).toContain(new URLSearchParams(form).toString())
+        expect(sent).not.toContain(`code=${returnSamples(platformId).accepted.credential}`)
+      })
+
+      it.runIf(tokenSetupFirst)(
+        'keeps the downloads paused until the identity session is ready too',
+        async () => {
+          const answer = Promise.withResolvers<string>()
+          const { staged, calls } = staleRun(() => answer.promise)
+          const real = prepare.getMockImplementation()!
+          const identitySetup = Promise.withResolvers<void>()
+          prepare.mockImplementation(async (...args) => {
+            const session = await real(...args)
+            if (prepare.mock.calls.length > 1) await identitySetup.promise
+            return session
+          })
+          const pending = (await proverOf(platformId)).prove(staged.context)
+          await vi.waitFor(() => expect(calls).toHaveLength(1))
+          const ready = vi.fn()
+          void calls[0].ready.then(ready)
+          await new Promise((resolve) => setTimeout(resolve))
+          expect(ready).not.toHaveBeenCalled()
+          expect(releaseDownloads).not.toHaveBeenCalled()
+          identitySetup.resolve()
+          await vi.waitFor(() => expect(ready).toHaveBeenCalledOnce())
+          expect(releaseDownloads).toHaveBeenCalledOnce()
+          answer.resolve(renewed)
+          await pending
+        },
+      )
+
+      it('sends nothing while the person has not confirmed, and lets the downloads go on', async () => {
+        const answer = Promise.withResolvers<string>()
+        const { staged, calls } = staleRun(() => answer.promise)
+        const pending = (await proverOf(platformId)).prove(staged.context)
+        await vi.waitFor(() => expect(calls).toHaveLength(1))
+        await new Promise((resolve) => setTimeout(resolve))
+        expect(staged.notarized.log).toEqual([])
+        expect(releaseDownloads).toHaveBeenCalled()
+        answer.resolve(renewed)
+        await pending
+      })
+
+      it('says so when a session is lost meanwhile, and sends nothing', async () => {
+        const lost = new AbortController()
+        runtimeSignal.mockReturnValueOnce(lost.signal)
+        const { staged, calls } = staleRun(
+          () =>
+            new Promise((_, reject) =>
+              calls[0].signal.addEventListener('abort', () => reject(calls[0].signal.reason)),
+            ),
+        )
+        const pending = (await proverOf(platformId)).prove(staged.context)
+        const checked = expect(pending).rejects.toMatchObject({
+          event: 'token-fetch',
+          message:
+            'The connection closed before you confirmed. Please start again. Notary WebSocket closed',
+        })
+        await vi.waitFor(() => expect(calls).toHaveLength(1))
+        lost.abort(new CeremonyError('token-fetch', 'Notary WebSocket closed'))
+        await checked
+        expect(staged.notarized.log).toEqual([])
+      })
+
+      it('ends the run unsent when the new code does not come', async () => {
+        const { staged } = staleRun(async () => {
+          throw new Error('X did not confirm in time.')
+        })
+        await expect((await proverOf(platformId)).prove(staged.context)).rejects.toMatchObject({
+          event: 'authorization-renewal',
+          message: 'X did not confirm in time.',
+        })
+        expect(staged.notarized.log).toEqual([])
+      })
+    })
+
+    it('sends the first code, asking nobody, while it is young enough', async () => {
+      const renew = vi.fn()
+      const staged = stageNotarized(platformId, 'accepted', {
+        change: { credentialAge: () => 12_345.6, renewal: { needed: () => false, renew } },
+      })
+      await (await proverOf(platformId)).prove(staged.context)
+      expect(renew).not.toHaveBeenCalled()
+      expect(staged.events).toContainEqual(tokenRequestEvent(12_346, false))
+      expect(text(staged.notarized.transcripts[0].sent)).toContain(
+        returnSamples(platformId).accepted.credential,
+      )
+    })
+
     it.each(['accepted', 'failed'])(
       tagged(
         'overlaps identity work with token openings and settles only on every output: %s [LIBID-PROVER-007] [LIBID-PROVER-013] [LIBID-PROVER-014] [TEST-PLAT-13] [LIBID-OAUTH-015]',
@@ -745,11 +878,13 @@ describe.each(notarizedPlatforms)('%s notarized prover', async (platformId) => {
                 message: 'Final attestation failed',
               })
         await vi.waitFor(() => expect(log).toEqual(['token send']))
-        // Both sessions and the proof engine start before any HTTP; the engine first.
+        // Both sessions and the proof engine start before any HTTP; the engine first. A
+        // short-lived code's identity socket opens during token setup.
         expect(prepare.mock.calls).toEqual([
           [
             fixture.tokenRequest.url,
             { setup: 'token-setup', fetch: 'token-fetch', attestation: 'token-attestation' },
+            { connectNext: tokenSetupFirst },
           ],
           [
             fixture.identityRequest.url,
@@ -975,13 +1110,14 @@ describe.each(notarizedPlatforms)('%s notarized prover', async (platformId) => {
       async function refusedAt(
         outcome: 'token-refused' | 'token-refused-other',
         proverMs?: number,
+        change?: { renewal: CodeRenewal },
       ) {
         const clock =
           proverMs === undefined
             ? undefined
             : vi.spyOn(performance, 'now').mockReturnValue(proverMs)
         try {
-          const staged = stageNotarized(platformId, outcome)
+          const staged = stageNotarized(platformId, outcome, { change })
           const failure = await (await proverOf(platformId)).prove(staged.context).catch((e) => e)
           return { failure, events: staged.events }
         } finally {
@@ -1023,6 +1159,37 @@ describe.each(notarizedPlatforms)('%s notarized prover', async (platformId) => {
               error: JSON.parse(answer.body).error,
               'prover-ms': proverMs,
               reason: 'authorization-expired',
+            }),
+          )
+        },
+      )
+
+      it.each([
+        [false, -1],
+        [true, 0],
+      ])(
+        'judges a renewed code by its own age, not the page: expired %s',
+        async (expired, past) => {
+          const proverMs = expiredCode.lifetimeSeconds * 1000 + 60_000
+          const age = () => expiredCode.lifetimeSeconds * 1000 + past
+          const { failure, events } = await refusedAt('token-refused', proverMs, {
+            renewal: {
+              needed: () => true,
+              renew: async () => ({ credential: 'second-code', age }),
+            },
+          })
+          expect(failure).toMatchObject({
+            event: 'token-fetch',
+            message: expired
+              ? expect.stringContaining(`it expired after ${expiredCode.lifetimeSeconds} s`)
+              : platformSaid,
+          })
+          expect(events).toContainEqual(
+            refusalEvent({
+              status: Number(answer.statusLine.slice(0, 3)),
+              error: JSON.parse(answer.body).error,
+              'prover-ms': proverMs,
+              ...(expired && { reason: 'authorization-expired' }),
             }),
           )
         },

@@ -56,6 +56,11 @@ export interface Prepare {
   moduleUrl: string
   wasmUrl: string
   notaryAddress: string
+  /**
+   * Another session is prepared once this one is set up: open its notary socket once this
+   * one's is open, and hold that session's upload until this one has written its request.
+   */
+  connectNext: boolean
   port: MessagePort
 }
 
@@ -66,8 +71,8 @@ export type FromWorker =
   /** The SDK runtime has loaded; setup starts now. */
   | { type: 'initialized' }
   /**
-   * Setup is complete; `connect-ms` is how long the notary WebSocket took to open, and the
-   * setup turns' fields come from `SetupTurns.attributes`.
+   * Setup is complete; `connect-ms` is how long setup waited for its notary WebSocket to open,
+   * and the setup turns' fields come from `SetupTurns.attributes`.
    */
   | { type: 'prepared'; attributes: Record<string, number> }
   | { type: 'sent'; transcript: Transcript }

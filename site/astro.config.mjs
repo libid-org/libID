@@ -121,6 +121,7 @@ export default defineConfig({
               collapsed: true,
               items: [
                 page('protocol/ceremony'),
+                page('protocol/popup-transport'),
                 page('protocol/notary'),
                 page('protocol/google-and-telegram'),
                 page('protocol/proofs'),

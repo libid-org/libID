@@ -34,6 +34,7 @@ declare global {
     notarizeRequests(
       count: number,
       platform?: NotaryPlatform,
+      serial?: boolean,
     ): Promise<{ sent: number; received: number; attestedData: number }[]>
   }
 }

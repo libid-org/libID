@@ -7,7 +7,7 @@
  * Two setups at once took up to 45 s on mainnet, so a code that expires within a minute is at
  * risk; X's 25 s code is staggered, GitHub's 600 s code is not.
  */
-const SHORT_CODE_SECONDS = 60
+export const SHORT_CODE_SECONDS = 60
 
 /** The build and the prover use the same schedule for a version's measured code lifetime. */
 export const notarizedProfile = (lifetimeSeconds = Infinity) =>

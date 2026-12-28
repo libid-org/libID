@@ -11,6 +11,8 @@ export const engine: Mock = vi.fn()
 /** A ProofEngine's `outcome`; it stays pending unless a test fails the backend. */
 export const engineOutcome = vi.fn<() => Promise<void> | undefined>()
 export const notarization: Mock = vi.fn()
+/** The notary runtime's own signal; it is the caller's unless a test loses a session. */
+export const runtimeSignal = vi.fn<() => AbortSignal | undefined>()
 /** The run context's `pauseDownloads`. */
 export const pauseDownloads: Mock = vi.fn()
 /** The run context's `releaseDownloads`. */
@@ -41,9 +43,11 @@ export const engineModule = {
 
 export const sessionModule = {
   NotaryRuntime: class {
+    readonly signal: AbortSignal
     constructor(address: string, signal: AbortSignal, emit: unknown) {
       notarization(address, signal, emit)
       signal.throwIfAborted()
+      this.signal = runtimeSignal() ?? signal
     }
     prepare = prepare
   },

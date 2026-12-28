@@ -6,6 +6,7 @@ import { dispatchPrefetch, drainJournal, registerRootWorker } from '../../assets
 import { ccdpError, endError, reportFailure } from '../failure.js'
 import type { EventMessage } from '../index.js'
 import { readPrefetch } from '../navigation.js'
+import { noteOpener } from '../openerNote.js'
 import { messages } from '../uiMessages.js'
 import { loadTiming } from './timing.js'
 import { adoptShell } from './ui.js'
@@ -20,9 +21,10 @@ export async function startPrefetch(fragment: string): Promise<void> {
   const controller = new AbortController()
   let connection: PopupConnection<Message> | undefined
   try {
-    const input = readPrefetch(fragment)
+    const popup = currentWindow(fragment, { scope: '/' })
+    const input = readPrefetch(`#${popup.fragment}`)
     const profile = profileKey(input.platformId, input.platformCeremonyVersion)
-    connection = accept(currentWindow(fragment, { scope: '/' }), {
+    connection = accept(popup, {
       connectionId: input.ceremonyId,
       allowedApplicationOrigins: '*',
     })
@@ -73,6 +75,9 @@ export async function startPrefetch(fragment: string): Promise<void> {
       },
     }
     connection.send(ready)
+    // The provider's page can come back after the browser discarded the opener. Only now: the first
+    // touch of localStorage loads it, and no navigation takes this page before its script ends.
+    noteOpener(input.ceremonyId, connection.peerOrigin)
     return
   } catch (error) {
     const failure = ccdpError(error, 'prefetch-dispatch')

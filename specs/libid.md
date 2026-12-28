@@ -49,6 +49,11 @@ These chapters are normative browser/service boundaries. TypeScript APIs, build
 tooling, UI projections, dependency pins, and qualification evidence belong to
 the implementation documentation, not this specification.
 
+## Key storage
+
+- [Vault](vault.md) defines the browser key vault: its threat model, storage
+  format, sealing, use of passkeys, versioning, and lifecycle.
+
 ## Names
 
 - [ENS integration](ens-integration.md) defines how a binding is read as an
@@ -153,6 +158,7 @@ Verifier governance can change every accepted root and verifier.
 | Public ceremony configuration and callback ingress | [OAuth Bridge](oauth-bridge.md) |
 | Static response policies, aggregate Callback artifact, immutable asset publication | [CCDP Distribution](ccdp-distribution.md) |
 | Package APIs, UI projections, build tooling, and qualification evidence | implementation documentation (non-normative) |
+| Private keys in the browser: storage format, sealing, unlocking, and passkeys | [Vault](vault.md) |
 | ENS names, the handle-to-label transform, the Handle Resolver, and the Gateway | [ENS integration](ens-integration.md) |
 | Transaction dispatch and author authentication | Consumer protocol |
 | Verification dispatch, replay recording, trust roots, and version governance | [Common ceremony rules](ceremony-common.md) |

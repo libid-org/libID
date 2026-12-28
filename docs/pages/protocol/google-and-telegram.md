@@ -180,8 +180,8 @@ The list keeps the current key set and the set it replaced, nothing else
 ([REQ-PLAT-72](/specs/platform-ceremonies/#34-signing-key-lifecycle),
 [`JwtRootsBase.sol:790-807`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L790-L807)).
 
-![1: a first reading lists the key: it is trusted for 30 days. 2: a newer reading with the same keys: the 30 days start again. 3: a newer reading with other keys replaces it: it is trusted for 2 hours more, never past its own 30 days, and gone at the next change of keys. 4: then it is not trusted, and nobody can bind with it. Google's list runs an older version, where a replaced key keeps its own 30 days, not 2 hours.](../diagrams/key-life.svg)
-![1: a first reading lists the key: it is trusted for 30 days. 2: a newer reading with the same keys: the 30 days start again. 3: a newer reading with other keys replaces it: it is trusted for 2 hours more, never past its own 30 days, and gone at the next change of keys. 4: then it is not trusted, and nobody can bind with it. Google's list runs an older version, where a replaced key keeps its own 30 days, not 2 hours.](../diagrams/key-life.dark.svg)
+![1: a first reading lists the key: it is trusted for 30 days. 2: a newer reading with the same keys: the 30 days start again. 3: a newer reading with other keys replaces it: it is trusted for 2 hours more, never past its own 30 days, and gone at the next change of keys. 4: then it is not trusted, and nobody can bind with it.](../diagrams/key-life.svg)
+![1: a first reading lists the key: it is trusted for 30 days. 2: a newer reading with the same keys: the 30 days start again. 3: a newer reading with other keys replaces it: it is trusted for 2 hours more, never past its own 30 days, and gone at the next change of keys. 4: then it is not trusted, and nobody can bind with it.](../diagrams/key-life.dark.svg)
 
 - **A key the current set lists** is trusted until 30 days after the
   notary time of the latest reading of that set. A newer reading of the
@@ -193,9 +193,11 @@ The list keeps the current key set and the set it replaced, nothing else
 - **Any other key** is not trusted
   ([`JwtRootsBase.sol:380-385`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L380-L385)).
 
-`TelegramJwtRoots` runs these rules on every network, `GoogleJwtRoots` those of
-an earlier build: [Deployed versions](/docs/reference/addresses/#deployed-versions)
-says what differs.
+Both root lists run these v0.27.0 rules on every network
+([`JwtRootsBase.sol:800-801`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L800-L801)).
+Some other contracts run earlier builds:
+[Deployed versions](/docs/reference/addresses/#deployed-versions) says which,
+and what differs.
 
 Trust ends by time, with no transaction from anyone: a key the issuer stops
 publishing drops out within 30 days even if no one submits again. The list

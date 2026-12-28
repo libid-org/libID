@@ -1,4 +1,4 @@
-import { allowedRequests, requestsByProfile } from 'virtual:ceremony-assets'
+import { allowedRequests, documents, requestsByProfile } from 'virtual:ceremony-assets'
 import { installPortKeeper } from '@libid/popup/worker'
 import { now } from '../events.js'
 import { hasExactKeys, isRecord } from '../primitives.js'
@@ -10,22 +10,26 @@ import { requestKey } from './keys.js'
 
 /** How often a first-wave report repeats; Prefetch ends its wait after far longer silence. */
 const PROGRESS_INTERVAL_MS = 250
-/** Only codes with a lifetime under a minute can need a pause. A vanished client cannot renew it. */
+/** Only codes with a lifetime under a minute can need a pause. Its Prover may pause again. */
 const MAX_PAUSE_MS = 60_000
 
-/** Page loads bypass this Worker, which serves only allowlisted assets (Static Routing API). */
+/**
+ * Page loads bypass this Worker (Static Routing API), except the Prover documents it serves from
+ * its own script. The first matching rule wins.
+ */
 function routeNavigations(event: ExtendableEvent): Promise<void> {
   const install = event as ExtendableEvent & { addRoutes?: (rule: object) => Promise<void> }
-  try {
-    const routed = install.addRoutes?.({
-      condition: { requestMode: 'navigate' },
-      source: 'network',
-    })
-    return routed?.catch(() => {}) ?? Promise.resolve()
-  } catch {
-    // Without routes, page loads keep dispatching to the fetch handler, which declines them.
-    return Promise.resolve()
-  }
+  const rules = [
+    ...Object.keys(documents).map((path) => ({
+      condition: { urlPattern: `${path}#*` },
+      source: 'fetch-event',
+    })),
+    { condition: { requestMode: 'navigate' }, source: 'network' },
+  ]
+  // Each rule alone, so a refused one, thrown or rejected, drops no other. Page loads that no
+  // rule matches dispatch to the fetch handler.
+  const add = async (rule: object) => install.addRoutes?.(rule)
+  return Promise.all(rules.map((rule) => add(rule).catch(() => {}))).then(() => {})
 }
 
 /** Install the emitted fetch allowlist, cache delivery and popup-owned port continuity. */
@@ -108,7 +112,8 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
 
   async function dispatchProfile(reply: MessagePort, profile: string, requests: AssetRequest[]) {
     const started = performance.now()
-    const missing = new Set(await cache.unstored(requests))
+    const [unstored] = await Promise.all([cache.unstored(requests), dropClosed(profile)])
+    const missing = new Set(unstored)
     // Requests marked later start once the rest settle; this reply does not wait for that.
     // Later downloads an earlier run of the profile left running, as a failed run releases them,
     // or paused wait for that too, so a retry's first wave has the link; unless they would soon
@@ -184,8 +189,6 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
     arrived: Promise<boolean>,
   ): Promise<void> {
     const total = first.reduce((sum, r) => sum + (r.bytes ?? 0), 0)
-    // Keep tracking these flights even if the document leaves or another run retries a URL.
-    for (const job of jobs) job.watch()
     const progress = () => jobs.reduce((sum, job) => sum + job.progress(), 0)
     const report = () => reply.postMessage({ received: progress(), total })
     report()
@@ -197,6 +200,20 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
       clearInterval(timer)
       reply.close()
     }
+  }
+
+  /** Forget the pauses of closed windows: none of them can send its release. */
+  async function dropClosed(profile: string): Promise<void> {
+    const owners = held.get(profile)
+    if (!owners) return
+    await Promise.all(
+      Array.from(owners, async ([owner, expiry]) => {
+        if (await scope.clients.get(owner)) return
+        clearTimeout(expiry)
+        owners.delete(owner)
+      }),
+    )
+    if (owners.size === 0 && held.get(profile) === owners) held.delete(profile)
   }
 
   /** Release only this client's pause. A duplicate or late release cannot lift another's. */
@@ -223,13 +240,12 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
     if (!pause) release(profile, owner, later)
     else if (cache.pause(later) && later.length) {
       const owners = held.get(profile) ?? new Map<string, ReturnType<typeof setTimeout>>()
-      if (!owners.has(owner)) {
-        owners.set(
-          owner,
-          setTimeout(() => release(profile, owner, later), MAX_PAUSE_MS),
-        )
-        held.set(profile, owners)
-      }
+      clearTimeout(owners.get(owner))
+      owners.set(
+        owner,
+        setTimeout(() => release(profile, owner, later), MAX_PAUSE_MS),
+      )
+      held.set(profile, owners)
     }
     const [reply] = event.ports
     reply.postMessage(pause ? { paused: true } : { released: true })
@@ -284,10 +300,14 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
     )
   })
   scope.addEventListener('fetch', (event) => {
-    // Without static routes, a page load reaches this Worker before the network.
-    // The page load goes on to the network; the hold only keeps this Worker until it is marked.
+    // Without static routes, a page load reaches this Worker before the network. Apart from a
+    // Prover document, it goes on there; the hold only keeps this Worker until it is marked.
     if (event.request.mode === 'navigate') event.waitUntil(mark('root-worker-navigation').written)
     if (event.request.method !== 'GET') return
+    const page =
+      event.request.mode === 'navigate' ? documents[new URL(event.request.url).pathname] : undefined
+    // This build's own Prover document, never another image's from the network.
+    if (page) return event.respondWith(new Response(page.body, { headers: page.headers }))
     const spec = allowed.get(
       requestKey({
         url: event.request.url,

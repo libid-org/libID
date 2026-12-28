@@ -67,7 +67,7 @@ exposes the document's navigation timing, five offsets in `instrumentation.attri
   download count.
 - `navigation-worker-ms`, `navigation-fetch-ms`, `navigation-response-ms`,
   `navigation-response-end-ms` and `navigation-dom-interactive-ms`: the Prefetch
-  navigation's `workerStart` (0 when no Service Worker took part), `fetchStart`,
+  navigation's `workerStart` (0 when no Service Worker took part, and always 0 in Firefox), `fetchStart`,
   `responseStart`, `responseEnd` and `domInteractive`, on the same clock as
   `document-startup-ms`. They separate pre-request, server TTFB, response transfer,
   HTML parse, and module evaluation waits.
@@ -79,12 +79,29 @@ Prefetch operation's collapsed details. The durations identify the wait's locati
 without claiming whether it came from disk, worker startup or network activity; the
 counts say only which requests Cache Storage served.
 
+### Warm frame
+
+`prefetch-dispatch.started`, which the client emits itself, carries `warm-frame-ms`
+when the [warm frame](client.md#the-warm-frame) is in the page: milliseconds since it
+was added, rounded. Present means an element is in the page, not that the page
+loaded: a frame the page's CSP, COEP or an older Distribution refused counts, and
+an age of a few milliseconds means it had not loaded yet. Absent means no frame:
+none yet (the page had not loaded), one removed after five minutes or by page
+code, WebKit, a browser built into another app, or a run after an earlier one's
+Prefetch was ready. Join it to the same run's
+`prefetch-dispatch.finished` to compare `navigation-dom-interactive-ms` minus
+`navigation-response-end-ms` with and without the frame, and by its age. It never
+crosses the connection.
+
 ### Prover load
 
 `prover.started` carries `connection-ms`, `document-startup-ms` and the
 `navigation-*` offsets above, measured the same way in the document that emits it:
 the replacement where one was needed. The first document of such a run reports no
 timing of its own; `authorization.finished` through `prover-fallback` spans it.
+In Chromium, `navigation-worker-ms` above 0 marks a Prover the root Worker answered; its
+response offsets then time the Worker, not the server. Firefox and WebKit can't tell the two
+apart this way.
 
 ### Root Worker journal
 
@@ -97,10 +114,12 @@ memory, so the next Prefetch reports what the Worker did meanwhile:
 - `root-worker-start`: the browser evaluated the Worker script, once per start.
 - `root-worker-install` and `root-worker-activate`, `started` and `finished`, paired by
   `operationId`. A start without a finish never settled.
-- `root-worker-navigation`: a page load reached the fetch handler, which declines it;
-  absent where static routing sends page loads to the network.
-- `asset-download-stall` records each first-wave attempt abandoned after 30
-  seconds without bytes, including a retry that also stalls. It has no phase.
+- `root-worker-navigation`: a page load reached the fetch handler, which declines it
+  unless it serves a Prover document; static routing sends only Prover loads there.
+  Where the application is same-site with the CCDP and static routing is
+  missing, the warm frame's loads count too and may start the Worker.
+- `asset-download-stall` records each download attempt abandoned after 30
+  seconds in which no download received bytes, including a retry that also stalls. It has no phase.
   Its timestamp and optional browser estimates `downlink-mbps` and `rtt-ms`
   are captured at abandonment. The Worker records the event once its one retry
   settles; the retry's own stall is recorded at once.
@@ -125,23 +144,44 @@ When a platform answers a notarized token or identity request with anything but 
 - `operation`: `token-fetch` or `identity-fetch`.
 - `status`: the HTTP status the platform sent.
 - `error`: its OAuth `error` code, when it sent one.
-- `prover-ms`: how long the Prover document had run, a lower bound on how long the
-  authorization code waited.
+- `prover-ms`: how long the Prover document had run.
 - `reason`: `authorization-expired` when the token request's refusal is the platform's own
   answer to an expired code (its status, `error` and, where declared, description, as
-  measured and declared in its `provider.ts`) and `prover-ms` is at least the code's
-  measured lifetime. Never from timing alone. Its failure text then says the sign-in
-  expired while the connection set up the proof, and the Client's `CeremonyError` carries
-  `reason: 'authorization-expired'`.
+  measured and declared in its `provider.ts`) and the code it answers, first or renewed,
+  is at least as old as its measured lifetime. Never from timing alone. Its failure
+  text then says the sign-in expired while the connection set up the proof, and the
+  Client's `CeremonyError` carries `reason: 'authorization-expired'`.
 
 The failure text keeps the platform's status line and body, with the code, code
 verifier, client credential and bearer the request carried removed. It is display
 text and stays out of telemetry; the event's attributes are what to export.
 
+### Token requests
+
+`token-request` marks the moment the Prover sends its one token request:
+
+- `code-age-ms`: the age of the code it carries. It counts from the Callback's start where the
+  Callback said when that was, else from the Prover document's, a lower bound.
+- `renewed`: whether the code came from a renewed authorization.
+
+### Renewed authorizations
+
+`authorization-renewal` `started` says that the Prover dropped a code that ran out unsent
+and asks the person to confirm again. `finished` says that the new code arrived. An
+Application that bounds the token setup or the proof leaves the time between them out.
+
 The failure text also keeps what the other platform answers say: an authorization
 return's `error` and `error_description`, the HTTP status of a public fetch (Google's
 signing keys, the Bridge's configuration), and which Google ID token check failed,
 its audience or its expiry.
+
+### Proof backend memory
+
+`proof-backend-initialization.finished` carries `error` when bb's first creation
+fell short of memory and its one retry, at the 1 GiB maximum bb.js gives iOS,
+succeeded: `RangeError` where the browser refused the reservation (WebKit),
+`RuntimeError` where it reserved less and bb's first allocation trapped (Chrome
+on Android). A retry that fails too ends the operation with its own error.
 
 ## Resource accounting
 
@@ -190,7 +230,8 @@ independent Prover requests.
   accepted result supplied by Cache Storage. Only `prefix` and `suffix`
   represent cross-size reuse.
 - `crs-attempts` counts fetch calls. `crs-fetch-bytes` sums decoded body bytes
-  read across attempts, including discarded data. HTTP cache hits can supply
+  read across attempts, including discarded data. A download that fell silent and
+  its retry are one retrieval, with the retry's outcome. HTTP cache hits can supply
   these bytes too.
 - `crs-transfer-bytes` sums browser Resource Timing transfer sizes, including
   the browser's overhead allowance. Cache Storage alone transfers zero. With

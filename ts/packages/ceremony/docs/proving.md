@@ -39,6 +39,8 @@ threads at four and its own hardware concurrency, then requires at least two
 before starting bb.js. Missing hardware concurrency counts as one. Either check fails
 as `zk-proof-preparation`, which the notarized prover observes at once, retiring its
 sessions rather than finishing them first.
+If bb's first creation runs short of memory (a `RangeError`, or a `RuntimeError`
+trap), the worker creates it once more with a 1 GiB maximum.
 
 The engine supplies each circuit's matching released verification key to
 `circuitProve`, avoiding local key generation. Missing or empty keys fail.
@@ -86,7 +88,7 @@ proof workers connect only to the CCDP origin.
 points, which these ZK-Honk/Keccak proofs never read. The engine starts bb.js
 without its SRS and repeats the BN254 half of that setup, including bb.js's
 IndexedDB copy of decompressed G1 points; the loader probe fails when bb.js
-changes it.
+changes it. The engine takes that copy only when it matches its pin.
 
 Exact source, range and pin declarations live beside the dependency pin, the one
 request table. [parameters.ts](../src/barretenberg/parameters.ts)
