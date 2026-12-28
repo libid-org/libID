@@ -14,14 +14,15 @@ Your app encodes it and asks the user's wallet to send `bind`, step 4.
 both halves. This page explains what happens, so you know what a binding
 rests on. The full rules are in the [specification](/specs/).
 
-![1: your app asks for a binding for your wallet, in your browser. 2: you sign in. Google answers your browser directly; Telegram answers through the app's OAuth Bridge, which sees who you are; GitHub and X answer through the notary. The platforms, trusted, know your handle, not your wallet. 3: the notary, trusted, hands your browser stamped, sealed records; today, in Proxy mode, it sees your session, the handle and account id, and an MPC mode, already built, hides it. Your browser makes a zero-knowledge proof that the platform signed in this account for your wallet; the proof holds two nodes, hashes of your id and your handle. 4: your wallet sends bind. 5: on chain, in public, the verifiers check the proof and who signed: Google or Telegram itself, and for GitHub and X the notary. The verifiers are trusted, and so are their owners, who can change what they check. 6: the registry records your wallet with the two nodes; your handle shows only if you reveal it.](./diagrams/how-binding-works.svg)
-![1: your app asks for a binding for your wallet, in your browser. 2: you sign in. Google answers your browser directly; Telegram answers through the app's OAuth Bridge, which sees who you are; GitHub and X answer through the notary. The platforms, trusted, know your handle, not your wallet. 3: the notary, trusted, hands your browser stamped, sealed records; today, in Proxy mode, it sees your session, the handle and account id, and an MPC mode, already built, hides it. Your browser makes a zero-knowledge proof that the platform signed in this account for your wallet; the proof holds two nodes, hashes of your id and your handle. 4: your wallet sends bind. 5: on chain, in public, the verifiers check the proof and who signed: Google or Telegram itself, and for GitHub and X the notary. The verifiers are trusted, and so are their owners, who can change what they check. 6: the registry records your wallet with the two nodes; your handle shows only if you reveal it.](./diagrams/how-binding-works.dark.svg)
+![1: your app asks for a binding for your wallet, in your browser. 2: you sign in. Google, GitHub and X answer your browser directly; Telegram answers through the app's OAuth Bridge, which sees who you are. The platforms, trusted, know your handle, not your wallet. 3: for GitHub and X, your browser then asks who you are, through the notary. The notary, trusted, hands it stamped, sealed records; today, in Proxy mode, it sees your session, the handle and account id, and an MPC mode, already built, hides it. Your browser makes a zero-knowledge proof that the platform signed in this account for your wallet; the proof holds two fingerprints, or nodes, of your id and your handle. 4: your wallet sends bind. 5: on chain, in public, the verifiers check the proof and who signed: Google or Telegram itself, and for GitHub and X the notary. The verifiers are trusted, and so are their owners, who can change what they check. 6: the registry records your wallet with both fingerprints; your handle shows only if somebody writes it out.](./diagrams/how-binding-works.svg)
+![1: your app asks for a binding for your wallet, in your browser. 2: you sign in. Google, GitHub and X answer your browser directly; Telegram answers through the app's OAuth Bridge, which sees who you are. The platforms, trusted, know your handle, not your wallet. 3: for GitHub and X, your browser then asks who you are, through the notary. The notary, trusted, hands it stamped, sealed records; today, in Proxy mode, it sees your session, the handle and account id, and an MPC mode, already built, hides it. Your browser makes a zero-knowledge proof that the platform signed in this account for your wallet; the proof holds two fingerprints, or nodes, of your id and your handle. 4: your wallet sends bind. 5: on chain, in public, the verifiers check the proof and who signed: Google or Telegram itself, and for GitHub and X the notary. The verifiers are trusted, and so are their owners, who can change what they check. 6: the registry records your wallet with both fingerprints; your handle shows only if somebody writes it out.](./diagrams/how-binding-works.dark.svg)
 
 The parties marked trusted must behave: the platform says who owns the
 account, the notary signs only true records, and the verifiers and their
 owners check proofs correctly. What the last box stores is public on chain:
 the holder and two nodes, the hashes of the id and the handle. The handle
-text is stored only if the holder discloses it; see
+text is there only if somebody writes it: the holder, or a sender who pays
+the handle by its text; see
 [Primary handle](/docs/use-handles/primary-handle/).
 
 The Google and Telegram paths have no notary in the sign-in itself, because
@@ -48,8 +49,9 @@ that read them, the amounts and the gas a bind has used.
 1. The app asks for a binding. It names the holder's address, which is
    hashed with a random nonce into an authorization digest. The proof will
    be tied to that digest. The digest names no chain, so the proof can bind
-   once on every chain that runs libID, sent from the same address. For a
-   plain key that is the same person everywhere.
+   once on every chain, sent from the same address; for X and GitHub, on
+   every chain that trusts the notary. For a plain key that is the same
+   person everywhere.
 
    :::caution[Contract wallets]
    A contract wallet's address can belong to someone else, or to nobody yet,

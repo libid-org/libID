@@ -8,8 +8,9 @@ under one name, the wallet picks one handle it holds as its primary handle.
 A wallet has at most one primary handle across all platforms, like an ENS
 primary name.
 
-A binding stores nodes, not text. So a handle's text is on chain only if its
-holder discloses it.
+A binding stores nodes, not text. So a handle's text is on chain only if
+somebody writes it there: its holder, or a sender who pays the handle by its
+text.
 
 ## Reading it
 

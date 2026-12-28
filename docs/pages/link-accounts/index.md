@@ -31,7 +31,7 @@ steps.
 | --- | --- | --- |
 | [OAuth Bridge](/docs/protocol/oauth-bridge/) | gives the sign-in its settings, and swaps Telegram's sign-in code | You. A Bridge answers only the page origins in its `allowedAppOrigins`, and libID runs none that other apps can use today. Run one from [libID-bridge-rs](https://github.com/libid-org/libID-bridge-rs), with an OAuth app registered at each platform you enable. |
 | [CCDP Distribution](/docs/protocol/distribution/) | serves the code that runs the sign-in and builds the proof | libID publishes one at `https://ccdp.lib.id`, or run your own. Your Bridge names it. |
-| [Notary](/docs/protocol/notary/) | watches GitHub and X sign-ins and signs what it saw | A notary whose key the network's `NotaryService` accepts. Google and Telegram sign-ins need none. |
+| [Notary](/docs/protocol/notary/) | signs what GitHub and X answer about the signed-in user | A notary whose key the network's `NotaryService` accepts. Google and Telegram sign-ins need none. |
 
 To try it all on your machine, the dev app of the libID repository starts a
 Bridge, a CCDP Distribution and a notary:

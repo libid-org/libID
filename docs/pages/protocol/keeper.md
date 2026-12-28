@@ -17,8 +17,8 @@ links the
 [`libid-contracts` v0.27.0](https://github.com/libid-org/libid-contracts/tree/v0.27.0)
 release.
 
-![Every hour, 1: the keeper asks Google or Telegram which keys it publishes now. 2: it asks the key list on chain how long it trusts each key: 30 days at most, with one list on each network. 3: if a key is new, gone or near its end, it asks the notary, trusted, to read them again; the notary asks Google or Telegram the same and signs what it saw. 4: the keeper brings the reading and the notary fee to the key list, which checks who signed, the host, the request, the time and the keys, then keeps them. Anyone can do this, not only the keeper. When no key calls for it, it stops after step 2.](../diagrams/keeper-hour.svg)
-![Every hour, 1: the keeper asks Google or Telegram which keys it publishes now. 2: it asks the key list on chain how long it trusts each key: 30 days at most, with one list on each network. 3: if a key is new, gone or near its end, it asks the notary, trusted, to read them again; the notary asks Google or Telegram the same and signs what it saw. 4: the keeper brings the reading and the notary fee to the key list, which checks who signed, the host, the request, the time and the keys, then keeps them. Anyone can do this, not only the keeper. When no key calls for it, it stops after step 2.](../diagrams/keeper-hour.dark.svg)
+![Every hour, 1: the keeper asks Google or Telegram which keys it publishes now. 2: it asks the key list on chain how long it trusts each key: 30 days at most, Google and Telegram having a list each. 3: if a key is new, gone or near its end, it asks the notary, trusted, to read them again; the notary asks Google or Telegram the same and signs what it saw. 4: the keeper brings the reading and the notary fee to the key list, which checks who signed, the host, the request, the time and the keys, then keeps them. Anyone can do this, not only the keeper. When no key calls for it, it stops after step 2.](../diagrams/keeper-hour.svg)
+![Every hour, 1: the keeper asks Google or Telegram which keys it publishes now. 2: it asks the key list on chain how long it trusts each key: 30 days at most, Google and Telegram having a list each. 3: if a key is new, gone or near its end, it asks the notary, trusted, to read them again; the notary asks Google or Telegram the same and signs what it saw. 4: the keeper brings the reading and the notary fee to the key list, which checks who signed, the host, the request, the time and the keys, then keeps them. Anyone can do this, not only the keeper. When no key calls for it, it stops after step 2.](../diagrams/keeper-hour.dark.svg)
 
 ## What it does
 
@@ -36,7 +36,7 @@ release.
   An unchanged set is read again about 23 days after its last reading; a
   key the issuer starts publishing is read at the next poll, unless a hold
   or the cap below delays it.
-- **One notarized reading serves every network.** The keeper asks the notary
+- **One notarized reading serves every network that trusts the notary.** The keeper asks the notary
   for one reading per issuer per tick, and submits it to each list that
   needs it
   ([`run.rs:338`](https://github.com/libid-org/keeper/blob/v0.9.0/src/run.rs#L338)).

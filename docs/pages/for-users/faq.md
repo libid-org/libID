@@ -53,7 +53,7 @@ hidden again with `unpublish`, but it stays in the chain's history. See
 Yes. The contract owners can select a verifier that accepts any proof, or
 upgrade the registry, and either way move a binding. Each such change is a
 public transaction and takes effect at once. See
-[Current status](/docs/security/whom-you-trust/#the-owner-key).
+[The owner key](/docs/security/whom-you-trust/#the-owner-key).
 
 ## Can money sent to my handle be gone before I claim it?
 
@@ -81,11 +81,11 @@ only one.
 ## Is my email public if I bind Google?
 
 Not unless it is disclosed. The handle of a Google account is its email
-address. A binding puts only its node, a SHA-256 hash, on chain. The address
+address. A binding puts only its fingerprint (a node) on chain. The address
 is on chain if you disclose it, with `bind`, `publish` or `reveal`, or if
 someone pays it by its text, with `HandleEscrow.depositToHandle`. Once on
 chain, it stays in the chain's history for good, even after `unpublish`.
 
-A node does not keep the address secret. Anyone who guesses it can hash it
-and find your binding. See
+A fingerprint does not keep the address secret. Anyone who guesses the
+address can compute it and find your binding. See
 [What becomes public](/docs/security/#what-becomes-public).

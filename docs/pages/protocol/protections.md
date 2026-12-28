@@ -29,9 +29,8 @@ and what differs.
   verifier can therefore move any binding, and a far-future time leaves it
   impossible to replace. An upgrade can change stored bindings directly. The
   only limit is that every such change is a public transaction; the
-  contracts add no waiting period. The owner key is an AWS KMS key: its
-  private key never leaves KMS, and AWS access policies decide who can have
-  it sign ([What you rely on](/docs/security/whom-you-trust/#what-you-rely-on)).
+  contracts add no waiting period. See
+  [The owner key](/docs/security/whom-you-trust/#the-owner-key).
 
 ## The trust boundaries
 
@@ -151,9 +150,8 @@ For X and GitHub, a notary observes the user's sessions with the platform
 and signs what it saw. For Google and Telegram, it signs readings of the
 platform's published signing keys. It is trusted to sign only what it
 observed, with a true time
-([ASM-NOTARY-01](/specs/ceremony-common/#3-assumptions)). Its key is an AWS
-KMS key that only the notary service can use
-([What you rely on](/docs/security/whom-you-trust/#what-you-rely-on)).
+([ASM-NOTARY-01](/specs/ceremony-common/#3-assumptions)). See
+[The notary's key](/docs/security/whom-you-trust/#the-notarys-key).
 
 - **Only trusted notary keys count.** The Notary Service accepts an
   attestation only under a key it holds as trusted
@@ -203,8 +201,7 @@ An ID token verifies only under a key the chain lists as the issuer's own.
   ([`OidcPlatformVerifierBase.sol:125`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/OidcPlatformVerifierBase.sol#L125))
   can install any key, with no upgrade.
 - **Trust lapses by time alone.** A key stays trusted at most 30 days after
-  the latest reading that lists it, and, at v0.27.0, less once newer
-  readings replace it (see the version note for Google as deployed);
+  the latest reading that lists it, and less once newer readings replace it;
   a proof under a key the list does not trust at that block is refused
   ([REQ-PLAT-23](/specs/platform-ceremonies/#33-proof-statement),
   [`JwtRootsBase.sol:380-385`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L380-L385),

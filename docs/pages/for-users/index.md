@@ -23,8 +23,10 @@ in [Whom you trust](/docs/security/whom-you-trust/).
 
 1. **Sign in.** The app opens a window where you sign in to Google, X,
    GitHub or Telegram as you always do, and approve. Google and Telegram
-   answer with a signed statement about your account. For X and GitHub, a
-   notary, a service that watches the sign-in, signs what it saw.
+   answer with a signed statement about your account. X and GitHub sign
+   nothing, so once you are signed in, your browser asks them who you are
+   through a notary, a service that signs their answer. It never sees your
+   password.
 2. **Make the proof.** Your browser turns that answer into a proof. It names
    your account and a wallet. Once it is made, nobody can change either. The
    app chooses that wallet when it starts the sign-in, so sign in only from
@@ -72,9 +74,9 @@ Read more: [Fees](/docs/link-accounts/fees/),
   the app should send it only when you ask. Anyone who pays you by your
   username writes it out too. Once written, it stays in the public record,
   even after you stop showing it as your wallet's name.
-- **For X and GitHub**, the service that watches your sign-in sees it,
-  including the access the platform grants, which can read your profile
-  (and on X, your posts).
+- **For X and GitHub**, the notary sees what the platform answers after you
+  signed in, never your password. That includes the access the platform
+  grants, which can read your profile (and on X, your posts).
 
 Read more: [Who does what](/docs/security/whom-you-trust/#who-does-what),
 [What the Bridge assumes](/docs/protocol/oauth-bridge/#what-it-assumes),

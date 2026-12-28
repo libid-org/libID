@@ -61,8 +61,9 @@ It prints
 `0x381fb9d7d3b01214e58b94202ea10f78e169adef68bcc20d40c130deca6dfe74`.
 
 The proving circuit computes both nodes from what the platform sent. The
-proof carries the nodes, and the id and handle stay off chain. A handle
-reaches the chain only if its holder discloses it; see
+proof carries the nodes, and the id and handle stay off chain. A handle's
+text reaches the chain only if somebody writes it there: its holder, or a
+sender who pays the handle by its text; see
 [Primary handle](/docs/use-handles/primary-handle/).
 
 A node hides a value only from someone who cannot guess it. The tags are

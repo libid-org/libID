@@ -13,7 +13,7 @@ what the chain accepts. This page names each one, then the few you rely on.
 | You | choose the account, sign in and send the proof from your wallet | everything about your own account | — |
 | The app | starts the sign-in for the wallet it chooses, builds the transaction and sets its service fee | your account's id and handle | change the account or the wallet once the proof is made |
 | The platform (Google, X, GitHub, Telegram) | confirms you own the account | that you signed in to this app | vouch for another platform's accounts |
-| The notary | watches X and GitHub sign-ins and signs what it saw; signs readings of Google's and Telegram's published keys | the sign-in, including the access token the platform issues, which can read your profile (and on X, your posts) | sign anything that counts once its key is removed |
+| The notary | signs what X and GitHub answer once you are signed in; signs readings of Google's and Telegram's published keys | those answers, including the access token, which can read your profile (and on X, your posts); never your password | sign anything that counts once its key is removed |
 | The OAuth Bridge, the server holding the app's sign-in registrations | gives the app its sign-in settings, names the CCDP Distribution, relays Telegram sign-ins; anyone can run one | Telegram accounts it relays; Google's answer reaches only the callback page it serves, in your browser, not its server | decide what the chain accepts |
 | The CCDP Distribution, the server the Bridge names | serves the ceremony code your popup runs | requests for its public files; the code it serves runs in your browser and handles your sign-in there, so false code could use it to link your account to another wallet | make a proof without your sign-in on the platform |
 | The keeper, a program anyone can run from its open code and public image | brings Google's and Telegram's current keys on chain | public key lists | submit a key list a notary did not read |
@@ -44,11 +44,8 @@ contract lines.
   what their servers say about it.
 - **The verifier contracts and the proving circuits behind them.** A faulty
   verifier can write or move any binding.
-- **The ceremony code your app loads,** from a CCDP Distribution, as with
-  any web page's code: it handles your sign-in in your browser and chooses
-  what the proof authorizes, so false code there could use your sign-in to
-  link your account to another wallet, though it cannot make a proof
-  without your sign-in or change what the chain accepts.
+- **The ceremony code your app loads** from a CCDP Distribution, as with any
+  web page's code. The table above says what false code could do.
 - **The chain** your app reads from.
 - **For names, the ENS gateway** and the owner of `handles.link`, if you
   resolve through ENS. See

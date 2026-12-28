@@ -230,7 +230,7 @@ async function bind(platform: PlatformId, operation: Operation, result: Accepted
 the most per gas the transaction may pay, both passed to the wallet, it gives
 the most the user can pay, shown before the wallet asks them to sign. For the
 gas a bind has used, see
-[What it costs](/docs/link-accounts/fees/#gas).
+[Gas](/docs/link-accounts/fees/#gas).
 
 The `1` in both calls is the verifier version. `CeremonyProofVerifier` keeps
 one verifier per platform and version, and checks the proof with the one the
