@@ -69,8 +69,8 @@ covers those.
   access token, the id and the handle behind commitments, and the token and
   the commitment openings go into no submission, log or published artifact
   ([REQ-PLAT-55](/specs/platform-ceremonies/#63-browser-notarization)). The
-  notary never sees it either: it relays the session encrypted, and gets
-  only a commitment to the token
+  notary does not receive it in clear either: it relays the session
+  encrypted, and gets only a commitment to the token
   ([Security Considerations](/specs/platform-ceremonies/#9-security-considerations)). Only the hashes of the id and handle
   reach the chain, and the handle itself only from a bind call that
   discloses it

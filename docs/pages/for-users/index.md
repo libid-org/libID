@@ -76,7 +76,8 @@ Read more: [Fees](/docs/link-accounts/fees/),
   even after you stop showing it as your wallet's name.
 - **For X and GitHub**, the notary passes your browser's questions to the
   platform on, encrypted, and signs a record of them. It never sees your
-  password, nor the access that the platform grants your browser.
+  password, and it does not receive the access that the platform grants
+  your browser.
 
 Read more: [Who does what](/docs/security/whom-you-trust/#who-does-what),
 [What the Bridge assumes](/docs/protocol/oauth-bridge/#what-it-assumes),
