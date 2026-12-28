@@ -1,8 +1,6 @@
 ---
 title: Addresses
 description: libID contract addresses on every network, and on a local stack.
-sidebar:
-  order: 3
 ---
 
 libID deploys every contract through a factory with CREATE3. An address
@@ -66,7 +64,7 @@ has:
 <!-- /generated -->
 
 `HandleResolver` answers for the ENS names under `handles.link`, so it only
-exists on the chain ENS runs on. See [How it works](/docs/ens/how-it-works/).
+exists on the chain ENS runs on. See [How ENS names work](/docs/use-handles/ens/how-it-works/).
 
 [All networks](/docs/networks/) lists which networks are mainnets and which
 are testnets.
@@ -106,12 +104,7 @@ network.
 ## Deployed versions
 
 These docs describe libID-contracts v0.27.0, and `@libid/contracts` 0.27.0
-matches it. Every network enforces its rules, with one exception:
-`GoogleJwtRoots` runs the code of v0.22.0, or v0.24.1 on Avalanche C-Chain, OP
-Mainnet, Monad, Arc and Polygon PoS. There, a Google key that a new reading
-replaces stays trusted up to 30 days after the last reading that listed it,
-unless Google rotates its keys again first. v0.27.0 trusts it for two hours,
-and the deployed code has no `PREVIOUS_GRACE()`.
+matches it. Every network enforces its rules.
 
 `NotaryService`, the GitHub verifier and, on eight networks, the Google
 verifier run earlier builds with the same functions, events, errors and checks
@@ -127,7 +120,6 @@ Each row gives the release whose build matches the deployed code:
 
 | Contract | First eight | Last five |
 | --- | --- | --- |
-| `GoogleJwtRoots` | v0.22.0 | v0.24.1 |
 | Google platform verifier | v0.22.0 | v0.27.0 |
 | GitHub platform verifier | v0.22.0 | v0.26.0 |
 | `NotaryService` | v0.26.0 | v0.26.0 |
@@ -138,7 +130,7 @@ Each row gives the release whose build matches the deployed code:
 `local-dev.toml` in chain-configurations deploys the full stack the way the
 public networks do: through a factory with CREATE3, with anvil's first
 account as the deployer. With release v0.27.0, which
-[Test on a local chain](/docs/guides/local-chain/) installs, a fresh anvil
+[Test on a local chain](/docs/reference/local-chain/) installs, a fresh anvil
 gets:
 
 <!-- generated: networks addresses group=local -->
@@ -159,4 +151,4 @@ gets:
 <!-- /generated -->
 
 To run the guides against Sepolia's contracts and bindings on your machine,
-fork Sepolia instead; see [Test on a local chain](/docs/guides/local-chain/).
+fork Sepolia instead; see [Test on a local chain](/docs/reference/local-chain/).

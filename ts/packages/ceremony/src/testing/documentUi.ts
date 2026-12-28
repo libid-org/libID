@@ -12,21 +12,31 @@ export interface FakeDocumentUi extends DocumentView {
   readonly failures: string[]
   readonly progress: [value: number, max: number][]
   readonly events: CeremonyEvent[]
+  /** The latest offer of a renewed authorization, and what it last showed. */
+  renewal?: { platform: string; site: string; press: () => void; shown: string }
   /** Recorded with the shell's failures. */
   failView(text: string): void
-  adoptShell(): Pick<ShellView, 'progress' | 'fail'>
+  /** The shell's status text, where a document sets it itself. */
+  label: string
+  adoptShell(): Pick<ShellView, 'progress' | 'fail'> & { label: { textContent: string } }
   eventView(events: EventFeed): DocumentView
 }
 
 export function fakeDocumentUi(): FakeDocumentUi {
   const ui: FakeDocumentUi = {
     failures: [],
+    label: '',
     progress: [],
     events: [],
     failView: (text) => {
       ui.failures.push(text)
     },
     adoptShell: () => ({
+      label: {
+        set textContent(text: string) {
+          ui.label = text
+        },
+      },
       progress: (value, max) => {
         ui.progress.push([value, max])
       },
@@ -42,6 +52,18 @@ export function fakeDocumentUi(): FakeDocumentUi {
     trackProof: () => {},
     finishProof: async () => {},
     delivered: () => {},
+    offerRenewal: (platform, site, press) => {
+      ui.renewal = { platform, site, press, shown: 'offered' }
+      const show = (shown: string) => () => {
+        if (ui.renewal) ui.renewal.shown = shown
+      }
+      return {
+        blocked: show('blocked'),
+        opened: show('opened'),
+        close: show('closed'),
+        end: show('ended'),
+      }
+    },
   }
   return ui
 }

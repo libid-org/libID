@@ -118,7 +118,7 @@ Worker. Authorization is an external document, not a CCDP resource.
 |---|---|
 | Parameters | <table><tr><th>Name</th><td><code>#ceremonyId</code></td><td><code>#platformId</code></td><td><code>#ceremonyVersion</code></td></tr><tr><th>Values</th><td>lowercase UUIDv4</td><td>exact identifier from the selected platform profile</td><td>unsigned 16-bit platform ceremony version</td></tr></table> |
 | Location and context | CCDP origin; versioned, top-level, and non-isolated ceremony-popup document |
-| Role | Starts the selected profile's fetches before the Application continues through [Prefetch to Authorization](#1-prefetch-to-authorization). It receives no authorization URL, OAuth return, or proof input. |
+| Role | Starts the selected profile's fetches before the Application continues through [Prefetch to Authorization](#1-prefetch-to-authorization). It receives no authorization URL, OAuth return, or proof input. Once it has acknowledged dispatch, it notes the opener's authenticated origin for a Callback that returns without its opener ([REQ-CCDP-03C](#popup-and-fragment-model)). |
 
 ### Authorization `GET platformAuthorizationUrl`
 
@@ -134,18 +134,27 @@ Worker. Authorization is an external document, not a CCDP resource.
 | Property | Contract |
 |---|---|
 | Location and context | OAuth Bridge origin at the fixed registered callback path `/auth/callback`; top-level, non-isolated document with complete bundled Callback code and bridge-owned deployment inputs |
-| Role | Authenticates the Application during [Authorization to Callback](#2-authorization-to-callback), then privately carries the captured OAuth return in popup navigation to Prover during [Callback to Prover](#3-callback-to-prover). It installs no Service Worker, retains no state across navigation, and does not classify, prefetch, prove, verify, or persist a checkpoint. It requests popup closure only after drawing its own failure ([REQ-CCDP-08A](#terminal-outcomes)), except where it moves to the opener-cause page, which requests closure instead. |
-| Failure and cleanup | Failure before connection acceptance is displayed locally and cannot release the return; observable failure after acceptance uses `CeremonyFailed`. A Callback that fails before acceptance because it had no opener, or one that never answered, then replaces itself with the Distribution's [opener-cause page](ccdp-distribution.md#protocol-resources) for that cause, after clearing the return ([REQ-CCDP-03A](#popup-and-fragment-model)); the navigation carries no query, fragment or Referer ([REQ-CCDP-03B](#popup-and-fragment-model)). Terminal cleanup clears retained return bytes and releases listeners and references. |
+| Role | Authenticates the Application during [Authorization to Callback](#2-authorization-to-callback), then privately carries the captured OAuth return in popup navigation to Prover during [Callback to Prover](#3-callback-to-prover). The return of a [renewed authorization](#proveidentity) it carries to the [renewal page](#renewal-page-get-proverrenewal) instead, without connecting to an Application. It installs no Service Worker, retains no state across navigation, and does not classify, prefetch, prove, verify, or persist a checkpoint. It requests popup closure only after drawing its own failure ([REQ-CCDP-08A](#terminal-outcomes)), except where it moves to the opener-cause page, which requests closure instead. |
+| Failure and cleanup | Failure before connection acceptance is displayed locally and cannot release the return; observable failure after acceptance uses `CeremonyFailed`. A Callback that fails before acceptance because it had no opener, or one that never answered, then replaces itself with the Distribution's [opener-cause page](ccdp-distribution.md#protocol-resources) for that cause, after clearing the return ([REQ-CCDP-03A](#popup-and-fragment-model)); the navigation carries no query or Referer, and at most the ceremony ID as its fragment ([REQ-CCDP-03B](#popup-and-fragment-model)). Terminal cleanup clears retained return bytes and releases listeners and references. |
 
 ### Prover `GET /prover`
 
 | Property | Contract |
 |---|---|
-| Parameters | <table><tr><th>Name</th><td><code>#ceremonyId</code></td><td><code>#applicationOrigin</code></td><td><code>#oauthQuery</code></td><td><code>#oauthFragment</code></td></tr><tr><th>Values</th><td>lowercase UUIDv4</td><td>exact Application origin authenticated by Callback</td><td>captured OAuth query, including leading <code>?</code> when nonempty</td><td>captured OAuth fragment, including leading <code>#</code> when nonempty</td></tr></table> |
+| Parameters | <table><tr><th>Name</th><td><code>#ceremonyId</code></td><td><code>#applicationOrigin</code></td><td><code>#oauthQuery</code></td><td><code>#oauthFragment</code></td><td><code>#returnedAt</code>, optional</td></tr><tr><th>Values</th><td>lowercase UUIDv4</td><td>exact Application origin authenticated by Callback</td><td>captured OAuth query, including leading <code>?</code> when nonempty</td><td>captured OAuth fragment, including leading <code>#</code> when nonempty</td><td>when the navigation that loaded Callback began, in whole Unix milliseconds, in decimal without leading zeros</td></tr></table> |
 | Location and context | CCDP origin; versioned, top-level ceremony-popup participant; cross-origin isolated before protocol readiness |
 | Isolation replacement | `/prover/fallback` under the same versioned base path; the same Prover participant, parameters, and protocol, using the popup transport's isolation replacement when the primary response does not isolate |
 | Role | Accepts the logical Application connection during [Callback to Prover](#3-callback-to-prover), then validates the retained OAuth return under the Application-selected profile and runs [Prover execution](#4-prover-execution). The selected platform ceremony owns its proof and evidence semantics. |
 | Outcome and cleanup | Local proof delivery does not assert Application acceptance. Prover clears transient proving inputs and execution resources without navigating the popup, and requests closure only after sending `IdentityProof` ([REQ-CCDP-08B](#terminal-outcomes)) or drawing its denial or failure ([REQ-CCDP-08A](#terminal-outcomes)). UI is an implementation-owned projection of events. |
+
+### Renewal page `GET /prover/renewal`
+
+| Property | Contract |
+|---|---|
+| Parameters | <table><tr><th>Name</th><td><code>#oauthQuery</code></td><td><code>#oauthFragment</code></td><td><code>#returnedAt</code></td></tr><tr><th>Values</th><td colspan="3">as Prover's</td></tr></table> |
+| Location and context | CCDP origin; versioned, top-level document in a window that Prover opened; not a ceremony participant |
+| Role | Hands the return of a [renewed authorization](#proveidentity) to the Prover that asked for it, over a same-origin broadcast channel named by the UUID of `state`. It connects to no Application. |
+| Outcome and cleanup | It drops the return once Prover answers, or once the return is 60 seconds old, and then requests closure or says what to do. |
 
 ### Worker `GET /ccdp/worker.{hash}.js`
 
@@ -236,7 +245,20 @@ as well.
   the retained return before it replaces itself with the Distribution's
   [opener-cause page](ccdp-distribution.md#protocol-resources) for that cause.
 - REQ-CCDP-03B (upholds SP-CCDP-01): The Callback MUST navigate to the
-  opener-cause page with no query, fragment or Referer.
+  opener-cause page with no query or Referer. Its fragment is the ceremony ID
+  alone when there was no opener, and empty when the opener never answered.
+- REQ-CCDP-03C (upholds SP-CCDP-01): Prefetch MUST take the origin of an opener
+  note only from its authenticated connection. The note is stored at the CCDP
+  origin and holds that origin and the time, under the ceremony ID. A second
+  origin with the same ID MUST NOT replace it. Prover removes the note of its
+  ceremony when its run ends. A ceremony continues without a note when storage
+  is unavailable.
+- REQ-CCDP-03D (upholds SP-CCDP-01): The opener-cause page MUST clear its
+  fragment, remove the opener note of that ceremony and request closure of its
+  window, in this order. If the browser refuses the closure and the note is
+  valid and at most 10 minutes old, the page MUST replace itself with
+  `{origin}/#libid-sign-in-interrupted`, where `origin` is the noted origin. It
+  sends no Referer and no ceremony ID there. In every other case it stays.
 
 The **ceremony popup** is a reusable browsing context, not an actor or
 document. It sequentially contains Prefetch → Authorization → Callback →
@@ -245,11 +267,16 @@ participant relies on document-local state surviving it. These origins may all
 be cross-site, and same-site placement grants no protocol authority.
 
 Internal fragments use URL-search-parameter encoding after `#`. Producers emit
-each named field exactly once in the displayed order. Receivers require the
-exact field set, reject duplicates, and otherwise do not depend on parameter
-order.
+each named field exactly once in the displayed order; a field marked optional
+may be left out. Receivers unwrap at most one outer popup-transport continuity
+envelope (`REQ-POPUP-CONT-08`) when present, then require the exact CCDP field
+set, allow each optional field to be absent, reject duplicates, and otherwise
+do not depend on parameter order.
 
-The Prefetch and Prover routes have no query. Their fragments are never sent
+Prover's `returnedAt` appears at most once. A Callback that sends it MUST also
+forward the return of a renewed authorization to the renewal page.
+
+The Prefetch, Prover and renewal routes have no query. Their fragments are never sent
 in HTTP requests and are copied and cleared before rendering, storage, or
 network use. Prover's `oauthQuery` and `oauthFragment` are the sole internal
 credential-bearing navigation fields. They preserve the original two URL
@@ -276,7 +303,7 @@ ASCII, so each character in the first three rows is one byte.
 | Input | Bound | Enforced by |
 |---|---|---|
 | Captured OAuth return: query and fragment together, `?` and `#` included | 32768 characters | Callback before connecting; the selected profile's OAuth parser |
-| Prefetch or Prover navigation fragment, `#` included | 65536 characters | the receiving document; Callback before navigating to Prover |
+| Prefetch or Prover caller navigation fragment (after unwrapping at most one `@libid/popup` continuity envelope), `#` included | 65536 characters | the receiving document; Callback before navigating to Prover |
 | OAuth return field name | 64 characters | the selected profile's OAuth parser |
 | OAuth return field value, once decoded | 8192 UTF-16 code units | the selected profile's OAuth parser |
 
@@ -473,8 +500,23 @@ transport, fields, client/redirect checks applicable to the response, and
 success/denial grammar. It matches OAuth `state` to
 `v<CCDPVersion>.<ceremonyId>` using the versioned resource and the ID of the
 authenticated logical connection, not a second caller-selected expected state.
-The return is consumed once; no second request or replacement response can
-restart the run.
+Each return is consumed once, and no second `ProveIdentity` can restart the
+run.
+
+Where the profile allows a renewed authorization, Prover MAY replace a
+credential that it has not sent and whose measured lifetime has passed. It MUST:
+
+- discard that credential first;
+- open the authorization only on a user action;
+- use a fresh unpredictable `state`, `v<CCDPVersion>.renew.<lowercase UUIDv4>`,
+  that it sends in no message to an Application;
+- accept one credential, from the
+  [renewal page](#renewal-page-get-proverrenewal) of its own origin and for such a
+  `state`. A denial or a malformed return ends the run only for the latest one.
+
+The request is otherwise unchanged. Once any byte of a token request is sent,
+Prover MUST NOT accept another return. Prover offers a renewed authorization
+only when its fragment carries `returnedAt`.
 
 ### IdentityProof
 
@@ -930,8 +972,11 @@ late traffic cannot reactivate the ceremony. Application-local event/status APIs
 are outside this protocol.
 
 CCDP initiates no further navigation beyond Callback's move to the
-opener-cause page. Subsequent use of a surviving connection belongs to
-the Application composition and follows the popup transport contract.
+opener-cause page and that page's return to the Application. The fragment
+`#libid-sign-in-interrupted` tells the Application that one of its ceremonies
+lost its opener. Anyone can open that address, so the Application MUST NOT
+start a ceremony because of it alone. Subsequent use of a surviving connection
+belongs to the Application composition and follows the popup transport contract.
 Terminal cleanup follows the [invariants](#invariants).
 
 ### Sequence (informative)
@@ -1018,14 +1063,24 @@ cryptographic properties delegated to the common and platform specifications.
   Separate query/fragment bytes survive private navigation and isolation replacement, are cleared before use, and never appear in Application/control/signaling records. Duplicate or malformed fields fail.
   Each fragment-model bound passes at its value and fails one past it:
   Callback captures a 32768-character return and refuses 32769; Prefetch and
-  Prover read a 65536-character fragment and refuse 65537; the OAuth parser
+  Prover read a 65536-character caller fragment (with or without one outer
+  `@libid/popup` continuity envelope) and refuse 65537; the OAuth parser
   accepts a 64-character field name and an 8192-unit decoded value and
   refuses 65 and 8193.
 - TEST-CCDP-03A (exercises REQ-CCDP-03A, REQ-CCDP-03B):
   A Callback with no opener, and one whose opener never answers, replaces
   itself with the opener-cause page for that cause after clearing the return.
-  The request for that page carries no query, fragment or Referer and nothing
-  from the return. Every other Callback failure stays on Callback.
+  The request for that page carries no query or Referer and nothing from the
+  return. The fragment is the ceremony ID with no opener, and empty otherwise.
+  Every other Callback failure stays on Callback.
+- TEST-CCDP-03C (exercises REQ-CCDP-03C, REQ-CCDP-03D):
+  Prefetch notes the authenticated opener after acknowledging dispatch, and
+  completes when storage throws. Prover removes the note when its run ends. A
+  second origin with the same ceremony ID leaves the note.
+  When the window closes, the opener-cause page navigates nowhere and the note
+  is gone. When the browser refuses the closure, the page opens the noted
+  origin with the fixed fragment. An unknown ID, the same ID a second time, a
+  malformed note and one older than 10 minutes navigate nowhere.
 - TEST-CCDP-04 (exercises REQ-CCDP-04):
   Application admits the exact Bridge and CCDP origins and uses the ceremony ID
   as Connection ID. A different ID cannot bind that ceremony. When the Bridge

@@ -8,9 +8,14 @@ import {
   readOAuthState,
   readPrefetch,
   readProver,
+  readRenewal,
+  readRenewalState,
+  renewalFragment,
+  renewalState,
 } from './navigation.js'
 
 const id = CEREMONY_ID
+const BEGAN = 1_798_174_800_000
 
 it('reads Prefetch input with or without its hash, bounded and exact [CSP-006]', () => {
   const fragment = String(prefetchFragment(id, 'google', 1))
@@ -35,9 +40,11 @@ it('reads Prefetch input with or without its hash, bounded and exact [CSP-006]',
 })
 
 it('reads a Prover fragment of 65536 characters, `#` included, and refuses one more [CSP-006] [TEST-CCDP-03]', () => {
-  const base = String(proverFragment(id, 'https://app.test', { query: '?code=', fragment: '' }))
+  const base = String(
+    proverFragment(id, 'https://app.test', { query: '?code=', fragment: '' }, BEGAN),
+  )
   const of = (length: number) =>
-    `#${proverFragment(id, 'https://app.test', { query: `?code=${'x'.repeat(length - 1 - base.length)}`, fragment: '' })}`
+    `#${proverFragment(id, 'https://app.test', { query: `?code=${'x'.repeat(length - 1 - base.length)}`, fragment: '' }, BEGAN)}`
   const at = of(MAX_NAVIGATION_FRAGMENT_CHARS)
   expect(at).toHaveLength(MAX_NAVIGATION_FRAGMENT_CHARS)
   expect(readProver(at).ceremonyId).toBe(id)
@@ -57,15 +64,21 @@ it('reads the OAuth state it writes and any later CCDP version [LIBID-ASSET-015]
 it.each(['https://app.test', 'http://localhost:4681', 'http://127.0.0.1:4681'])(
   'preserves the exact Application origin %s in the private fragment [TEST-CCDP-03]',
   (applicationOrigin) => {
-    const fragment = proverFragment(id, applicationOrigin, {
-      query: '?code=a%2Bb',
-      fragment: '#state=x',
-    })
+    const fragment = proverFragment(
+      id,
+      applicationOrigin,
+      {
+        query: '?code=a%2Bb',
+        fragment: '#state=x',
+      },
+      BEGAN,
+    )
     expect([...fragment.keys()]).toEqual([
       'ceremonyId',
       'applicationOrigin',
       'oauthQuery',
       'oauthFragment',
+      'returnedAt',
     ])
     expect(readProver(String(fragment)).applicationOrigin).toBe(applicationOrigin)
     fragment.append('applicationOrigin', applicationOrigin)
@@ -74,6 +87,52 @@ it.each(['https://app.test', 'http://localhost:4681', 'http://127.0.0.1:4681'])(
     expect(() => readProver(String(fragment))).toThrow()
   },
 )
+
+const returnedAt = (...values: string[]) => {
+  const fragment = proverFragment(id, 'https://app.test', { query: '?code=a', fragment: '' }, BEGAN)
+  fragment.delete('returnedAt')
+  for (const value of values) fragment.append('returnedAt', value)
+  return String(fragment)
+}
+
+it('reads a Prover fragment that says when Callback began [TEST-CCDP-03]', () => {
+  expect(readProver(returnedAt('1798174800000')).returnedAt).toBe(1798174800000)
+  expect(readProver(returnedAt())).not.toHaveProperty('returnedAt')
+})
+
+it.each([
+  [''],
+  ['0'],
+  ['01'],
+  ['-1'],
+  ['1.5'],
+  ['1e12'],
+  ['9007199254740992'],
+  ['1798174800000', '1798174800000'],
+])('rejects a malformed or repeated time of Callback %s [TEST-CCDP-03]', (...values) => {
+  expect(() => readProver(returnedAt(...values))).toThrow()
+})
+
+it('tells a renewed authorization from a ceremony by its state', () => {
+  expect(renewalState(id)).toBe(`v1.renew.${id}`)
+  expect(readRenewalState(renewalState(id))).toBe(id)
+  expect(readOAuthState(renewalState(id))).toBeNull()
+  for (const state of ['', oauthState(id), 'v1.renew.', 'v1.renew.x', `v2.renew.${id}`])
+    expect(readRenewalState(state)).toBeNull()
+})
+
+it('reads the renewal fragment it writes, exactly', () => {
+  const oauthReturn = { query: '?code=a%2Bb', fragment: '' }
+  const fragment = String(renewalFragment(oauthReturn, 1_798_174_800_000))
+  expect(readRenewal(`#${fragment}`)).toEqual({ oauthReturn, returnedAt: 1_798_174_800_000 })
+  for (const invalid of [
+    `${fragment}&other=1`,
+    `${fragment}&returnedAt=1`,
+    String(renewalFragment(oauthReturn, 0)),
+    String(renewalFragment({ query: 'code=a', fragment: '' }, 1)),
+  ])
+    expect(() => readRenewal(invalid)).toThrow()
+})
 
 it.each([
   '',
@@ -87,7 +146,7 @@ it.each([
   'rejects invalid Application origin %s before accepting Prover [TEST-CCDP-04]',
   (applicationOrigin) => {
     expect(() =>
-      readProver(String(proverFragment(id, applicationOrigin, { query: '', fragment: '' }))),
+      readProver(String(proverFragment(id, applicationOrigin, { query: '', fragment: '' }, BEGAN))),
     ).toThrow()
   },
 )

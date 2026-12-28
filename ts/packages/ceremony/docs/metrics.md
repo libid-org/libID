@@ -118,8 +118,8 @@ memory, so the next Prefetch reports what the Worker did meanwhile:
   unless it serves a Prover document; static routing sends only Prover loads there.
   Where the application is same-site with the CCDP and static routing is
   missing, the warm frame's loads count too and may start the Worker.
-- `asset-download-stall` records each first-wave attempt abandoned after 30
-  seconds without bytes, including a retry that also stalls. It has no phase.
+- `asset-download-stall` records each download attempt abandoned after 30
+  seconds in which no download received bytes, including a retry that also stalls. It has no phase.
   Its timestamp and optional browser estimates `downlink-mbps` and `rtt-ms`
   are captured at abandonment. The Worker records the event once its one retry
   settles; the retry's own stall is recorded at once.
@@ -144,18 +144,31 @@ When a platform answers a notarized token or identity request with anything but 
 - `operation`: `token-fetch` or `identity-fetch`.
 - `status`: the HTTP status the platform sent.
 - `error`: its OAuth `error` code, when it sent one.
-- `prover-ms`: how long the Prover document had run, a lower bound on how long the
-  authorization code waited.
+- `prover-ms`: how long the Prover document had run.
 - `reason`: `authorization-expired` when the token request's refusal is the platform's own
   answer to an expired code (its status, `error` and, where declared, description, as
-  measured and declared in its `provider.ts`) and `prover-ms` is at least the code's
-  measured lifetime. Never from timing alone. Its failure text then says the sign-in
-  expired while the connection set up the proof, and the Client's `CeremonyError` carries
-  `reason: 'authorization-expired'`.
+  measured and declared in its `provider.ts`) and the code it answers, first or renewed,
+  is at least as old as its measured lifetime. Never from timing alone. Its failure
+  text then says the sign-in expired while the connection set up the proof, and the
+  Client's `CeremonyError` carries `reason: 'authorization-expired'`.
 
 The failure text keeps the platform's status line and body, with the code, code
 verifier, client credential and bearer the request carried removed. It is display
 text and stays out of telemetry; the event's attributes are what to export.
+
+### Token requests
+
+`token-request` marks the moment the Prover sends its one token request:
+
+- `code-age-ms`: the age of the code it carries. It counts from the Callback's start where the
+  Callback said when that was, else from the Prover document's, a lower bound.
+- `renewed`: whether the code came from a renewed authorization.
+
+### Renewed authorizations
+
+`authorization-renewal` `started` says that the Prover dropped a code that ran out unsent
+and asks the person to confirm again. `finished` says that the new code arrived. An
+Application that bounds the token setup or the proof leaves the time between them out.
 
 The failure text also keeps what the other platform answers say: an authorization
 return's `error` and `error_description`, the HTTP status of a public fetch (Google's
@@ -217,7 +230,8 @@ independent Prover requests.
   accepted result supplied by Cache Storage. Only `prefix` and `suffix`
   represent cross-size reuse.
 - `crs-attempts` counts fetch calls. `crs-fetch-bytes` sums decoded body bytes
-  read across attempts, including discarded data. HTTP cache hits can supply
+  read across attempts, including discarded data. A download that fell silent and
+  its retry are one retrieval, with the retry's outcome. HTTP cache hits can supply
   these bytes too.
 - `crs-transfer-bytes` sums browser Resource Timing transfer sizes, including
   the browser's overhead allowance. Cache Storage alone transfers zero. With

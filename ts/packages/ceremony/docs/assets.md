@@ -56,7 +56,8 @@ the first wave. The Prover also uses `tokenFirst` to pause competing downloads
 and stagger [session setup](provers.md#x-and-github). GitHub's 10-minute code
 allows all downloads to start together. The Worker tracks each Prover's pause
 by browser client ID. The last owner releases the profile. Each pause expires
-after one minute if its release never arrives. The first wave holds later
+one minute after its Prover last asked for it, if no release arrives. The profile's next Prefetch
+drops the pauses of closed windows at once. The first wave holds later
 requests with the same pause. Another profile's prefetch lifts it for an asset
 that profile needs now.
 
@@ -71,14 +72,19 @@ missing, even when a new flight has already started at the same URL.
 
 Two independent clocks handle silence. Prefetch moves on to OAuth after
 **10 seconds** without progress, leaving downloads and their ordering intact.
-The Worker gives each first-wave network attempt **30 seconds** without new
-bytes, including the wait for headers. Each chunk resets that clock. A download
-can take minutes while bytes keep arriving. Paused time does not count.
+A download that begins anew counts as progress, though its byte count drops.
+The Worker gives each network attempt **30 seconds** without new
+bytes, including the wait for headers. A chunk of any download resets that clock,
+since a server can hold one file back until others are sent. A download
+can take minutes while bytes keep arriving. Paused time does not count: the
+clock starts anew when a pause ends.
 A profile without later requests has no first wave.
 
-At the Worker deadline the stalled attempt releases its place in the first
-wave and starts one retry from scratch, during consent too. Waiting and later
-readers share it. A second stall ends the retry. The Worker records each
+At the Worker deadline a stalled first-wave attempt releases its place in the
+wave. Every stalled download starts one retry, during consent too: an
+unencoded CRS file continues from its bytes, any other file starts from
+scratch. Waiting and later readers share the retry. A second stall ends it,
+and the next request for the file starts a new download. The Worker records each
 abandonment in its [journal](metrics.md#root-worker-journal).
 
 ## Delivery and lifetime
@@ -87,8 +93,9 @@ abandonment in its [journal](metrics.md#root-worker-journal).
 Range. [AssetStorage](../src/assets/storage.ts) looks up and validates stored
 responses, evicts invalid entries and handles writes. On a miss,
 [Download](../src/assets/download.ts) can resume an unencoded CRS file of known
-size after a pause or network failure. Its URL identifies the
-immutable bytes. Every other file restarts whole. The first response of a
+size after a pause, a silence or a network failure. Its URL holds the hash of
+its bytes. A continued file that does not match it is fetched whole once. Every
+other file restarts whole. The first response of a
 compressed file advertises byte ranges, but a browser asks for a range without
 compression, and Cloudflare answers that with the whole file unencoded: 12.6 MB
 for X's notary client, against 2.4 MB for a compressed restart.

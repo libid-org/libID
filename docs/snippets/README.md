@@ -13,7 +13,7 @@ Each page gets a fresh `anvil` fork at a fixed block, `FORK_BLOCK` in
 bound on Sepolia at that block, so the output the pages show stays the same.
 Transactions use anvil's funded test keys and stay on the fork. Sepolia
 holds EIP-7702 code for those public keys, so the check clears it on the
-fork, as [Test on a local chain](../pages/guides/local-chain.md) tells the
+fork, as [Test on a local chain](../pages/reference/local-chain.md) tells the
 reader to.
 
 You need Node.js 22.12 or later and [Foundry](https://getfoundry.sh)

@@ -101,19 +101,21 @@ export function pkceAuthorizationUrlBuilder(
     clientId: string
     redirectUri: string
     state: string
-    authorizationDigest: Uint8Array
+    /** Required where the request carries it as its nonce. */
+    authorizationDigest?: Uint8Array
     codeChallenge: string | null
   }): string => {
     if (!isPkceValue(input.codeChallenge)) {
       throw new Error('codeChallenge must be exactly 43 base64url characters')
     }
+    if (nonce && !input.authorizationDigest) throw new Error('Missing authorization digest')
     const query = new URLSearchParams([
       ...leading,
       ['client_id', input.clientId],
       ['redirect_uri', input.redirectUri],
       ['scope', scope],
       ['state', input.state],
-      ...(nonce
+      ...(nonce && input.authorizationDigest
         ? [
             [
               'nonce',

@@ -7,7 +7,6 @@ sidebar:
 
 The Eden testnet runs libID-contracts v0.27.0, at the testnet
 [addresses](/docs/reference/addresses/), the same as Sepolia's.
-`GoogleJwtRoots` runs earlier code; see [the deployed versions](/docs/reference/addresses/#deployed-versions).
 GitHub, X, Google and Telegram accept bindings there. [Eden](/docs/networks/eden/)
 mainnet, chain id `714`, is one of the mainnets.
 
@@ -35,4 +34,4 @@ export FROM_BLOCK=291663483
 The Eden testnet's chain id is larger than `2^31`, so ENS libraries such as
 viem cannot compute its coin type. Pass it by hand to resolve a
 `testnet.handles.link` name for the Eden testnet; see
-[ENS names](/docs/ens/names/#testnets).
+[ENS names](/docs/use-handles/ens/names/#testnets).

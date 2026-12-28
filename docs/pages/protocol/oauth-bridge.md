@@ -7,39 +7,15 @@ An identity platform returns the user to a redirect URI registered for an
 OAuth app. The OAuth Bridge is the server that owns those registrations. It
 publishes the public ceremony configuration, serves the callback page at the
 registered redirect URI, and, for Telegram only, swaps the code for a token
-with the app's secret. It decides nothing the chain accepts. The Bridge, the
-application and the [CCDP Distribution](/docs/protocol/distribution/) may
-each have a different operator. Anyone can run an OAuth Bridge or a keeper:
+with the app's secret. It names the
+[CCDP Distribution](/docs/protocol/distribution/) whose ceremony code the
+popup runs, and it checks no proof. The Bridge, the application and the
+Distribution may each have a different operator. Anyone can run an OAuth Bridge or a keeper:
 their code is open and their images are public
-([What you rely on](/docs/overview/why-safe/#what-you-rely-on)).
+([What you rely on](/docs/security/whom-you-trust/#what-you-rely-on)).
 
-```mermaid
-sequenceDiagram
-  participant App as Application
-  participant Bridge as OAuth Bridge
-  participant Dist as CCDP<br/>Distribution
-  participant Popup as Ceremony<br/>popup
-  participant Platform as Identity<br/>platform
-  Bridge->>Dist: Fetch the callback<br/>page (at startup,<br/>then revalidated)
-  Bridge->>Bridge: Insert allowed<br/>origins and the<br/>CCDP origin
-  App->>Bridge: GET /api/v1/<br/>ceremony/config
-  Bridge-->>App: Client ids, public<br/>credentials,<br/>CCDP origin
-  App->>Dist: GET /ccdp/versions.json
-  App->>Popup: Open the ceremony
-  Popup->>Platform: Sign in and consent
-  Platform-->>Popup: Redirect to the<br/>Bridge's<br/>/auth/callback
-  Popup->>Bridge: GET /auth/callback
-  Bridge-->>Popup: The configured<br/>callback page
-  Popup->>Popup: Callback<br/>authenticates the<br/>application, then<br/>opens the Prover
-  opt Telegram
-    Popup->>Bridge: POST /api/v1/ceremony/<br/>telegram/token
-    Popup->>Bridge: GET /api/v1/ceremony/<br/>telegram/jwks
-    Bridge-->>Popup: Telegram's key set
-    Bridge->>Platform: Code exchange with<br/>the client secret
-    Platform-->>Bridge: Token response
-    Bridge-->>Popup: The response, unchanged
-  end
-```
+![In your browser, 1: the app asks the OAuth Bridge for its settings and gets public client ids and where the ceremony's pages are. 2: in the popup you sign in at the platform, trusted, which sends you back to the Bridge's address. 3: there the Bridge serves the callback page, which goes on to the proof. 4: for Telegram only, the popup gives the Bridge a code for a token; the Bridge swaps it at Telegram, using the app's secret. It sees who you are, and keeps nothing. The Bridge checks no proof.](../diagrams/oauth-bridge.svg)
+![In your browser, 1: the app asks the OAuth Bridge for its settings and gets public client ids and where the ceremony's pages are. 2: in the popup you sign in at the platform, trusted, which sends you back to the Bridge's address. 3: there the Bridge serves the callback page, which goes on to the proof. 4: for Telegram only, the popup gives the Bridge a code for a token; the Bridge swaps it at Telegram, using the app's secret. It sees who you are, and keeps nothing. The Bridge checks no proof.](../diagrams/oauth-bridge.dark.svg)
 
 ## What it does
 

@@ -21,6 +21,8 @@ export interface RevealResult {
 }
 
 export interface NotarySession {
+  /** When setup began, the runtime loaded, on the `performance.now` clock. */
+  readonly setupStarted: number
   /** Send once after setup. */
   send(request: ExactHttpRequest): Promise<Transcript>
   /** Reveal once after send; proof preparation may use openings before attestation completes. */
@@ -98,10 +100,17 @@ interface Waiter {
 class Session implements NotarySession {
   /** `busy` covers an in-flight prepare or send, failing as the fetch; `revealing` as the attestation. */
   private phase: 'busy' | 'prepared' | 'sent' | 'revealing' | 'ended' = 'busy'
+  setupStarted = Infinity
   private readonly channel = new MessageChannel()
   /** Replies currently awaited, oldest first; any other reply fails the session. */
   private readonly pending: Waiter[] = []
   private readonly abort = () => this.fail(this.signal.reason)
+  /** Whether this page was hidden or frozen while the session ran, a lost connection's likely cause. */
+  private paused?: 'hidden' | 'frozen'
+  private readonly watch = (event: Event) => {
+    if (event.type === 'resume') this.paused = 'frozen'
+    else if (document.hidden) this.paused ??= 'hidden'
+  }
 
   constructor(
     private readonly url: string,
@@ -116,6 +125,11 @@ class Session implements NotarySession {
     },
   ) {
     signal.addEventListener('abort', this.abort, { once: true })
+    if (typeof document !== 'undefined') {
+      if (document.hidden) this.paused = 'hidden'
+      document.addEventListener('visibilitychange', this.watch)
+      document.addEventListener('resume', this.watch)
+    }
     this.channel.port1.onmessageerror = () => this.fail(new Error('Invalid notarization message'))
     this.channel.port1.onmessage = (event: MessageEvent<FromWorker>) => {
       try {
@@ -143,6 +157,7 @@ class Session implements NotarySession {
         [this.channel.port2],
       )
       await initialized
+      this.setupStarted = performance.now()
       const { setup: event, emit } = this.events ?? {}
       if (event && emit) emit({ event, phase: 'started', timestamp: now() })
       const { attributes } = await prepared
@@ -227,9 +242,11 @@ class Session implements NotarySession {
   private receive(message: FromWorker): void {
     if (this.phase === 'ended') return
     if (message.type === 'error') {
-      this.fail(
-        new Error(typeof message.message === 'string' ? message.message : 'Notarization failed'),
-      )
+      let text = typeof message.message === 'string' ? message.message : 'Notarization failed'
+      // Only a lost connection's text grows: callers match other failures' text to its end.
+      if (this.paused && text.includes('notary connection closed: 1006'))
+        text += ` (page ${this.paused})`
+      this.fail(new Error(text))
       return
     }
     // In-order delivery also requires the final attestation to follow its openings.
@@ -249,6 +266,10 @@ class Session implements NotarySession {
     this.channel.port1.onmessageerror = null
     this.channel.port1.close()
     this.signal.removeEventListener('abort', this.abort)
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.watch)
+      document.removeEventListener('resume', this.watch)
+    }
   }
 
   private fail(error: unknown): void {

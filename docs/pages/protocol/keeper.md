@@ -11,32 +11,14 @@ those readings. Submitting is open to anyone: `rotate` takes no role and no
 allowlist, only the Notary Fee and gas, but each reading must carry the
 signature of a notary key the Notary Service trusts. Anyone can run an OAuth
 Bridge or a keeper: their code is open and their images are public
-([What you rely on](/docs/overview/why-safe/#what-you-rely-on)). Keeper links show the
+([What you rely on](/docs/security/whom-you-trust/#what-you-rely-on)). Keeper links show the
 [v0.9.0](https://github.com/libid-org/keeper/tree/v0.9.0) release, contract
 links the
 [`libid-contracts` v0.27.0](https://github.com/libid-org/libid-contracts/tree/v0.27.0)
 release.
 
-```mermaid
-sequenceDiagram
-  participant Keeper
-  participant Issuer as Key endpoint<br/>(Google or Telegram)
-  participant Notary
-  participant List as Key list<br/>(each network)
-  participant NS as Notary<br/>Service
-  loop Every hour
-    Keeper->>Issuer: Fetch the<br/>published key set
-    Keeper->>List: How long is each<br/>key trusted?
-    alt A key is untrusted,<br/>expired, expiring or dropped
-      Keeper->>Notary: Read the key set<br/>again, notarized
-      Notary->>Issuer: The same request,<br/>observed over TLS
-      Notary-->>Keeper: Signed reading
-      Keeper->>List: rotate(reading), paying<br/>the Notary Fee
-      List->>NS: Signed by a trusted<br/>notary key?
-      List->>List: Check host, request,<br/>time and keys, then store
-    end
-  end
-```
+![Every hour, 1: the keeper asks Google or Telegram which keys it publishes now. 2: it asks the key list on chain how long it trusts each key: 30 days at most, Google and Telegram having a list each. 3: if a key is new, gone or near its end, it asks the notary, trusted, to read them again; the notary asks Google or Telegram the same and signs what it saw. 4: the keeper brings the reading and the notary fee to the key list, which checks who signed, the host, the request, the time and the keys, then keeps them. Anyone can do this, not only the keeper. When no key calls for it, it stops after step 2.](../diagrams/keeper-hour.svg)
+![Every hour, 1: the keeper asks Google or Telegram which keys it publishes now. 2: it asks the key list on chain how long it trusts each key: 30 days at most, Google and Telegram having a list each. 3: if a key is new, gone or near its end, it asks the notary, trusted, to read them again; the notary asks Google or Telegram the same and signs what it saw. 4: the keeper brings the reading and the notary fee to the key list, which checks who signed, the host, the request, the time and the keys, then keeps them. Anyone can do this, not only the keeper. When no key calls for it, it stops after step 2.](../diagrams/keeper-hour.dark.svg)
 
 ## What it does
 
@@ -54,7 +36,7 @@ sequenceDiagram
   An unchanged set is read again about 23 days after its last reading; a
   key the issuer starts publishing is read at the next poll, unless a hold
   or the cap below delays it.
-- **One notarized reading serves every network.** The keeper asks the notary
+- **One notarized reading serves every network that trusts the notary.** The keeper asks the notary
   for one reading per issuer per tick, and submits it to each list that
   needs it
   ([`run.rs:338`](https://github.com/libid-org/keeper/blob/v0.9.0/src/run.rs#L338)).
@@ -102,13 +84,7 @@ response and the reading's time before applying it whole
   days after the last reading that listed it
   ([REQ-PLAT-72](/specs/platform-ceremonies/#34-signing-key-lifecycle),
   [`JwtRootsBase.sol:800-801`](https://github.com/libid-org/libid-contracts/blob/v0.27.0/solidity/contracts/ceremony/JwtRootsBase.sol#L800-L801)).
-  `GoogleJwtRoots` still runs the code of libID-contracts v0.22.0 (v0.24.1
-  on Avalanche C-Chain, OP Mainnet, Monad, Arc and Polygon PoS): a key
-  Google drops stays trusted for up to 30 days after the last reading that
-  listed it, where v0.27.0 trusts it for at most 2 hours after the block
-  that admits the reading that replaced it
-  ([`GoogleJwtRoots.sol:346-351`](https://github.com/libid-org/libid-contracts/blob/v0.22.0/solidity/contracts/ceremony/GoogleJwtRoots.sol#L346-L351),
-  [`:725-728`](https://github.com/libid-org/libid-contracts/blob/v0.22.0/solidity/contracts/ceremony/GoogleJwtRoots.sol#L725-L728)).
+  `GoogleJwtRoots` keeps a Google key by the same rule.
 - **An old reading cannot roll a list back.** Anyone may submit, so a
   reading must be at most an hour old and strictly newer than that list's
   current reading. Within its hour the same reading can update any list
@@ -141,7 +117,7 @@ What a key list accepts from any submitter, the keeper included, is in
 - [Platform ceremonies §3.4](/specs/platform-ceremonies/#34-signing-key-lifecycle)
   and [§6a.3](/specs/platform-ceremonies/#6a3-signing-keys): the key lists'
   rules for Google and Telegram.
-- [How Google and Telegram sign-in is proved](/docs/protocol/google-and-telegram/):
+- [Google and Telegram sign-in](/docs/protocol/google-and-telegram/):
   how a proof uses the key list.
 - The keeper's [README](https://github.com/libid-org/keeper/blob/v0.9.0/README.md):
   configuration, the fee cap and its end-to-end test.

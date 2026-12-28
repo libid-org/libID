@@ -170,8 +170,10 @@ export async function servePopup(context: BrowserContext) {
 export const fixtureDocument = (popupModule: string, title: string, script: string) =>
   `<!doctype html><title>${title}</title><script type="module">
     import { PopupConnection, PopupWindow } from '${popupModule}';
-    const accept = () => PopupConnection.accept(PopupWindow.current(location.hash, { scope: '/' }), {
-      connectionId: new URLSearchParams(location.hash.slice(1)).get('ceremonyId'),
+    const popup = PopupWindow.current(location.hash, { scope: '/' });
+    const fragment = popup.fragment;
+    const accept = () => PopupConnection.accept(popup, {
+      connectionId: new URLSearchParams(fragment).get('ceremonyId'),
       allowedApplicationOrigins: ['http://localhost:4692'],
     });
     ${script}
@@ -235,7 +237,7 @@ export async function serveCeremony(context: BrowserContext) {
         `const connection = accept();
         await connection.ready;
         connection.send(${JSON.stringify({ ...event('authorization', 'finished'), timestamp })});
-        await connection.navigate(${JSON.stringify(`${ccdp}${url.pathname}${url.search}`)}, new URLSearchParams(location.hash.slice(1)));`,
+        await connection.navigate(${JSON.stringify(`${ccdp}${url.pathname}${url.search}`)}, new URLSearchParams(fragment));`,
       ),
     })
   })

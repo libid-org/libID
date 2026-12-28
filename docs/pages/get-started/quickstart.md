@@ -1,8 +1,6 @@
 ---
 title: Quickstart
 description: Read a libID name from the chain in a few minutes.
-sidebar:
-  order: 1
 ---
 
 In this guide you find the address that holds a GitHub handle, and then
@@ -36,10 +34,7 @@ npm init -y
 npm install viem @libid/contracts@0.27.0
 ```
 
-## Connect to IdentityRegistry
-
-`IdentityRegistry` is the contract that stores which address holds which
-identity: a platform account it has proved.
+## The program
 
 Create `index.mjs`:
 
@@ -53,42 +48,17 @@ const registry = {
 };
 
 const github = platformId('github');
-```
 
-Every platform has an id: `platformId('github')`. The others are
-`platformId('x')`, `platformId('google')` and `platformId('telegram')`. See
-[Platforms and nodes](/docs/concepts/platforms-and-nodes/).
-
-## Find the holder of a handle
-
-Add this to `index.mjs`:
-
-```js
 const holder = await resolveHandle(registry, github, 'testyakly');
 console.log(holder);
-```
 
-`resolveHandle` returns the address that proved it holds the handle, or `null`
-if nobody has. Only A to Z are folded to lowercase, so `TestYakly` finds
-`testyakly`. `@testyakly` is different text, and nobody holds it.
-
-## Find the handle of a holder
-
-Now go the other way:
-
-```js
 if (holder) {
   const primary = await primaryHandleOf(registry, holder);
   console.log(primary?.handle);
 }
 ```
 
-`primaryHandleOf` returns the one handle the holder chose as its name, and
-its `platformId`. A holder has at most one, on any platform. It returns
-`null` if the holder has not chosen one, or if the handle now belongs to
-someone else.
-
-## Run it
+Run it:
 
 ```sh
 node index.mjs
@@ -101,31 +71,29 @@ On Sepolia you will see:
 testyakly
 ```
 
+The first line is the address that holds the GitHub handle `testyakly`. The
+second is the handle that address shows as its name.
+
 On another network, nobody may hold `testyakly`, and it prints `null`. Try a
 handle that someone has bound there.
 
-The whole `index.mjs`:
+## What it does
 
-<!-- check: skip, the blocks above in one file -->
-```js
-import { createPublicClient, http } from 'viem';
-import { platformId, primaryHandleOf, resolveHandle } from '@libid/contracts';
+`registry` is `IdentityRegistry`, the contract that stores which address holds
+which identity: a platform account it has proved.
 
-const registry = {
-  client: createPublicClient({ transport: http(process.env.RPC_URL) }),
-  address: process.env.IDENTITY_REGISTRY,
-};
+`platformId('github')` is the platform's id. The others are
+`platformId('x')`, `platformId('google')` and `platformId('telegram')`. See
+[Platforms and nodes](/docs/link-accounts/platforms/).
 
-const github = platformId('github');
+`resolveHandle` returns the address that proved it holds the handle, or `null`
+if nobody has. Only A to Z are folded to lowercase, so `TestYakly` finds
+`testyakly`. `@testyakly` is different text, and nobody holds it.
 
-const holder = await resolveHandle(registry, github, 'testyakly');
-console.log(holder);
-
-if (holder) {
-  const primary = await primaryHandleOf(registry, holder);
-  console.log(primary?.handle);
-}
-```
+`primaryHandleOf` returns the one handle the holder chose as its name, and
+its `platformId`. A holder has at most one, on any platform. It returns
+`null` if the holder has not chosen one, or if the handle now belongs to
+someone else.
 
 ## From the command line
 
@@ -141,11 +109,11 @@ network.
 
 ## Next steps
 
-- [Link an account from your app](/docs/get-started/link-an-account/) binds
+- [Link an account from your app](/docs/link-accounts/link-an-account/) binds
   a handle of your own, so you have one to look up.
-- [Resolve a handle](/docs/guides/resolve-handle/) covers what else you can
+- [Resolve a handle](/docs/use-handles/resolve-handle/) covers what else you can
   learn about a handle, such as when it was last proved.
-- [Look up a wallet](/docs/guides/lookup-wallet/) lists every identity an
+- [Look up a wallet](/docs/use-handles/lookup-wallet/) lists every identity an
   address holds.
-- [Gate a contract](/docs/guides/gate-contract/) does the same checks from
+- [Gate a contract](/docs/use-handles/gate-contract/) does the same checks from
   Solidity.
