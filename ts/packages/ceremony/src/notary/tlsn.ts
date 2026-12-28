@@ -54,5 +54,3 @@ export interface TlsnModule {
     free(): void
   }
 }
-
-export type TlsnProver = InstanceType<TlsnModule['Prover']>

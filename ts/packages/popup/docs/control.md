@@ -100,7 +100,13 @@ resources. A port that carried `ClosePopup` stays open until the popup's
 `DocumentDeparted`, or for `CARRIER_CLAIM_TIMEOUT_MS + KEEPER_REPLY_TIMEOUT_MS`:
 the worker may be keeping the other end, and Firefox drops a value waiting in a
 kept port whose peer closes. The receiving popup stops accepting controls and
-calls `window.close()` on itself. The composition MUST expose and invoke
+closes its own window. It releases its endpoint at once, then waits for one worker
+lookup, at most `KEEPER_REPLY_TIMEOUT_MS`, before `window.close()`. An isolated popup's
+process ends with its window, and WebKit's Linux ports drop whatever their Network Process
+had not yet read from it; that process answers the lookup only after reading everything
+sent before it. (WebKit answers at once, without asking it, when the origin has no worker,
+but an isolated popup got its port from one.) `closeWindow` is the same wait and close for a document that leaves its
+connection in place. The composition MUST expose and invoke
 this operation only for a separate top-level traversable created by
 `window.open()` or an activated link. Both creation paths produce a
 script-closable traversable, including when the browser presents it as a tab,
@@ -143,8 +149,9 @@ gives up a carrier the application may already hold:
 - a claim a worker answered wrongly, over any port another worker returned;
 - a port it fails to hand to the worker, including closure before the worker takes it.
 
-The keeper sends it on both held ports when a duplicate keep rejects them; an
-expired port closes silently, so a later document can still re-establish. A non-cancelling
+The keeper sends it on both held ports when a duplicate keep for the same
+`(connectionId, claimToken)` rejects them; an expired port closes silently, so a
+later document can still re-establish. A non-cancelling
 `beforeunload` listener keeps WebKit's window-close lifecycle running; it sends
 nothing and never prompts. Both listeners are removed before planned navigation.
 While attached, `beforeunload` may prevent Firefox's back/forward caching; it does

@@ -35,6 +35,7 @@ import { oauthState, prefetchFragment } from '../navigation.js'
 import { messages } from '../uiMessages.js'
 import type { CeremonyConfig } from './config.js'
 import { CeremonySequence } from './sequence.js'
+import { cool, warmAge } from './warm.js'
 
 /** One ceremony over a caller-supplied connection; the application owns the window. */
 export interface Ceremony<P extends PlatformId = PlatformId> {
@@ -135,6 +136,7 @@ export class ClientCeremony<P extends PlatformId> implements Ceremony<P> {
   private readonly authorizationDigest: Uint8Array
   private readonly request: ProveIdentity
   private authorizationUrl: string
+  private readonly ccdpOrigin: string
   private readonly prefetchUrl: string
   private readonly fragment: URLSearchParams
   private result: PromiseWithResolvers<IdentityResult<P>> | undefined
@@ -189,7 +191,8 @@ export class ClientCeremony<P extends PlatformId> implements Ceremony<P> {
         ? {}
         : { clientCredential: platformConfig.clientCredential }),
     }
-    this.prefetchUrl = config.ccdpOrigin + route('prefetch')
+    this.ccdpOrigin = config.ccdpOrigin
+    this.prefetchUrl = this.ccdpOrigin + route('prefetch')
     this.fragment = prefetchFragment(id, this.platform, this.version)
     this.launchUrl = `${this.prefetchUrl}#${this.fragment}`
     Object.defineProperty(this, 'launchUrl', { writable: false })
@@ -223,9 +226,14 @@ export class ClientCeremony<P extends PlatformId> implements Ceremony<P> {
   private receiveEvent({ type: _type, ...event }: EventMessage): void {
     const action = this.sequence.accept(event, this.connection.peerOrigin)
     if (action === 'authorize') {
+      // Prefetch has loaded; the popup's process now stays without the frame.
+      cool(this.ccdpOrigin)
       this.authorize(event)
       return
     }
+    // Callback leaves for the Prover now. Its port ends with it, unless both share an origin.
+    if (event.event === 'authorization' && this.connection.peerOrigin !== this.ccdpOrigin)
+      this.connection.expectDocument?.()
     // Only CCDP-origin Prover readiness releases the verifier, before notifying observers.
     if (action === 'prove') this.connection.send({ ...this.request })
     this.emit(event)
@@ -321,7 +329,13 @@ export class ClientCeremony<P extends PlatformId> implements Ceremony<P> {
       this.fail(new Error(messages.connectionInitializationFailed))
       return result.promise
     }
-    this.emit({ event: 'prefetch-dispatch', phase: 'started', timestamp: now() })
+    const warmed = warmAge(this.ccdpOrigin)
+    this.emit({
+      event: 'prefetch-dispatch',
+      phase: 'started',
+      timestamp: now(),
+      ...(warmed !== undefined && { instrumentation: { attributes: { 'warm-frame-ms': warmed } } }),
+    })
     if (this.sequence.is('prefetch'))
       void this.connection
         .navigate(this.prefetchUrl, this.fragment)

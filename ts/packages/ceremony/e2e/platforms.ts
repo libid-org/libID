@@ -20,8 +20,11 @@ export interface BrowserPlatform {
    * SDK/peer; `live`: only the real platform and a Bridge holding its client secret prove.
    */
   evidence: 'jwt' | 'tlsn' | 'live'
-  /** One real-notary runtime test per entry; `alongsideProving` also proves in that runtime. */
-  notary: readonly { sessions: number; alongsideProving?: true }[]
+  /**
+   * One real-notary runtime test per entry; `alongsideProving` also proves in that runtime, and
+   * `serial` sets later sessions up once the first is, as for a short-lived code.
+   */
+  notary: readonly { sessions: number; alongsideProving?: true; serial?: true }[]
 }
 
 // A catalog platform without an entry, or an entry outside the catalog, fails typecheck:e2e.
@@ -40,7 +43,7 @@ const table = {
     returns: 'query',
     pkce: true,
     evidence: 'tlsn',
-    notary: [{ sessions: 1 }, { sessions: 2 }],
+    notary: [{ sessions: 1 }, { sessions: 2, serial: true }],
   },
   github: {
     clientId: 'github-fixture',
@@ -73,9 +76,10 @@ export type NotaryPlatform = {
 
 /** Every real-notary runtime case, in table order. */
 export const notaryCases = platformIds.flatMap((platform) =>
-  browserPlatforms[platform].notary.map(({ sessions, alongsideProving }) => ({
+  browserPlatforms[platform].notary.map(({ sessions, alongsideProving, serial }) => ({
     platform: platform as NotaryPlatform,
     sessions,
     alongsideProving: alongsideProving === true,
+    serial: serial === true,
   })),
 )

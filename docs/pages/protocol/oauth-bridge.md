@@ -33,11 +33,11 @@ sequenceDiagram
   Popup->>Popup: Callback<br/>authenticates the<br/>application, then<br/>opens the Prover
   opt Telegram
     Popup->>Bridge: POST /api/v1/ceremony/<br/>telegram/token
+    Popup->>Bridge: GET /api/v1/ceremony/<br/>telegram/jwks
+    Bridge-->>Popup: Telegram's key set
     Bridge->>Platform: Code exchange with<br/>the client secret
     Platform-->>Bridge: Token response
     Bridge-->>Popup: The response, unchanged
-    Popup->>Bridge: GET /api/v1/ceremony/<br/>telegram/jwks
-    Bridge-->>Popup: Telegram's key set
   end
 ```
 

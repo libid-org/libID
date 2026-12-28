@@ -2,8 +2,10 @@ import { PopupError } from '@libid/popup'
 import { type FakeConnection, fakeConnection } from '@libid/popup/testing'
 import { afterEach, beforeEach, expect, it, type Mock, vi } from 'vitest'
 import { CeremonyError } from '../../errors.js'
+import { deriveCodeChallenge } from '../../platforms/authorization.js'
 import type { ProverContext } from '../../platforms/context.js'
 import { type PlatformId, platforms, supportedPlatforms } from '../../platforms/index.js'
+import { FakeBroadcastChannel } from '../../testing/channels.js'
 import {
   CEREMONY_ID,
   type FakeDocumentUi,
@@ -24,6 +26,7 @@ const proofOf = (platformId: PlatformId = 'google'): Omit<IdentityProof, 'type'>
 
 const {
   accept,
+  currentWindow,
   claimRootWorker,
   drainJournal,
   pauseDownloads,
@@ -32,8 +35,12 @@ const {
   prove,
 } = vi.hoisted(() => ({
   accept: vi.fn(),
+  currentWindow: vi.fn((raw = '') => ({
+    opened: true,
+    fragment: raw.replace(/^#/, '').replace(/^!libid-popup-claim=[0-9a-f]{64}(?:&|$)/, ''),
+  })),
   claimRootWorker: vi.fn(),
-  drainJournal: vi.fn(),
+  drainJournal: vi.fn<typeof import('../../assets/registration.js').drainJournal>(),
   pauseDownloads: vi.fn(),
   releaseDownloads: vi.fn(),
   remainingDownloads: vi.fn(),
@@ -47,8 +54,8 @@ const {
 
 vi.mock('@libid/popup', async (original) => ({
   ...(await original<typeof import('@libid/popup')>()),
-  PopupConnection: { accept },
-  PopupWindow: { current: vi.fn() },
+  accept,
+  currentWindow,
 }))
 
 vi.mock('../../assets/registration.js', () => ({
@@ -80,7 +87,7 @@ function spiedConnection(ready: 'resolved' | 'pending' = 'resolved') {
 }
 
 let connection: ReturnType<typeof spiedConnection>
-let ui: Spied<FakeDocumentUi, 'stop' | 'message' | 'trackProof' | 'finishProof' | 'delivered'>
+let ui: Spied<FakeDocumentUi, 'stop' | 'trackProof' | 'finishProof' | 'delivered'>
 
 /** The Prover document's private fragment carrying `oauthReturn`. */
 const inputFor = (oauthReturn: OAuthReturn) =>
@@ -97,6 +104,20 @@ const proverInput = (
   outcome: 'accepted' | 'denied' = 'accepted',
 ) => inputFor(returnSamples(platformId)[outcome].oauthReturn)
 
+/** Readiness, with where this document's load spent its time. */
+const proverStarted = {
+  type: 'event',
+  event: 'prover',
+  phase: 'started',
+  timestamp: expect.any(Number),
+  instrumentation: {
+    attributes: {
+      'document-startup-ms': expect.any(Number),
+      'connection-ms': expect.any(Number),
+    },
+  },
+}
+
 /** The message types the document sent, in order. */
 const sentTypes = () => connection.sent.map((message) => message.type)
 
@@ -104,13 +125,17 @@ beforeEach(() => {
   vi.stubGlobal('window', { close: vi.fn() })
   connection = spiedConnection()
   ui = fakeDocumentUi() as typeof ui
-  for (const method of ['stop', 'message', 'trackProof', 'finishProof', 'delivered'] as const)
+  for (const method of ['stop', 'trackProof', 'finishProof', 'delivered'] as const)
     vi.spyOn(ui, method)
   accept.mockImplementation(() => connection)
   remainingDownloads.mockReturnValue(new Promise(() => {}))
   vi.stubGlobal('location', { origin: 'https://ccdp.test' })
   vi.stubGlobal('crossOriginIsolated', true)
   vi.stubGlobal('Worker', vi.fn())
+  currentWindow.mockImplementation((raw = '') => ({
+    opened: true,
+    fragment: raw.replace(/^#/, '').replace(/^!libid-popup-claim=[0-9a-f]{64}(?:&|$)/, ''),
+  }))
 })
 
 afterEach(() => {
@@ -126,17 +151,12 @@ it.each(supportedPlatforms)(
     vi.stubGlobal('Worker', vi.fn())
     await startProver(proverInput(platformId))
     expect(accept).toHaveBeenCalledWith(
-      undefined,
+      currentWindow.mock.results[0].value,
       expect.objectContaining({ allowedApplicationOrigins: ['https://app.test'] }),
     )
     expect(connection.on.mock.calls.map(([codec]) => codec.type)).toEqual(['prove-identity'])
     const handler = connection.on.mock.calls.find(([codec]) => codec.type === 'prove-identity')?.[1]
-    expect(connection.send).toHaveBeenCalledWith({
-      type: 'event',
-      event: 'prover',
-      phase: 'started',
-      timestamp: expect.any(Number),
-    })
+    expect(connection.send).toHaveBeenCalledWith(proverStarted)
     handler(proveIdentity(platformId, { notaryAddress: 'https://local-notary.test' }))
     await vi.waitFor(() => expect(prove).toHaveBeenCalledOnce())
     const context = prove.mock.calls[0][0]
@@ -153,6 +173,43 @@ it.each(supportedPlatforms)(
     expect(context).not.toHaveProperty('ceremonyId')
   },
 )
+
+it('reports where its load and connection waited, without the root claim [LIBID-BROWSER-029]', async () => {
+  let elapsed = 40
+  vi.spyOn(performance, 'now').mockImplementation(() => elapsed)
+  vi.spyOn(performance, 'getEntriesByType').mockReturnValue([
+    { workerStart: 0, fetchStart: 5, responseStart: 12, responseEnd: 20, domInteractive: 30 },
+  ] as unknown as PerformanceEntryList)
+  connection = spiedConnection('pending')
+  const claim = Promise.withResolvers<void>()
+  claimRootWorker.mockReturnValue(claim.promise)
+  const run = startProver(proverInput())
+  elapsed = 240
+  connection.settle()
+  // Let the connection's continuation run before the claim lands.
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(connection.sent).toEqual([])
+  elapsed = 990
+  claim.resolve()
+  await run
+  expect(connection.sent).toEqual([
+    {
+      ...proverStarted,
+      timestamp: performance.timeOrigin + 990,
+      instrumentation: {
+        attributes: {
+          'document-startup-ms': 40,
+          'connection-ms': 200,
+          'navigation-worker-ms': 0,
+          'navigation-fetch-ms': 5,
+          'navigation-response-ms': 12,
+          'navigation-response-end-ms': 20,
+          'navigation-dom-interactive-ms': 30,
+        },
+      },
+    },
+  ])
+})
 
 it.each([
   ['a denial', proverInput('google', 'denied'), { type: 'user-denied' }],
@@ -222,7 +279,7 @@ it.each([
     await startProver(proverInput('github'))
     expect(connection.sent).toEqual([
       { type: 'event', event: 'prover-fallback', timestamp: performance.timeOrigin },
-      { type: 'event', event: 'prover', phase: 'started', timestamp: expect.any(Number) },
+      proverStarted,
     ])
     connection.receive(proveIdentity('github'))
     await vi.waitFor(() => expect(sentTypes()).toContain('ceremony-failed'))
@@ -344,6 +401,29 @@ it.each(['delivered', 'ui-failed', 'denied', 'failed', 'send-failed', 'closed-du
       expect(sentTypes()).not.toContain('identity-proof')
     }
     if (outcome === 'send-failed') expect(sentTypes().at(-1)).toBe('ceremony-failed')
+  },
+)
+
+it.each(['denied', 'failed'])(
+  'closes its window only once its last message has left: %s [TEST-CCDP-08A] [LIBID-BROWSER-033]',
+  async (outcome) => {
+    if (outcome === 'failed') prove.mockRejectedValueOnce(new Error('Invalid Google id'))
+    const lookup = Promise.withResolvers<undefined>()
+    let lastSent: string | undefined
+    const getRegistration = () => {
+      lastSent = sentTypes().at(-1)
+      return lookup.promise
+    }
+    vi.stubGlobal('navigator', { serviceWorker: { getRegistration } })
+    await startProver(proverInput('google', outcome === 'denied' ? 'denied' : 'accepted'))
+    connection.receive(proveIdentity())
+    await vi.waitFor(() => expect(ui.stop).toHaveBeenCalledOnce())
+    // Only a lookup sent after the last message can vouch for it.
+    expect(lastSent).toBe(outcome === 'denied' ? 'user-denied' : 'ceremony-failed')
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(window.close).not.toHaveBeenCalled()
+    lookup.resolve(undefined)
+    await vi.waitFor(() => expect(window.close).toHaveBeenCalledOnce())
   },
 )
 
@@ -509,9 +589,7 @@ it('drops prover observations produced after the document ended [LIBID-BROWSER-0
   expect(ui.events).toContainEqual(
     expect.objectContaining({ status: 'failed', message: messages.proverClosed }),
   )
-  expect(connection.sent).toEqual([
-    { type: 'event', event: 'prover', phase: 'started', timestamp: expect.any(Number) },
-  ])
+  expect(connection.sent).toEqual([proverStarted])
   expect(log).toHaveBeenCalledExactlyOnceWith('[ceremony] failure report unavailable')
   expect(ui.events).not.toContainEqual(expect.objectContaining({ event: 'proof-worker-bootstrap' }))
 })
@@ -540,6 +618,22 @@ it.each([
   expect(ui.events.some((e) => 'event' in e && e.event === event)).toBe(!core)
 })
 
+it.each(['delivers', 'fails'])(
+  'drops the note of its opener when the run %s [LIBID-BROWSER-036]',
+  async (end) => {
+    const removeItem = vi.fn()
+    vi.stubGlobal('localStorage', Object.create({ getItem: () => null, removeItem }))
+    if (end === 'fails') prove.mockRejectedValueOnce(new Error('proof failed'))
+    await startProver(proverInput('github'))
+    expect(removeItem).not.toHaveBeenCalled()
+    connection.receive(proveIdentity('github'))
+    await vi.waitFor(() =>
+      expect(removeItem).toHaveBeenCalledExactlyOnceWith(`libid-ccdp/opener/${CEREMONY_ID}`),
+    )
+    expect(sentTypes()).toContain(end === 'fails' ? 'ceremony-failed' : 'identity-proof')
+  },
+)
+
 it("releases the profile's held downloads once per run, however often the prover asks [LIBID-BROWSER-029]", async () => {
   prove.mockImplementationOnce(async (context) => {
     context.releaseDownloads()
@@ -553,21 +647,25 @@ it("releases the profile's held downloads once per run, however often the prover
   expect(releaseDownloads).toHaveBeenCalledExactlyOnceWith('x/1')
 })
 
-it("pauses the profile's downloads only before the run releases them [LIBID-BROWSER-029]", async () => {
+it("pauses the profile's downloads as often as the prover asks, but never after its run [LIBID-BROWSER-029]", async () => {
   prove.mockImplementationOnce(async (context) => {
-    context.pauseDownloads()
-    context.releaseDownloads()
-    context.pauseDownloads()
+    for (let i = 0; i < 2; i++) {
+      context.pauseDownloads()
+      context.releaseDownloads()
+    }
     return proofOf('x')
   })
   await startProver(proverInput('x'))
   const handler = connection.on.mock.calls.find(([codec]) => codec.type === 'prove-identity')?.[1]
   handler(proveIdentity('x'))
   await vi.waitFor(() => expect(sentTypes()).toContain('identity-proof'))
-  expect(pauseDownloads).toHaveBeenCalledExactlyOnceWith('x/1')
-  expect(pauseDownloads.mock.invocationCallOrder[0]).toBeLessThan(
-    releaseDownloads.mock.invocationCallOrder[0],
-  )
+  const { pauseDownloads: late } = prove.mock.calls[0][0]
+  await vi.waitFor(() => {
+    pauseDownloads.mockClear()
+    late()
+    expect(pauseDownloads).not.toHaveBeenCalled()
+  })
+  expect(releaseDownloads.mock.calls).toEqual([['x/1'], ['x/1']])
 })
 
 const crs = {
@@ -691,8 +789,7 @@ it('forwards a journaled stall while proving continues after a missing download 
     file: 'client.wasm',
     'bytes-held': 1024,
     'silent-ms': 30000,
-    retry: 'succeeded',
-    resumed: false,
+    retry: 'succeeded' as const,
   }
   drainJournal.mockResolvedValueOnce([
     { event: 'asset-download-stall', operationId: 'op', timestamp: 7, attributes },
@@ -712,4 +809,108 @@ it('forwards a journaled stall while proving continues after a missing download 
   expect(drainJournal).toHaveBeenCalledExactlyOnceWith(worker, expect.any(AbortSignal))
   proof.resolve(proofOf('x'))
   await vi.waitFor(() => expect(sentTypes()).toContain('identity-proof'))
+})
+
+/** X's fragment from a Callback that began `ageMs` ago, or from one that doesn't say when. */
+const xInput = (ageMs?: number) =>
+  proverInput('x') + (ageMs === undefined ? '' : `&returnedAt=${Date.now() - ageMs}`)
+
+/** The renewal the Prover page hands X's prover. */
+async function renewalFor(fragment: string, platformId: PlatformId = 'x') {
+  prove.mockReturnValueOnce(new Promise(() => {}))
+  await startProver(fragment)
+  connection.receive(proveIdentity(platformId))
+  await vi.waitFor(() => expect(prove).toHaveBeenCalledOnce())
+  return prove.mock.calls[0][0].renewal
+}
+
+it('offers no renewal without a Callback that says when it began, nor for a long-lived code', async () => {
+  expect(await renewalFor(xInput())).toBeNull()
+  prove.mockClear()
+  connection = spiedConnection()
+  expect(await renewalFor(`${proverInput('github')}&returnedAt=${Date.now()}`, 'github')).toBeNull()
+})
+
+it.each([
+  ['the time since Callback began', 21_000, 0, false],
+  ['the time since Callback began', 22_000, 0, true],
+  ['its own running time, when the wall clock went back', -60_000, 22_000, true],
+])('measures the age of a code by %s: %i ms, %i ms', async (_name, ageMs, running, needed) => {
+  vi.spyOn(performance, 'now').mockReturnValue(running)
+  vi.spyOn(Date, 'now').mockReturnValue(1_798_174_800_000)
+  expect((await renewalFor(xInput(ageMs)))?.needed()).toBe(needed)
+})
+
+it.each(['accepted', 'denied'] as const)(
+  'asks X again for the same request, and settles a second answer: %s',
+  async (outcome) => {
+    vi.stubGlobal('BroadcastChannel', FakeBroadcastChannel)
+    const opened = { opener: 'prover', location: { href: '' } }
+    vi.stubGlobal('window', { close: vi.fn(), open: () => opened })
+    const renewal = await renewalFor(xInput(40_000))
+    const { signal } = prove.mock.calls[0][0]
+    const code = renewal!.renew({
+      setupStarted: performance.now(),
+      ready: Promise.resolve(),
+      signal,
+    })
+    const settled = Promise.allSettled([code])
+    await vi.waitFor(() =>
+      expect(ui.renewal).toMatchObject({ platform: 'X', site: 'app.test', shown: 'offered' }),
+    )
+    expect(pauseDownloads).not.toHaveBeenCalled()
+    ui.renewal!.press()
+    expect(pauseDownloads).toHaveBeenCalledExactlyOnceWith('x/1')
+    const { request } = prove.mock.calls[0][0]
+    const url = new URL(opened.location.href)
+    const state = url.searchParams.get('state')!
+    expect(url.origin + url.pathname).toBe('https://x.com/i/oauth2/authorize')
+    expect(Object.fromEntries(url.searchParams)).toMatchObject({
+      client_id: request.clientId,
+      redirect_uri: request.redirectUri,
+      code_challenge: deriveCodeChallenge(request.codeVerifier!),
+    })
+    const query = outcome === 'accepted' ? '?code=second' : '?error=access_denied'
+    const page = new FakeBroadcastChannel(`libid-renewal-${state.slice('v1.renew.'.length)}`)
+    page.postMessage({
+      type: 'renewed-return',
+      oauthReturn: { query: `${query}&state=${state}`, fragment: '' },
+      returnedAt: Date.now(),
+      waitedMs: 0,
+    })
+    page.close()
+    const [result] = await settled
+    // The value stays between the Prover and the renewal page.
+    expect(JSON.stringify(connection.sent)).not.toContain(state.slice('v1.renew.'.length))
+    if (outcome === 'accepted') {
+      expect(result).toMatchObject({ status: 'fulfilled', value: { credential: 'second' } })
+      expect(sentTypes()).not.toContain('user-denied')
+    } else {
+      expect(result.status).toBe('rejected')
+      expect(sentTypes().at(-1)).toBe('user-denied')
+      expect(signal.aborted).toBe(true)
+    }
+  },
+)
+
+it('unwraps a @libid/popup continuity envelope before parsing Prover fields', async () => {
+  const token = 'b'.repeat(64)
+  const wrapped = `#!libid-popup-claim=${token}&${proverInput('github')}`
+  await startProver(wrapped)
+  expect(currentWindow).toHaveBeenCalledWith(wrapped, { scope: '/' })
+  expect(accept).toHaveBeenCalledWith(
+    currentWindow.mock.results[0].value,
+    expect.objectContaining({
+      connectionId: CEREMONY_ID,
+      allowedApplicationOrigins: ['https://app.test'],
+    }),
+  )
+  connection.receive(proveIdentity('github'))
+  await vi.waitFor(() => expect(sentTypes()).toContain('identity-proof'))
+})
+
+it('still rejects malformed double-hash Prover fragments after unwrapping', async () => {
+  await startProver(`##${proverInput('github')}`)
+  expect(accept).not.toHaveBeenCalled()
+  expect(ui.failures).toEqual([messages.returnToApplication('Invalid navigation fields')])
 })

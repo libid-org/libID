@@ -5,35 +5,38 @@ import type { DocumentView, ShellView } from '../ccdp/documents/ui.js'
 import type { CeremonyEvent, EventFeed } from '../events.js'
 
 /**
- * Stand-in for the documents' `./ui.js`. It records the titles, shell progress and failures shown
- * and every update on the document's event feed, and is itself the handle `eventView` returns.
+ * Stand-in for the documents' `./ui.js`. It records the shell progress and failures shown and
+ * every update on the document's event feed, and is itself the handle `eventView` returns.
  */
 export interface FakeDocumentUi extends DocumentView {
-  readonly views: string[]
   readonly failures: string[]
   readonly progress: [value: number, max: number][]
   readonly events: CeremonyEvent[]
-  view(title: string): void
-  /** A failure page drawn from scratch; recorded with the shell's failures. */
+  /** The latest offer of a renewed authorization, and what it last showed. */
+  renewal?: { platform: string; site: string; press: () => void; shown: string }
+  /** Recorded with the shell's failures. */
   failView(text: string): void
-  adoptShell(title: string): Pick<ShellView, 'message' | 'progress' | 'fail'>
+  /** The shell's status text, where a document sets it itself. */
+  label: string
+  adoptShell(): Pick<ShellView, 'progress' | 'fail'> & { label: { textContent: string } }
   eventView(events: EventFeed): DocumentView
 }
 
 export function fakeDocumentUi(): FakeDocumentUi {
   const ui: FakeDocumentUi = {
-    views: [],
     failures: [],
+    label: '',
     progress: [],
     events: [],
-    view: (title) => {
-      ui.views.push(title)
-    },
     failView: (text) => {
       ui.failures.push(text)
     },
     adoptShell: () => ({
-      message: (text) => ui.message(text),
+      label: {
+        set textContent(text: string) {
+          ui.label = text
+        },
+      },
       progress: (value, max) => {
         ui.progress.push([value, max])
       },
@@ -46,10 +49,21 @@ export function fakeDocumentUi(): FakeDocumentUi {
       return ui
     },
     stop: () => {},
-    message: () => {},
     trackProof: () => {},
     finishProof: async () => {},
     delivered: () => {},
+    offerRenewal: (platform, site, press) => {
+      ui.renewal = { platform, site, press, shown: 'offered' }
+      const show = (shown: string) => () => {
+        if (ui.renewal) ui.renewal.shown = shown
+      }
+      return {
+        blocked: show('blocked'),
+        opened: show('opened'),
+        close: show('closed'),
+        end: show('ended'),
+      }
+    },
   }
   return ui
 }
@@ -59,8 +73,7 @@ export function fakeDocumentUi(): FakeDocumentUi {
  * hoisted `vi.mock` factory can serve a double the test creates later.
  */
 export const documentUi = (current: () => FakeDocumentUi) => ({
-  view: (title: string) => current().view(title),
   failView: (text: string) => current().failView(text),
-  adoptShell: (title: string) => current().adoptShell(title),
+  adoptShell: () => current().adoptShell(),
   eventView: (events: EventFeed) => current().eventView(events),
 })

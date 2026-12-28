@@ -41,13 +41,12 @@ export function parseRs256Jwt(idToken: string) {
     : null
 }
 
-/** Select the one key carrying `kid` from the key set at `url`, read under `cache`. */
-export async function fetchSigningKey(
+/** Read the key set at `url` under `cache`. */
+export async function fetchKeySet(
   url: string,
-  kid: string,
   signal: AbortSignal,
   cache: RequestCache = 'default',
-): Promise<unknown> {
+): Promise<unknown[]> {
   // A run closed before this point starts no key request.
   signal.throwIfAborted()
   const body = await withDeadline(
@@ -56,7 +55,12 @@ export async function fetchSigningKey(
     (request) => fetchPublicJson(url, MAX_JWKS_BYTES, 'Signing key request failed', request, cache),
   )
   if (!isRecord(body) || !Array.isArray(body.keys)) throw new Error('Invalid key set')
-  const keys = body.keys.filter((k) => isRecord(k) && k.kid === kid)
+  return body.keys
+}
+
+/** Select the one key carrying `kid`. */
+function signingKey(keySet: unknown[], kid: string): unknown {
+  const keys = keySet.filter((k) => isRecord(k) && k.kid === kid)
   if (keys.length !== 1) throw new Error('Signing key is not unique')
   return keys[0]
 }
@@ -73,8 +77,8 @@ export function rs256Modulus(jwk: unknown, signature: Uint8Array | null): Uint8A
 }
 
 /**
- * Prove an OIDC identity: start the engine, take the accepted token, fetch its signing key, build
- * the circuit inputs, prove, and check the public inputs against the delivered identity.
+ * Prove an OIDC identity: start the engine, take the accepted token and its signing key, requested
+ * side by side, build the circuit inputs, prove, and check the public inputs against the delivered identity.
  */
 export async function proveOidc<
   P extends PlatformId,
@@ -88,7 +92,7 @@ export async function proveOidc<
     srsPoints: number
     /** The ID token, read under the run's signal, which a failed proof backend also aborts. */
     token(signal: AbortSignal): T | Promise<T>
-    fetchSigningKey(kid: string, signal: AbortSignal): Promise<unknown>
+    fetchKeySet(signal: AbortSignal): Promise<unknown[]>
     prepare(
       token: T,
       jwk: unknown,
@@ -118,13 +122,19 @@ export async function proveOidc<
   // A failed backend should not wait for the signing key, even mid-response.
   void engine.outcome.catch((error) => controller.abort(error))
   try {
-    const token = await oidc.token(signal)
-    const key = await operation(emit, 'signing-key-fetch', () =>
-      oidc.fetchSigningKey(token.kid, signal).catch((error) => {
+    const accepted = (async () => oidc.token(signal))()
+    // The request need not wait for a token still being swapped; choosing its key does.
+    const signedBy = operation(emit, 'signing-key-fetch', async () => {
+      const keySet = await oidc.fetchKeySet(signal).catch((error) => {
         // Aborting a response body can surface a generic AbortError.
         throw signal.reason ?? error
-      }),
-    )
+      })
+      return signingKey(keySet, (await accepted).kid)
+    })
+    // A token failure is reported first; it then leaves this rejection unread.
+    void signedBy.catch(() => {})
+    const token = await accepted
+    const key = await signedBy
     const { inputs, authorizationDigest, identity, proofFields } = await operation(
       emit,
       'circuit-inputs',

@@ -43,9 +43,26 @@ export const messages = {
     loginIsolatesWindow
       ? `The ${platform} window closed or lost its connection. If ${platform} asked you to log in, log in to ${platform} in this browser first, then try again.`
       : `The ${platform} window closed before you finished. Try again.`,
+  /** Prover's offer to confirm again once the platform's short-lived code ran out unsent. */
+  renewalNeeded: (platform: string, site: string) =>
+    `Your connection took longer than ${platform} allows. Everything is ready: ${platform} only has to confirm once more, for ${site}.`,
+  renewalButton: (platform: string) => `Continue with ${platform}`,
+  renewalBlocked: (platform: string) =>
+    `Your browser blocked ${platform}'s window. Allow it, then press again.`,
+  renewalClosed: (platform: string) =>
+    `Confirm in the ${platform} window that is open. If you closed it, please start again.`,
+  renewalExpired: (platform: string) => `${platform} did not confirm in time. Please start again.`,
+  /** The page a renewed authorization returns to. */
+  renewalTaken: 'Confirmed. You can close this window.',
+  renewalUnanswered: 'Go back to the other tab to finish.',
+  renewalRefused: 'Not confirmed. You can close this window.',
+  renewalStale: 'This confirmation ran out. Go back to the other tab.',
   returnToApplication: (message: string) => `${message} Return to your application.`,
   /** The failure page's button, for a browser that refused to close it at once. */
   closeTab: 'Close this tab and go back',
+  /** In place of the button, once the browser refused its tap too. */
+  closeByHand: (message: string) =>
+    `${message} Your browser keeps this tab open. Close it yourself.`,
   /** A delivered proof still needs its opener, the previous tab when the popup is a tab. */
   backToPreviousTab: (message: string) => `${message} Go back to the previous tab.`,
   unsupportedVersion:
@@ -53,7 +70,6 @@ export const messages = {
   unableToContinue: 'Unable to continue.',
   notFoundTitle: 'Not found',
   notFound: 'Not found.',
-  missingRoot: 'Missing ceremony root',
   oauthReturnTooLarge: 'OAuth return too large',
   invalidOAuthState: 'Invalid OAuth state',
   invalidCallbackInputs: 'Invalid Callback inputs',

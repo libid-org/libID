@@ -30,13 +30,9 @@ and `127.0.0.1` hosts. It contains:
   shared platform ceremony versions; and
 - their bundled JavaScript, workers, WASM, circuits, and libID-owned assets.
 
-The resource graph distinguishes distributed assets from external assets.
-Loaders request external resources at their declared absolute URLs. An
-external asset declared with a content pin is mirrored: the build downloads
-those exact bytes, refuses others, and serves them under `/ccdp/assets/mirror/`,
-and the Worker fetches that copy in the external request's place. Unpinned
-external asset availability and readable CORS remain release-qualified
-dependencies rather than guarantees supplied by this host.
+Every proving asset is distributed. An asset that originates elsewhere, such
+as Aztec's CRS, is downloaded by the build, which refuses bytes other than its
+content pin; browsers fetch only the Distribution's copy.
 
 The OAuth Bridge separately serves ceremony configuration and the registered
 Callback document. Any profile-defined Bridge service is separate from this
@@ -105,7 +101,8 @@ upstream artifact cache.
 
 All protocol resources send their exact media type and
 `X-Content-Type-Options: nosniff`. Top-level documents additionally send
-`Referrer-Policy: no-referrer` and are not frameable. Document CSP begins with
+`Referrer-Policy: no-referrer` and are not frameable. Document CSP, except the
+warm page's below, begins with
 `default-src 'none'`, `object-src 'none'`, `base-uri 'none'`,
 `form-action 'none'`, and `frame-ancestors 'none'`; admits only the exact
 build-generated entry code, resources, and network sources needed by that
@@ -117,11 +114,13 @@ markup, executable code, or styling input is part of this contract.
 |---|---|---|
 | [Callback artifact](#callback-artifact) | self-contained HTML template at `/ccdp/callback.html`, retrieved server-side by OAuth Bridges | `text/html; charset=utf-8`, `no-cache` and ETag, with exact executable hashes in CSP. No browser CORS permission is needed for this retrieval. The configured response follows [Served response](#served-response). |
 | [Version list](#version-list) | JSON at `/ccdp/versions.json`, fetched cross-origin by the Application | `application/json; charset=utf-8`, `no-cache` and ETag, `Access-Control-Allow-Origin: *`, `Cross-Origin-Resource-Policy: cross-origin`, and `Timing-Allow-Origin: *`, so the Application can time the read. No other Distribution resource sends a CORS header. |
-| Prefetch | top-level non-isolated HTML | `Cross-Origin-Opener-Policy: unsafe-none` and no COEP. Script/worker sources remain same-origin; `connect-src` admits local assets and the pinned external asset origins. |
+| Prefetch | top-level non-isolated HTML | `Cross-Origin-Opener-Policy: unsafe-none` and no COEP. Script/worker sources remain same-origin; `connect-src` admits only `'self'`. |
 | Prover | top-level HTML | `Document-Isolation-Policy: isolate-and-require-corp`, `Cross-Origin-Opener-Policy: unsafe-none`, and no COEP. |
-| Opener cause | top-level HTML at `/ccdp/v{CCDPVersion}/diag/no-opener` and `/ccdp/v{CCDPVersion}/diag/opener-timeout`, where a Callback with no answering opener moves | Identical bytes at both paths: Callback's own failure text and a close button; the page closes its window once drawn. CSP admits its inline script hash and the document stylesheet and font, and no connect, worker or frame source. The request count per path estimates each cause; anyone can request either path. |
+| Renewal | top-level HTML at `/ccdp/v{CCDPVersion}/prover/renewal`, where Callback forwards a renewed authorization's return | CSP admits its inline script hashes and the document stylesheet and font, and no connect, worker or frame source. |
+| Opener cause | top-level HTML at `/ccdp/v{CCDPVersion}/diag/no-opener` and `/ccdp/v{CCDPVersion}/diag/opener-timeout`, where a Callback with no answering opener moves | Identical bytes at both paths: Callback's own failure text and a close button; the page closes its window once drawn. Where the browser refuses, it returns to the noted opener under [REQ-CCDP-03D](ccdp.md#popup-and-fragment-model). CSP admits its inline script hash and the document stylesheet and font, and no connect, worker or frame source. The request count per path estimates each cause; anyone can request either path. |
+| Warm page | HTML at `/ccdp/warm.html`, which the Application frames in its own page before a ceremony | `text/html; charset=utf-8`, `no-cache` and ETag, `Referrer-Policy: no-referrer`, `Cross-Origin-Resource-Policy: same-origin`, and exactly the CSP `default-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`, without `frame-ancestors`, so any page may frame it. Its bytes are a doctype, `html lang`, charset and title, with no script, style, link, form, frame or protocol data. Unversioned and absent from the version list: a Distribution without it answers with the inert not-found response, which refuses framing. |
 | Prover isolation fallback | top-level HTML at `/ccdp/v{CCDPVersion}/prover/fallback` | `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. Same Prover entrypoint, fragment contract, and non-isolation response rules. |
-| [Worker](#worker-selection) | self-contained module Service Worker JavaScript at `/ccdp/worker.{hash}.js` | `text/javascript; charset=utf-8`, immutable caching, and `Service-Worker-Allowed: /`. Every Prefetch in a release registers this same script with `scope: '/'`; it remains compatible with every included CCDP version and passes unrelated requests through unchanged. Code is same-origin; `connect-src` also admits the pinned Aztec CRS origins for asset caching. |
+| [Worker](#worker-selection) | self-contained module Service Worker JavaScript at `/ccdp/worker.{hash}.js` | `text/javascript; charset=utf-8`, immutable caching, and `Service-Worker-Allowed: /`. Every Prefetch in a release registers this same script with `scope: '/'`; it remains compatible with every included CCDP version, answers page loads of both Prover routes with the documents of its own release, and passes unrelated requests through unchanged. Code is same-origin; `connect-src` admits only `'self'`. |
 
 The Distribution may publish smaller Brotli and gzip transfer representations.
 It selects an available representation admitted by `Accept-Encoding` (including
@@ -137,11 +136,11 @@ fetches distributed assets, including Prefetch, Prover, the Service Worker,
 and dedicated workers, admits `'self'` in `connect-src`; same-origin HTTP
 assets must not be accidentally excluded by an HTTPS-only source list.
 
-Prover additionally admits `https: wss:` for declared external assets and
-secure notary WebSockets. Its local notary WS sources are
+Prover additionally admits `https: wss:` for its HTTPS requests and secure
+notary WebSockets. Its local notary WS sources are
 `ws://localhost:* ws://127.0.0.1:*`. Both Prover responses include these fixed
-sources for default and custom ports. Dedicated workers include the
-corresponding sources where they perform asset or notary requests.
+sources for default and custom ports. The notary worker includes the
+corresponding sources; proof workers admit only `'self'` and `blob:`.
 No resource admits a general `http:` or `ws:` source. Generated policy does
 not add `upgrade-insecure-requests` or otherwise force local requests to TLS.
 Script and worker loading remains same-origin under either permitted scheme;
@@ -151,12 +150,6 @@ response supports the same admitted origins in local and hosted deployments.
 Selection changes no asset or cache key. This policy permits those network
 schemes and explicit loopback hosts, not just the selected notary; application
 code enforces destination selection.
-
-Every context fetching an external resource admits its declared request
-origins, including fallback origins, without allowing external executable code.
-Requests use noncredentialed readable CORS under both Prover responses,
-including any declared Range requests; opaque responses and `no-cors` are
-not substitutes. Availability and CORS policy remain external dependencies.
 
 Every context that compiles WASM, including dedicated proof and TLSNotary
 workers, includes `script-src 'wasm-unsafe-eval'` alongside its code sources.
@@ -206,12 +199,14 @@ The artifact contains the semantic equivalent of:
     <title>libID</title>
   </head>
   <body>
-    <main id="libid-root"></main>
+    <main id="libid-root"><!-- logo, first status line, progress bar --></main>
     <script id="libid-callback-config" type="application/json">__LIBID_CALLBACK_CONFIG__</script>
     <script type="module">/* complete bundled Callback code */</script>
   </body>
 </html>
 ```
+
+The mount point carries the document's first paint, which the script adopts.
 
 The artifact contains exactly one configuration marker, in this non-executable
 data block. The bridge substitutes serialized deployment data there, never
@@ -384,11 +379,11 @@ version arrays, duplicates, or non-ascending arrays refuse the whole resource.
 
 `/ccdp/worker.{hash}.js` serves the exact self-contained Worker script identified
 by `hash`: the lowercase hexadecimal SHA-256 of its uncompressed JavaScript
-bytes, including its embedded complete resource graph. This is a Worker-content
-hash, not a distribution-build, release, or commit identifier. Unchanged Worker
-bytes retain their URL; changes to its code or embedded graph produce a new URL.
-Other distribution changes alone do not change it. This path is an immutable
-file, not a query-based cache buster or an alias to the latest Worker.
+bytes, including its embedded complete resource graph and Prover documents. This is a
+Worker-content hash, not a distribution-build, release, or commit identifier. Unchanged
+Worker bytes retain their URL; changes to its code, embedded graph or Prover documents
+produce a new URL. Other distribution changes alone do not change it. This path is an
+immutable file, not a query-based cache buster or an alias to the latest Worker.
 
 Prefetch uses the URL embedded in its own code, without a discovery request or
 a forced network update check for an already matching Worker. It registers with
@@ -446,8 +441,7 @@ separate popup-transport concern.
 
 `GET /ccdp/assets/*` is the Distribution's static proving-resource namespace,
 not a CCDP API or versioned protocol route. Locally served proving resources
-other than the protocol resources resolve there; Aztec CRS requests
-retain their upstream URLs, and the Worker answers them from their mirrors there. CCDP
+other than the protocol resources resolve there, the CRS included. CCDP
 assigns no structure to the suffix: versioned code pins each exact path, while
 protocol code neither enumerates nor parses the namespace.
 
@@ -461,9 +455,9 @@ Each asset response:
 A release pins the resource graph for every supported platform ceremony version.
 Requests, fragments, messages, and Application inputs cannot replace that graph.
 Every local path referenced by published code exists; no browser-visible asset
-catalog or request-time source resolution is required. External resources retain
-their declared URLs. Prefetch and execution resolve the same selected-profile
-resources, including shared resources, so their downloads and caches are reusable.
+catalog or request-time source resolution is required. Prefetch and execution
+resolve the same selected-profile resources, including shared resources, so
+their downloads and caches are reusable.
 
 ### Browser cache reconciliation
 
@@ -473,8 +467,8 @@ resources, including shared resources, so their downloads and caches are reusabl
   while still-required shared resources remain reusable.
 
 One Worker-owned operation compares cached request keys with the union required
-by every included CCDP and platform ceremony version, including declared
-external resources. A key includes the exact URL and byte range when present.
+by every included CCDP and platform ceremony version. A key includes the exact
+URL and byte range when present.
 With storage accessible, reconciliation deletes entries absent from that union
 and leaves referenced entries unchanged. It neither guesses asset versions from
 filenames nor removes a resource merely because the current ceremony uses a
@@ -502,9 +496,6 @@ protocol resource or Worker is retrievable with its final bytes and response
 metadata before that update becomes reachable. The version list becomes
 reachable no earlier than all named CCDP resources, their compatible shared
 Worker, and the resources of every platform/version pair it names.
-The external Aztec request set is mirrored, so promotion does not depend on
-its CDN. A loader that runs without the Worker still requests the upstream
-URLs, which an Aztec outage fails.
 
 An origin serves one release at a time; activation switches it whole. An
 unchanged asset retains its URL across compatible releases. Changed bytes or
@@ -531,14 +522,16 @@ notary. Local HTTP exceptions are confined to the popup origin policy.
 The version list gates which CCDP and platform ceremony versions an Application runs; a
 wrong list withholds or fails ceremonies and releases nothing.
 
+Any page may frame the warm page. It has no script, controls or state, so a
+framing page finds nothing to click, read or drive in it; no CCDP document
+accepts anything from it.
+
 Callback deployment inputs are non-executable trusted configuration. Their
 insertion cannot depend on OAuth ingress, change script bytes, or introduce
 markup. The Bridge keeps that configured response separate from its upstream
 artifact cache. Fragments do not reach this Distribution's HTTP service.
 
-Unreachable external resources can prevent proving despite an atomic local
-deployment. Neither caching nor release qualification guarantees later CDN
-availability. Common and platform specifications retain proof and trust-root
+Common and platform specifications retain proof and trust-root
 authority; this document selects no ledger verification keys.
 
 ## Conformance
@@ -549,7 +542,7 @@ deployment tests may qualify them with any serving software that produces
 these observable responses.
 
 - TEST-DIST-01 (exercises REQ-DIST-01):
-  GET/HEAD serve invariant decoded bytes and policy; conditional/encoding responses preserve them. Protocol and asset resources never redirect; unknown paths are inert. Any directory slash redirect stays on the same origin and ends in an inert failure. Both isolation profiles support allowed local and external requests without admitting remote executable code.
+  GET/HEAD serve invariant decoded bytes and policy; conditional/encoding responses preserve them. Protocol and asset resources never redirect; unknown paths are inert. Any directory slash redirect stays on the same origin and ends in an inert failure. Both isolation profiles support allowed local and external requests without admitting remote executable code. Only the warm page omits `frame-ancestors 'none'`, and it holds no executable or loadable content.
 - TEST-DIST-02 (exercises REQ-DIST-02):
   Exactly one data marker is inserted safely; executable hashes remain valid; missing/duplicate slots fail. Query and fragment state select a supported bundled Callback without another script request; missing/retired versions fail locally.
   Callback forbids frames and, without a configured optional carrier fallback,
@@ -558,12 +551,12 @@ these observable responses.
 - TEST-DIST-03 (exercises REQ-DIST-03):
   Primary isolation or one replacement establishes the same participant; retained fragments survive.
 - TEST-DIST-04 (exercises REQ-DIST-04):
-  Empty-cache Prefetch and execution use the same declared resource graph; shared resources are reusable, and ranged external responses remain readable under both isolation profiles.
+  Empty-cache Prefetch and execution use the same declared resource graph; shared resources are reusable, and the CRS files, including G1 suffix ranges, remain readable under both isolation profiles.
 - TEST-DIST-05 (exercises REQ-DIST-05):
   Unchanged assets keep URLs, changed bytes get new URLs, and paths referenced
   only by an earlier compatible release are no longer served. No updated
   document, Worker, or version-list entry becomes reachable before its local
-  dependencies. External availability is qualified, not reported as atomic.
+  dependencies.
 - TEST-DIST-06 (exercises REQ-DIST-06):
   GET and HEAD serve the exact version-list record as
   `application/json; charset=utf-8` with `no-cache`, an ETag, `nosniff`,

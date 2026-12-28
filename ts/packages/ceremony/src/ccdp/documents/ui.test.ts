@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { EventFeed } from '../../events.js'
 import { messages } from '../uiMessages.js'
 import { jitOff } from './jit.js'
-import { adoptShell, eventView, failView, view } from './ui.js'
+import { adoptShell, eventView, failView } from './ui.js'
 
 vi.mock('./jit.js', () => ({ jitOff: vi.fn(async () => false) }))
 
@@ -21,6 +21,8 @@ interface FakeElement {
   addEventListener(type: string, listener: () => void): void
   append(...nodes: FakeElement[]): void
   after(...nodes: FakeElement[]): void
+  prepend(...nodes: FakeElement[]): void
+  replaceWith(node: FakeElement): void
   replaceChildren(...nodes: FakeElement[]): void
   remove(): void
   querySelector(selector: string): FakeElement | null
@@ -55,6 +57,14 @@ function element(
       const siblings = el.parent!.children
       for (const node of nodes) node.parent = el.parent
       siblings.splice(siblings.indexOf(el) + 1, 0, ...nodes)
+    },
+    prepend(...nodes) {
+      for (const node of nodes) node.parent = el
+      el.children.unshift(...nodes)
+    },
+    replaceWith(node) {
+      el.after(node)
+      el.parent!.children = el.parent!.children.filter((child) => child !== el)
     },
     replaceChildren(...nodes) {
       for (const node of nodes) node.parent = el
@@ -99,7 +109,7 @@ it('adopts a pre-rendered shell in place without tearing down DOM or restarting 
   const close = vi.fn()
   vi.stubGlobal('window', { close })
 
-  const shell = adoptShell(messages.preparation)
+  const shell = adoptShell()
   expect(replace).not.toHaveBeenCalled()
   expect(createElement).not.toHaveBeenCalled()
   expect(shell.label).toBe(label)
@@ -107,31 +117,11 @@ it('adopts a pre-rendered shell in place without tearing down DOM or restarting 
   // Preserves the pre-rendered label text until updated.
   expect(label.textContent).toBe(messages.proofPreparation)
 
-  shell.message('Working')
-  expect(label.textContent).toBe('Working')
   expect(close).not.toHaveBeenCalled()
   shell.fail('Failed')
   expect(bar.removed).toBe(true)
   expect(label.textContent).toBe('Failed')
   expect(close).not.toHaveBeenCalled()
-})
-
-it('builds the shell when #libid-root is empty and throws when it is missing', () => {
-  const root = element('main')
-  stubDocument(root)
-  const shell = adoptShell(messages.preparation)
-  expect(root.children.map((c) => c.tag)).toEqual(['a', 'p', 'progress'])
-  // The logo opens lib.id in a new tab; the popup document itself never navigates.
-  expect(root.children[0]?.attributes).toMatchObject({
-    href: messages.brandUrl,
-    target: '_blank',
-    rel: 'noopener noreferrer',
-  })
-  expect(shell.label.textContent).toBe(messages.preparation)
-
-  stubDocument(null)
-  expect(() => adoptShell(messages.preparation)).toThrow(messages.missingRoot)
-  expect(() => view(messages.preparation)).toThrow(messages.missingRoot)
 })
 
 it('drives stage updates, progress, the JIT hint, and terminal cleanup in eventView', async () => {
@@ -179,8 +169,8 @@ const endedRun = (status: 'denied' | 'failed' | 'closed') => () => {
 }
 
 it.each([
-  ['a shell that fails', () => adoptShell('Preparing').fail('Unable to continue.')],
-  ['a failure drawn from scratch', () => failView('Invalid OAuth state')],
+  ['a shell that fails', () => adoptShell().fail('Unable to continue.')],
+  ['a failure before any shell is adopted', () => failView('Invalid OAuth state')],
   ['a denied run', endedRun('denied')],
   ['a failed run', endedRun('failed')],
   ['a closed run', endedRun('closed')],
@@ -202,11 +192,57 @@ it.each([
     })
     expect(close).not.toHaveBeenCalled()
     // A browser that refuses keeps the failure text, and the button tries again.
-    expect(root.children.find((c) => c.attributes.role === 'status')?.textContent).toMatch(/\S/)
+    const status = root.children.find((c) => c.attributes.role === 'status')!
+    const failure = status.textContent
+    expect(failure).toMatch(/\S/)
     buttons[0]!.listeners.click!()
     expect(close).toHaveBeenCalledOnce()
+    // Refused once more, it gives way to words.
+    expect(buttons[0]!.removed).toBe(true)
+    expect(status.textContent).toBe(
+      `${failure} Your browser keeps this tab open. Close it yourself.`,
+    )
   },
 )
+
+it('puts the renewal button in the place of the bar, and the bar back when it ends', () => {
+  const root = element('main')
+  const label = element('p', { role: 'status' }, messages.notarization)
+  const bar = element('progress')
+  root.append(label, bar)
+  stubDocument(root)
+  const feed = new EventFeed()
+  const view = eventView(feed)
+  const press = vi.fn()
+  const offer = view.offerRenewal('X', 'app.test', press)
+  const needed =
+    'Your connection took longer than X allows. Everything is ready: X only has to confirm once more, for app.test.'
+  expect(label.textContent).toBe(needed)
+  const [, button] = root.children
+  expect(button).toMatchObject({ tag: 'button', textContent: 'Continue with X' })
+  expect(root.children).not.toContain(bar)
+  button.listeners.click()
+  expect(press).toHaveBeenCalledOnce()
+  offer.blocked()
+  expect(label.textContent).toBe("Your browser blocked X's window. Allow it, then press again.")
+  offer.opened()
+  expect(label.textContent).toBe(needed)
+  offer.close()
+  expect(button.removed).toBe(true)
+  expect(label.textContent).toBe(
+    'Confirm in the X window that is open. If you closed it, please start again.',
+  )
+  offer.end()
+  expect(button.removed).toBe(true)
+  expect(root.children[1]).toBe(bar)
+  expect(label.textContent).toBe(messages.notarization)
+  // Ended by a failure, the page keeps the failure's text and shows no bar again.
+  const last = view.offerRenewal('X', 'app.test', press)
+  feed.emit({ status: 'failed', event: 'token-fetch', message: 'Lost.', timestamp: 1 })
+  last.end()
+  expect(label.textContent).toBe('Lost. Return to your application.')
+  expect(root.children).not.toContain(bar)
+})
 
 it('offers no close while a run proves or once it has delivered [TEST-CCDP-08A] [LIBID-BROWSER-033]', async () => {
   const root = element('main')

@@ -430,6 +430,12 @@ origins, and the fallback authentication boundary of ASM-POPUP-06 when used.
   the window request even after endpoint release. A document calling
   `window.close()` directly leaves the endpoint in place until departure
   or another transport end condition.
+
+  A Popup document closing its window after sending SHOULD first wait, for a
+  bounded time, until what it sent has left its process: an isolated Popup's
+  process can end with its window, and a browser may drop what is still in
+  transit. The wait MUST NOT depend on the Application, which may stay suspended
+  until the window closes.
 - REQ-POPUP-CONTROL-07:
   The Carried Protocol MUST invoke closure only for a Popup created as in
   ASM-POPUP-05. A same-tab or full-page presentation MUST NOT be closed
@@ -465,7 +471,9 @@ origins, and the fallback authentication boundary of ASM-POPUP-06 when used.
   window. Protocol Messages and Controls sent meanwhile succeed locally and
   are lost; closure still uses Direct Control while the handle is usable.
   After navigation away the Carrier is retired instead, and sending fails
-  synchronously.
+  synchronously. When the Carried Protocol announces such a departure, the
+  Application Endpoint MAY retire the same way a Carrier that does not prepare
+  its own replacement, and then observes the window under REQ-POPUP-LIFE-07.
 - REQ-POPUP-LIFE-04:
   Any navigation of the Popup outside the transport's own operation loses
   the current Carrier and may report departure under REQ-POPUP-CONTROL-08.
@@ -537,15 +545,20 @@ origins, and the fallback authentication boundary of ASM-POPUP-06 when used.
   workers too. Such a window opens, if at all, where the Application
   Document cannot reach it, in a tab the person may find no way back from.
   This MUST NOT be recorded, and MUST be exposed before any activation, so
-  the application can offer another path. The application MAY let a
-  document try one window anyway, for a creation the person asked for there.
+  the application can offer another path.
 
 ## 10. Continuity
 
 - REQ-POPUP-CONT-01:
   Preservation of the same Carrier applies only to a transport-initiated
   replacement of one Participating Document by another on the same origin.
-  Same origin alone does not make a Carrier preservable. The implementation
+  Same origin alone does not make a Carrier preservable. Each preservation
+  MUST bind the kept Carrier to a fresh, unpredictable per-hop continuity
+  capability carried only to the replacement destination in its transient
+  navigation fragment. The continuity owner MUST release the Carrier only
+  when presented with both the matching Connection ID and that exact
+  capability. A mismatched capability MUST leave the held entry intact until
+  claimed by the genuine destination or expired. The implementation
   MUST publish the bound within which the destination must begin accepting,
   and the destination MUST construct its Popup Endpoint before any other
   network work.
@@ -586,10 +599,12 @@ origins, and the fallback authentication boundary of ASM-POPUP-06 when used.
   delivered to the source document that no handler received travel in its
   continuity record, in order ahead of that queue; the record carries no
   other Protocol Message.
-  The transport cannot tell a Participating destination
-  from a Non-participating one before it loads: a same-origin document that
-  arrives within the bound MAY find the preserved Carrier whatever showed in
-  between. A Carried Protocol that requires retirement uses navigation away.
+  Because continuity requires the per-hop capability carried in the
+  replacement fragment (REQ-POPUP-CONT-01), another same-origin document
+  knowing only the Connection ID MUST NOT claim the preserved Carrier, and a
+  Non-participating Document that navigates onward without preserving that
+  capability leaves the held entry to expire under REQ-POPUP-CONT-03. A
+  Carried Protocol that requires immediate retirement uses navigation away.
 - REQ-POPUP-CONT-07:
   A Popup Endpoint MAY require cross-origin isolation of its document by
   naming a same-origin isolated replacement. An already isolated document
@@ -618,14 +633,27 @@ origins, and the fallback authentication boundary of ASM-POPUP-06 when used.
 - REQ-POPUP-CONT-08:
   The transport MUST treat caller-supplied navigation fragment data as
   opaque and preserve its supplied serialization in the destination,
-  including through the isolation replacement of REQ-POPUP-CONT-07. It
-  MUST NOT disclose a Popup Endpoint's locally selected destination or
-  fragment to the Application Endpoint, signaling, diagnostics, or durable
-  continuity storage. Application-initiated navigation intentionally sends
-  its destination to the Popup in a Control. The Carried Protocol owns
-  destination selection, fragment contents, and their disclosure policy,
-  including for cross-origin navigation. Necessity: protocols can pass
-  private navigation inputs without giving the transport their semantics.
+  including through the isolation replacement of REQ-POPUP-CONT-07. When
+  preserving a Carrier adds a per-hop continuity capability envelope to the
+  same-origin replacement fragment (REQ-POPUP-CONT-01), adoption of the
+  destination document MUST strip that envelope before exposing the caller
+  fragment and recover the caller's exact serialization byte-for-byte. The
+  transport reserves the leading fragment prefix `!libid-popup-claim=`
+  followed by a 64-character lowercase hexadecimal capability (terminated
+  by `&` or end-of-fragment) for its continuity envelope: caller fragments
+  starting with that reserved envelope form are not guaranteed to survive
+  an un-enveloped load verbatim (`URLSearchParams`-encoded fragments cannot
+  collide because `!` percent-encodes as `%21`), while all other caller
+  fragments preserve their exact serialization byte-for-byte. The
+  transport MUST NOT disclose a Popup Endpoint's locally selected
+  destination, fragment, or continuity capability to the Application
+  Endpoint, signaling, diagnostics, or durable continuity storage.
+  Application-initiated navigation intentionally sends its destination to
+  the Popup in a Control (without any continuity capability). The Carried
+  Protocol owns destination selection, fragment contents, and their
+  disclosure policy, including for cross-origin navigation. Necessity:
+  protocols can pass private navigation inputs without giving the transport
+  their semantics.
 
 ## 11. Failure semantics
 
@@ -739,7 +767,8 @@ this specification.
   isolation replacement, sends none once the document leaves; a close or
   departure while Continuity is still pending sends one over the Carrier in
   transit; explicit local close still attempts notification and aborts
-  pending work. Application-side
+  pending work. A window closing itself waits for its sent messages to leave,
+  and closes at the bound when nothing shows that they did. Application-side
   navigation away may cause a notification, which the Application ignores on
   its retired Carrier. A failed send
   does not prevent local teardown or create another failure. Non-participating
@@ -757,7 +786,10 @@ this specification.
   and values the source document received but no handler did reach the
   destination's handlers first, in order; a
   Non-participating Document beyond the bound loses it and the next
-  Participating Document re-authenticates. The restored Endpoint exposes the
+  Participating Document re-authenticates. Another same-origin document
+  knowing only the Connection ID (with no capability or a wrong capability)
+  cannot claim the preserved Carrier and does not delete it before the
+  genuine destination claims it. The restored Endpoint exposes the
   preserved peer origin; a destination allowlist excluding that origin rejects
   before delivery and does not substitute fresh authentication for the mismatch.
 - TEST-POPUP-10 (exercises REQ-POPUP-CONT-04, REQ-POPUP-CONT-05, REQ-POPUP-LIFE-05):
@@ -823,8 +855,7 @@ this specification.
   in a secure context and with an app's message handlers create no window
   and record nothing; Chrome by its brand, iOS with service workers, iOS
   without message handlers (Safari in Lockdown Mode), a Mac without touch,
-  and an insecure context create one, as does the next creation of a
-  document that asked to try anyway, and only that one.
+  and an insecure context create one.
 
 ## 13. Security Considerations
 
@@ -862,9 +893,12 @@ this specification.
   browsing-context-group switch (ASM-POPUP-02). An engine that violated this
   would navigate a discarded context, a silent no-op, never a wrong window.
 - Continuity hands an authenticated channel to a same-origin worker for a
-  bounded time. Any same-origin document that knows the Connection ID could
-  claim it within that bound; same-origin documents are already inside the
-  trust boundary of the Participating Document.
+  bounded time under a fresh per-hop continuity capability carried only in
+  the replacement document's transient URL fragment (REQ-POPUP-CONT-01).
+  Another same-origin tab knowing only the public Connection ID cannot claim
+  or delete that entry (SP-POPUP-06). Same-origin documents still share an
+  origin trust boundary if arbitrary attacker script executes on that origin,
+  so hosts must clear the launch URL before running untrusted code.
 - Isolation through a replacement depends on the host serving that
   replacement with effective isolation policy. A preserved port additionally
   depends on a reachable same-origin continuity worker; an opener-independent

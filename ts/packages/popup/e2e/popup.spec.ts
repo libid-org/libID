@@ -105,6 +105,19 @@ const navigate = (page: Page, url: string) =>
     split(url),
   )
 
+/**
+ * Wait for both of the fixture's workers. A hop allows its keeping worker two seconds, and
+ * `serviceWorker.ready` on `/p` answers for `/p`'s own, not for the root one other paths use.
+ */
+const workersReady = (page: Page): Promise<void> =>
+  expect
+    .poll(() =>
+      page.evaluate(async () =>
+        (await navigator.serviceWorker.getRegistrations()).map((r) => r.active?.state),
+      ),
+    )
+    .toEqual(['activated', 'activated'])
+
 /** Run an action that replaces the popup document and wait for the new one. */
 async function nextDocument(popup: Page, action: () => Promise<unknown>): Promise<void> {
   await popup.waitForLoadState('domcontentloaded')
@@ -207,7 +220,7 @@ test('[POPUP-CONNECTION-009/011] HTTP loopback authenticates and preserves an is
   })
   await expect(popup.locator('#status')).toHaveText('connected')
   await expectPong(page, 0)
-  await popup.evaluate(() => navigator.serviceWorker.ready)
+  await workersReady(popup)
   await nextDocument(popup, () => navigate(page, `${origin}/isolated#c=${id}`))
   await expect(popup.locator('#status')).toHaveText('connected')
   await expect.poll(() => diag(popup)).toContain('carrier-restored')
@@ -264,7 +277,7 @@ test('[POPUP-CONTROL-002] [POPUP-CONNECTION-003] [POPUP-KEEPER-003] one port sur
     )
   expect(await canNavigateAway()).toBe(true)
   // Let the first document's registration activate before navigating.
-  await popup.evaluate(() => navigator.serviceWorker.ready)
+  await workersReady(popup)
 
   await nextDocument(popup, () => navigate(page, `${POPUP}/isolated#c=${id}`))
   await expect(popup.locator('#status')).toHaveText('connected')
@@ -315,7 +328,7 @@ test('[POPUP-CONTROL-003] [POPUP-CONTROL-004] close reaches a severed popup over
 }) => {
   const { id, popup } = await open(page)
   await expectPong(page, 0)
-  await popup.evaluate(() => navigator.serviceWorker.ready)
+  await workersReady(popup)
   await nextDocument(popup, () => navigate(page, `${POPUP}/isolated#c=${id}`))
   await expect(popup.locator('#status')).toHaveText('connected')
   const closed = popup.waitForEvent('close')
@@ -328,21 +341,22 @@ test('[POPUP-CONTROL-003] [POPUP-CONTROL-004] close reaches a severed popup over
 
 test('[POPUP-CONTROL-003] [POPUP-KEEPER-003] a close while the worker keeps the port reaches the next document', async ({
   page,
+  request,
 }) => {
   const { id, popup } = await open(page)
   await expectPong(page, 0)
-  await popup.evaluate(() => navigator.serviceWorker.ready)
+  await workersReady(popup)
   await nextDocument(popup, () => navigate(page, `${POPUP}/isolated#c=${id}`))
   await expect(popup.locator('#status')).toHaveText('connected')
-  const next = encodeURIComponent(`${POPUP}/p#c=${id}`)
-  // Severed, then non-participating: the close waits in the port the worker keeps.
-  await nextDocument(popup, () => navigate(page, `${POPUP}/external?next=${next}`))
-  await expect(popup.locator('#status')).toHaveText('external')
+  const hold = `close-${id}`
+  // Severed, then in-flight same-origin replacement: the close waits in the port the worker keeps.
+  await navigate(page, `${POPUP}/p?hold=${hold}#c=${id}`)
+  expect((await request.get(`${POPUP}/held?hold=${hold}`)).ok()).toBe(true)
   await page.evaluate(() =>
     (window as unknown as { __conn: { close(): Promise<void> } }).__conn.close(),
   )
   const closed = popup.waitForEvent('close', { timeout: 10_000 })
-  await popup.getByRole('button', { name: 'Return' }).click()
+  expect((await request.get(`${POPUP}/release?hold=${hold}`)).ok()).toBe(true)
   await closed
 })
 
@@ -359,7 +373,7 @@ test('[POPUP-CONTROL-003] close uses the live handle directly', async ({ page })
 test('[POPUP-CONNECTION-008] popup-initiated navigation preserves the port', async ({ page }) => {
   const { id, popup } = await open(page)
   await expectPong(page, 0)
-  await popup.evaluate(() => navigator.serviceWorker.ready)
+  await workersReady(popup)
   await nextDocument(popup, () =>
     page.evaluate(
       (url) =>
@@ -383,13 +397,16 @@ test('[POPUP-KEEPER-003] [POPUP-CONNECTION-003] a long non-participating hop exp
   test.slow()
   const { id, popup } = await open(page)
   await expectPong(page, 0)
-  await popup.evaluate(() => navigator.serviceWorker.ready)
+  await workersReady(popup)
   const next = encodeURIComponent(`${POPUP}/p#c=${id}`)
-  await nextDocument(popup, () => navigate(page, `${POPUP}/external?delay=5500&next=${next}`))
+  await nextDocument(popup, () =>
+    navigate(page, `${POPUP}/external?delay=5500&forwardHash=1&next=${next}`),
+  )
   await expect(popup.locator('#status')).toHaveText('external')
   await nextDocument(popup, () => popup.getByRole('button', { name: 'Return' }).click())
   await expect(popup.locator('#status')).toHaveText('connected')
-  // Expired in the worker: the fresh document found nothing and used its opener.
+  // The forwarded continuity capability queried the worker after the 5 s deadline,
+  // found the entry expired (`claim-empty`), and re-established over its opener.
   expect(await diag(popup)).toEqual(['claim-empty', 'carrier-message-port'])
   await ping(page, 5)
   expect(await expectPong(page, 5)).toMatchObject({ path: '/p' })
@@ -402,7 +419,7 @@ test('[POPUP-KEEPER-003] a stalled hop navigates again and keeps its port past t
   test.slow()
   const { id, popup } = await open(page)
   await expectPong(page, 0)
-  await popup.evaluate(() => navigator.serviceWorker.ready)
+  await workersReady(popup)
   // The first two requests never answer, so the destination commits only on the
   // second retry, after the claim deadline has passed since the keep.
   await nextDocument(popup, () => navigate(page, `${POPUP}/isolated?stall=${id}&hangs=2#c=${id}`))
@@ -418,7 +435,7 @@ test('[POPUP-KEEPER-005] an explicit root scope keeps and claims through the roo
   const id = freshId()
   const { popup } = await open(page, { id, href: `${POPUP}/p?scope=/#c=${id}` })
   await expectPong(page, 0)
-  await popup.evaluate(() => navigator.serviceWorker.ready)
+  await workersReady(popup)
   await nextDocument(popup, () => navigate(page, `${POPUP}/isolated?scope=/#c=${id}`))
   await expect(popup.locator('#status')).toHaveText('connected')
   expect(await diag(popup)).toEqual(['carrier-restored'])
@@ -429,17 +446,94 @@ test('[POPUP-KEEPER-005] an explicit root scope keeps and claims through the roo
   expect(await expectPong(page, 8)).toMatchObject({ path: '/p' })
 })
 
-test('[POPUP-KEEPER-003] a short non-participating hop keeps the port', async ({ page }) => {
+test('[POPUP-KEEPER-003] a short non-participating hop without the continuity capability re-establishes over the opener', async ({
+  page,
+}) => {
   const { id, popup } = await open(page)
   await expectPong(page, 0)
-  await popup.evaluate(() => navigator.serviceWorker.ready)
+  await workersReady(popup)
   const next = encodeURIComponent(`${POPUP}/p#c=${id}`)
   await nextDocument(popup, () => navigate(page, `${POPUP}/external?next=${next}`))
   await nextDocument(popup, () => popup.getByRole('button', { name: 'Return' }).click())
   await expect(popup.locator('#status')).toHaveText('connected')
-  expect(await diag(popup)).toEqual(['carrier-restored'])
+  // /external navigated onward without the per-hop continuity capability, so /p re-authenticated.
+  expect(await diag(popup)).toEqual(['carrier-message-port'])
   await ping(page, 6)
   await expectPong(page, 6)
+  // A subsequent same-origin hop while the earlier unclaimed entry is still live
+  // uses a fresh claimToken and must not collide with the stale entry.
+  await nextDocument(popup, () => navigate(page, `${POPUP}/isolated#c=${id}`))
+  await expect(popup.locator('#status')).toHaveText('connected')
+  expect(await diag(popup)).toEqual(['carrier-restored'])
+  await ping(page, 7)
+  expect(await expectPong(page, 7)).toMatchObject({ path: '/isolated', isolated: true })
+})
+
+test('[POPUP-KEEPER-002] a same-origin tab knowing only connectionId cannot hijack or evict a held port', async ({
+  page,
+  context,
+  request,
+}) => {
+  const id = freshId()
+  // Pin both victim and rogue documents to the root Service Worker (`?scope=/`) so
+  // every KEEP and CLAIM targets the exact same continuity worker instance.
+  const { popup } = await open(page, { id, href: `${POPUP}/p?scope=/#c=${id}` })
+  await expectPong(page, 0)
+  await workersReady(popup)
+  await nextDocument(popup, () => navigate(page, `${POPUP}/isolated?scope=/#c=${id}`))
+  await expect(popup.locator('#status')).toHaveText('connected')
+  const hold = `hijack-${id}`
+  // Start a same-origin hop and pause its HTTP response once the port is held in the worker.
+  await navigate(page, `${POPUP}/p?scope=/&hold=${hold}#c=${id}`)
+  expect((await request.get(`${POPUP}/held?hold=${hold}`)).ok()).toBe(true)
+
+  // 1. Rogue same-origin CLAIM attempts (no token and forged 64-hex token)
+  // 2. Rogue same-origin KEEP eviction attempt from an attacker app opening a
+  //    wildcard-allowlist page (/p-any, like /prefetch) with the victim's public id
+  //    and triggering a same-origin navigate (KEEP into the SAME root worker under a distinct token).
+  const [rogueNoToken, rogueForgedToken, attackerApp] = await Promise.all([
+    context.newPage(),
+    context.newPage(),
+    context.newPage(),
+  ])
+  const [, , attackerPopup] = await Promise.all([
+    rogueNoToken.goto(`${POPUP}/p?scope=/#c=${id}`),
+    rogueForgedToken.goto(`${POPUP}/p?scope=/#!libid-popup-claim=${'f'.repeat(64)}&c=${id}`),
+    open(attackerApp, { app: APP_B, id, href: `${POPUP}/p-any?scope=/#c=${id}` }).then(
+      (r) => r.popup,
+    ),
+  ])
+  await Promise.all([
+    expect(rogueNoToken.locator('#status')).toHaveText('failed: fallback-unavailable'),
+    expect(rogueForgedToken.locator('#status')).toHaveText('failed: fallback-unavailable'),
+    expect(attackerPopup.locator('#status')).toHaveText('connected'),
+  ])
+  // Attacker triggers a real PortKeeper KEEP into the same root worker under the victim's id.
+  await nextDocument(attackerPopup, () =>
+    navigate(attackerApp, `${POPUP}/external?scope=/#c=${id}`),
+  )
+  await expect(attackerPopup.locator('#status')).toHaveText('external')
+  expect(await diag(rogueNoToken)).toEqual(['fallback-unavailable', 'connection-failed'])
+  expect(await diag(rogueForgedToken)).toEqual([
+    'claim-empty',
+    'fallback-unavailable',
+    'connection-failed',
+  ])
+  await Promise.all([
+    rogueNoToken.close(),
+    rogueForgedToken.close(),
+    attackerPopup.close(),
+    attackerApp.close(),
+  ])
+
+  // Release the genuine destination: it still restores the exact held port.
+  await nextDocument(popup, async () => {
+    expect((await request.get(`${POPUP}/release?hold=${hold}`)).ok()).toBe(true)
+  })
+  await expect(popup.locator('#status')).toHaveText('connected')
+  expect(await diag(popup)).toEqual(['carrier-restored'])
+  await ping(page, 11)
+  expect(await expectPong(page, 11)).toMatchObject({ path: '/p' })
 })
 
 test('[POPUP-CONNECTION-002] [POPUP-CONNECTION-005] direct navigation into isolation without a carrier fails closed', async ({
@@ -486,7 +580,7 @@ test('[POPUP-CONNECTION-008] [POPUP-CONNECTION-009] a cross-origin participating
 }) => {
   const { id, popup } = await open(page)
   await expectPong(page, 0)
-  await popup.evaluate(() => navigator.serviceWorker.ready)
+  await workersReady(popup)
 
   await nextDocument(popup, () => navigate(page, `${POPUP_B}/p#c=${id}`))
   await expect(popup.locator('#status')).toHaveText('connected')
@@ -496,21 +590,70 @@ test('[POPUP-CONNECTION-008] [POPUP-CONNECTION-009] a cross-origin participating
   await ping(page, 7)
   expect(await expectPong(page, 7)).toMatchObject({ path: '/p' })
 
-  // Back to the first origin: its worker holds nothing for this id.
+  // Back to the first origin cross-origin: no continuity capability, fresh opener handshake.
   await nextDocument(popup, () => navigate(page, `${POPUP}/p#c=${id}`))
   await expect(popup.locator('#status')).toHaveText('connected')
-  expect(await diag(popup)).toEqual(['claim-empty', 'carrier-message-port'])
+  expect(await diag(popup)).toEqual(['carrier-message-port'])
   await ping(page, 8)
   await expectPong(page, 8)
   expect((await diag(page)).filter((c) => c === 'carrier-message-port')).toHaveLength(3)
 })
+
+for (const outcome of ['closed', 'connected'] as const) {
+  test(`[POPUP-CONNECTION-006] [POPUP-CONNECTION-008] an announced cross-origin hop is watched until its document is ${outcome}`, async ({
+    page,
+  }) => {
+    const { id, popup } = await open(page)
+    await expectPong(page, 0)
+    // The next document is still loading while the popup keeps showing this one.
+    let load!: () => void
+    const loading = new Promise<void>((resolve) => {
+      load = resolve
+    })
+    const requested = page.context().waitForEvent('request', (r) => r.url() === `${POPUP_B}/p`)
+    await page.context().route(`${POPUP_B}/p`, async (route) => {
+      await loading
+      await route.continue().catch(() => {})
+    })
+    await popup.evaluate(
+      ([url, id]) =>
+        void (
+          window as unknown as {
+            __conn: { navigate(u: string, f: URLSearchParams): Promise<void> }
+          }
+        ).__conn.navigate(url, new URLSearchParams({ c: id })),
+      [`${POPUP_B}/p`, id] as const,
+    )
+    await requested
+    await page.evaluate(() =>
+      (window as unknown as { __conn: { expectDocument(): void } }).__conn.expectDocument(),
+    )
+    const end = async () =>
+      (await events(page)).filter((e) => (e as { type: string }).type === 'end')
+    if (outcome === 'closed') {
+      await popup.close()
+      await expect
+        .poll(end)
+        .toEqual([{ type: 'end', outcome: 'failed', code: 'popup-unavailable' }])
+      load()
+      return
+    }
+    load()
+    await expect
+      .poll(async () => (await diag(page)).filter((c) => c === 'carrier-message-port'))
+      .toHaveLength(2)
+    await ping(page, 3)
+    await expectPong(page, 3)
+    expect(await end()).toEqual([])
+  })
+}
 
 test('[POPUP-CONNECTION-008] a cross-origin isolated destination needs a fallback constructor', async ({
   page,
 }) => {
   const { id, popup } = await open(page)
   await expectPong(page, 0)
-  await popup.evaluate(() => navigator.serviceWorker.ready)
+  await workersReady(popup)
   await nextDocument(popup, () => navigate(page, `${POPUP_B}/isolated#c=${id}`))
   await expect(popup.locator('#status')).toHaveText('failed: fallback-unavailable')
   expect(await diag(popup)).toEqual(['fallback-unavailable', 'connection-failed'])
@@ -521,14 +664,14 @@ test('[POPUP-CONTROL-005] navigateAway leaves for a provider page directly and t
 }) => {
   const { id, popup } = await open(page)
   await expectPong(page, 0)
-  await popup.evaluate(() => navigator.serviceWorker.ready)
+  await workersReady(popup)
   const next = encodeURIComponent(`${POPUP}/p#c=${id}`)
   await nextDocument(popup, () => navigateAway(page, `${POPUP}/external?next=${next}`))
   expect((await diag(page)).at(-1)).toBe('control-direct')
   await nextDocument(popup, () => popup.getByRole('button', { name: 'Return' }).click())
   await expect(popup.locator('#status')).toHaveText('connected')
-  // Nothing was kept: the returning document found no port and used its opener.
-  expect(await diag(popup)).toEqual(['claim-empty', 'carrier-message-port'])
+  // Nothing was kept: the returning document had no continuity capability and used its opener.
+  expect(await diag(popup)).toEqual(['carrier-message-port'])
   await ping(page, 9)
   await expectPong(page, 9)
   expect((await diag(page)).filter((c) => c === 'carrier-message-port')).toHaveLength(2)
@@ -564,7 +707,7 @@ test('[POPUP-CONTROL-005] a navigation the engine refuses fails with a stable co
 test('[POPUP-CONTROL-005] popup-side navigateAway keeps no port', async ({ page }) => {
   const { id, popup } = await open(page)
   await expectPong(page, 0)
-  await popup.evaluate(() => navigator.serviceWorker.ready)
+  await workersReady(popup)
   const next = encodeURIComponent(`${POPUP}/p#c=${id}`)
   await nextDocument(popup, () =>
     page.evaluate(
@@ -579,7 +722,7 @@ test('[POPUP-CONTROL-005] popup-side navigateAway keeps no port', async ({ page 
   )
   await nextDocument(popup, () => popup.getByRole('button', { name: 'Return' }).click())
   await expect(popup.locator('#status')).toHaveText('connected')
-  expect(await diag(popup)).toEqual(['claim-empty', 'carrier-message-port'])
+  expect(await diag(popup)).toEqual(['carrier-message-port'])
 })
 
 test("[POPUP-CONNECTION-009] a popup deployed with '*' accepts an unlisted application origin", async ({
@@ -631,13 +774,7 @@ async function prepareKeeper(page: Page, nestedScope: string): Promise<void> {
       ['/', scope].map((scope) => navigator.serviceWorker.register('/sw.js', { scope })),
     )
   }, nestedScope)
-  await expect
-    .poll(() =>
-      page.evaluate(async () =>
-        (await navigator.serviceWorker.getRegistrations()).map((r) => r.active?.state),
-      ),
-    )
-    .toEqual(['activated', 'activated'])
+  await workersReady(page)
 }
 
 test('[POPUP-CONNECTION-011] an isolation-requiring document isolates by DIP or by its COOP isolation fallback, delivering once', async ({
@@ -657,9 +794,7 @@ test('[POPUP-CONNECTION-011] an isolation-requiring document isolates by DIP or 
   expect((await events(page)).filter((e) => (e as Pong).n === 77)).toHaveLength(1)
   const popupDiag = await diag(popup)
   const viaFallback = popup.url().includes('/dip/fallback')
-  expect(popupDiag).toEqual(
-    viaFallback ? ['carrier-restored'] : ['claim-empty', 'carrier-message-port'],
-  )
+  expect(popupDiag).toEqual(viaFallback ? ['carrier-restored'] : ['carrier-message-port'])
   // The application saw exactly one carrier for the whole transition.
   expect((await diag(page)).filter((c) => c === 'carrier-message-port')).toHaveLength(1)
   await ping(page, 78)
@@ -695,6 +830,7 @@ for (const isolated of [false, true])
     const { id, popup } = await open(page)
     await expectPong(page, 0)
     if (isolated) {
+      await workersReady(popup)
       await nextDocument(popup, () => navigate(page, `${POPUP}/isolated#c=${id}`))
       await expect(popup.locator('#status')).toHaveText('connected')
       expect(

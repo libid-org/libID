@@ -6,7 +6,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { REQUEST_TIMEOUT_MS } from '../../../response.js'
 import { jwtPart, telegramV1 } from '../../conformance/fixtures.js'
 import { swapCode } from './swap.js'
-import { acceptTelegramIdToken, fetchSigningKey } from './token.js'
+import { acceptTelegramIdToken, fetchKeySet } from './token.js'
 import { proofExpiresAt, type TelegramProofV1 } from './validation.js'
 
 const redirectUri = 'https://bridge.test/auth/callback'
@@ -46,13 +46,13 @@ it.each([
 it('fetches no key once aborted', async () => {
   const fetch = vi.fn()
   vi.stubGlobal('fetch', fetch)
-  await expect(fetchSigningKey(redirectUri, 'b', AbortSignal.abort())).rejects.toThrow()
+  await expect(fetchKeySet(redirectUri, AbortSignal.abort())).rejects.toThrow()
   expect(fetch).not.toHaveBeenCalled()
 })
 
 it('refuses a key set without a key array', async () => {
   vi.stubGlobal('fetch', async () => Response.json({ keys: { kid: 'b' } }))
-  await expect(fetchSigningKey(redirectUri, 'b', new AbortController().signal)).rejects.toThrow(
+  await expect(fetchKeySet(redirectUri, new AbortController().signal)).rejects.toThrow(
     'Invalid key set',
   )
 })
@@ -63,7 +63,7 @@ it.each([
     () => swapCode({ code: 'abc', codeVerifier: 'A'.repeat(43), redirectUri }, live),
     'The Bridge did not answer the token request in time',
   ],
-  ['key fetch', () => fetchSigningKey(redirectUri, 'b', live), 'Signing key request timed out'],
+  ['key fetch', () => fetchKeySet(redirectUri, live), 'Signing key request timed out'],
 ])('gives up on a silent Bridge %s after 15 s', async (_name, call, message) => {
   vi.useFakeTimers()
   // Node's AbortSignal.timeout ignores fake timers; this one runs on them.

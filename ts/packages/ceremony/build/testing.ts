@@ -2,6 +2,9 @@
 
 import { artifactsDir } from './sources.ts'
 
+/** Aztec's CRS hosts, which bb.js's own loaders request and only the build may fetch. */
+export const aztecHosts = ['crs.aztec-cdn.foundation', 'crs.aztec-labs.com']
+
 /** The built distribution a test reads: `CEREMONY_ARTIFACT_DIR`, or the default output. */
 export const builtArtifacts = process.env.CEREMONY_ARTIFACT_DIR ?? artifactsDir
 

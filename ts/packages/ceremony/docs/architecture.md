@@ -17,7 +17,7 @@ and assembles `OAuthProof`. Neither performs final cryptographic verification in
 
 | Owner | Responsibility |
 |---|---|
-| [ccdp/client](../src/ccdp/client/client.ts) | Fetch/freeze Bridge config and Distribution versions, configure popup connection admission, derive authorization inputs, run one ceremony, validate and assemble its result. |
+| [ccdp/client](../src/ccdp/client/client.ts) | Fetch/freeze Bridge config and Distribution versions, frame the CCDP's [warm page](client.md#the-warm-frame), configure popup connection admission, derive authorization inputs, run one ceremony, validate and assemble its result. |
 | [ccdp/index](../src/ccdp/index.ts), [navigation](../src/ccdp/navigation.ts) | Browser-free message companions and route/fragment codecs. |
 | [ccdp/documents](../src/ccdp/documents/) | [Callback](../src/ccdp/documents/callback.ts), [Prefetch/Worker](../src/ccdp/documents/prefetch.ts) and [Prover](../src/ccdp/documents/prover.ts) entrypoints; package-owned UI. |
 | [platforms](../src/platforms/index.ts) | Client-safe catalog; each platform/version owns URL construction, validators, assets, events and its prover. [platforms/notarized](../src/platforms/notarized/) coordinates X and GitHub without naming either: it starts the circuit, runs the OAuth sessions, proves the bearer link from their openings last, and composes validators and events from the platform's grammar, the OAuth requests and the proof. |
@@ -34,6 +34,11 @@ Codecs, document startup, execution and build helpers are private. See the [clie
 
 ## Document lifecycle
 
+Before any run, the client frames the Distribution's blank warm page in the
+application page, so the popup's Prefetch can open in a CCDP process that is
+already running. The page runs nothing and takes no part in the ceremony;
+Client removes it at Prefetch readiness.
+
 1. **Prefetch**, on the CCDP origin, authenticates the connection, activates the
    canonical root Worker and dispatches the selected assets. Its completion
    event permits Client to navigate to the provider; downloads may continue.
@@ -46,6 +51,7 @@ Codecs, document startup, execution and build helpers are private. See the [clie
    never inferred from OAuth fields or allowlist order. After popup connection
    readiness, isolation checks and root-worker claim, Prover requests inputs
    through `prover.started`, runs the selected prover and sends one outcome.
+   If its code cannot load, the page says so and closes.
 
 Bridge admission entries can contain `*` or `*.lib.id` patterns. Callback passes
 them to Popup for matching. A subdomain pattern admits only HTTPS at the default

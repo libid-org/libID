@@ -5,8 +5,9 @@ name: Release
 #   under `ts/packages` whose package.json version npm lacks. Another release on
 #   the same day appends `.<n>`, such as `packages-v2026.10.20.2`.
 # - `ccdp-v<version>` promotes the CCDP image of the tagged commit, which must
-#   be on main, to `ghcr.io/libid-org/ccdp:<version>` (plus `:latest` for a
-#   stable version). CCDP versions are their own, never a package's.
+#   be on main with main CI's TypeScript and ceremony jobs passed, to
+#   `ghcr.io/libid-org/ccdp:<version>` (plus `:latest` for a stable version).
+#   CCDP versions are their own, never a package's.
 # Any other tag fails the release rather than publishing nothing.
 
 on:
@@ -31,10 +32,13 @@ jobs:
           exit 1
 
   verify-tag:
-    name: CCDP release tag points to main
+    name: CCDP release tag points to a tested main commit
     if: startsWith(github.event.release.tag_name, 'ccdp-v')
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,6 +55,33 @@ jobs:
             exit 1
           }
           echo "tag: $TAG  commit: $GITHUB_SHA (on main)"
+
+      # ccdp-publish pushes the image without waiting for the jobs that test the
+      # ceremony, so the image existing says nothing about them. A main push runs
+      # each of them, so each must have passed by name; a renamed one refuses the
+      # release. Their own conclusions are read, not the run's: a ccdp-publish
+      # superseded while queued cancels the whole run.
+      - name: Main CI passed the jobs that test the ceremony
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          passed=0
+          for run in $(gh run list --workflow ci.yml --branch main --event push --commit "$GITHUB_SHA" \
+              --json databaseId --jq '.[].databaseId'); do
+            verdict=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" | jq -r '
+              ["TypeScript", "Ceremony e2e assets", "Browser tests (ceremony, chromium)",
+               "Browser tests (ceremony, firefox)", "Browser tests (ceremony, webkit)"]
+              - [.[].jobs[] | select(.conclusion == "success") | .name]
+              | if . == [] then "passed" else "not passed: " + join(", ") end')
+            echo "main CI run $run: $verdict"
+            if [ "$verdict" = passed ]; then passed=1; fi
+          done
+          [ "$passed" = 1 ] || {
+            echo "::error::$TAG: main CI has not passed TypeScript and the ceremony's tests for $GITHUB_SHA; wait for them or re-run the failed jobs, then re-publish the release"
+            exit 1
+          }
 
   # ---------------------------------------------------------------------------
   # CCDP image: publish the released commit's image under the version. The

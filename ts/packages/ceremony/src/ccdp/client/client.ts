@@ -15,6 +15,7 @@ import { isCeremonyId } from '../navigation.js'
 import { type Ceremony, ClientCeremony } from './ceremony.js'
 import { type CeremonyConfig, fetchCeremonyConfig } from './config.js'
 import { fetchPlatformVersions, type PlatformVersions } from './versions.js'
+import { warm } from './warm.js'
 
 /** Application-scoped Bridge configuration used to construct independent ceremony runs. */
 export interface CCDPClient {
@@ -56,18 +57,12 @@ export interface CCDPClient {
 /** Ceremony IDs with a live run, across every client: a run is refused where it is created. */
 const liveIds = new Set<string>()
 
-/** The validated, version-selected inputs `CCDPClient.new` runs. */
-interface Selection<P extends PlatformId> {
-  platformId: P
-  version: SupportedCeremonyVersion<P>
-  operationDomain: Uint8Array
-  transactionData: Uint8Array
-}
-
 /**
  * Fetch and validate the Bridge configuration, then the configured Distribution's version
  * list, once each. Rejects when either is unavailable or malformed, since every ceremony
- * needs both. An optional `signal` cancels either in-flight fetch.
+ * needs both. An optional `signal` cancels either in-flight fetch. Once both are read and a
+ * platform is enabled, the page frames a blank CCDP page for a while, so the popup's first
+ * document loads sooner.
  */
 export async function createCCDPClient(options: {
   oauthBridge: string
@@ -80,7 +75,9 @@ export async function createCCDPClient(options: {
     throw new TypeError('Invalid client options')
   const config = await fetchCeremonyConfig(options.oauthBridge, options.signal)
   const versions = await fetchPlatformVersions(config.ccdpOrigin, options.signal)
-  return ccdpClientFromConfig(config, versions)
+  const client = ccdpClientFromConfig(config, versions)
+  if (client.enabledPlatforms.length > 0) warm(config.ccdpOrigin)
+  return client
 }
 
 /** Construction from an already validated, frozen Bridge configuration and Distribution list. */
@@ -114,43 +111,24 @@ function ccdpClientFromConfig(config: CeremonyConfig, versions: PlatformVersions
       const id = conn.connectionId
       if (typeof id !== 'string' || !isCeremonyId(id))
         throw new TypeError('Invalid ceremony selection')
-      const selection = select(platformId, operationDomain, transactionData, ceremonyVersion)
-      return popupCeremony(conn, selection, snapshotNotaryAddress(ledgerId))
+      if (!enabledPlatforms.includes(platformId)) throw new TypeError('Invalid ceremony selection')
+      const version = selectVersion(enabledVersions(platformId), ceremonyVersion)
+      if (!isFixedBytes(operationDomain, OPERATION_DOMAIN_BYTES))
+        throw new TypeError('Operation domain must be 32 bytes')
+      if (
+        !(transactionData instanceof Uint8Array) ||
+        transactionData.length > MAX_TRANSACTION_DATA_BYTES
+      )
+        throw new TypeError('Invalid transaction bytes')
+      const notaryAddress = snapshotNotaryAddress(ledgerId)
+      if (liveIds.has(id)) throw new TypeError('Ceremony ID is already live')
+      const input = { notaryAddress, platformId, version, operationDomain, transactionData }
+      const run = new ClientCeremony(id, conn, input, config, () => {
+        liveIds.delete(id)
+      })
+      liveIds.add(id)
+      return run
     },
-  }
-  /** A popup run over `conn`. */
-  function popupCeremony<P extends PlatformId>(
-    conn: PopupConnection<Message>,
-    selection: Selection<P>,
-    notaryAddress: string,
-  ): Ceremony<P> {
-    const id = conn.connectionId
-    if (liveIds.has(id)) throw new TypeError('Ceremony ID is already live')
-    const { platformId, version, operationDomain, transactionData } = selection
-    const input = { notaryAddress, platformId, version, operationDomain, transactionData }
-    const run = new ClientCeremony(id, conn, input, config, () => {
-      liveIds.delete(id)
-    })
-    liveIds.add(id)
-    return run
-  }
-  /** Platform admission, version selection and input bounds, as `new` applies them. */
-  function select<P extends PlatformId>(
-    platformId: P,
-    operationDomain: Uint8Array,
-    transactionData: Uint8Array,
-    ceremonyVersion?: SupportedCeremonyVersion<P>,
-  ): Selection<P> {
-    if (!enabledPlatforms.includes(platformId)) throw new TypeError('Invalid ceremony selection')
-    const version = selectVersion(enabledVersions(platformId), ceremonyVersion)
-    if (!isFixedBytes(operationDomain, OPERATION_DOMAIN_BYTES))
-      throw new TypeError('Operation domain must be 32 bytes')
-    if (
-      !(transactionData instanceof Uint8Array) ||
-      transactionData.length > MAX_TRANSACTION_DATA_BYTES
-    )
-      throw new TypeError('Invalid transaction bytes')
-    return { platformId, version, operationDomain, transactionData }
   }
   return Object.freeze(client)
 }

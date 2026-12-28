@@ -10,10 +10,7 @@ export interface RawProof {
 }
 
 export type FromWorker =
-  | { type: 'booted'; timestamp: number }
-  | { type: 'witness-ready' } // Noir can execute the witness; bb may still be initializing.
   | { type: 'event'; event: OperationEvent }
-  | { type: 'backend-ready'; timestamp: number }
   | { type: 'result'; result: RawProof }
   | { type: 'error'; message: string; event: string }
 
@@ -28,7 +25,9 @@ export interface Preload {
   wasmPath: string
   /** The BN254 points to load, matching the circuit's profile. */
   srsPoints: number
-  crsPath: string
+  /** That many compressed G1 points, and the G2 point, as the profile fetches them. */
+  g1Url: string
+  g2Url: string
 }
 
 export type ToWorker = Preload | { type: 'prove'; inputs: Record<string, unknown> }

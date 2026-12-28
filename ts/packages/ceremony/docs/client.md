@@ -13,6 +13,39 @@ in the application. It returns the ordinary popup connection for application
 composition. The application creates the window. CCDP documents also
 [request closure](#closure-and-retries) when their work ends.
 
+### The warm frame
+
+Once both reads succeed and a platform is enabled, the client frames
+`/ccdp/warm.html`, a blank page of the CCDP origin, in your page. The frame is one inert, transparent pixel, added
+after the page's `load` event and loaded without a referrer. The page has no
+script.
+
+The popup keeps its opener, so Chromium and Firefox open Prefetch in the process
+the frame started. Browser extensions, wallets above all, have already set up
+the scripts they inject into every page there. Without the frame, a wallet
+extension can hold Prefetch for most of a second on a slow computer. With it,
+that wait drops to about a third when the person starts within half a minute;
+Chromium sheds some of the process's compiled extension code as it idles, so
+after two minutes the frame saves about 30% of the extension's work.
+
+WebKit (Safari and every iOS browser) gives no site its own process, so it gets
+no frame. Neither do browsers built into another app (`PopupWindow.embedded`).
+Android Chromium gets it as desktop Chromium does, unmeasured on devices.
+
+The frame goes when Prefetch is ready and does not come back. It leaves five
+minutes after the client was ready. All clients of one CCDP origin share it. It
+costs one more renderer process while it lives: about 10 MB without
+extensions, 30 to 45 MB with wallet extensions, which inject into it too. There
+is no option to turn it off.
+
+Page code that counts frames, through `window.length` or `iframe` elements,
+sees it. If your Content-Security-Policy restricts frames, list the CCDP origin
+in `frame-src`. A refused frame costs the head start and logs a console error
+each time a client is prepared, plus a violation report under a reporting CSP.
+A page that sends Cross-Origin-Embedder-Policy refuses it too. Your
+Distribution must serve `/ccdp/warm.html` before you update to a package that
+frames it.
+
 ## Launch a ceremony
 
 This example connects an existing anchor and status element. Call it during
@@ -180,6 +213,12 @@ Application is required; an undeliverable failure leaves only the sanitized loca
 diagnostic. This identifies a connection/setup failure, not which component
 caused it.
 
+A mobile browser can discard your page while the person is at the provider, and
+later restore the provider's tab. That tab has no opener and may refuse to close.
+Its Callback then opens your origin at `/#libid-sign-in-interrupted`. Offer to
+sign in again there, and start nothing before the person's click: anyone can
+open that address.
+
 [CCDP UI messages](../src/ccdp/uiMessages.ts) groups stage labels, document UI text,
 error-page text, and translations of popup error codes. Popup returns programmatic
 errors; ceremony translates them before display or forwarding. Unexpected
@@ -313,8 +352,7 @@ adapters in the application and [distribution build](distribution.md#bridge-and-
 
 Wallet in-app browsers cannot run the popup. The popup package tells an Android
 WebView, a React Native WebView or an iOS app's WebKit before any window
-(`PopupWindow.embedded`), and opens none there: `PopupWindow.supported` is
-false (see the popup package's
+(`PopupWindow.embedded`), and opens none there (see the popup package's
 [connection docs](../../popup/docs/connection.md)). Send people there to the
 system browser before they start a ceremony. Elsewhere a run whose popup fails
 `popup-unsupported`, as where a blocker refuses the window, fails alone, and the

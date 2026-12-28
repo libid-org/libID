@@ -17,6 +17,19 @@ failures throw with operation context. Platform code has no popup connection.
 admission, denial, delivery and cleanup. Its private capture never reaches a
 prover.
 
+A code can run out before the token session is ready to send it. Where the version
+declares `renewal` and the Callback said when it began, the context carries a
+[CodeRenewal](../src/platforms/context.ts). The prover asks it once, just before its
+only token request: a code within 3 s of its end is dropped unsent, and
+[renewAuthorization](../src/ccdp/documents/renewAuthorization.ts) offers the person a
+button that opens the platform again for the same request. The answer returns through
+`/ccdp/v1/prover/renewal`.
+
+The new code gets the link to itself. The button comes once the identity session is set up
+too, and downloads pause from the press until the token request is answered. The last window
+opens 200 s after the token session's setup began, and the wait ends at 240 s. Loading the
+notary runtime does not count.
+
 Validate the return, state and required inputs before credential use. Each
 version declares its return rules (transport, credential field, rejected
 fields, issuer). [One parser](../src/platforms/oauthReturn.ts) decodes every value
@@ -66,7 +79,9 @@ After return validation, the [X](../src/platforms/x/1/prover.ts) and
 1. Start the [bearer-link circuit](../src/barretenberg/circuits/bearer-link/circuit.ts),
    then prepare token/identity sessions in one
    ceremony-owned notary runtime; for a code that expires within a minute, the
-   identity session once the token session is set up. Each TLS session has its own channel.
+   identity session once the token session is set up, on a notary socket opened while
+   the token session set up, its upload held until the token request is written. Each
+   TLS session has its own channel.
 2. Send the token request and parse its bearer. Start token reveal/finalization;
    the prepared identity session can immediately send its request with the bearer.
 3. Parse identity and reveal its selected transcript ranges. Once both sets of

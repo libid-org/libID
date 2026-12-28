@@ -1,0 +1,131 @@
+(* ============================================================================
+ * libID 1A Observational Equivalence 1 (ProVerif 2.05):
+ * Known-Candidate Bearer Hiding Inside Full X & GitHub Ceremonies
+ * Target specifications:
+ *   - specs/ceremony-common.md     (SP-PRIV-01, REQ-COMMON-44, REQ-COMMON-45A)
+ *   - specs/platform-ceremonies.md (shared bearer-link circuit across X & GitHub)
+ *
+ * Independent single-relationship biprocess (fixed-instance ceremonies under an
+ * unbounded adversary; all identity inputs and public transcript metadata —
+ * commitment lengths, absolute offsets, total transcript lengths, and other
+ * unrevealed ranges per `specs/platform-ceremonies.md:999-1000, 1013-1025,
+ * 1720-1722` — held identical across both worlds):
+ *   - Two PUBLIC candidate bearers (cand_b1, cand_b2) for X and
+ *     (cand_gh_b1, cand_gh_b2) for GitHub are given to the attacker.
+ *   - Left world runs full X & GitHub submissions (notarized attestations with
+ *     public range-length metadata `LEN_BEARER`, `LEN_UID`, `LEN_HANDLE` +
+ *     publicly verifiable `zk_bearer_link` proof) using `cand_b1` / `cand_gh_b1`.
+ *   - Right world uses `cand_b2` / `cand_gh_b2` (conditioned on equal public
+ *     range lengths; differing lengths break equivalence as demonstrated by
+ *     `ceremony_length_leak_negative.pv`).
+ * ============================================================================ *)
+
+free net : channel.
+
+type skey.
+type pkey.
+
+const PLAT_X          : bitstring.
+const PLAT_GITHUB     : bitstring.
+const HOST_X          : bitstring.
+const HOST_GH_TOK     : bitstring.
+const HOST_GH_API     : bitstring.
+const METHOD_POST     : bitstring.
+const METHOD_GET      : bitstring.
+const PATH_X_TOK      : bitstring.
+const PATH_X_ID       : bitstring.
+const PATH_GH_TOK     : bitstring.
+const PATH_GH_ID      : bitstring.
+const TAG_X_UID       : bitstring.
+const TAG_X_HANDLE    : bitstring.
+const TAG_GH_UID      : bitstring.
+const TAG_GH_HANDLE   : bitstring.
+const DOMAIN_BIND     : bitstring.
+const VER_V1          : bitstring.
+const GRANT_AUTH_CODE : bitstring.
+const CID_X           : bitstring.
+const CID_GH          : bitstring.
+const CSEC_GH         : bitstring.
+const RURI_X          : bitstring.
+const RURI_GH         : bitstring.
+const TARGET_A        : bitstring.
+const TARGET_B        : bitstring.
+
+(* Equal public commitment range-length metadata (specs/platform-ceremonies.md:1016-1025) *)
+const LEN_BEARER      : bitstring.
+const LEN_UID         : bitstring.
+const LEN_HANDLE      : bitstring.
+
+fun pk(skey) : pkey.
+fun sign(bitstring, skey) : bitstring.
+reduc forall m : bitstring, k : skey; checksign(sign(m, k), pk(k)) = m.
+
+fun sha256(bitstring) : bitstring.
+fun keccak256(bitstring) : bitstring.
+fun fold(bitstring) : bitstring.
+fun commit(bitstring, bitstring) : bitstring.
+
+fun zk_bearer_link(
+  bitstring, bitstring, bitstring,
+  bitstring, bitstring, bitstring, bitstring,
+  bitstring, bitstring, bitstring
+) : bitstring.
+
+reduc forall b:bitstring, rt:bitstring, ri:bitstring,
+             u:bitstring, ru:bitstring, h:bitstring, rh:bitstring,
+             rzk:bitstring, tu:bitstring, th:bitstring;
+  verify_bearer_link(
+    zk_bearer_link(b, rt, ri, u, ru, h, rh, rzk, tu, th),
+    commit(b, rt), commit(b, ri), commit(u, ru), commit(h, rh),
+    sha256((tu, u)), sha256((th, fold(h))), tu, th
+  ) = true.
+
+(* Public candidate bearers known to the attacker (equal public byte length) *)
+free cand_b1    : bitstring.
+free cand_b2    : bitstring.
+free cand_gh_b1 : bitstring.
+free cand_gh_b2 : bitstring.
+
+process
+  new sk_notary : skey;
+  out(net, pk(sk_notary));
+
+  (* Identities held fixed across both worlds — ONLY candidate bearers vary! *)
+  new ux : bitstring; new hx : bitstring;
+  new ugh : bitstring; new hgh : bitstring;
+
+  (* --- X Ceremony --- *)
+  let bx = choice[cand_b1, cand_b2] in
+  new nx : bitstring; new code_x : bitstring;
+  new rt_x : bitstring; new ri_x : bitstring;
+  new ru_x : bitstring; new rh_x : bitstring;
+  new rzk_x : bitstring; new t1_x : bitstring; new t2_x : bitstring;
+  let dig_x = keccak256((DOMAIN_BIND, VER_V1, nx, TARGET_A)) in
+  let cv_x  = sha256((dig_x, nx)) in
+  let att_x_tok = (HOST_X, METHOD_POST, PATH_X_TOK, t1_x, (GRANT_AUTH_CODE, CID_X, code_x, RURI_X, cv_x), (LEN_BEARER, commit(bx, rt_x))) in
+  let att_x_id  = (HOST_X, METHOD_GET,  PATH_X_ID,  t2_x, (LEN_BEARER, commit(bx, ri_x)), ((LEN_UID, commit(ux, ru_x)), (LEN_HANDLE, commit(hx, rh_x)))) in
+  let idN_x = sha256((TAG_X_UID, ux)) in
+  let hN_x  = sha256((TAG_X_HANDLE, fold(hx))) in
+  let pf_x  = zk_bearer_link(bx, rt_x, ri_x, ux, ru_x, hx, rh_x, rzk_x, TAG_X_UID, TAG_X_HANDLE) in
+  out(net, (PLAT_X, VER_V1, DOMAIN_BIND, nx, TARGET_A,
+            att_x_tok, sign(att_x_tok, sk_notary),
+            att_x_id,  sign(att_x_id,  sk_notary),
+            idN_x, hN_x, pf_x));
+
+  (* --- GitHub Ceremony --- *)
+  let bgh = choice[cand_gh_b1, cand_gh_b2] in
+  new ngh : bitstring; new code_gh : bitstring;
+  new rt_gh : bitstring; new ri_gh : bitstring;
+  new ru_gh : bitstring; new rh_gh : bitstring;
+  new rzk_gh : bitstring; new t1_gh : bitstring; new t2_gh : bitstring;
+  let dig_gh = keccak256((DOMAIN_BIND, VER_V1, ngh, TARGET_B)) in
+  let cv_gh  = sha256((dig_gh, ngh)) in
+  let att_gh_tok = (HOST_GH_TOK, METHOD_POST, PATH_GH_TOK, t1_gh, (CID_GH, code_gh, RURI_GH, cv_gh, CSEC_GH), (LEN_BEARER, commit(bgh, rt_gh))) in
+  let att_gh_id  = (HOST_GH_API, METHOD_GET,  PATH_GH_ID,  t2_gh, (LEN_BEARER, commit(bgh, ri_gh)), ((LEN_UID, commit(ugh, ru_gh)), (LEN_HANDLE, commit(hgh, rh_gh)))) in
+  let idN_gh = sha256((TAG_GH_UID, ugh)) in
+  let hN_gh  = sha256((TAG_GH_HANDLE, fold(hgh))) in
+  let pf_gh  = zk_bearer_link(bgh, rt_gh, ri_gh, ugh, ru_gh, hgh, rh_gh, rzk_gh, TAG_GH_UID, TAG_GH_HANDLE) in
+  out(net, (PLAT_GITHUB, VER_V1, DOMAIN_BIND, ngh, TARGET_B,
+            att_gh_tok, sign(att_gh_tok, sk_notary),
+            att_gh_id,  sign(att_gh_id,  sk_notary),
+            idN_gh, hN_gh, pf_gh))

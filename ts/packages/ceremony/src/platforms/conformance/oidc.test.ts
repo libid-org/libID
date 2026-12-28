@@ -9,6 +9,7 @@ import {
   oidcFailures,
   proverKinds,
   proverOf,
+  type Staged,
   stageOidc,
   tagged,
 } from './stages.js'
@@ -18,6 +19,10 @@ vi.mock('../../assets/index.js', async (original) =>
 )
 vi.mock('../../barretenberg/engine.js', async () => (await import('./mocks.js')).engineModule)
 vi.mock('../../notary/session.js', async () => (await import('./mocks.js')).sessionModule)
+
+/** How far a staged run's key request reported getting. */
+const keyPhases = (staged: Staged) =>
+  staged.events.filter((e) => e.event === 'signing-key-fetch').map((e) => e.phase)
 
 describe.each(oidcPlatforms)('%s OIDC prover', (platformId) => {
   const fixture = fixtures[platformId]
@@ -85,11 +90,12 @@ describe.each(oidcPlatforms)('%s OIDC prover', (platformId) => {
   )
 
   it.runIf(bridge)(
-    tagged('swaps its code once through the Bridge, then reads its key set', tags),
+    tagged('swaps its code once through the Bridge and reads its key set', tags),
     async () => {
       const staged = stageOidc(platformId, 'accepted')
       const { request, codeVerifier, credential: code } = staged.context
       await (await proverOf(platformId)).prove(staged.context)
+      expect(staged.swap).toHaveBeenCalledOnce()
       const [[url, init]] = staged.swap.mock.calls
       expect([String(url), String(staged.keys.mock.calls[0][0])]).toEqual([
         bridge!.tokenUrl,
@@ -158,11 +164,65 @@ describe.each(oidcPlatforms)('%s OIDC prover', (platformId) => {
       await expect((await proverOf(platformId)).prove(staged.context)).rejects.toBe(failure)
       expect(staged.swap.mock.calls[0][1]?.signal?.aborted).toBe(true)
       expect(staged.context.signal.aborted).toBe(false)
-      expect(staged.keys).not.toHaveBeenCalled()
       expect(generate).not.toHaveBeenCalled()
       expect(destroy).toHaveBeenCalledOnce()
     },
   )
+
+  it.runIf(platformId === 'telegram')(
+    'requests the keys while the code swap is pending',
+    async () => {
+      const staged = stageOidc(platformId, 'accepted')
+      const answer = staged.swap.getMockImplementation()!
+      const swapping = Promise.withResolvers<void>()
+      staged.swap.mockImplementationOnce(async (...request) => {
+        await swapping.promise
+        return answer(...request)
+      })
+      const proving = (await proverOf(platformId)).prove(staged.context)
+      await vi.waitFor(() => expect(staged.keys).toHaveBeenCalledOnce())
+      expect(generate).not.toHaveBeenCalled()
+      swapping.resolve()
+      await expect(proving).resolves.toBeDefined()
+    },
+  )
+
+  it.runIf(platformId === 'telegram')(
+    'reports a refused swap over a key request that failed first',
+    async () => {
+      const staged = stageOidc(platformId, 'accepted')
+      const swapping = Promise.withResolvers<Response>()
+      staged.swap.mockReturnValueOnce(swapping.promise)
+      staged.keys.mockRejectedValueOnce(new Error('No route'))
+      const proving = (await proverOf(platformId)).prove(staged.context)
+      await vi.waitFor(() => expect(staged.keys).toHaveBeenCalledOnce())
+      await new Promise((resolve) => setTimeout(resolve))
+      swapping.resolve(new Response(null, { status: 500 }))
+      await expect(proving).rejects.toMatchObject({ event: 'token-swap' })
+    },
+  )
+
+  it.runIf(platformId === 'telegram')(
+    'ends a pending key request, never reported finished, when the swap is refused',
+    async () => {
+      const staged = stageOidc(platformId, 'accepted')
+      staged.keys.mockReturnValueOnce(new Promise(() => {}))
+      staged.swap.mockResolvedValueOnce(new Response(null, { status: 500 }))
+      await expect((await proverOf(platformId)).prove(staged.context)).rejects.toMatchObject({
+        event: 'token-swap',
+      })
+      expect(staged.keys.mock.calls[0][1]?.signal?.aborted).toBe(true)
+      expect(keyPhases(staged)).toEqual(['started'])
+    },
+  )
+
+  it('never reports a key request finished when the set lacks the key', async () => {
+    const staged = stageOidc(platformId, 'wrong-kid')
+    await expect((await proverOf(platformId)).prove(staged.context)).rejects.toMatchObject({
+      event: 'signing-key-fetch',
+    })
+    expect(keyPhases(staged)).toEqual(['started'])
+  })
 
   it.each(Object.keys(failures) as (keyof typeof failures)[])(
     tagged('rejects %s before generating a proof', tags),

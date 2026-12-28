@@ -10,6 +10,8 @@ import { packageDir } from './sources.ts'
 export type AssetManifest = {
   requestsByProfile: Record<string, AssetRequest[]>
   allowedRequests: AssetRequest[]
+  /** The Prover documents by route, which only the root Worker's bundle embeds and serves. */
+  documents?: Record<string, { body: string; headers: Record<string, string> }>
 }
 
 const stringLiteral = (node: ESTree.Node | undefined): string | undefined =>

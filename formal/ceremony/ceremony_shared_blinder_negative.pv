@@ -1,0 +1,25 @@
+(* ============================================================================
+ * Negative Control 1 (ProVerif 2.05): Reused Blinder Violating REQ-COMMON-44
+ *
+ * Direct mutation of `ceremony_blinder_unlinkability.pv`: reuses the SAME
+ * blinder `r_reused` for both token and identity bearer commitments (c_tok ==
+ * c_id), breaking observational equivalence immediately.
+ *
+ * Expected ProVerif output:
+ *   A trace has been found.
+ *   RESULT Observational equivalence cannot be proved.
+ * ============================================================================ *)
+
+free net : channel.
+
+const LEN_BEARER : bitstring.
+
+fun commit(bitstring, bitstring) : bitstring.
+
+process
+  new b_same   : bitstring;
+  new b_diff1  : bitstring;
+  new b_diff2  : bitstring;
+  new r_reused : bitstring;
+  out(net, ((LEN_BEARER, commit(choice[b_same, b_diff1], r_reused)),
+            (LEN_BEARER, commit(choice[b_same, b_diff2], r_reused))))

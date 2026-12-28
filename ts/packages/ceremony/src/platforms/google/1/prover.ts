@@ -6,7 +6,7 @@ import { SRS_POINTS } from '../../../barretenberg/circuits/oidc_google/parameter
 import type { ProverContext } from '../../context.js'
 import { proveOidc } from '../../oidc.js'
 import { prepareGoogleInputs } from './inputs.js'
-import { acceptGoogleIdToken, fetchSigningKey } from './token.js'
+import { acceptGoogleIdToken, fetchKeySet } from './token.js'
 import { isGooglePublicInputs } from './validation.js'
 
 export async function prove(context: ProverContext<'google'>) {
@@ -16,7 +16,7 @@ export async function prove(context: ProverContext<'google'>) {
     assets: { circuit, verificationKey },
     srsPoints: SRS_POINTS,
     token: () => token,
-    fetchSigningKey,
+    fetchKeySet,
     prepare: prepareGoogleInputs,
     isPublicInputs: isGooglePublicInputs,
   })

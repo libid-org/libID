@@ -28,6 +28,17 @@ import {
 import { CeremonyFailed, EventMessage, IdentityProof, UserDenied } from '../index.js'
 import { messages, popupErrorMessages } from '../uiMessages.js'
 import type { CCDPClient } from './client.js'
+import { cool, warmAge } from './warm.js'
+
+// Node has no document, so the frame itself is never made here: these only watch the calls.
+vi.mock('./warm.js', async (original) => {
+  const actual = await original<typeof import('./warm.js')>()
+  return {
+    ...actual,
+    cool: vi.fn(actual.cool),
+    warmAge: vi.fn(actual.warmAge),
+  }
+})
 
 type Spied = FakeConnection & Record<'send' | 'navigate' | 'navigateAway' | 'close', Mock>
 
@@ -1004,6 +1015,24 @@ it.each([
   await expect(result).rejects.toMatchObject({ status: 'closed', event: blamed })
 })
 
+it.each([
+  ['another origin', wireConfig.ccdpOrigin, 1],
+  ['its own origin, whose worker keeps the port', BRIDGE, 0],
+])('expects a new document once Callback leaves for %s', async (_name, ccdpOrigin, times) => {
+  const { ceremony, connection } = await setup({
+    client: await ccdpClient({ ...wireConfig, ccdpOrigin }),
+  })
+  const expectDocument = vi.fn()
+  connection.expectDocument = expectDocument
+  void ceremony.proveUserIdentity().catch(() => {})
+  connection.peerOrigin = ccdpOrigin
+  prefetched(connection)
+  expect(expectDocument).not.toHaveBeenCalled()
+  connection.peerOrigin = BRIDGE
+  connection.receive(event('authorization', 'finished', 2))
+  expect(expectDocument).toHaveBeenCalledTimes(times)
+})
+
 it('draws a fresh authorization nonce for every ceremony [LIBID-OAUTH-016] [TEST-COMMON-07]', async () => {
   // Identical inputs: only the nonce can make the requested digests differ.
   const nonces: (string | null)[] = []
@@ -1336,4 +1365,58 @@ it('accepts Callback and Prover observations when both share the admitted origin
   connection.receive(event('prover', 'started'))
   connection.receive({ type: 'user-denied' })
   await expect(result).resolves.toEqual({ status: 'denied' })
+})
+
+describe('the warm frame [LIBID-MOD-022]', () => {
+  const ccdp = wireConfig.ccdpOrigin
+
+  it('goes at CCDP Prefetch readiness, before the provider navigation, and at nothing else', async () => {
+    const { connection: c, ceremony } = await setup()
+    vi.mocked(cool).mockClear()
+    const pending = ceremony.proveUserIdentity()
+    // A refused readiness, here from the Bridge, fails the run without touching the frame.
+    c.peerOrigin = BRIDGE
+    c.receive(event('prefetch-dispatch', 'finished', 1))
+    await expect(pending).rejects.toThrow('outside the CCDP')
+    expect(cool).not.toHaveBeenCalled()
+    const next = await setup()
+    void next.ceremony.proveUserIdentity().catch(() => {})
+    next.connection.receive(event('prefetch-dispatch', 'started', 1))
+    expect(cool).not.toHaveBeenCalled()
+    const run = await setup()
+    void run.ceremony.proveUserIdentity().catch(() => {})
+    prefetched(run.connection)
+    expect(vi.mocked(cool).mock.calls).toEqual([[ccdp]])
+    expect(vi.mocked(cool).mock.invocationCallOrder[0]).toBeLessThan(
+      run.connection.navigateAway.mock.invocationCallOrder[0],
+    )
+    run.connection.receive(event('prover', 'started', 3))
+    expect(cool).toHaveBeenCalledOnce()
+  })
+
+  it("reports the frame's age on the run's start only while there is one", async () => {
+    const started = async () => {
+      const { connection, ceremony } = await setup()
+      const events: CeremonyEvent[] = []
+      ceremony.onEvent((e) => events.push(e))
+      void ceremony.proveUserIdentity().catch(() => {})
+      await connection.close()
+      return events[0]
+    }
+    vi.mocked(warmAge).mockReturnValueOnce(1234)
+    expect(await started()).toEqual({
+      event: 'prefetch-dispatch',
+      phase: 'started',
+      timestamp: expect.any(Number),
+      status: 'active',
+      instrumentation: { attributes: { 'warm-frame-ms': 1234 } },
+    })
+    expect(warmAge).toHaveBeenLastCalledWith(ccdp)
+    expect(await started()).toEqual({
+      event: 'prefetch-dispatch',
+      phase: 'started',
+      timestamp: expect.any(Number),
+      status: 'active',
+    })
+  })
 })

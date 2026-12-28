@@ -6,15 +6,19 @@ import { startPrefetch } from './prefetch.js'
 
 vi.hoisted(() => vi.stubGlobal('document', {}))
 afterAll(() => vi.unstubAllGlobals())
-const { registerRootWorker, dispatchPrefetch, drainJournal } = vi.hoisted(() => ({
+const { registerRootWorker, dispatchPrefetch, drainJournal, currentWindow } = vi.hoisted(() => ({
   registerRootWorker: vi.fn(),
   dispatchPrefetch: vi.fn(),
   drainJournal: vi.fn(),
+  currentWindow: vi.fn((raw = '') => ({
+    opened: true,
+    fragment: raw.replace(/^#/, '').replace(/^!libid-popup-claim=[0-9a-f]{64}(?:&|$)/, ''),
+  })),
 }))
 vi.mock('@libid/popup', async (original) => ({
   ...(await original<typeof import('@libid/popup')>()),
-  PopupConnection: { accept: () => connection },
-  PopupWindow: { current: vi.fn() },
+  accept: () => connection,
+  currentWindow,
 }))
 vi.mock('../../assets/registration.js', () => ({
   registerRootWorker,
@@ -85,10 +89,32 @@ it('permits OAuth only after authenticated worker dispatch, reporting cache coun
           'first-wave-ms': 0,
           'assets-cached': 3,
           'assets-fetched': 1,
+          'cpu-cores': navigator.hardwareConcurrency,
         },
       },
     },
   ])
+})
+
+it('leaves the wait for a slow journal out of the dispatch time', async () => {
+  let elapsed = 100
+  vi.spyOn(performance, 'now').mockImplementation(() => elapsed)
+  let drained!: (marks: []) => void
+  drainJournal.mockReturnValueOnce(
+    new Promise((resolve) => {
+      drained = resolve
+    }),
+  )
+  const run = startPrefetch(fragment())
+  await vi.waitFor(() => expect(drainJournal).toHaveBeenCalledOnce())
+  await new Promise((resolve) => setTimeout(resolve))
+  elapsed = 900
+  drained([])
+  await run
+  expect(connection.sent.at(-1)).toMatchObject({
+    timestamp: performance.timeOrigin + 900,
+    instrumentation: { attributes: { 'dispatch-ms': 0 } },
+  })
 })
 
 it("holds readiness until the profile's first wave arrives, showing its progress once the wait shows [LIBID-BROWSER-029]", async () => {
@@ -103,7 +129,7 @@ it("holds readiness until the profile's first wave arrives, showing its progress
       arrive = () => resolve({ assets: { cached: 0, fetched: 22 }, firstWaveMs: elapsed })
     })
   })
-  vi.stubGlobal('navigator', { connection: { downlink: 1.45, rtt: 300 } })
+  vi.stubGlobal('navigator', { connection: { downlink: 1.45, rtt: 300 }, hardwareConcurrency: 8 })
   const run = startPrefetch(fragment('x'))
   await vi.waitFor(() => expect(dispatchPrefetch).toHaveBeenCalledOnce())
   // A short wait keeps the indeterminate bar.
@@ -131,6 +157,7 @@ it("holds readiness until the profile's first wave arrives, showing its progress
           // Chromium's link estimate, where the browser has one.
           'downlink-mbps': 1.45,
           'rtt-ms': 300,
+          'cpu-cores': 8,
         }),
       },
     }),
@@ -243,4 +270,56 @@ it('aborts worker registration, prefetch dispatch and journal drain when the con
   )
   await startPrefetch(fragment('x'))
   expect(journalSignal.aborted).toBe(true)
+})
+
+it.each(['kept', 'refused'])(
+  'notes the authenticated opener once it is done, and runs on when the note is %s [TEST-CCDP-03C] [LIBID-BROWSER-036]',
+  async (storage) => {
+    let sentBefore = 0
+    const setItem = vi.fn(() => {
+      sentBefore = connection.sent.length
+      if (storage === 'refused') throw new DOMException('full', 'QuotaExceededError')
+    })
+    vi.stubGlobal(
+      'localStorage',
+      Object.create({ setItem, getItem: () => null, removeItem: () => {} }),
+    )
+    connection = fakeConnection({ peerOrigin: 'https://app.test', ready: 'pending' })
+    const run = startPrefetch(fragment())
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(setItem).not.toHaveBeenCalled()
+    connection.settle()
+    await run
+    expect(setItem).toHaveBeenCalledExactlyOnceWith(
+      `libid-ccdp/opener/${CEREMONY_ID}`,
+      expect.stringMatching(/^{"origin":"https:\/\/app\.test","at":[0-9]+}$/),
+    )
+    expect(sentBefore).toBe(1)
+    expect(connection.sent).toMatchObject([{ event: 'prefetch-dispatch', phase: 'finished' }])
+    expect(ui.failures).toEqual([])
+  },
+)
+
+it('unwraps a @libid/popup continuity envelope before parsing Prefetch fields', async () => {
+  const token = 'a'.repeat(64)
+  const wrapped = `#!libid-popup-claim=${token}&${fragment('github')}`
+  await startPrefetch(wrapped)
+  expect(currentWindow).toHaveBeenCalledWith(wrapped, { scope: '/' })
+  expect(dispatchPrefetch).toHaveBeenCalledWith(
+    undefined,
+    'github/1',
+    expect.any(AbortSignal),
+    expect.any(Function),
+  )
+  expect(connection.sent.at(-1)).toMatchObject({
+    type: 'event',
+    event: 'prefetch-dispatch',
+    phase: 'finished',
+  })
+})
+
+it('still rejects malformed double-hash Prefetch fragments after unwrapping', async () => {
+  await startPrefetch(`##${fragment('github')}`)
+  expect(dispatchPrefetch).not.toHaveBeenCalled()
+  expect(ui.failures).toEqual([messages.returnToApplication('Invalid navigation fields')])
 })

@@ -260,6 +260,49 @@ const evidence = {
   },
 } satisfies Record<Exclude<BrowserPlatform['evidence'], 'live'>, Evidence>
 
+test('x asks for a second code when the first ran out unsent, and proves with it [TEST-CCDP-07] @proof', async ({
+  bridge,
+  page,
+  context,
+  request,
+  assetControl,
+  authorize,
+  launch,
+}) => {
+  test.setTimeout(480000)
+  const states: string[] = []
+  const verify = await evidence.tlsn.arrange('x', false, {
+    bridge,
+    context,
+    request,
+    assetControl,
+    // The first window's code differs, so the proof shows which one was sent.
+    authorize: (platform) =>
+      authorize(platform, (params) => {
+        states.push(params.get('state')!)
+        return { code: states.length === 1 ? 'dead-code' : 'fixture-code' }
+      }),
+  })
+  // The first return is 40 s old by the clock of the Callback that received it.
+  await context.addInitScript(() => {
+    if (location.pathname !== '/auth/callback' || location.search.includes('v1.renew.')) return
+    const real = Date.now
+    Date.now = () => real() - 40_000
+  })
+  const popup = await launch('?platform=x')
+  const button = popup.getByRole('button', { name: 'Continue with X' })
+  await expect(button).toBeVisible({ timeout: 240000 })
+  const opened = context.waitForEvent('page')
+  await button.click()
+  const second = await opened
+  await page.waitForFunction(() => window.result, undefined, { timeout: 420000 })
+  expect(await page.evaluate(() => window.result?.status)).toBe('accepted')
+  expect(states).toHaveLength(2)
+  expect(states[1]).toMatch(/^v1\.renew\./)
+  await expect.poll(() => second.isClosed()).toBe(true)
+  await verify(page)
+})
+
 for (const platform of platformIds) {
   const kind = browserPlatforms[platform].evidence
 
@@ -274,7 +317,7 @@ for (const platform of platformIds) {
     const popup = await launch(`?platform=${platform}`)
     await expect.poll(() => page.evaluate(() => window.result)).toEqual({ status: 'denied' })
     await expectIsolatedProver(popup)
-    expect(await popup.evaluate(() => window.closeCalls)).toBe(1)
+    await expect.poll(() => popup.evaluate(() => window.closeCalls)).toBe(1)
     expect(
       await page.evaluate(() =>
         window.events.some(
@@ -312,7 +355,22 @@ for (const platform of platformIds) {
       })
       if (corrupt) await refuseClose(context)
       const popup = await launch(`?platform=${platform}`)
-      await page.waitForFunction(() => window.result, undefined, { timeout: 420000 })
+      // A popup whose process crashed never answers, and nothing tells the application.
+      const crashed = new Promise<never>((_, reject) =>
+        popup.once('crash', () => reject(new Error("The popup's page process crashed"))),
+      )
+      try {
+        await Promise.race([
+          page.waitForFunction(() => window.result, undefined, { timeout: 420000 }),
+          crashed,
+        ])
+      } catch (error) {
+        console.log(
+          'Fixture progress:',
+          await page.evaluate(() => window.events).catch(() => 'application unavailable'),
+        )
+        throw error
+      }
       const events = await page.evaluate(() => window.events)
       const status = await page.evaluate(() => window.result?.status)
       if (status !== (corrupt ? 'failed' : 'accepted')) console.log('Fixture progress:', events)
@@ -322,7 +380,7 @@ for (const platform of platformIds) {
       if (corrupt) {
         await expectIsolatedProver(popup)
         // The failure page asked to close once it was drawn.
-        expect(await popup.evaluate(() => window.closeCalls)).toBe(1)
+        await expect.poll(() => popup.evaluate(() => window.closeCalls)).toBe(1)
       }
       // The Prover closes its window once it has sent the proof.
       else await expect.poll(() => popup.isClosed()).toBe(true)
@@ -358,6 +416,8 @@ for (const platform of platformIds) {
             'crs-size': expect.any(Number),
             'crs-fetch-bytes': expect.any(Number),
           })
+        // The warm frame went at Prefetch readiness and does not come back after a proof.
+        await expect(page.locator('iframe')).toHaveCount(0)
         return verify(page)
       }
       expect(events.at(-1)).toMatchObject({ message: expect.stringContaining(failure.message) })

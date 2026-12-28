@@ -6,63 +6,38 @@ import { proofProgress } from './progress.js'
 
 const PAINT_FALLBACK_MS = 100
 
-/** Package-owned DOM: no remote resources, application markup, or styling inputs. */
-export function view(title: string) {
-  const root = document.getElementById('libid-root')
-  if (!root) throw new Error(messages.missingRoot)
-  root.replaceChildren()
-  const logo = document.createElement('a')
-  logo.textContent = messages.brand
-  logo.setAttribute('href', messages.brandUrl)
-  logo.setAttribute('target', '_blank')
-  logo.setAttribute('rel', 'noopener noreferrer')
-  logo.setAttribute('aria-label', messages.brandLink)
-  logo.className = 'libid-logo'
-  const label = document.createElement('p')
-  label.textContent = title
-  label.setAttribute('role', 'status')
-  root.append(logo, label)
-  return { root, label }
-}
-
-/** The button that closes a failure page's window on a tap. */
-function closeButton(root: HTMLElement): void {
+/** The button that closes a failure page's window on a tap, or gives way to words where it cannot. */
+function closeButton(root: HTMLElement, label: HTMLElement): void {
   const button = document.createElement('button')
   button.setAttribute('type', 'button')
   button.className = 'libid-close'
   button.textContent = messages.closeTab
-  button.addEventListener('click', () => window.close())
+  button.addEventListener('click', () => {
+    window.close()
+    if (window.closed) return
+    button.remove()
+    label.textContent = messages.closeByHand(label.textContent ?? '')
+  })
   root.append(button)
 }
 
-/** A failure page drawn from scratch, before any shell is adopted. */
+/** Show a failure on a document that adopted no shell. */
 export function failView(text: string) {
-  closeButton(view(text).root)
+  adoptShell().fail(text)
 }
 
 /**
- * Adopt the pre-rendered `#libid-root` shell in place when present so first-paint layout and the
- * indeterminate progress animation continue uninterrupted; build it when `#libid-root` is empty.
+ * Adopt the shell the build pre-rendered (`shell` in distribution.ts), so first-paint layout and
+ * the indeterminate progress animation continue uninterrupted. An opener-cause page has no bar.
  */
-export function adoptShell(fallbackTitle: string) {
-  const root = document.getElementById('libid-root')
-  if (!root) throw new Error(messages.missingRoot)
-  let label = root.querySelector<HTMLParagraphElement>('p[role="status"]')
-  let bar = root.querySelector<HTMLProgressElement>('progress')
-  if (!label || !bar) {
-    const created = view(fallbackTitle)
-    label = created.label
-    bar = document.createElement('progress')
-    bar.setAttribute('aria-label', messages.progress)
-    root.append(bar)
-  }
+export function adoptShell() {
+  const root = document.getElementById('libid-root')!
+  const label = root.querySelector<HTMLParagraphElement>('p[role="status"]')!
+  const bar = root.querySelector<HTMLProgressElement>('progress')!
   return {
     root,
     label,
     bar,
-    message(text: string) {
-      label.textContent = text
-    },
     /** Show determinate progress, as the proof's bar does. */
     progress(value: number, max: number) {
       bar.max = max
@@ -70,9 +45,9 @@ export function adoptShell(fallbackTitle: string) {
     },
     /** Leave a manual close button if the browser refuses the document's close request. */
     fail(text: string) {
-      bar.remove()
+      bar?.remove()
       label.textContent = text
-      closeButton(root)
+      closeButton(root, label)
     },
   }
 }
@@ -94,7 +69,7 @@ export type DocumentView = ReturnType<typeof eventView>
 
 /** The same local projection as the Application; subscriptions never mediate wire delivery. */
 export function eventView(feed: EventFeed) {
-  const { root, label, bar } = adoptShell(messages.preparation)
+  const { root, label, bar } = adoptShell()
   const hint = document.createElement('p')
   hint.className = 'libid-hint'
   hint.setAttribute('role', 'status')
@@ -136,7 +111,7 @@ export function eventView(feed: EventFeed) {
       foot.remove()
       bar.remove()
       // A completed run is no failure: delivery decides what its window shows.
-      if (event.status !== 'completed') closeButton(root)
+      if (event.status !== 'completed') closeButton(root, label)
     }
   })
   return {
@@ -150,6 +125,39 @@ export function eventView(feed: EventFeed) {
         const value = progress(event)
         if (value !== undefined) bar.value = value
       })
+    },
+    /** Offer a renewed authorization in the bar's place; `press` runs inside the click. */
+    offerRenewal(platform: string, site: string, press: () => void) {
+      const before = label.textContent
+      const button = document.createElement('button')
+      button.setAttribute('type', 'button')
+      button.className = 'libid-close'
+      button.textContent = messages.renewalButton(platform)
+      button.addEventListener('click', press)
+      const show = (text: string) => () => {
+        label.textContent = text
+      }
+      const offered = show(messages.renewalNeeded(platform, site))
+      offered()
+      quip.remove()
+      bar.replaceWith(button)
+      return {
+        blocked: show(messages.renewalBlocked(platform)),
+        opened: offered,
+        /** No new window from here on; one already open may still return. */
+        close() {
+          button.remove()
+          label.textContent = messages.renewalClosed(platform)
+        },
+        /** Back to the progress, unless the run ended and its outcome stands here. */
+        end() {
+          button.remove()
+          if (ended) return
+          label.after(bar)
+          foot.prepend(quip)
+          label.textContent = before
+        },
+      }
     },
     /** Give the full bar a paint opportunity before delivery; hidden documents need no wait. */
     async finishProof() {
@@ -180,9 +188,6 @@ export function eventView(feed: EventFeed) {
       offProgress()
       hint.remove()
       foot.remove()
-    },
-    message(text: string) {
-      label.textContent = text
     },
   }
 }

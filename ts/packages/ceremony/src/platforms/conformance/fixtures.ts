@@ -149,7 +149,10 @@ export interface OidcFixture<P extends PlatformId> extends Entry<P> {
   rejectedBinding: Record<string, (claim: Claim<P>) => Claim<P>>
   /** Token or published-key rewrites the prover rejects before proving; tags follow the name. */
   rejectedEvidence: Record<string, EvidenceChange>
-  /** The engine starts before the token arrives from the Bridge, so a refused token destroys it. */
+  /**
+   * The engine and the key fetch start before the token arrives from the Bridge, so a refused token
+   * destroys the engine.
+   */
   engineBeforeToken?: true
 }
 
@@ -159,7 +162,7 @@ export interface EvidenceChange {
   jwk?: (jwk: Record<string, string>) => Record<string, string>
   /** The Bridge's answer to a code swap, in place of the ID token. */
   swap?: () => Response | Promise<Response>
-  /** `token-swap` and `authorization` reject before any key fetch, and before the engine starts unless `engineBeforeToken`. */
+  /** `token-swap` and `authorization` reject before any key fetch and engine unless `engineBeforeToken`. */
   rejectedAt: 'token-swap' | 'authorization' | 'signing-key-fetch' | 'circuit-inputs'
   /** The refusal's text, where the prover names its cause. */
   message?: string
@@ -347,14 +350,14 @@ const noUsername = 'Set a Telegram username, then try again'
 
 const telegramModulus = b64urlDecode(telegramV1.jwk.n)!
 
-/** A token rewritten by `change`, refused before the key fetch. */
+/** A token rewritten by `change`, refused before a key is chosen. */
 const rewrite = (change: (idToken: string) => string, message?: string): EvidenceChange => ({
   idToken: change,
   rejectedAt: 'authorization',
   ...(message === undefined ? {} : { message }),
 })
 
-/** A token claiming `change`, refused before the key fetch. */
+/** A token claiming `change`, refused before a key is chosen. */
 const claiming = (change: Record<string, unknown>, message?: string) =>
   rewrite((t) => jwtWith(t, { payload: { ...jwtPart(t, 1), ...change } }), message)
 
@@ -970,7 +973,7 @@ export const fixtures = {
       'a padded nonce': claiming({ nonce: `${b64urlEncode(telegramV1.authorizationDigest)}=` }),
       'no username [REQ-PLAT-79]': claiming({ preferred_username: undefined }, noUsername),
       'an empty username [REQ-PLAT-79]': claiming({ preferred_username: '' }, noUsername),
-      // The identity table's rules, checked before the key fetch.
+      // The identity table's rules, checked before a key is chosen.
       'a 33-byte username': claiming({ preferred_username: 'a'.repeat(33) }),
       'a backslash in the username': claiming({ preferred_username: 'a\\b' }),
       'a quote in the username': claiming({ preferred_username: 'a"b' }),

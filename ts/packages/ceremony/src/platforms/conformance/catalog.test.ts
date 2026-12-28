@@ -18,6 +18,7 @@ import {
   ceremonyFor,
   commonVersions,
   isPlatformId,
+  type PlatformCeremonyVersion,
   platforms,
   supportedPlatforms,
 } from '../index.js'
@@ -42,9 +43,7 @@ it('ships telegram/1 the libid-circuits v0.9.0 oidc_telegram circuit and key, pi
   const release =
     'https://github.com/libid-org/libid-circuits/releases/download/v0.9.0/libid-circuits-0.9.0-oidc-telegram.tar.gz'
   const pinned = profiles[profileKey('telegram', 1)].flatMap((asset) =>
-    asset.source === release &&
-    !asset.isExternal &&
-    /^sha256:[0-9a-f]{64}$/.test(String(asset.sha256))
+    asset.source === release && /^sha256:[0-9a-f]{64}$/.test(String(asset.sha256))
       ? [asset.member]
       : [],
   )
@@ -93,9 +92,28 @@ describe.each(supportedPlatforms)('%s catalog contract', (platformId) => {
       'events',
       'pkce',
       'progressWeights',
+      ...(platformId === 'x' ? ['renewal'] : []),
       'returnRules',
       'tokenFirst',
     ])
+  })
+
+  it('asks again for the same request, its state alone changed, exactly where a code dies within a minute', () => {
+    const { renewal }: PlatformCeremonyVersion = ceremony
+    expect(renewal?.codeLifetimeSeconds).toBe(platformId === 'x' ? 25 : undefined)
+    if (!renewal) return
+    const input = {
+      clientId: fixture.config.clientId,
+      redirectUri: 'https://bridge.test/auth/callback',
+      codeChallenge: 'A'.repeat(43),
+    }
+    const authorizationDigest = new Uint8Array(AUTHORIZATION_DIGEST_BYTES)
+    const again = new URL(renewal.buildAuthorizationUrl({ ...input, state: 'second' }))
+    expect(again.searchParams.get('state')).toBe('second')
+    again.searchParams.set('state', 'first')
+    expect(String(again)).toBe(
+      ceremony.buildAuthorizationUrl({ ...input, authorizationDigest, state: 'first' }),
+    )
   })
 
   it('requests exactly its authorization endpoint and fields, in order, with the digest binding [TEST-PLAT-12]', () => {
@@ -219,7 +237,7 @@ describe.each(supportedPlatforms)('%s catalog contract', (platformId) => {
     for (const event of events) expect(isCoreEvent(event)).toBe(true)
     const assets = profiles[profileKey(platformId, 1)]
     const proverAssets = fixture.proverKind === 'notarized' ? notaryAssets : []
-    const first = assets.filter((asset) => !asset.isExternal && asset.first)
+    const first = assets.filter((asset) => asset.first)
     expect(first).toEqual(
       ceremony.tokenFirst ? notaryAssets.map((asset) => ({ ...asset, first: true })) : [],
     )

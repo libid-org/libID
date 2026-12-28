@@ -146,14 +146,12 @@ for (const transportFailure of [false, true])
     await popup.evaluate(
       async ({ moduleUrl, transportFailure }) => {
         const { PopupConnection, PopupWindow } = await import(/* @vite-ignore */ moduleUrl)
-        const id = new URLSearchParams(location.hash.slice(1)).get('ceremonyId')
-        const connection = PopupConnection.accept(
-          PopupWindow.current(location.hash, { scope: '/' }),
-          {
-            connectionId: id,
-            allowedApplicationOrigins: ['http://localhost:4692'],
-          },
-        )
+        const popup = PopupWindow.current(location.hash, { scope: '/' })
+        const id = new URLSearchParams(popup.fragment).get('ceremonyId')
+        const connection = PopupConnection.accept(popup, {
+          connectionId: id,
+          allowedApplicationOrigins: ['http://localhost:4692'],
+        })
         await connection.ready
         connection.send(
           transportFailure

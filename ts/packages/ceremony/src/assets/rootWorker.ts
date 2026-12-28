@@ -1,38 +1,48 @@
-import { allowedRequests, requestsByProfile } from 'virtual:ceremony-assets'
+import { allowedRequests, documents, requestsByProfile } from 'virtual:ceremony-assets'
 import { installPortKeeper } from '@libid/popup/worker'
 import { now } from '../events.js'
 import { hasExactKeys, isRecord } from '../primitives.js'
 import { AssetCache } from './cache.js'
-import { type CrsObservation, takeCrs } from './crs.js'
+import { type CrsObservation, isG1, storedCrs, takeCrs } from './crs.js'
 import type { AssetRequest } from './index.js'
 import { Journal } from './journal.js'
 import { requestKey } from './keys.js'
 
 /** How often a first-wave report repeats; Prefetch ends its wait after far longer silence. */
 const PROGRESS_INTERVAL_MS = 250
-/** Only codes with a lifetime under a minute can need a pause. A vanished client cannot renew it. */
+/** Only codes with a lifetime under a minute can need a pause. Its Prover may pause again. */
 const MAX_PAUSE_MS = 60_000
 
-/** Page loads bypass this Worker, which serves only allowlisted assets (Static Routing API). */
+/**
+ * Page loads bypass this Worker (Static Routing API), except the Prover documents it serves from
+ * its own script. The first matching rule wins.
+ */
 function routeNavigations(event: ExtendableEvent): Promise<void> {
   const install = event as ExtendableEvent & { addRoutes?: (rule: object) => Promise<void> }
-  try {
-    const routed = install.addRoutes?.({
-      condition: { requestMode: 'navigate' },
-      source: 'network',
-    })
-    return routed?.catch(() => {}) ?? Promise.resolve()
-  } catch {
-    // Without routes, page loads keep dispatching to the fetch handler, which declines them.
-    return Promise.resolve()
-  }
+  const rules = [
+    ...Object.keys(documents).map((path) => ({
+      condition: { urlPattern: `${path}#*` },
+      source: 'fetch-event',
+    })),
+    { condition: { requestMode: 'navigate' }, source: 'network' },
+  ]
+  // Each rule alone, so a refused one, thrown or rejected, drops no other. Page loads that no
+  // rule matches dispatch to the fetch handler.
+  const add = async (rule: object) => install.addRoutes?.(rule)
+  return Promise.all(rules.map((rule) => add(rule).catch(() => {}))).then(() => {})
 }
 
 /** Install the emitted fetch allowlist, cache delivery and popup-owned port continuity. */
 export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
   installPortKeeper()
   const journal = new Journal(scope.location.origin)
-  const cache = new AssetCache(scope.location.origin, allowedRequests, journal.stall)
+  const absolute = (r: (typeof allowedRequests)[number]) => ({
+    ...r,
+    url: new URL(r.url, scope.location.origin).href,
+  })
+  const allowed = new Map(allowedRequests.map(absolute).map((spec) => [requestKey(spec), spec]))
+  // Stored entries are keyed by absolute URL, so a G1 file finds another's under the same form.
+  const cache = new AssetCache(scope.location.origin, [...allowed.values()], journal.stall)
   /**
    * Keep one lifecycle occurrence for the next document to forward. `written` settles once it,
    * and every mark before it on the journal's queue, is stored.
@@ -47,11 +57,6 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
   })
   // Each evaluation is one start of this Worker by the browser.
   mark('root-worker-start')
-  const absolute = (r: (typeof allowedRequests)[number]) => ({
-    ...r,
-    url: new URL(r.url, scope.location.origin).href,
-  })
-  const allowed = new Map(allowedRequests.map(absolute).map((spec) => [requestKey(spec), spec]))
   const profiles = new Map(
     Object.entries(requestsByProfile).map(([profile, requests]) => [
       profile,
@@ -101,15 +106,23 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
       reply.close()
       return true
     }
+    event.waitUntil(dispatchProfile(reply, profile, requests))
+    return true
+  }
+
+  async function dispatchProfile(reply: MessagePort, profile: string, requests: AssetRequest[]) {
     const started = performance.now()
+    const [unstored] = await Promise.all([cache.unstored(requests), dropClosed(profile)])
+    const missing = new Set(unstored)
     // Requests marked later start once the rest settle; this reply does not wait for that.
     // Later downloads an earlier run of the profile left running, as a failed run releases them,
     // or paused wait for that too, so a retry's first wave has the link; unless they would soon
     // finish, as on a fast link. A pause this run's Prover takes meanwhile ends at its release.
+    // With the first wave stored there is nothing to give way to.
     const later = requests.filter((r) => r.later)
-    const waiting = cache.pause(later)
+    const immediate = requests.filter((r) => !r.later && missing.has(r))
+    const waiting = immediate.length > 0 && cache.pause(later)
     if (!waiting && !held.has(profile)) cache.resume(later)
-    const immediate = requests.filter((r) => !r.later)
     const first = immediate.map((r) => cache.prefetch(r))
     const arrived = Promise.all(first.map((j) => j.received)).then((outcomes) =>
       outcomes.every((outcome) => outcome === 'received'),
@@ -118,16 +131,24 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
       void arrived.then(() => {
         if (!held.has(profile)) cache.resume(later)
       })
-    const jobs = [...first, ...later.map((r) => cache.prefetch(r, arrived))]
+    const jobs = [
+      ...first,
+      ...later.filter((r) => missing.has(r)).map((r) => cache.prefetch(r, true)),
+    ]
     const dispatch = Promise.all(jobs.map((j) => j.dispatched)).then((sources) => {
-      const cached = sources.filter((source) => source === 'cache').length
-      const crs = jobs.find((job) => job.crs)?.crs
-      const took =
-        cached < sources.length
-          ? Promise.all(jobs.map((j) => j.received)).then(() => performance.now() - started)
-          : undefined
+      const fetched = sources.filter((source) => source === 'network').length
+      const g1 = requests.find((r) => isG1(r) && !missing.has(r))
+      const crs = g1 ? { report: storedCrs(g1.bytes!) } : jobs.find((job) => job.crs)?.crs
+      const took = fetched
+        ? Promise.all(jobs.map((j) => j.received))
+            // As in `remaining`: a stalled download settles with its one retry.
+            .then((outcomes) =>
+              outcomes.includes('stalled') ? Promise.all(jobs.map((j) => j.retry())) : undefined,
+            )
+            .then(() => performance.now() - started)
+        : undefined
       downloads.set(profile, { took, crs })
-      const ack = { dispatched: true, cached, fetched: sources.length - cached }
+      const ack = { dispatched: true, cached: requests.length - fetched, fetched }
       // Only an outstanding first wave needs more replies. Its own jobs already tell us
       // when to release later downloads, even if another popup dispatches the same profile.
       if (later.length && sources.slice(0, first.length).includes('network')) {
@@ -137,8 +158,7 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
       reply.postMessage(ack)
       reply.close()
     })
-    event.waitUntil(Promise.all([dispatch, ...jobs.map((j) => j.complete)]).then(() => {}))
-    return true
+    await Promise.all([dispatch, ...jobs.map((j) => j.complete)])
   }
 
   /**
@@ -169,8 +189,6 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
     arrived: Promise<boolean>,
   ): Promise<void> {
     const total = first.reduce((sum, r) => sum + (r.bytes ?? 0), 0)
-    // Keep tracking these flights even if the document leaves or another run retries a URL.
-    for (const job of jobs) job.watch()
     const progress = () => jobs.reduce((sum, job) => sum + job.progress(), 0)
     const report = () => reply.postMessage({ received: progress(), total })
     report()
@@ -182,6 +200,20 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
       clearInterval(timer)
       reply.close()
     }
+  }
+
+  /** Forget the pauses of closed windows: none of them can send its release. */
+  async function dropClosed(profile: string): Promise<void> {
+    const owners = held.get(profile)
+    if (!owners) return
+    await Promise.all(
+      Array.from(owners, async ([owner, expiry]) => {
+        if (await scope.clients.get(owner)) return
+        clearTimeout(expiry)
+        owners.delete(owner)
+      }),
+    )
+    if (owners.size === 0 && held.get(profile) === owners) held.delete(profile)
   }
 
   /** Release only this client's pause. A duplicate or late release cannot lift another's. */
@@ -208,13 +240,12 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
     if (!pause) release(profile, owner, later)
     else if (cache.pause(later) && later.length) {
       const owners = held.get(profile) ?? new Map<string, ReturnType<typeof setTimeout>>()
-      if (!owners.has(owner)) {
-        owners.set(
-          owner,
-          setTimeout(() => release(profile, owner, later), MAX_PAUSE_MS),
-        )
-        held.set(profile, owners)
-      }
+      clearTimeout(owners.get(owner))
+      owners.set(
+        owner,
+        setTimeout(() => release(profile, owner, later), MAX_PAUSE_MS),
+      )
+      held.set(profile, owners)
     }
     const [reply] = event.ports
     reply.postMessage(pause ? { paused: true } : { released: true })
@@ -269,10 +300,14 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
     )
   })
   scope.addEventListener('fetch', (event) => {
-    // Without static routes, a page load reaches this Worker before the network.
-    // The page load goes on to the network; the hold only keeps this Worker until it is marked.
+    // Without static routes, a page load reaches this Worker before the network. Apart from a
+    // Prover document, it goes on there; the hold only keeps this Worker until it is marked.
     if (event.request.mode === 'navigate') event.waitUntil(mark('root-worker-navigation').written)
     if (event.request.method !== 'GET') return
+    const page =
+      event.request.mode === 'navigate' ? documents[new URL(event.request.url).pathname] : undefined
+    // This build's own Prover document, never another image's from the network.
+    if (page) return event.respondWith(new Response(page.body, { headers: page.headers }))
     const spec = allowed.get(
       requestKey({
         url: event.request.url,
@@ -280,25 +315,7 @@ export function startRootWorker(scope: ServiceWorkerGlobalScope): void {
       }),
     )
     if (!spec) return
-    const { response, complete, startNow } = cache.load(spec)
-    // The Prover's own dedicated proof worker has a different client ID too. Only a
-    // different window proves independent demand without another profile's prefetch.
-    if (event.clientId && held.size) {
-      for (const [profile, owners] of held) {
-        if (owners.has(event.clientId)) continue
-        if (!profiles.get(profile)!.some((r) => r.later && requestKey(r) === requestKey(spec)))
-          continue
-        event.waitUntil(
-          scope.clients
-            .get(event.clientId)
-            .then((client) => {
-              if (client?.type === 'window' && held.get(profile) === owners) startNow()
-            })
-            .catch(() => {}),
-        )
-        break
-      }
-    }
+    const { response, complete } = cache.load(spec)
     event.respondWith(response)
     event.waitUntil(complete)
   })
