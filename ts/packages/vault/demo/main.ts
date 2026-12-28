@@ -28,6 +28,7 @@ const elContext = document.getElementById('sign-context') as HTMLInputElement
 const elSecpPrehashed = document.getElementById('secp-prehashed') as HTMLInputElement
 const elKeyList = document.getElementById('key-list')!
 const elOutput = document.getElementById('output')!
+const elResult = document.getElementById('result')!
 
 const utf8 = new TextEncoder()
 // RFC 5480 DER SPKI prefix length preceding the 65-byte uncompressed P-256 point.
@@ -90,7 +91,11 @@ async function run(name: string, action: () => Promise<unknown>): Promise<void> 
   } catch (error) {
     result = describeError(error)
   }
-  log(`${name}: ${result} [prompts: ${prompts}, ${since(start)}]`)
+  const line = `${name}: ${result} [prompts: ${prompts}, ${since(start)}]`
+  log(line)
+  // Stays in view, as the log is far below the buttons on a phone.
+  elResult.textContent = line
+  elResult.hidden = false
   await refresh()
 }
 
