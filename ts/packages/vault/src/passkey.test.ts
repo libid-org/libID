@@ -1,26 +1,25 @@
 import { p256 } from '@noble/curves/nist.js'
 import { sha256 } from '@noble/hashes/sha2.js'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { concatBytes, equalBytes, toBase64Url } from './bytes.js'
 import { Lock, Vault } from './index.js'
 import { narrow, publicKeyCandidates } from './key-types/passkey.js'
 import { P256_SPKI_PREFIX, p256PointToSpki } from './p256-spki.js'
 import {
   type FakeWebAuthn,
-  installFakeBrowser,
   putRawKey,
   readRawKey,
   toHex,
   uniqueDbName,
+  useFakeBrowser,
 } from './test-helpers.js'
 import { secondPrompt } from './webauthn.js'
 
 describe('Passkey keys: multi-passkey, UV verification, and fresh-device recovery', () => {
   let webauthn: FakeWebAuthn
 
-  beforeEach(() => {
-    webauthn = installFakeBrowser()
-    return () => webauthn.uninstall()
+  useFakeBrowser((fresh) => {
+    webauthn = fresh
   })
 
   it('supports adding multiple passkey keys to one vault and signing with independent P-256 verification', async () => {

@@ -1,6 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { Lock, Vault } from './index.js'
-import { type FakeWebAuthn, installFakeBrowser, uniqueDbName } from './test-helpers.js'
+import { type FakeWebAuthn, uniqueDbName, useFakeBrowser } from './test-helpers.js'
 
 const wiped = vi.hoisted(() => [] as Uint8Array[])
 
@@ -40,9 +40,8 @@ const memory = (data: BufferSource): Uint8Array =>
 describe('Zeroing of secrets', () => {
   let webauthn: FakeWebAuthn
 
-  beforeEach(() => {
-    webauthn = installFakeBrowser()
-    return () => webauthn.uninstall()
+  useFakeBrowser((fresh) => {
+    webauthn = fresh
   })
 
   it('zeroes the seed after protect() and the unlocked key on lock() and close()', async () => {

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { activeRegistration } from './keeper.js'
 import { fakePair, noRegistration } from './testing/fakes.js'
-import { fakeStorage } from './testing/storage.js'
+import { useFakeStorage } from './testing/storage.js'
 import { CurrentWindow, OpenedWindow, PopupWindow, RENAVIGATE_MS } from './window.js'
 
 const ORIGIN = 'https://popup.example'
@@ -302,16 +302,7 @@ describe('PopupWindow', () => {
   })
 
   describe('support [POPUP-WINDOW-006]', () => {
-    const storage = fakeStorage()
-    beforeEach(() => {
-      storage.clear()
-      vi.stubGlobal('localStorage', storage)
-    })
-    afterEach(() => {
-      vi.unstubAllGlobals()
-      // Nothing outlives the page: a failed window fails only its own connection.
-      expect(storage.length).toBe(0)
-    })
+    const storage = useFakeStorage()
     const browser = (
       handle: object | null,
       navigator: object,

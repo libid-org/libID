@@ -1,12 +1,11 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { copyBytes, isUint8Array, toBase64Url } from './bytes.js'
 import { type KeyInfo, Lock, type UnlockMethod, Vault } from './index.js'
 import { keyTypes } from './key-types.js'
 import {
   type FakeWebAuthn,
-  installFakeBrowser,
   putRawHeader,
   putRawKey,
   putRawPasswordKey,
@@ -14,6 +13,7 @@ import {
   readRawKey,
   readRawPasswordKey,
   uniqueDbName,
+  useFakeBrowser,
 } from './test-helpers.js'
 
 // Locks that an earlier build stored. If a test here fails, this build no longer opens what users
@@ -105,13 +105,8 @@ function shape({ header, passwordKey, keys }: Fixture['locks']['protected']): un
 describe('Locks stored by earlier builds', { timeout: 30_000 }, () => {
   let webauthn: FakeWebAuthn
 
-  beforeEach(() => {
-    webauthn = installFakeBrowser()
-    return () => webauthn.uninstall()
-  })
-
-  afterEach(() => {
-    vi.restoreAllMocks()
+  useFakeBrowser((fresh) => {
+    webauthn = fresh
   })
 
   it.runIf(process.env.WRITE_FORMAT_FIXTURE)('writes the file', async () => {
