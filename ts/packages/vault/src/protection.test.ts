@@ -1,6 +1,6 @@
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { toBase64Url } from './bytes.js'
 import { type KeyInfo, Lock, Vault } from './index.js'
 import { createUnprotectedHeader } from './records.js'
@@ -8,7 +8,7 @@ import { KEYS_STORE, META_STORE } from './storage.js'
 import {
   deleteRawHeader,
   FakeWebAuthn,
-  installFakeIndexedDb,
+  installFakeBrowser,
   openRawDb,
   passkeyOf,
   protectedHeader,
@@ -151,13 +151,8 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
   let webauthn: FakeWebAuthn
 
   beforeEach(() => {
-    installFakeIndexedDb()
-    webauthn = new FakeWebAuthn()
-    webauthn.install()
-  })
-
-  afterEach(() => {
-    webauthn.uninstall()
+    webauthn = installFakeBrowser()
+    return () => webauthn.uninstall()
   })
 
   it('reports whether this device can keep a passkey, without prompting', async () => {
