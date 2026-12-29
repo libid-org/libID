@@ -2,6 +2,7 @@ import { p256 } from '@noble/curves/nist.js'
 import { hmac } from '@noble/hashes/hmac.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { IDBDatabase, IDBFactory, IDBKeyRange } from 'fake-indexeddb'
+import { beforeEach, vi } from 'vitest'
 import { type Bytes, concatBytes, copyBytes, equalBytes, toBase64Url } from './bytes.js'
 import { Lock } from './index.js'
 import { p256PointToSpki } from './p256-spki.js'
@@ -39,6 +40,27 @@ export function openRawDb(name: string, version?: number): Promise<IDBDatabase> 
     const req = version === undefined ? indexedDB.open(name) : indexedDB.open(name, version)
     req.onsuccess = () => resolve(req.result)
     req.onerror = () => reject(req.error)
+  })
+}
+
+/** Deletes a database and opens it anew at `version`, holding only what `upgrade` creates. */
+export function replaceRawDb(
+  name: string,
+  version = 1,
+  upgrade: (db: IDBDatabase) => void = () => {},
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const deletion = indexedDB.deleteDatabase(name)
+    deletion.onerror = () => reject(deletion.error)
+    deletion.onsuccess = () => {
+      const opening = indexedDB.open(name, version)
+      opening.onupgradeneeded = () => upgrade(opening.result)
+      opening.onerror = () => reject(opening.error)
+      opening.onsuccess = () => {
+        opening.result.close()
+        resolve()
+      }
+    }
   })
 }
 
@@ -555,12 +577,21 @@ function extractPrfInput(extensions: unknown): Bytes | undefined {
   return first ? toBytes(first) : undefined
 }
 
-/** A fresh database and a fresh authenticator, both installed. */
-export function installFakeBrowser(): FakeWebAuthn {
-  installFakeIndexedDb()
-  const webauthn = new FakeWebAuthn()
-  webauthn.install()
-  return webauthn
+/**
+ * Gives each test of the calling block a fresh database and a fresh authenticator, handed to
+ * `installed`, then restores its spies and takes the authenticator away.
+ */
+export function useFakeBrowser(installed: (webauthn: FakeWebAuthn) => void): void {
+  beforeEach(() => {
+    installFakeIndexedDb()
+    const webauthn = new FakeWebAuthn()
+    webauthn.install()
+    installed(webauthn)
+    return () => {
+      vi.restoreAllMocks()
+      webauthn.uninstall()
+    }
+  })
 }
 
 export function toHex(bytes: Uint8Array): string {

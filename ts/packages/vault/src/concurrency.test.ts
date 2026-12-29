@@ -1,21 +1,20 @@
 import { ed25519 } from '@noble/curves/ed25519.js'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { Connection } from './connection.js'
 import { openDatabase } from './db.js'
 import { type KeyInfo, Lock, Vault, VaultError } from './index.js'
 import {
   type FakeWebAuthn,
-  installFakeBrowser,
   installFakeIndexedDb,
   uniqueDbName,
+  useFakeBrowser,
 } from './test-helpers.js'
 
 describe('Concurrency, multi-context convergence, notifications, and database lifecycle', () => {
   let webauthn: FakeWebAuthn
 
-  beforeEach(() => {
-    webauthn = installFakeBrowser()
-    return () => webauthn.uninstall()
+  useFakeBrowser((fresh) => {
+    webauthn = fresh
   })
 
   it('converges on concurrent first-time generate() across contexts with zero lost keys', async () => {

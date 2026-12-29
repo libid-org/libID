@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { PopupConnection } from './connection.js'
 import type { PopupDiagnostic } from './diagnostics.js'
 import { PopupError } from './diagnostics.js'
@@ -26,7 +26,7 @@ import {
   registrationWith,
   tick,
 } from './testing/fakes.js'
-import { fakeStorage } from './testing/storage.js'
+import { useFakeStorage } from './testing/storage.js'
 import { CurrentWindow, closeWindow, OpenedWindow, PopupWindow, RENAVIGATE_MS } from './window.js'
 
 class Ready implements Message {
@@ -313,16 +313,7 @@ describe('MessagePort selection and delivery', () => {
 })
 
 describe('browsers whose new windows fail [POPUP-WINDOW-006]', () => {
-  const storage = fakeStorage()
-  beforeEach(() => {
-    storage.clear()
-    vi.stubGlobal('localStorage', storage)
-  })
-  afterEach(() => {
-    vi.unstubAllGlobals()
-    // A failed window fails only its own connection: nothing is kept for the next creation.
-    expect(storage.length).toBe(0)
-  })
+  useFakeStorage()
 
   const connect = (
     popup: OpenedWindow,

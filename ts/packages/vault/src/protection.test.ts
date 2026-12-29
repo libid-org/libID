@@ -1,6 +1,6 @@
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { toBase64Url } from './bytes.js'
 import { type KeyInfo, Lock, Vault } from './index.js'
 import { createUnprotectedHeader } from './records.js'
@@ -8,7 +8,6 @@ import { KEYS_STORE, META_STORE } from './storage.js'
 import {
   deleteRawHeader,
   FakeWebAuthn,
-  installFakeBrowser,
   openRawDb,
   passkeyOf,
   protectedHeader,
@@ -16,7 +15,9 @@ import {
   putRawKey,
   readRawHeader,
   readRawKey,
+  replaceRawDb,
   uniqueDbName,
+  useFakeBrowser,
   withRawStore,
 } from './test-helpers.js'
 import type { ProtectedHeader } from './types.js'
@@ -150,9 +151,8 @@ async function expectClosedWhileKeysChange(
 describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detection', () => {
   let webauthn: FakeWebAuthn
 
-  beforeEach(() => {
-    webauthn = installFakeBrowser()
-    return () => webauthn.uninstall()
+  useFakeBrowser((fresh) => {
+    webauthn = fresh
   })
 
   it('reports whether this device can keep a passkey, without prompting', async () => {
@@ -687,18 +687,7 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
       navigator.credentials.get = unanswered
       const prompting = other.unlock()
       const ended = expect(prompting).rejects.toMatchObject({ code })
-      await new Promise<void>((resolve, reject) => {
-        const deletion = indexedDB.deleteDatabase(name)
-        deletion.onerror = () => reject(deletion.error)
-        deletion.onsuccess = () => {
-          const opening = indexedDB.open(name, version)
-          opening.onerror = () => reject(opening.error)
-          opening.onsuccess = () => {
-            opening.result.close()
-            resolve()
-          }
-        }
-      })
+      await replaceRawDb(name, version)
       await expect(lock.wipe()).rejects.toMatchObject({ code })
       await expect(other.state()).rejects.toMatchObject({ code })
       await ended
@@ -1551,36 +1540,11 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
 
     // 5. A database replaced with a storeless one is corrupted and locks; the pinned header coming
     //    back is fine
-    await new Promise<void>((resolve, reject) => {
-      const req = indexedDB.deleteDatabase(name)
-      req.onsuccess = () => resolve()
-      req.onerror = () => reject(req.error)
-    })
-    await new Promise<void>((resolve, reject) => {
-      const req = indexedDB.open(name, 1)
-      req.onsuccess = () => {
-        req.result.close()
-        resolve()
-      }
-      req.onerror = () => reject(req.error)
-    })
+    await replaceRawDb(name)
     await expect(tabA.state()).rejects.toMatchObject({ code: 'corrupted' })
-    await new Promise<void>((resolve, reject) => {
-      const req = indexedDB.deleteDatabase(name)
-      req.onsuccess = () => resolve()
-      req.onerror = () => reject(req.error)
-    })
-    await new Promise<void>((resolve, reject) => {
-      const req = indexedDB.open(name, 1)
-      req.onupgradeneeded = () => {
-        req.result.createObjectStore('meta').put(originalHeader, 'header')
-        req.result.createObjectStore('keys', { keyPath: ['vault', 'id'] })
-      }
-      req.onsuccess = () => {
-        req.result.close()
-        resolve()
-      }
-      req.onerror = () => reject(req.error)
+    await replaceRawDb(name, 1, (db) => {
+      db.createObjectStore('meta').put(originalHeader, 'header')
+      db.createObjectStore('keys', { keyPath: ['vault', 'id'] })
     })
     expect(await tabA.state()).toBe('locked')
 

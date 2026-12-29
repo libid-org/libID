@@ -1,6 +1,6 @@
 import { p256 } from '@noble/curves/nist.js'
 import { sha256 } from '@noble/hashes/sha2.js'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { concatBytes, copyBytes, equalBytes, toBase64Url } from './bytes.js'
 import { type KeyInfo, Lock, type Signature, type UnlockMethod, Vault } from './index.js'
 import { internalsOf } from './lock.js'
@@ -8,12 +8,12 @@ import { publicKeyCandidates, signedBytes } from './key-types/passkey.js'
 import { P256_SPKI_PREFIX } from './p256-spki.js'
 import {
   type FakeWebAuthn,
-  installFakeBrowser,
   passkeyOf,
   putRawKey,
   readRawHeader,
   readRawKey,
   uniqueDbName,
+  useFakeBrowser,
 } from './test-helpers.js'
 
 const VAULT = 'passkeys'
@@ -25,13 +25,8 @@ const using = (use: KeyInfo<'passkey'>): UnlockMethod => ({ type: 'passkey', use
 describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
   let webauthn: FakeWebAuthn
 
-  beforeEach(() => {
-    webauthn = installFakeBrowser()
-    return () => webauthn.uninstall()
-  })
-
-  afterEach(() => {
-    vi.restoreAllMocks()
+  useFakeBrowser((fresh) => {
+    webauthn = fresh
   })
 
   const prompts = () => webauthn.createCalls + webauthn.getCalls
