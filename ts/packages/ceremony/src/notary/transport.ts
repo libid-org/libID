@@ -89,10 +89,11 @@ export type SocketIo = Io & { readonly closed?: string }
 /**
  * A connection lost without a close frame looks the same from here whether the link or the server
  * dropped it. What separates them: how long the socket had heard nothing, upload the browser still
- * held, and whether the browser knew it was offline. Seconds and KB, so the numbers stay short.
+ * held, and whether the browser knew it was offline. Whole seconds and KB: short, and an app that
+ * scrubs decimals from messages as amounts keeps them.
  */
 function lost(socket: WebSocket, heard: number): string {
-  const silent = ` silent ${((performance.now() - heard) / 1000).toFixed(1)} s`
+  const silent = ` silent ${Math.round((performance.now() - heard) / 1000)} s`
   const unsent = socket.bufferedAmount
     ? ` unsent ${Math.ceil(socket.bufferedAmount / 1024)} KB`
     : ''

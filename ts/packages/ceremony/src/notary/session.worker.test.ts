@@ -575,7 +575,7 @@ it('names the file a network failure loading the runtime hit, and how long it ra
   expect(port.postMessage.mock.calls.map(([m]) => m)).toEqual([
     {
       type: 'error',
-      message: expect.stringMatching(/^Failed to fetch \(tlsn_wasm_bg\.wasm after \d+\.\d s\)$/),
+      message: expect.stringMatching(/^Failed to fetch \(tlsn_wasm_bg\.wasm after \d+ s\)$/),
     },
   ])
 })
@@ -751,7 +751,7 @@ it.each([
     await expect.poll(() => w.b.replied('error')).toBe(true)
     expect(w.b.postMessage).toHaveBeenLastCalledWith({
       type: 'error',
-      message: 'unexpected end of file (notary connection closed: 1006 silent 0.0 s)',
+      message: 'unexpected end of file (notary connection closed: 1006 silent 0 s)',
     })
   },
 )

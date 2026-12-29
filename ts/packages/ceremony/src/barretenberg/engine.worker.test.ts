@@ -635,7 +635,7 @@ it.each([
   fail()
   const w = await worker()
   await expect.poll(() => w.has('error')).toBe(true)
-  expect(w.errors()[0].message).toMatch(new RegExp(`^Load failed \\(${file} after \\d+\\.\\d s\\)`))
+  expect(w.errors()[0].message).toMatch(new RegExp(`^Load failed \\(${file} after \\d+ s\\)`))
 })
 
 it.each([

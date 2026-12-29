@@ -370,7 +370,7 @@ it("names the failed session's own operation in the siblings its failure aborts"
 })
 
 describe('the page state a lost connection names [LIBID-PROVER-018]', () => {
-  const closed = 'unexpected end of file (notary connection closed: 1006 silent 3.0 s)'
+  const closed = 'unexpected end of file (notary connection closed: 1006 silent 3 s)'
   const setupFailed = 'unexpected end of file (notary connection closed: 1011 SETUP_FAILED)'
   let page: EventTarget & { hidden: boolean }
   const show = (hidden: boolean) => {
