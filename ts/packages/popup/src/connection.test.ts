@@ -26,6 +26,7 @@ import {
   registrationWith,
   tick,
 } from './testing/fakes.js'
+import { fakeStorage } from './testing/storage.js'
 import { CurrentWindow, closeWindow, OpenedWindow, PopupWindow, RENAVIGATE_MS } from './window.js'
 
 class Ready implements Message {
@@ -312,19 +313,15 @@ describe('MessagePort selection and delivery', () => {
 })
 
 describe('browsers whose new windows fail [POPUP-WINDOW-006]', () => {
-  const storage = new Map<string, string>()
+  const storage = fakeStorage()
   beforeEach(() => {
     storage.clear()
-    vi.stubGlobal('localStorage', {
-      getItem: (key: string) => storage.get(key) ?? null,
-      setItem: (key: string, value: string) => void storage.set(key, value),
-      removeItem: (key: string) => void storage.delete(key),
-    })
+    vi.stubGlobal('localStorage', storage)
   })
   afterEach(() => {
     vi.unstubAllGlobals()
     // A failed window fails only its own connection: nothing is kept for the next creation.
-    expect(storage.size).toBe(0)
+    expect(storage.length).toBe(0)
   })
 
   const connect = (

@@ -1,6 +1,6 @@
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { toBase64Url } from './bytes.js'
 import { type KeyInfo, Lock, Vault } from './index.js'
 import { createUnprotectedHeader } from './records.js'
@@ -8,7 +8,7 @@ import { KEYS_STORE, META_STORE } from './storage.js'
 import {
   deleteRawHeader,
   FakeWebAuthn,
-  installFakeIndexedDb,
+  installFakeBrowser,
   openRawDb,
   passkeyOf,
   protectedHeader,
@@ -45,17 +45,114 @@ function failNextClear(): void {
   }
 }
 
+/** Calls `act` with the next transaction of `mode`. Returns what puts the real `transaction` back. */
+function onNextTransaction(
+  mode: IDBTransactionMode,
+  act: (tx: IDBTransaction) => void,
+): () => void {
+  const origTx = IDBDatabase.prototype.transaction
+  let acted = false
+  IDBDatabase.prototype.transaction = function (...args) {
+    const tx = origTx.apply(this, args)
+    if (!acted && args[1] === mode) {
+      acted = true
+      act(tx)
+    }
+    return tx
+  }
+  return () => {
+    IDBDatabase.prototype.transaction = origTx
+  }
+}
+
+/**
+ * Calls `patch` with the store `name` whenever a readwrite transaction opens it. Returns what puts
+ * the real `transaction` back.
+ */
+function patchWrittenStore(
+  name: string,
+  patch: (store: IDBObjectStore, tx: IDBTransaction) => void,
+): () => void {
+  const origTx = IDBDatabase.prototype.transaction
+  IDBDatabase.prototype.transaction = function (...args) {
+    const tx = origTx.apply(this, args)
+    if (args[1] === 'readwrite') {
+      const origStore = tx.objectStore.bind(tx)
+      tx.objectStore = (storeName: string) => {
+        const store = origStore(storeName)
+        if (storeName === name) patch(store, tx)
+        return store
+      }
+    }
+    return tx
+  }
+  return () => {
+    IDBDatabase.prototype.transaction = origTx
+  }
+}
+
+/** Closes `lock` after `tx`, its last attempt, found what it read changed, right before it gives up. */
+function closeBeforeGivingUp(lock: Lock, tx: IDBTransaction): void {
+  tx.addEventListener('complete', () => {
+    void Promise.resolve()
+      .then(() => {})
+      .then(() => {})
+      .then(() => {})
+      .then(() => {
+        lock.close()
+      })
+  })
+}
+
+/**
+ * Expects `protect()` to reject with InvalidStateError where a key goes before each of its three
+ * attempts reads the store, so that each sees a snapshot mismatch ('changed'), and `close` closes
+ * the lock in the last one.
+ */
+async function expectClosedWhileKeysChange(
+  prefix: string,
+  close: (lock: Lock, tx: IDBTransaction) => void,
+): Promise<void> {
+  const name = uniqueDbName(prefix)
+  const tabA = await Lock.open({ name })
+  const tabB = await Lock.open({ name })
+  const k1 = await new Vault(tabA, 'app').generate('ed25519')
+  const k2 = await new Vault(tabA, 'app').generate('ed25519')
+  const k3 = await new Vault(tabA, 'app').generate('ed25519')
+  const keysToMutate = [k1, k2, k3]
+
+  let rwAttempt = 0
+  const restore = patchWrittenStore(KEYS_STORE, (store, tx) => {
+    const origGetAllKeys = store.getAllKeys.bind(store)
+    store.getAllKeys = (...keysArgs: Parameters<IDBObjectStore['getAllKeys']>) => {
+      const victim = keysToMutate[rwAttempt]
+      rwAttempt += 1
+      if (victim) {
+        store.delete(['app', victim.id])
+      }
+      if (rwAttempt === 3) {
+        close(tabB, tx)
+      }
+      return origGetAllKeys(...keysArgs)
+    }
+  })
+
+  try {
+    await expect(tabB.protect()).rejects.toMatchObject({ name: 'InvalidStateError' })
+    expect(rwAttempt).toBe(3)
+  } finally {
+    restore()
+    tabA.close()
+    tabB.close()
+  }
+}
+
 describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detection', () => {
   let webauthn: FakeWebAuthn
 
   beforeEach(() => {
-    installFakeIndexedDb()
-    webauthn = new FakeWebAuthn()
-    webauthn.install()
-  })
-
-  afterEach(() => {
-    webauthn.uninstall()
+    webauthn = installFakeBrowser()
+    return () => webauthn.uninstall()
   })
 
   it('reports whether this device can keep a passkey, without prompting', async () => {
@@ -562,18 +659,15 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
 
   it('does not prompt in an unlock() that overlaps protect()', async () => {
     const lock = await Lock.open({ name: uniqueDbName('unlock-during-protect') })
-    const origTx = IDBDatabase.prototype.transaction
     let unlocking: Promise<void> | undefined
-    IDBDatabase.prototype.transaction = function (...args) {
-      const tx = origTx.apply(this, args)
-      if (args[1] === 'readwrite') unlocking ??= Promise.resolve().then(() => lock.unlock())
-      return tx
-    }
+    const restore = onNextTransaction('readwrite', () => {
+      unlocking = Promise.resolve().then(() => lock.unlock())
+    })
     try {
       await lock.protect()
       await unlocking
     } finally {
-      IDBDatabase.prototype.transaction = origTx
+      restore()
     }
     expect(webauthn.getCalls).toBe(0)
     expect(await lock.state()).toBe('unlocked')
@@ -1848,8 +1942,6 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
   })
 
   it('never starts WebAuthn prompts or misclassifies sign() as locked after close() races an intermediate read', async () => {
-    const origTx = IDBDatabase.prototype.transaction
-
     // 1. Lock.protect() after a remote wipe -> 0 orphan passkeys created
     {
       const name = uniqueDbName('protect-after-remote-wipe')
@@ -1873,22 +1965,16 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
       await tabA.wipe()
       const tabB = await Lock.open({ name })
       const getsBefore = webauthn.getCalls
-      let hooked = false
-      IDBDatabase.prototype.transaction = function (...args) {
-        const tx = origTx.apply(this, args)
-        if (!hooked && args[1] === 'readonly') {
-          hooked = true
-          tx.addEventListener('complete', () => tabB.close())
-        }
-        return tx
-      }
+      const restore = onNextTransaction('readonly', (tx) => {
+        tx.addEventListener('complete', () => tabB.close())
+      })
       try {
         await expect(new Vault(tabB, 'app').add('passkey')).rejects.toMatchObject({
           name: 'InvalidStateError',
         })
         expect(webauthn.getCalls - getsBefore).toBe(1)
       } finally {
-        IDBDatabase.prototype.transaction = origTx
+        restore()
         tabA.close()
         tabB.close()
       }
@@ -1901,20 +1987,14 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
       const tabB = await Lock.open({ name })
       await tabA.protect()
       const getsBefore = webauthn.getCalls
-      let hooked = false
-      IDBDatabase.prototype.transaction = function (...args) {
-        const tx = origTx.apply(this, args)
-        if (!hooked && args[1] === 'readonly') {
-          hooked = true
-          tx.addEventListener('complete', () => tabB.close())
-        }
-        return tx
-      }
+      const restore = onNextTransaction('readonly', (tx) => {
+        tx.addEventListener('complete', () => tabB.close())
+      })
       try {
         await expect(tabB.unlock()).rejects.toMatchObject({ name: 'InvalidStateError' })
         expect(webauthn.getCalls).toBe(getsBefore)
       } finally {
-        IDBDatabase.prototype.transaction = origTx
+        restore()
         tabA.close()
         tabB.close()
       }
@@ -1998,8 +2078,6 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
   })
 
   it('aborts tampered reads and pre-write mutations cleanly when close() races in-flight transactions', async () => {
-    const origTx = IDBDatabase.prototype.transaction
-
     // 7. close() racing inside an in-flight readwrite/readonly tx on a tampered lock must fail closed
     //    with InvalidStateError and abort deletion rather than bypassing the pin
     {
@@ -2010,21 +2088,15 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
       const key = await vault.generate('ed25519')
       const { wrappingPublicKey } = await protectedHeader()
       await putRawHeader(name, { ...((await readRawHeader(name)) as object), wrappingPublicKey })
-      let hooked = false
-      IDBDatabase.prototype.transaction = function (...args) {
-        const tx = origTx.apply(this, args)
-        if (!hooked && args[1] === 'readwrite') {
-          hooked = true
-          queueMicrotask(() => lock.close())
-        }
-        return tx
-      }
+      const restore = onNextTransaction('readwrite', () => {
+        queueMicrotask(() => lock.close())
+      })
       try {
         await expect(vault.delete(key)).rejects.toMatchObject({ name: 'InvalidStateError' })
         // Deletion MUST have aborted inside the transaction (key still in storage)
         expect(await readRawKey(name, 'app', key.id)).toBeDefined()
       } finally {
-        IDBDatabase.prototype.transaction = origTx
+        restore()
         lock.close()
       }
     }
@@ -2034,19 +2106,13 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
       await lock.protect()
       const { wrappingPublicKey } = await protectedHeader()
       await putRawHeader(name, { ...((await readRawHeader(name)) as object), wrappingPublicKey })
-      let hooked = false
-      IDBDatabase.prototype.transaction = function (...args) {
-        const tx = origTx.apply(this, args)
-        if (!hooked && args[1] === 'readonly') {
-          hooked = true
-          queueMicrotask(() => lock.close())
-        }
-        return tx
-      }
+      const restore = onNextTransaction('readonly', () => {
+        queueMicrotask(() => lock.close())
+      })
       try {
         await expect(lock.state()).rejects.toMatchObject({ name: 'InvalidStateError' })
       } finally {
-        IDBDatabase.prototype.transaction = origTx
+        restore()
         lock.close()
       }
     }
@@ -2057,34 +2123,23 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
       const lock = await Lock.open({ name })
       await new Vault(lock, 'app').generate('ed25519')
       let hooked = false
-      IDBDatabase.prototype.transaction = function (...args) {
-        const tx = origTx.apply(this, args)
-        if (!hooked && args[1] === 'readwrite') {
-          const origStore = tx.objectStore.bind(tx)
-          tx.objectStore = (storeName: string) => {
-            const store = origStore(storeName)
-            if (storeName === KEYS_STORE) {
-              const origGetAllKeys = store.getAllKeys.bind(store)
-              store.getAllKeys = (...keysArgs: Parameters<IDBObjectStore['getAllKeys']>) => {
-                const req = origGetAllKeys(...keysArgs)
-                if (!hooked) {
-                  hooked = true
-                  queueMicrotask(() => lock.close())
-                }
-                return req
-              }
-            }
-            return store
+      const restore = patchWrittenStore(KEYS_STORE, (store) => {
+        const origGetAllKeys = store.getAllKeys.bind(store)
+        store.getAllKeys = (...keysArgs: Parameters<IDBObjectStore['getAllKeys']>) => {
+          const req = origGetAllKeys(...keysArgs)
+          if (!hooked) {
+            hooked = true
+            queueMicrotask(() => lock.close())
           }
+          return req
         }
-        return tx
-      }
+      })
       try {
         await expect(lock.protect()).rejects.toMatchObject({ name: 'InvalidStateError' })
         expect(hooked).toBe(true)
         expect(await readRawHeader(name)).toMatchObject({ kind: 'none' })
       } finally {
-        IDBDatabase.prototype.transaction = origTx
+        restore()
         lock.close()
       }
     }
@@ -2096,36 +2151,25 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
       const vault = new Vault(lock, 'app')
       const key = await vault.generate('ed25519')
       let hooked = false
-      IDBDatabase.prototype.transaction = function (...args) {
-        const tx = origTx.apply(this, args)
-        if (!hooked && args[1] === 'readwrite') {
-          const origStore = tx.objectStore.bind(tx)
-          tx.objectStore = (storeName: string) => {
-            const store = origStore(storeName)
-            if (storeName === KEYS_STORE) {
-              const origCount = store.count.bind(store)
-              store.count = (query) => {
-                const req = origCount(query)
-                req.addEventListener('success', () => {
-                  if (!hooked) {
-                    hooked = true
-                    lock.close()
-                  }
-                })
-                return req
-              }
+      const restore = patchWrittenStore(KEYS_STORE, (store) => {
+        const origCount = store.count.bind(store)
+        store.count = (query) => {
+          const req = origCount(query)
+          req.addEventListener('success', () => {
+            if (!hooked) {
+              hooked = true
+              lock.close()
             }
-            return store
-          }
+          })
+          return req
         }
-        return tx
-      }
+      })
       try {
         await expect(vault.delete(key)).rejects.toMatchObject({ name: 'InvalidStateError' })
         expect(hooked).toBe(true)
         expect(await readRawKey(name, 'app', key.id)).toBeDefined()
       } finally {
-        IDBDatabase.prototype.transaction = origTx
+        restore()
         lock.close()
       }
     }
@@ -2137,30 +2181,19 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
       const pk = await vault.generate('passkey')
       await vault.delete(pk)
       let hooked = false
-      IDBDatabase.prototype.transaction = function (...args) {
-        const tx = origTx.apply(this, args)
-        if (!hooked && args[1] === 'readwrite') {
-          const origStore = tx.objectStore.bind(tx)
-          tx.objectStore = (storeName: string) => {
-            const store = origStore(storeName)
-            if (storeName === KEYS_STORE) {
-              const origGet = store.get.bind(store)
-              store.get = (query) => {
-                const req = origGet(query)
-                req.addEventListener('success', () => {
-                  if (!hooked) {
-                    hooked = true
-                    lock.close()
-                  }
-                })
-                return req
-              }
+      const restore = patchWrittenStore(KEYS_STORE, (store) => {
+        const origGet = store.get.bind(store)
+        store.get = (query) => {
+          const req = origGet(query)
+          req.addEventListener('success', () => {
+            if (!hooked) {
+              hooked = true
+              lock.close()
             }
-            return store
-          }
+          })
+          return req
         }
-        return tx
-      }
+      })
       try {
         await expect(vault.add('passkey')).rejects.toMatchObject({ name: 'InvalidStateError' })
         expect(hooked).toBe(true)
@@ -2170,15 +2203,13 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
         expect(list[0]?.id).toBe(existing.id)
         reopened.close()
       } finally {
-        IDBDatabase.prototype.transaction = origTx
+        restore()
         lock.close()
       }
     }
   })
 
   it('preserves committed writes, post-read close guards, and single-read passkey credentialId', async () => {
-    const origTx = IDBDatabase.prototype.transaction
-
     // 10. close() firing on readwrite tx completion must resolve committed writes (protect, wipe, delete, generate)
     for (const op of ['protect', 'wipe', 'delete', 'generate'] as const) {
       const name = uniqueDbName(`close-postcommit-${op}`)
@@ -2186,14 +2217,10 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
       const vault = new Vault(lock, 'app')
       const initialKey = await vault.generate('ed25519')
       let hooked = false
-      IDBDatabase.prototype.transaction = function (...args) {
-        const tx = origTx.apply(this, args)
-        if (!hooked && args[1] === 'readwrite') {
-          hooked = true
-          tx.addEventListener('complete', () => lock.close())
-        }
-        return tx
-      }
+      const restore = onNextTransaction('readwrite', (tx) => {
+        hooked = true
+        tx.addEventListener('complete', () => lock.close())
+      })
       try {
         if (op === 'protect') await lock.protect()
         else if (op === 'wipe') await lock.wipe()
@@ -2208,7 +2235,7 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
         else expect((await new Vault(reopened, 'app').list()).keys).toHaveLength(2)
         reopened.close()
       } finally {
-        IDBDatabase.prototype.transaction = origTx
+        restore()
         lock.close()
       }
     }
@@ -2316,113 +2343,14 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
   })
 
   it('rejects with InvalidStateError rather than unavailable when close() races the final conflicting protect() attempt', async () => {
-    const origTx = IDBDatabase.prototype.transaction
-    const name = uniqueDbName('close-final-conflict-protect')
-    const tabA = await Lock.open({ name })
-    const tabB = await Lock.open({ name })
-    const k1 = await new Vault(tabA, 'app').generate('ed25519')
-    const k2 = await new Vault(tabA, 'app').generate('ed25519')
-    const k3 = await new Vault(tabA, 'app').generate('ed25519')
-    const keysToMutate = [k1, k2, k3]
-
-    let rwAttempt = 0
-    IDBDatabase.prototype.transaction = function (...args) {
-      const tx = origTx.apply(this, args)
-      if (args[1] === 'readwrite') {
-        const origStore = tx.objectStore.bind(tx)
-        tx.objectStore = (storeName: string) => {
-          const store = origStore(storeName)
-          if (storeName === KEYS_STORE) {
-            const origGetAllKeys = store.getAllKeys.bind(store)
-            store.getAllKeys = (...keysArgs: Parameters<IDBObjectStore['getAllKeys']>) => {
-              // Delete a key before `getAllKeys` reads the store so every readwrite attempt sees a
-              // snapshot mismatch ('changed'), and close tabB on the 3rd (final) attempt.
-              const victim = keysToMutate[rwAttempt]
-              rwAttempt += 1
-              if (victim) {
-                store.delete(['app', victim.id])
-              }
-              if (rwAttempt === 3) {
-                tabB.close()
-              }
-              return origGetAllKeys(...keysArgs)
-            }
-          }
-          return store
-        }
-      }
-      return tx
-    }
-
-    try {
-      await expect(tabB.protect()).rejects.toMatchObject({ name: 'InvalidStateError' })
-      expect(rwAttempt).toBe(3)
-    } finally {
-      IDBDatabase.prototype.transaction = origTx
-      tabA.close()
-      tabB.close()
-    }
+    await expectClosedWhileKeysChange('close-final-conflict-protect', (lock) => lock.close())
   })
 
   it('rejects with InvalidStateError when close() runs after tryProtect() exhausts its final attempt', async () => {
-    const origTx = IDBDatabase.prototype.transaction
-    const name = uniqueDbName('close-after-final-tryprotect')
-    const tabA = await Lock.open({ name })
-    const tabB = await Lock.open({ name })
-    const k1 = await new Vault(tabA, 'app').generate('ed25519')
-    const k2 = await new Vault(tabA, 'app').generate('ed25519')
-    const k3 = await new Vault(tabA, 'app').generate('ed25519')
-    const keysToMutate = [k1, k2, k3]
-
-    let rwAttempt = 0
-    IDBDatabase.prototype.transaction = function (...args) {
-      const tx = origTx.apply(this, args)
-      if (args[1] === 'readwrite') {
-        const origStore = tx.objectStore.bind(tx)
-        tx.objectStore = (storeName: string) => {
-          const store = origStore(storeName)
-          if (storeName === KEYS_STORE) {
-            const origGetAllKeys = store.getAllKeys.bind(store)
-            store.getAllKeys = (...keysArgs: Parameters<IDBObjectStore['getAllKeys']>) => {
-              const victim = keysToMutate[rwAttempt]
-              rwAttempt += 1
-              if (victim) {
-                store.delete(['app', victim.id])
-              }
-              if (rwAttempt === 3) {
-                // Close after the last attempt found the keys changed, right before `protectLock()`
-                // gives up.
-                tx.addEventListener('complete', () => {
-                  void Promise.resolve()
-                    .then(() => {})
-                    .then(() => {})
-                    .then(() => {})
-                    .then(() => {
-                      tabB.close()
-                    })
-                })
-              }
-              return origGetAllKeys(...keysArgs)
-            }
-          }
-          return store
-        }
-      }
-      return tx
-    }
-
-    try {
-      await expect(tabB.protect()).rejects.toMatchObject({ name: 'InvalidStateError' })
-      expect(rwAttempt).toBe(3)
-    } finally {
-      IDBDatabase.prototype.transaction = origTx
-      tabA.close()
-      tabB.close()
-    }
+    await expectClosedWhileKeysChange('close-after-final-tryprotect', closeBeforeGivingUp)
   })
 
   it('rejects with InvalidStateError when close() runs after generate() exhausts its final retry attempt', async () => {
-    const origTx = IDBDatabase.prototype.transaction
     const name = uniqueDbName('close-after-final-generate-retry')
     const tabA = await Lock.open({ name })
     const tabB = await Lock.open({ name })
@@ -2437,41 +2365,20 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
     const alternatingHeaders = [hdr1, hdr2, hdr1]
 
     let rwAttempt = 0
-    IDBDatabase.prototype.transaction = function (...args) {
-      const tx = origTx.apply(this, args)
-      if (args[1] === 'readwrite') {
-        const origStore = tx.objectStore.bind(tx)
-        tx.objectStore = (storeName: string) => {
-          const store = origStore(storeName)
-          if (storeName === META_STORE) {
-            const origGet = store.get.bind(store)
-            store.get = (...getArgs: Parameters<IDBObjectStore['get']>) => {
-              const replacement = alternatingHeaders[rwAttempt]
-              rwAttempt += 1
-              if (replacement !== undefined) {
-                store.put(replacement, 'header')
-              }
-              if (rwAttempt === 3) {
-                // Close after the last attempt found the header changed, right before `#store()`
-                // gives up.
-                tx.addEventListener('complete', () => {
-                  void Promise.resolve()
-                    .then(() => {})
-                    .then(() => {})
-                    .then(() => {})
-                    .then(() => {
-                      tabB.close()
-                    })
-                })
-              }
-              return origGet(...getArgs)
-            }
-          }
-          return store
+    const restore = patchWrittenStore(META_STORE, (store, tx) => {
+      const origGet = store.get.bind(store)
+      store.get = (...getArgs: Parameters<IDBObjectStore['get']>) => {
+        const replacement = alternatingHeaders[rwAttempt]
+        rwAttempt += 1
+        if (replacement !== undefined) {
+          store.put(replacement, 'header')
         }
+        if (rwAttempt === 3) {
+          closeBeforeGivingUp(tabB, tx)
+        }
+        return origGet(...getArgs)
       }
-      return tx
-    }
+    })
 
     try {
       await expect(new Vault(tabB, 'app').generate('ed25519')).rejects.toMatchObject({
@@ -2479,7 +2386,7 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
       })
       expect(rwAttempt).toBe(3)
     } finally {
-      IDBDatabase.prototype.transaction = origTx
+      restore()
       tabA.close()
       tabB.close()
     }
