@@ -183,6 +183,8 @@ observed, with a true time
   is used, and of the token only a commitment. The published proof keeps the
   token, the id and the handle hidden behind commitments too
   ([Security Considerations](/specs/platform-ceremonies/#9-security-considerations)).
+  A notary that breaks the protocol
+  [could learn more](/docs/security/whom-you-trust/#what-you-rely-on).
 
 ## Google's and Telegram's signing keys
 

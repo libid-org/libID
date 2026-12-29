@@ -38,8 +38,9 @@ contract lines.
   to 30 days.
   The table above says what a notary that follows the protocol sees. With the
   TLSNotary release in use, one that breaks it could also learn up to 128 bits
-  from each check of the browser's proof about the values hidden from it, the
-  token, your id and your handle among them
+  from each check of the browser's proof. These bits mix the values hidden from
+  it, the token, your id and your handle among them, and no way to recover a value
+  from them has been shown
   ([advisory](https://github.com/tlsnotary/mpz2/security/advisories/GHSA-5cgf-xx3p-7h67)).
 - **The owner key.** Through the verifiers, notary keys and key lists it
   chooses, and by an upgrade, it could bind any account to any address. See
