@@ -74,9 +74,10 @@ Read more: [Fees](/docs/link-accounts/fees/),
   the app should send it only when you ask. Anyone who pays you by your
   username writes it out too. Once written, it stays in the public record,
   even after you stop showing it as your wallet's name.
-- **For X and GitHub**, the notary sees what the platform answers after you
-  signed in, never your password. That includes the access the platform
-  grants, which can read your profile (and on X, your posts).
+- **For X and GitHub**, the notary passes your browser's questions to the
+  platform on, encrypted, and signs a record of them. It never sees your
+  password, and it does not receive the access that the platform grants
+  your browser.
 
 Read more: [Who does what](/docs/security/whom-you-trust/#who-does-what),
 [What the Bridge assumes](/docs/protocol/oauth-bridge/#what-it-assumes),

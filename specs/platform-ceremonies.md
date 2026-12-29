@@ -2446,9 +2446,13 @@ checks and the Transaction Author rule in
 The Application names the bind call's service fee amount and receiver. No
 proof bounds them; the Transaction Author's review of the call is the only
 check.
-Proxy notarization exposes session traffic to the notary; the protocol does
-not promise bearer confidentiality from that notary. The bearer remains
-hidden from the published proof by the two commitments and link circuit,
+Proxy notarization passes session traffic through the notary encrypted
+under keys only the Prover holds (REQ-PLAT-26). The notary learns only the
+ranges that [§5.2](#52-token-request) and [§5.3](#53-identity-request) reveal
+for X, and [§6.4](#64-disclosure-and-verification) and
+[§6.5](#65-identity-request) for GitHub, the `code` after its redemption among
+them. The bearer, the id and the handle reach it only as blinded commitments.
+The bearer remains hidden from the published proof by the two commitments and link circuit,
 and the id and handle by their own commitments and the nodes the circuit
 outputs in their place.
 
