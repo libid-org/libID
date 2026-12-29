@@ -37,6 +37,10 @@ What tests cannot reach in every order is modeled in
 
 ## Real devices
 
+Chrome 159 on an Android phone was tried by hand with the demo. Protecting,
+unlocking, and signing while unlocking took one prompt each. Argon2id took 1.3
+seconds, and Chrome still let the click create a passkey after it.
+
 Playwright runs passkeys only in Chromium, with a virtual authenticator. What
 Firefox and Safari do is handled in code and tested with a fake one, and has not
 been tried on real devices:
@@ -44,7 +48,7 @@ been tried on real devices:
 - Security keys that take a second prompt for their PRF output, and Safari before
   26.4, which gives none for them.
 - Safari, which has to get the focus back before a second prompt.
-- How long Argon2id takes on phones, and whether Safari still accepts the click
+- How long Argon2id takes on an iPhone, and whether Safari still accepts the click
   after it when `addUnlockMethod()` creates a passkey from a password, or a third
   prompt when it proves one passkey and creates another on a security key. If
   not, it fails with `cancelled` and changes nothing.
