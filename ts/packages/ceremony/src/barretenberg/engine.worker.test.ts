@@ -92,7 +92,11 @@ const witness = () => ({ witness: gzipSync(Uint8Array.of(4, 5, 6)) })
 async function worker(
   key: Response | Promise<Response> = new Response(Uint8Array.of(11, 12)),
   // `threads` absent sends the preload's request; present, even undefined, replaces it.
-  { isolated = true, ...requested }: { isolated?: boolean; threads?: number } = {},
+  {
+    isolated = true,
+    waitsForRelease,
+    ...requested
+  }: { isolated?: boolean; threads?: number; waitsForRelease?: boolean } = {},
 ) {
   const threads = 'threads' in requested ? requested.threads : preload.threads
   const request = vi.fn(async (url: string) => {
@@ -127,7 +131,7 @@ async function worker(
     publicInputs: [new Uint8Array(32), new Uint8Array(32).fill(255)],
   })
   await import('./engine.worker.js')
-  scope.deliver({ ...preload, threads })
+  scope.deliver({ ...preload, threads, ...(waitsForRelease && { waitsForRelease }) })
   const { postMessage } = scope
   return {
     send: scope.deliver,
@@ -614,6 +618,52 @@ it('fails backend initialization as before when the retry traps too', async () =
   expect(mocks.srsInit).not.toHaveBeenCalled()
   expect(mocks.destroy).not.toHaveBeenCalled()
   expect(w.finished('proof-backend-initialization')).toBe(false)
+})
+
+it('tries once more after the notary ends where both attempts trap beside it', async () => {
+  mocks.initialize
+    .mockRejectedValueOnce(new WebAssembly.RuntimeError('unreachable'))
+    .mockRejectedValueOnce(new WebAssembly.RuntimeError('unreachable'))
+  const w = await worker(undefined, { waitsForRelease: true })
+  await expect.poll(() => mocks.create.mock.calls.length).toBe(2)
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  // Waiting, not failed: the notary's WASM still runs.
+  expect(w.errors()).toEqual([])
+  expect(w.finished('proof-backend-initialization')).toBe(false)
+  w.send({ type: 'released' })
+  await expect.poll(() => w.finished('proof-backend-initialization')).toBe(true)
+  expect(mocks.create).toHaveBeenCalledTimes(3)
+  expect(mocks.create.mock.calls[2][0].memory).toEqual({ maximum: 2 ** 14 })
+  expect(initialized(w)).toEqual({ attributes: { error: 'RuntimeError-deferred' } })
+  await expect.poll(() => w.loaded()).toBe(true)
+  w.prove({})
+  await expect.poll(() => w.has('result')).toBe(true)
+  expect(w.errors()).toEqual([])
+})
+
+it('fails backend initialization when the attempt after the notary traps too', async () => {
+  mocks.initialize.mockRejectedValue(new WebAssembly.RuntimeError('unreachable'))
+  const w = await worker(undefined, { waitsForRelease: true })
+  await expect.poll(() => mocks.create.mock.calls.length).toBe(2)
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  expect(w.errors()).toEqual([])
+  expect(mocks.create).toHaveBeenCalledTimes(2)
+  w.send({ type: 'released' })
+  await expect.poll(() => w.has('error')).toBe(true)
+  expect(w.errors()).toEqual([
+    { type: 'error', event: 'proof-backend-initialization', message: 'unreachable' },
+  ])
+  expect(mocks.create).toHaveBeenCalledTimes(3)
+})
+
+it('does not wait for the notary after an error other than memory', async () => {
+  mocks.initialize
+    .mockRejectedValueOnce(new WebAssembly.RuntimeError('unreachable'))
+    .mockRejectedValueOnce(new Error('thread pool failed'))
+  const w = await worker(undefined, { waitsForRelease: true })
+  await expect.poll(() => w.has('error')).toBe(true)
+  expect(w.errors()[0].message).toBe('thread pool failed')
+  expect(mocks.create).toHaveBeenCalledTimes(2)
 })
 
 it('reports no retry for a backend created at once', async () => {

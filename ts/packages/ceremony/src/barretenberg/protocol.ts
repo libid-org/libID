@@ -28,6 +28,12 @@ export interface Preload {
   /** That many compressed G1 points, and the G2 point, as the profile fetches them. */
   g1Url: string
   g2Url: string
+  /**
+   * Another WASM, the notary's, runs beside this engine until a `released` message. A backend
+   * that runs out of memory twice then waits for it and tries once more, instead of failing.
+   */
+  waitsForRelease?: boolean
 }
 
-export type ToWorker = Preload | { type: 'prove'; inputs: Record<string, unknown> }
+export type ToWorker =
+  Preload | { type: 'prove'; inputs: Record<string, unknown> } | { type: 'released' }

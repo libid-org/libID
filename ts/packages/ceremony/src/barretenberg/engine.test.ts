@@ -91,6 +91,24 @@ it('posts one preload immediately on spawn with resolved resource URLs and the r
   })
 })
 
+it('tells the worker to wait for the notary, and when it ended, only when given its end', async () => {
+  const ended = Promise.withResolvers<void>()
+  const e = engine({ released: ended.promise })
+  expect(e.postMessage.mock.calls[0][0]).toMatchObject({ type: 'preload', waitsForRelease: true })
+  expect(e.postMessage).toHaveBeenCalledOnce()
+  ended.resolve()
+  await expect.poll(() => e.postMessage.mock.calls.length).toBe(2)
+  expect(e.postMessage).toHaveBeenLastCalledWith({ type: 'released' })
+  // A notary that failed ends the wait too; the run fails on its own.
+  const failed = Promise.withResolvers<void>()
+  const f = engine({ released: failed.promise })
+  failed.reject(new Error('attestation failed'))
+  await expect.poll(() => f.postMessage.mock.calls.length).toBe(2)
+  expect(f.postMessage).toHaveBeenLastCalledWith({ type: 'released' })
+  // Without it, the preload is as before.
+  expect(engine().postMessage.mock.calls[0][0]).not.toHaveProperty('waitsForRelease')
+})
+
 it('reports a backend failure through outcome before any proof is requested [LIBID-PROVER-014]', async () => {
   const e = engine()
   const event = 'proof-backend-initialization'

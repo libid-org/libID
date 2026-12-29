@@ -896,6 +896,14 @@ describe.each(notarizedPlatforms)('%s notarized prover', async (platformId) => {
           ],
         ])
         expect(engine.mock.invocationCallOrder[0]).toBeLessThan(prepare.mock.invocationCallOrder[0])
+        // The engine learns when the notary's WASM has ended: once both attestations are in.
+        let released = false
+        const [{ released: notaryEnded }] = engine.mock.calls[0] as [
+          { released?: Promise<unknown> },
+        ]
+        void notaryEnded?.then(() => {
+          released = true
+        })
         // A short-lived code's downloads pause before the token session's first byte.
         expect(pauseDownloads).toHaveBeenCalledTimes(tokenSetupFirst ? 1 : 0)
         if (tokenSetupFirst)
@@ -918,9 +926,11 @@ describe.each(notarizedPlatforms)('%s notarized prover', async (platformId) => {
         gates.tokenOpenings.resolve()
         await vi.waitFor(() => expect(generate).toHaveBeenCalledOnce())
         expect(settled).toBe(false)
+        expect(released).toBe(false)
         if (outcome === 'accepted') gates.tokenAttestation.resolve()
         else gates.tokenAttestation.reject(new Error('Final attestation failed'))
         await checked
+        expect(released).toBe(outcome === 'accepted')
         // Settling retires both notary sessions and the proof engine.
         expect(notarization.mock.calls[0][1].aborted).toBe(true)
         expect(destroy).toHaveBeenCalledOnce()
@@ -967,14 +977,24 @@ describe.each(notarizedPlatforms)('%s notarized prover', async (platformId) => {
           return proof.promise
         })
         const pending = (await proverOf(platformId)).prove(staged.context)
+        let released = false
+        const [{ released: notaryEnded }] = engine.mock.calls[0] as [
+          { released?: Promise<unknown> },
+        ]
+        void notaryEnded?.then(() => {
+          released = true
+        })
         gates.tokenResponse.resolve()
         gates.tokenOpenings.resolve()
         gates.tokenAttestation.resolve()
         await vi.waitFor(() => expect(generate).toHaveBeenCalledOnce())
         expect(notarization.mock.calls[0][1].aborted).toBe(false)
+        expect(released).toBe(false)
         gates.identityAttestation.resolve()
         await vi.waitFor(() => expect(notarization.mock.calls[0][1].aborted).toBe(true))
-        // The proof engine is still running while the TLSN worker is already freed.
+        // The proof engine is still running while the TLSN worker is already freed, and it learns
+        // so: a backend waiting for that memory would otherwise wait for its own proof.
+        await vi.waitFor(() => expect(released).toBe(true))
         expect(destroy).not.toHaveBeenCalled()
         proof.resolve(await resolved(...callArgs!))
         await expect(pending).resolves.toMatchObject({ identity })

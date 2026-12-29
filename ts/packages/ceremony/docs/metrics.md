@@ -181,7 +181,9 @@ its audience or its expiry.
 fell short of memory and its one retry, at the 1 GiB maximum bb.js gives iOS,
 succeeded: `RangeError` where the browser refused the reservation (WebKit),
 `RuntimeError` where it reserved less and bb's first allocation trapped (Chrome
-on Android). A retry that fails too ends the operation with its own error.
+on Android). `-deferred` follows the name when only the notarized prover's last
+attempt, after the notary's WASM ended, succeeded. A last attempt that fails
+too ends the operation with its own error.
 
 ## Resource accounting
 

@@ -25,12 +25,17 @@ export class BearerLinkCircuit {
   /** Rejects as soon as the backend fails, before any proof is requested. */
   readonly outcome: Promise<void>
 
-  constructor(private readonly emit: (event: OperationEvent) => void) {
+  /** `released` settles once the notary's WASM has ended, as `ProofEngine` takes it. */
+  constructor(
+    private readonly emit: (event: OperationEvent) => void,
+    released?: Promise<unknown>,
+  ) {
     this.engine = new ProofEngine({
       circuitUrl: assetUrl(circuit),
       verificationKeyUrl: assetUrl(verificationKey),
       srsPoints: SRS_POINTS,
       emit,
+      released,
     })
     this.outcome = this.engine.outcome
   }

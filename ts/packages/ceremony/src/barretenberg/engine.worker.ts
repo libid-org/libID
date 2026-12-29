@@ -85,11 +85,12 @@ async function g1Points(points: number, url: string): Promise<Uint8Array> {
  * that setup with the profile's SRS files, overlapping WASM thread-pool startup with loading them
  * and keeping decompressed-point caching off the proving critical path. A failed setup releases
  * the backend, including one that resolves afterwards. `retried` names the error of a first
- * attempt that only the retry recovered from.
+ * attempt that only a retry recovered from, with `-deferred` when it was the one after `released`.
  */
 async function bn254Backend(
   threads: number,
   { wasmPath, srsPoints, g1Url, g2Url }: Preload,
+  released?: Promise<void>,
 ): Promise<{ api: Api; caching: Promise<void>; retried?: string }> {
   const options = { backend: BackendType.Wasm, threads, wasmPath, skipSrsInit: true }
   // bb.js reserves 4 GiB of shared memory unless the user agent names an iPhone or iPad. Safari on
@@ -101,13 +102,25 @@ async function bn254Backend(
   // then steps down through 768, 513 and 258 MiB, which the 4 GiB request skips: X and GitHub
   // (145 MiB peak) prove at each, Google and Telegram need 513 and fail while proving at 258.
   // 32-bit Chrome already caps the first request at 1 GiB, so there the retry repeats it and
-  // helps only if memory was freed meanwhile.
+  // helps only if memory was freed meanwhile. On low-end Android phones both trap while the
+  // notary's WASM runs beside bb, and bb alone proves there; with `released`, a last attempt
+  // waits until that WASM has ended.
   let retried: string | undefined
+  const short = (error: unknown) =>
+    error instanceof RangeError || error instanceof WebAssembly.RuntimeError
+  const small = { ...options, memory: { maximum: IOS_MAX_MEMORY_PAGES } }
   const creating = loading(wasmPath, () =>
-    Barretenberg.new(options).catch((error: unknown) => {
-      if (!(error instanceof RangeError || error instanceof WebAssembly.RuntimeError)) throw error
+    Barretenberg.new(options).catch(async (error: unknown) => {
+      if (!short(error)) throw error
       retried = error instanceof RangeError ? 'RangeError' : 'RuntimeError'
-      return Barretenberg.new({ ...options, memory: { maximum: IOS_MAX_MEMORY_PAGES } })
+      try {
+        return await Barretenberg.new(small)
+      } catch (again) {
+        if (!released || !short(again)) throw again
+        await released
+        retried += '-deferred'
+        return Barretenberg.new(small)
+      }
     }),
   )
   const points = Promise.all([g1Points(srsPoints, g1Url), download(g2Url)])
@@ -172,8 +185,14 @@ class EngineWorker {
   #proving = false
   #resources: Promise<Resources> | null = null
   #backend: Promise<{ api: Api; caching: Promise<void> }> | null = null
+  /** Resolves once the WASM beside this engine has ended. */
+  readonly #released = Promise.withResolvers<void>()
 
   receive(message: ToWorker): void {
+    if (message.type === 'released') {
+      this.#released.resolve()
+      return
+    }
     const work = message.type === 'preload' ? this.#preload(message) : this.#prove(message)
     void work.catch((error) => this.#fail(error))
   }
@@ -206,7 +225,8 @@ class EngineWorker {
     // An operation() span whose finish names the error a retried backend recovered from.
     const event = 'proof-backend-initialization'
     emit({ event, phase: 'started', timestamp: now() })
-    this.#backend = bn254Backend(threads, message).then(
+    const released = message.waitsForRelease ? this.#released.promise : undefined
+    this.#backend = bn254Backend(threads, message, released).then(
       ({ retried, ...backend }) => {
         const recovered = retried !== undefined && {
           instrumentation: { attributes: { error: retried } },

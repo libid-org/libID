@@ -16,6 +16,11 @@ export interface ProofEngineOptions {
   emit?: (event: OperationEvent) => void
   /** Requested proof threads; the proof worker caps them. */
   threads?: number
+  /**
+   * Settles once another WASM running beside this engine, the notary's, has ended. A backend that
+   * runs out of memory twice then tries once more; without it, the engine fails at once.
+   */
+  released?: Promise<unknown>
 }
 
 /** One boot, one witness, one proof. The worker closes itself on success. */
@@ -30,7 +35,14 @@ export class ProofEngine {
   /** Rejects with the engine's failure as soon as it happens, so callers can retire sibling work. */
   readonly outcome: Promise<void> = this.#result.promise.then(() => {})
 
-  constructor({ circuitUrl, verificationKeyUrl, srsPoints, emit, threads }: ProofEngineOptions) {
+  constructor({
+    circuitUrl,
+    verificationKeyUrl,
+    srsPoints,
+    emit,
+    threads,
+    released,
+  }: ProofEngineOptions) {
     const [url, keyUrl] = [circuitUrl, verificationKeyUrl].map((value) => {
       const url = new URL(value, location.href)
       if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.hash)
@@ -58,10 +70,15 @@ export class ProofEngine {
         srsPoints,
         g1Url: assetUrl(g1),
         g2Url: assetUrl(g2),
+        ...(released && { waitsForRelease: true }),
       }
-      this.#worker = this.#spawn()
+      const worker = this.#spawn()
+      this.#worker = worker
       // Queued natively until the worker finishes booting, avoiding a main-thread round trip.
-      this.#worker.postMessage(preload)
+      worker.postMessage(preload)
+      // A worker already terminated ignores it.
+      const release = () => worker.postMessage({ type: 'released' } satisfies ToWorker)
+      void released?.then(release, release)
     } catch (error) {
       this.#fail(error)
     }

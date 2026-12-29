@@ -53,8 +53,10 @@ async function proveNotarized<P extends PlatformId>(
   const signal = AbortSignal.any([context.signal, controller.signal])
   // The token session's setup cannot share the link with a short-lived code's downloads.
   if (tokenFirst) pauseDownloads()
-  // The backend initializes while the network work runs.
-  const circuit = new BearerLinkCircuit(emit)
+  // The backend initializes while the network work runs. Where it runs out of memory beside the
+  // notary's WASM, it tries once more after the attestations, when that WASM has ended.
+  const notaryEnded = Promise.withResolvers<void>()
+  const circuit = new BearerLinkCircuit(emit, notaryEnded.promise)
   // Observe every provisional branch immediately; any failure retires sibling work.
   const observe = <T>(p: Promise<T>) => {
     void p.catch((error) => controller.abort(error))
@@ -80,6 +82,11 @@ async function proveNotarized<P extends PlatformId>(
       observe,
       releaseDownloads,
     })
+    // A failed attestation fails the run on its own.
+    void attestations.then(
+      () => notaryEnded.resolve(),
+      () => {},
+    )
     const proof = observe(circuit.prove(platformTable(platformId), bearer, token, identity, signal))
     const [bearerLinkProof, evidence] = await Promise.all([proof, attestations])
     return {
