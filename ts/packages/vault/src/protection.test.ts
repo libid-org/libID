@@ -659,18 +659,15 @@ describe('Passkey protection, unlock lifecycle, no-downgrade, and tamper detecti
 
   it('does not prompt in an unlock() that overlaps protect()', async () => {
     const lock = await Lock.open({ name: uniqueDbName('unlock-during-protect') })
-    const origTx = IDBDatabase.prototype.transaction
     let unlocking: Promise<void> | undefined
-    IDBDatabase.prototype.transaction = function (...args) {
-      const tx = origTx.apply(this, args)
-      if (args[1] === 'readwrite') unlocking ??= Promise.resolve().then(() => lock.unlock())
-      return tx
-    }
+    const restore = onNextTransaction('readwrite', () => {
+      unlocking = Promise.resolve().then(() => lock.unlock())
+    })
     try {
       await lock.protect()
       await unlocking
     } finally {
-      IDBDatabase.prototype.transaction = origTx
+      restore()
     }
     expect(webauthn.getCalls).toBe(0)
     expect(await lock.state()).toBe('unlocked')

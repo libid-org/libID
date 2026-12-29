@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { activeRegistration } from './keeper.js'
-import { fakePair, fakeStorage, noRegistration } from './testing/fakes.js'
+import { fakePair, noRegistration } from './testing/fakes.js'
+import { fakeStorage } from './testing/storage.js'
 import { CurrentWindow, OpenedWindow, PopupWindow, RENAVIGATE_MS } from './window.js'
 
 const ORIGIN = 'https://popup.example'

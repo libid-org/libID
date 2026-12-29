@@ -19,7 +19,6 @@ import {
   fakePair,
   fakeScope,
   fakeSignaling,
-  fakeStorage,
   ID,
   noRegistration,
   OTHER_ID,
@@ -27,6 +26,7 @@ import {
   registrationWith,
   tick,
 } from './testing/fakes.js'
+import { fakeStorage } from './testing/storage.js'
 import { CurrentWindow, closeWindow, OpenedWindow, PopupWindow, RENAVIGATE_MS } from './window.js'
 
 class Ready implements Message {
