@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { activeRegistration } from './keeper.js'
-import { fakePair, noRegistration } from './testing/fakes.js'
+import { fakePair, fakeStorage, noRegistration } from './testing/fakes.js'
 import { CurrentWindow, OpenedWindow, PopupWindow, RENAVIGATE_MS } from './window.js'
 
 const ORIGIN = 'https://popup.example'
@@ -301,19 +301,15 @@ describe('PopupWindow', () => {
   })
 
   describe('support [POPUP-WINDOW-006]', () => {
-    const storage = new Map<string, string>()
+    const storage = fakeStorage()
     beforeEach(() => {
       storage.clear()
-      vi.stubGlobal('localStorage', {
-        getItem: (key: string) => storage.get(key) ?? null,
-        setItem: (key: string, value: string) => void storage.set(key, value),
-        removeItem: (key: string) => void storage.delete(key),
-      })
+      vi.stubGlobal('localStorage', storage)
     })
     afterEach(() => {
       vi.unstubAllGlobals()
       // Nothing outlives the page: a failed window fails only its own connection.
-      expect(storage.size).toBe(0)
+      expect(storage.length).toBe(0)
     })
     const browser = (
       handle: object | null,
@@ -372,7 +368,7 @@ describe('PopupWindow', () => {
         expect(PopupWindow.open().opened).toBe(!embedded)
         expect(open).toHaveBeenCalledTimes(embedded ? 0 : 1)
         // Nothing is recorded: the browser is told anew on each page.
-        expect(storage.size).toBe(0)
+        expect(storage.length).toBe(0)
       }
       // Safari in Lockdown Mode has no service workers either, nor an app's message handlers.
       browser({ closed: false }, { userAgent: iPhone }, {})

@@ -5,8 +5,8 @@ import { copyBytes, isUint8Array, toBase64Url } from './bytes.js'
 import { type KeyInfo, Lock, type UnlockMethod, Vault } from './index.js'
 import { keyTypes } from './key-types.js'
 import {
-  FakeWebAuthn,
-  installFakeIndexedDb,
+  type FakeWebAuthn,
+  installFakeBrowser,
   putRawHeader,
   putRawKey,
   putRawPasswordKey,
@@ -106,13 +106,11 @@ describe('Locks stored by earlier builds', { timeout: 30_000 }, () => {
   let webauthn: FakeWebAuthn
 
   beforeEach(() => {
-    installFakeIndexedDb()
-    webauthn = new FakeWebAuthn()
-    webauthn.install()
+    webauthn = installFakeBrowser()
+    return () => webauthn.uninstall()
   })
 
   afterEach(() => {
-    webauthn.uninstall()
     vi.restoreAllMocks()
   })
 

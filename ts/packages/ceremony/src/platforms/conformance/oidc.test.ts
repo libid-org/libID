@@ -116,12 +116,13 @@ describe.each(oidcPlatforms)('%s OIDC prover', (platformId) => {
     },
   )
 
-  it('aborts a stalled signing key request when the proof backend fails', async () => {
+  /** Expects a failure of the proof backend to abort `request`, whose answer stalls. */
+  async function expectStalledAborted(request: 'keys' | 'swap'): Promise<void> {
     const staged = stageOidc(platformId, 'accepted')
     const backend = Promise.withResolvers<void>()
     engineOutcome.mockReturnValueOnce(backend.promise)
     const failure = new CeremonyError('zk-proof-preparation', 'Backend unavailable')
-    staged.keys.mockImplementationOnce(async (_url, init) => {
+    staged[request].mockImplementationOnce(async (_url, init) => {
       const signal = init!.signal!
       return new Response(
         new ReadableStream({
@@ -135,38 +136,18 @@ describe.each(oidcPlatforms)('%s OIDC prover', (platformId) => {
       )
     })
     await expect((await proverOf(platformId)).prove(staged.context)).rejects.toBe(failure)
-    expect(staged.keys.mock.calls[0][1]?.signal?.aborted).toBe(true)
+    expect(staged[request].mock.calls[0][1]?.signal?.aborted).toBe(true)
     expect(staged.context.signal.aborted).toBe(false)
     expect(generate).not.toHaveBeenCalled()
     expect(destroy).toHaveBeenCalledOnce()
-  })
+  }
+
+  it('aborts a stalled signing key request when the proof backend fails', () =>
+    expectStalledAborted('keys'))
 
   it.runIf(platformId === 'telegram')(
     'aborts a stalled code swap when the proof backend fails',
-    async () => {
-      const staged = stageOidc(platformId, 'accepted')
-      const backend = Promise.withResolvers<void>()
-      engineOutcome.mockReturnValueOnce(backend.promise)
-      const failure = new CeremonyError('zk-proof-preparation', 'Backend unavailable')
-      staged.swap.mockImplementationOnce(async (_url, init) => {
-        const signal = init!.signal!
-        return new Response(
-          new ReadableStream({
-            start(stream) {
-              signal.addEventListener('abort', () =>
-                stream.error(new DOMException('Aborted', 'AbortError')),
-              )
-              backend.reject(failure)
-            },
-          }),
-        )
-      })
-      await expect((await proverOf(platformId)).prove(staged.context)).rejects.toBe(failure)
-      expect(staged.swap.mock.calls[0][1]?.signal?.aborted).toBe(true)
-      expect(staged.context.signal.aborted).toBe(false)
-      expect(generate).not.toHaveBeenCalled()
-      expect(destroy).toHaveBeenCalledOnce()
-    },
+    () => expectStalledAborted('swap'),
   )
 
   it.runIf(platformId === 'telegram')(

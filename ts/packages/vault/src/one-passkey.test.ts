@@ -7,8 +7,8 @@ import { internalsOf } from './lock.js'
 import { publicKeyCandidates, signedBytes } from './key-types/passkey.js'
 import { P256_SPKI_PREFIX } from './p256-spki.js'
 import {
-  FakeWebAuthn,
-  installFakeIndexedDb,
+  type FakeWebAuthn,
+  installFakeBrowser,
   passkeyOf,
   putRawKey,
   readRawHeader,
@@ -26,13 +26,11 @@ describe('One passkey that unlocks and signs', { timeout: 30_000 }, () => {
   let webauthn: FakeWebAuthn
 
   beforeEach(() => {
-    installFakeIndexedDb()
-    webauthn = new FakeWebAuthn()
-    webauthn.install()
+    webauthn = installFakeBrowser()
+    return () => webauthn.uninstall()
   })
 
   afterEach(() => {
-    webauthn.uninstall()
     vi.restoreAllMocks()
   })
 

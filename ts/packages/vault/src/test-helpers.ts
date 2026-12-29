@@ -555,6 +555,14 @@ function extractPrfInput(extensions: unknown): Bytes | undefined {
   return first ? toBytes(first) : undefined
 }
 
+/** A fresh database and a fresh authenticator, both installed. */
+export function installFakeBrowser(): FakeWebAuthn {
+  installFakeIndexedDb()
+  const webauthn = new FakeWebAuthn()
+  webauthn.install()
+  return webauthn
+}
+
 export function toHex(bytes: Uint8Array): string {
   let out = ''
   for (const byte of bytes) {

@@ -2,14 +2,14 @@ import { argon2id } from '@noble/hashes/argon2.js'
 import { hkdf } from '@noble/hashes/hkdf.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { ml_kem768 } from '@noble/post-quantum/ml-kem.js'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
 import { copyBytes, encode } from './bytes.js'
 import { Lock, type UnlockMethod, Vault } from './index.js'
 import { internalsOf } from './lock.js'
 import { methodAad } from './protection.js'
 import {
-  FakeWebAuthn,
-  installFakeIndexedDb,
+  type FakeWebAuthn,
+  installFakeBrowser,
   passkeyOf,
   putRawHeader,
   putRawPasswordKey,
@@ -32,13 +32,8 @@ describe('Unlock methods', { timeout: 30_000 }, () => {
   let webauthn: FakeWebAuthn
 
   beforeEach(() => {
-    installFakeIndexedDb()
-    webauthn = new FakeWebAuthn()
-    webauthn.install()
-  })
-
-  afterEach(() => {
-    webauthn.uninstall()
+    webauthn = installFakeBrowser()
+    return () => webauthn.uninstall()
   })
 
   const prompts = () => webauthn.createCalls + webauthn.getCalls

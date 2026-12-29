@@ -100,16 +100,20 @@ async function load() {
     throw new Error(`networks-overlay.json is out of step with chain-configurations: add ${unlisted.join(', ') || 'none'}, remove ${gone.join(', ') || 'none'}`);
   }
 
-  const networks = [];
-  const groups = {};
-  for (const o of overlay.networks) {
+  const files = await Promise.all(overlay.networks.map(async (o) => {
     const text = await raw(CONFIGS, CONFIGS_COMMIT, `networks/${o.name}.toml`);
     const toml = parseToml(text);
-    const group = /^alias\/libid-(mainnet|testnet)-deployer$/.exec(toml.aws?.kms_deployer ?? '')?.[1];
-    if (!group) throw new Error(`${o.name}: cannot tell mainnet from testnet by aws.kms_deployer`);
     // ethereum-lists may not list a chain: a 404 means no explorer, any other failure stops.
     const chain = JSON.parse(await raw(CHAINS, CHAINS_COMMIT, `_data/chains/eip155-${toml.network.chain_id}.json`)
       .catch((e) => { if (/HTTP 404$/.test(e.message)) return 'null'; throw e; }));
+    return { o, text, toml, chain };
+  }));
+
+  const networks = [];
+  const groups = {};
+  for (const { o, text, toml, chain } of files) {
+    const group = /^alias\/libid-(mainnet|testnet)-deployer$/.exec(toml.aws?.kms_deployer ?? '')?.[1];
+    if (!group) throw new Error(`${o.name}: cannot tell mainnet from testnet by aws.kms_deployer`);
     const contracts = Object.fromEntries(CONTRACTS.map(([k]) => [k, toml.contracts[k] ? checksum(toml.contracts[k]) : null]));
     (groups[group] ??= { networks: [], owner: new Set(), splitter: new Set(), contracts: {} }).networks.push(o.name);
     groups[group].splitter.add(splitterName(text));
