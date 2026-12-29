@@ -474,7 +474,14 @@ describe('browsers whose new windows fail [POPUP-WINDOW-006]', () => {
       await expect(app.connection.ready).rejects.toMatchObject({ code: 'popup-unsupported' })
     }))
 
-  it('fails a loaded window closed mid-handshake once the grace runs out, not when the handshake lapses', async () => {
+  /** A loaded window whose handshake was heard, on a connection whose answer never arrives. */
+  async function pendingHandshake(
+    run: (
+      pair: FakePair,
+      app: ReturnType<typeof connectApp>,
+      respond: ReturnType<typeof vi.spyOn>,
+    ) => Promise<void>,
+  ) {
     vi.useFakeTimers()
     vi.spyOn(performance, 'now').mockImplementation(() => Date.now())
     const pair = fakePair()
@@ -485,6 +492,17 @@ describe('browsers whose new windows fail [POPUP-WINDOW-006]', () => {
     const side = acceptPopup(pair)
     try {
       await vi.advanceTimersByTimeAsync(250)
+      await run(pair, app, respond)
+    } finally {
+      await app.connection.close()
+      await side.endpoint.close()
+      vi.useRealTimers()
+      vi.restoreAllMocks()
+    }
+  }
+
+  it('fails a loaded window closed mid-handshake once the grace runs out, not when the handshake lapses', () =>
+    pendingHandshake(async (pair, app, respond) => {
       // The popup's handshake was heard and answered; no carrier came of it.
       expect(respond).toHaveBeenCalledOnce()
       expect(codes(app.events)).not.toContain('carrier-message-port')
@@ -496,25 +514,10 @@ describe('browsers whose new windows fail [POPUP-WINDOW-006]', () => {
       expect(found).toContain('popup-unavailable')
       expect(found.indexOf('handle-closed')).toBe(found.indexOf('popup-unavailable') - 1)
       await expect(app.connection.ready).rejects.toMatchObject({ code: 'popup-unavailable' })
-    } finally {
-      await app.connection.close()
-      await side.endpoint.close()
-      vi.useRealTimers()
-      vi.restoreAllMocks()
-    }
-  })
+    }))
 
-  it('fails only the navigation while a pending handshake holds a lost window, and ends the connection after', async () => {
-    vi.useFakeTimers()
-    vi.spyOn(performance, 'now').mockImplementation(() => Date.now())
-    const pair = fakePair()
-    pair.relocate(POPUP_ORIGIN, '/prover')
-    // The application's response never reaches the popup, so its acknowledgement never comes.
-    const respond = vi.spyOn(pair.popupProxy, 'postMessage').mockImplementation(() => {})
-    const app = connectApp(pair)
-    const side = acceptPopup(pair)
-    try {
-      await vi.advanceTimersByTimeAsync(250)
+  it('fails only the navigation while a pending handshake holds a lost window, and ends the connection after', () =>
+    pendingHandshake(async (pair, app, respond) => {
       expect(respond).toHaveBeenCalledOnce()
       pair.popupProxy.closed = true
       // Inside the hold the navigation alone fails, and the connection waits for the handshake.
@@ -534,13 +537,7 @@ describe('browsers whose new windows fail [POPUP-WINDOW-006]', () => {
         outcome: 'failed',
         code: 'popup-unavailable',
       })
-    } finally {
-      await app.connection.close()
-      await side.endpoint.close()
-      vi.useRealTimers()
-      vi.restoreAllMocks()
-    }
-  })
+    }))
 
   it("gives a handshake answered late in the first navigation's grace time for its acknowledgement", () =>
     firstNavigation(async (pair, app) => {
@@ -942,17 +939,29 @@ describe('browsers whose new windows fail [POPUP-WINDOW-006]', () => {
     }
   })
 
-  it('judges a loss a navigation found as the window check does, once a fallback fails late', async () => {
+  /** A fallback that could still recover the connection for five seconds. */
+  const failsLate = () =>
+    new Promise<Carrier>((_, reject) => setTimeout(() => reject(new Error('none')), 5_000))
+
+  /** A connection whose window is lost at once, while its fallback could still recover it. */
+  async function lostUnderFallback(
+    run: (connection: ReturnType<typeof connect>['connection']) => Promise<void>,
+  ) {
     vi.useFakeTimers()
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     const pair = fakePair()
-    const { connection } = connect(opened(pair), {
-      keepsOpener: true,
-      fallback: () =>
-        new Promise((_, reject) => setTimeout(() => reject(new Error('none')), 5_000)),
-    })
+    const { connection } = connect(opened(pair), { keepsOpener: true, fallback: failsLate })
     pair.popupProxy.closed = true
     try {
+      await run(connection)
+    } finally {
+      vi.useRealTimers()
+      error.mockRestore()
+    }
+  }
+
+  it('judges a loss a navigation found as the window check does, once a fallback fails late', () =>
+    lostUnderFallback(async (connection) => {
       // The fallback could still recover: only the navigation fails.
       await expect(connection.navigate('https://popup.example/p')).rejects.toMatchObject({
         code: 'popup-unavailable',
@@ -962,30 +971,13 @@ describe('browsers whose new windows fail [POPUP-WINDOW-006]', () => {
         outcome: 'failed',
         code: 'popup-unsupported',
       })
-    } finally {
-      vi.useRealTimers()
-      error.mockRestore()
-    }
-  })
+    }))
 
-  it('fails a window lost at once while a fallback could recover as unsupported, once that fails late', async () => {
-    vi.useFakeTimers()
-    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
-    const pair = fakePair()
-    const { connection } = connect(opened(pair), {
-      keepsOpener: true,
-      fallback: () =>
-        new Promise((_, reject) => setTimeout(() => reject(new Error('none')), 5_000)),
-    })
-    pair.popupProxy.closed = true
-    try {
+  it('fails a window lost at once while a fallback could recover as unsupported, once that fails late', () =>
+    lostUnderFallback(async (connection) => {
       await vi.advanceTimersByTimeAsync(5_250)
       await expect(connection.ready).rejects.toMatchObject({ code: 'popup-unsupported' })
-    } finally {
-      vi.useRealTimers()
-      error.mockRestore()
-    }
-  })
+    }))
 
   it('counts a loss from when the window was created, not connected', async () => {
     vi.useFakeTimers()
@@ -1071,8 +1063,7 @@ describe('browsers whose new windows fail [POPUP-WINDOW-006]', () => {
     Object.defineProperty(popup, 'blank', { value: true })
     const { connection, events } = connect(popup, {
       keepsOpener: true,
-      fallback: () =>
-        new Promise((_, reject) => setTimeout(() => reject(new Error('none')), 5_000)),
+      fallback: failsLate,
     })
     try {
       await connection.navigate('https://popup.example/p')

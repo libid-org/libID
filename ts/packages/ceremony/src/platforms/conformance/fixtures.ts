@@ -11,6 +11,7 @@ import {
 } from '@libid/contracts/ceremony'
 import type { OAuthReturn } from '../../ccdp/navigation.js'
 import { LIBID_RS_ATTESTED_DATA } from '../../notary/fixtures/libid-rs.js'
+import { oauthEvents } from '../../notary/oauth/events.js'
 import type { IdentityRequest } from '../../notary/oauth/identity.js'
 import type { TokenRequest, TokenRequestInput } from '../../notary/oauth/token.js'
 import { b64urlDecode, b64urlEncode } from '../../primitives.js'
@@ -488,13 +489,6 @@ const bearer = 'fixture_BEARER-123'
 
 const userId = '9007199254740993' // Above Number.MAX_SAFE_INTEGER.
 
-const notarizedOperations = [
-  'token-fetch',
-  'token-attestation',
-  'identity-fetch',
-  'identity-attestation',
-]
-
 const notarizedSpecTests = {
   identity: '[TEST-PLAT-02]',
   returns: '[TEST-PLAT-18]',
@@ -539,6 +533,28 @@ const notarizedRejectedProof = {
   tokenAttestation: rejectedAttestations,
   identityAttestation: rejectedAttestations,
 }
+
+/** What the platforms proven by two notarized sessions share: their accounts, proof and operations. */
+const notarized = <P extends 'x' | 'github'>(platformId: P) => ({
+  identity: { platformId, oauthClientId: 'client', userId, userName: 'alice' },
+  longest: {
+    platformId,
+    oauthClientId: 'a'.repeat(512),
+    userId: '18446744073709551615',
+    userName: 'a'.repeat(39),
+  },
+  rejectedIdentity: {
+    oauthClientId: formSerializationChanges,
+    userId: decimalIdViolations,
+    userName: handleViolations,
+  },
+  admittedClientIds: [],
+  proof: notarizedProof(),
+  digest: bearerDigest,
+  expiresAt: bearerExpiresAt,
+  rejectedProof: notarizedRejectedProof,
+  operations: oauthEvents,
+})
 
 /** A query code return; `suffix` carries any issuer field the rules require. */
 const codeReturns =
@@ -707,29 +723,12 @@ export const fixtures = {
       credentialField: 'code',
       rejected: ['id_token', 'access_token', 'refresh_token', 'iss'],
     },
-    identity: { platformId: 'x', oauthClientId: 'client', userId, userName: 'alice' },
+    ...notarized('x'),
     nodes: {
       idNode: '0x1e10f4e9e35c4206ec33c151acfad43a7e2c4934e2fa293895a7a98cae5af4ad',
       handleNode: '0x0bed64615b5776d2567a82467d7be0e266e02803910d694a72703ee2a4cc911a',
     },
-    longest: {
-      platformId: 'x',
-      oauthClientId: 'a'.repeat(512),
-      userId: '18446744073709551615',
-      userName: 'a'.repeat(39),
-    },
-    rejectedIdentity: {
-      oauthClientId: formSerializationChanges,
-      userId: decimalIdViolations,
-      userName: handleViolations,
-    },
-    admittedClientIds: [],
-    proof: notarizedProof(),
-    digest: bearerDigest,
-    expiresAt: bearerExpiresAt,
     validation: x.validation,
-    rejectedProof: notarizedRejectedProof,
-    operations: notarizedOperations,
     specTests: { ...notarizedSpecTests, issuer: '[TEST-PLAT-18]' },
     authorizationRequest: codeRequest('https://x.com/i/oauth2/authorize', 'tweet.read users.read'),
     returns: codeReturns(),
@@ -780,29 +779,12 @@ export const fixtures = {
       rejected: ['id_token', 'access_token', 'refresh_token'],
       authorizationIssuer: 'https://github.com/login/oauth',
     },
-    identity: { platformId: 'github', oauthClientId: 'client', userId, userName: 'alice' },
+    ...notarized('github'),
     nodes: {
       idNode: '0xece2b9dfbe2af83f140db2e365068198e82936121690e46a12cc31746775c6c7',
       handleNode: '0xd66ff0131d29d89b9fd4d2126290081d0c79c41186f3d719b83dd36061b68f0e',
     },
-    longest: {
-      platformId: 'github',
-      oauthClientId: 'a'.repeat(512),
-      userId: '18446744073709551615',
-      userName: 'a'.repeat(39),
-    },
-    rejectedIdentity: {
-      oauthClientId: formSerializationChanges,
-      userId: decimalIdViolations,
-      userName: handleViolations,
-    },
-    admittedClientIds: [],
-    proof: notarizedProof(),
-    digest: bearerDigest,
-    expiresAt: bearerExpiresAt,
     validation: github.validation,
-    rejectedProof: notarizedRejectedProof,
-    operations: notarizedOperations,
     specTests: { ...notarizedSpecTests, issuer: '[LIBID-OAUTH-031] [TEST-PLAT-12A]' },
     authorizationRequest: {
       url: 'https://github.com/login/oauth/authorize',
