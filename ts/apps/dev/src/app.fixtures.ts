@@ -93,7 +93,8 @@ export const launchButtons = (page: Page) => page.locator('#platforms').getByRol
 /** Expects `count` launch buttons, all of them enabled. */
 export async function expectLaunchesEnabled(page: Page, count: number) {
   await expect(launchButtons(page)).toHaveCount(count)
-  for (const button of await launchButtons(page).all()) await expect(button).toBeEnabled()
+  const enabled = page.locator('#platforms').getByRole('button', { disabled: false })
+  await expect(enabled).toHaveCount(count)
 }
 
 /** Activates the `name` launch button by click or by pressing `key`; resolves to its popup. */
