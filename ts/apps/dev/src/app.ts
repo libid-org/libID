@@ -102,10 +102,17 @@ function attributeList(attributes: Readonly<Record<string, string | number | boo
   return values
 }
 function outcomeText(event: CeremonyEvent): string {
-  if (event.status === 'completed') return 'Proof received'
-  if (event.status === 'closed') return 'Interrupted'
-  if (event.status === 'denied') return 'Denied'
-  return `Failed (${'event' in event ? event.event : 'ceremony'})`
+  switch (event.status) {
+    case 'completed':
+      return 'Proof received'
+    case 'closed':
+      return 'Interrupted'
+    case 'denied':
+      return 'Denied'
+    case 'active':
+    case 'failed':
+      return `Failed (${event.event})`
+  }
 }
 interface Operation {
   name: string

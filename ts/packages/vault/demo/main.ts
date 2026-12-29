@@ -158,72 +158,82 @@ async function handleSign(key: KeyInfo): Promise<void> {
   const vault = new Vault(lock, key.vault)
   const rawMessage = utf8.encode(elMessage.value)
   try {
-    if (key.type === 'ed25519') {
-      const sig = await vault.sign(key, rawMessage)
-      const ok = ed25519.verify(sig.bytes, rawMessage, key.publicKey, { zip215: false })
-      log(`Signed ed25519 (${hex(sig.bytes)}) -> independent verify=${String(ok)}`)
-    } else if (key.type === 'secp256k1') {
-      if (elSecpPrehashed.checked) {
-        const digest = keccak_256(rawMessage)
-        const sig = await vault.sign(key, digest, { prehashed: true })
-        const ok = secp256k1.verify(sig.bytes, digest, key.publicKey, {
-          prehash: false,
-          lowS: true,
-          format: 'compact',
-        })
-        const recovered = secp256k1.Signature.fromBytes(sig.bytes, 'compact')
-          .addRecoveryBit(sig.recovery)
-          .recoverPublicKey(digest)
-        const ethAddress = `0x${Array.from(
-          keccak_256(recovered.toBytes(false).subarray(1)).subarray(12),
-          (b) => b.toString(16).padStart(2, '0'),
-        ).join('')}`
-        log(
-          `Signed secp256k1 prehashed keccak256 (recovery=${sig.recovery}, v=${27 + sig.recovery}, ${hex(sig.bytes)}) -> verify=${String(ok)}, ecrecover=${ethAddress}`,
-        )
-      } else {
+    switch (key.type) {
+      case 'ed25519': {
         const sig = await vault.sign(key, rawMessage)
-        const ok = secp256k1.verify(sig.bytes, rawMessage, key.publicKey, {
-          prehash: true,
-          lowS: true,
-          format: 'compact',
-        })
-        log(
-          `Signed secp256k1 SHA-256 (recovery=${sig.recovery}, ${hex(sig.bytes)}) -> verify=${String(ok)}`,
-        )
+        const ok = ed25519.verify(sig.bytes, rawMessage, key.publicKey, { zip215: false })
+        log(`Signed ed25519 (${hex(sig.bytes)}) -> independent verify=${String(ok)}`)
+        break
       }
-    } else if (key.type === 'ml-dsa-65') {
-      const ctxText = elContext.value
-      const context = ctxText.length > 0 ? utf8.encode(ctxText) : undefined
-      const sig = await vault.sign(key, rawMessage, context ? { context } : undefined)
-      const ok = ml_dsa65.verify(
-        sig.bytes,
-        rawMessage,
-        key.publicKey,
-        context ? { context } : undefined,
-      )
-      log(`Signed ml-dsa-65 (${hex(sig.bytes)}) -> independent FIPS 204 verify=${String(ok)}`)
-    } else if (key.type === 'passkey') {
-      const sig = await vault.sign(key, rawMessage)
-      const hash = sha256(sig.clientDataJSON)
-      const signed = new Uint8Array(sig.authenticatorData.byteLength + hash.byteLength)
-      signed.set(sig.authenticatorData)
-      signed.set(hash, sig.authenticatorData.byteLength)
-      const ok = p256.verify(
-        sig.signature,
-        signed,
-        key.publicKey.subarray(P256_SPKI_PREFIX_BYTES),
-        {
-          prehash: true,
-          lowS: false,
-          format: 'der',
-        },
-      )
-      log(`Signed passkey (${hex(sig.signature)}) -> independent ES256 verify=${String(ok)}`)
-    } else {
-      const genericKey = key as KeyInfo
-      const sig = await vault.sign(genericKey, rawMessage)
-      log(`Signed ${sig.type} key ${genericKey.id}`)
+      case 'secp256k1': {
+        if (elSecpPrehashed.checked) {
+          const digest = keccak_256(rawMessage)
+          const sig = await vault.sign(key, digest, { prehashed: true })
+          const ok = secp256k1.verify(sig.bytes, digest, key.publicKey, {
+            prehash: false,
+            lowS: true,
+            format: 'compact',
+          })
+          const recovered = secp256k1.Signature.fromBytes(sig.bytes, 'compact')
+            .addRecoveryBit(sig.recovery)
+            .recoverPublicKey(digest)
+          const ethAddress = `0x${Array.from(
+            keccak_256(recovered.toBytes(false).subarray(1)).subarray(12),
+            (b) => b.toString(16).padStart(2, '0'),
+          ).join('')}`
+          log(
+            `Signed secp256k1 prehashed keccak256 (recovery=${sig.recovery}, v=${27 + sig.recovery}, ${hex(sig.bytes)}) -> verify=${String(ok)}, ecrecover=${ethAddress}`,
+          )
+        } else {
+          const sig = await vault.sign(key, rawMessage)
+          const ok = secp256k1.verify(sig.bytes, rawMessage, key.publicKey, {
+            prehash: true,
+            lowS: true,
+            format: 'compact',
+          })
+          log(
+            `Signed secp256k1 SHA-256 (recovery=${sig.recovery}, ${hex(sig.bytes)}) -> verify=${String(ok)}`,
+          )
+        }
+        break
+      }
+      case 'ml-dsa-65': {
+        const ctxText = elContext.value
+        const context = ctxText.length > 0 ? utf8.encode(ctxText) : undefined
+        const sig = await vault.sign(key, rawMessage, context ? { context } : undefined)
+        const ok = ml_dsa65.verify(
+          sig.bytes,
+          rawMessage,
+          key.publicKey,
+          context ? { context } : undefined,
+        )
+        log(`Signed ml-dsa-65 (${hex(sig.bytes)}) -> independent FIPS 204 verify=${String(ok)}`)
+        break
+      }
+      case 'passkey': {
+        const sig = await vault.sign(key, rawMessage)
+        const hash = sha256(sig.clientDataJSON)
+        const signed = new Uint8Array(sig.authenticatorData.byteLength + hash.byteLength)
+        signed.set(sig.authenticatorData)
+        signed.set(hash, sig.authenticatorData.byteLength)
+        const ok = p256.verify(
+          sig.signature,
+          signed,
+          key.publicKey.subarray(P256_SPKI_PREFIX_BYTES),
+          {
+            prehash: true,
+            lowS: false,
+            format: 'der',
+          },
+        )
+        log(`Signed passkey (${hex(sig.signature)}) -> independent ES256 verify=${String(ok)}`)
+        break
+      }
+      default: {
+        const genericKey = key as KeyInfo
+        const sig = await vault.sign(genericKey, rawMessage)
+        log(`Signed ${sig.type} key ${genericKey.id}`)
+      }
     }
   } catch (error) {
     log(describeError(error))

@@ -193,16 +193,21 @@ export type SharedOutcome = 'accepted' | EngineInputChange | 'startup-cancel'
 
 /** `fields` as a staged engine returns them; each prover reorders them its own way. */
 export function changedEngineInputs(fields: string[], outcome: string) {
-  if (outcome === 'public-input-extra') return [...fields, fields[0]]
-  if (outcome === 'public-input-short') return fields.slice(0, -1)
-  if (outcome === 'public-input-changed')
-    return [
-      ...fields.slice(0, -1),
-      `0x${(BigInt(fields.at(-1)!) ^ 1n).toString(16).padStart(64, '0')}`,
-    ]
-  if (outcome === 'public-input-case')
-    return fields.map((field) => `0x${field.slice(2).toUpperCase()}`)
-  return fields
+  switch (outcome) {
+    case 'public-input-extra':
+      return [...fields, fields[0]]
+    case 'public-input-short':
+      return fields.slice(0, -1)
+    case 'public-input-changed':
+      return [
+        ...fields.slice(0, -1),
+        `0x${(BigInt(fields.at(-1)!) ^ 1n).toString(16).padStart(64, '0')}`,
+      ]
+    case 'public-input-case':
+      return fields.map((field) => `0x${field.slice(2).toUpperCase()}`)
+    default:
+      return fields
+  }
 }
 
 /** One staged run. `proof` and `untouched` are read after it settles. */

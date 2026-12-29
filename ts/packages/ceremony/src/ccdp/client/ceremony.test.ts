@@ -117,6 +117,14 @@ function reachProving(connection: FakeConnection) {
   connection.receive(event('prover', 'started', 3))
 }
 
+/** The Prover's report that the platform refused an operation. */
+const refusal = (attributes: Record<string, string | number>) => ({
+  type: 'event',
+  event: 'platform-refusal',
+  timestamp: 1,
+  instrumentation: { attributes },
+})
+
 /** The provider authorization URL: the run's one navigation away from the CCDP. */
 function authorizationUrl(connection: FakeConnection) {
   const away = connection.navigations.filter((navigation) => navigation.away)
@@ -283,14 +291,9 @@ describe('Client [LIBID-MOD-014] [LIBID-OAUTH-021] [LIBID-PROVER-021]', () => {
     const { connection, ceremony } = await setup()
     const result = ceremony.proveUserIdentity()
     reachProving(connection)
-    connection.receive({
-      type: 'event',
-      event: 'platform-refusal',
-      timestamp: 1,
-      instrumentation: {
-        attributes: { operation: 'token-fetch', status: 400, ...(reason && { reason }) },
-      },
-    })
+    connection.receive(
+      refusal({ operation: 'token-fetch', status: 400, ...(reason && { reason }) }),
+    )
     connection.receive({
       type: 'ceremony-failed',
       event: 'token-fetch',
@@ -304,14 +307,7 @@ describe('Client [LIBID-MOD-014] [LIBID-OAUTH-021] [LIBID-PROVER-021]', () => {
     const { connection, ceremony } = await setup()
     const result = ceremony.proveUserIdentity()
     reachProving(connection)
-    connection.receive({
-      type: 'event',
-      event: 'platform-refusal',
-      timestamp: 1,
-      instrumentation: {
-        attributes: { operation: 'token-fetch', reason: 'authorization-expired' },
-      },
-    })
+    connection.receive(refusal({ operation: 'token-fetch', reason: 'authorization-expired' }))
     connection.receive({ type: 'ceremony-failed', event: 'identity-fetch', message: 'Failed' })
     const failure = await result.catch((error: unknown) => error)
     expect((failure as CeremonyError).reason).toBeUndefined()
@@ -325,14 +321,7 @@ describe('Client [LIBID-MOD-014] [LIBID-OAUTH-021] [LIBID-PROVER-021]', () => {
         reachProving(connection)
         connection.peerOrigin = BRIDGE
       }
-      connection.receive({
-        type: 'event',
-        event: 'platform-refusal',
-        timestamp: 1,
-        instrumentation: {
-          attributes: { operation: 'token-fetch', reason: 'authorization-expired' },
-        },
-      })
+      connection.receive(refusal({ operation: 'token-fetch', reason: 'authorization-expired' }))
       connection.receive({
         type: 'ceremony-failed',
         event: 'token-fetch',

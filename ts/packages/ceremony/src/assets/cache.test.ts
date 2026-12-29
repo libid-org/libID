@@ -21,10 +21,8 @@ function served(response: Response, request: AssetRequest = spec) {
   return new AssetCache('https://ccdp.example').load(request).response
 }
 
-/** A body of `bytes` zero bytes under `init`. */
-const body = (bytes: number, init: ResponseInit = {}) => new Response(new Uint8Array(bytes), init)
-
-it('joins pending downloads and preserves independent readers and worker CSP in stored bodies [CSP-019] [LIBID-ASSET-019] [LIBID-ASSET-021] [LIBID-PROVER-016]', async () => {
+/** Cache Storage double keeping what it stores. */
+function memoryCaches() {
   const stored = new Map<string, Response>()
   vi.stubGlobal('caches', {
     open: async () => ({
@@ -35,6 +33,49 @@ it('joins pending downloads and preserves independent readers and worker CSP in 
       delete: async (k: string) => stored.delete(k),
     }),
   })
+  return stored
+}
+
+/** The same double with a listing; its lookups are recorded, and wait while `held` returns a promise. */
+function listedCaches(held: () => Promise<void> | undefined = () => undefined) {
+  const stored = new Map<string, Response>()
+  const match = vi.fn(async (k: string) => {
+    const gate = held()
+    if (gate) await gate
+    return stored.get(k)?.clone()
+  })
+  const keys = vi.fn(async () => [...stored.keys()].map((k) => new Request(k)))
+  vi.stubGlobal('caches', {
+    open: async () => ({
+      match,
+      keys,
+      put: async (k: string, r: Response) => {
+        stored.set(k, r)
+      },
+    }),
+  })
+  return { match, keys }
+}
+
+/** A stored copy of `spec`, and a network that a hit must not reach. */
+function storedRange() {
+  const hit = new Response(new Uint8Array([4, 5]), {
+    headers: {
+      'Content-Length': '2',
+      'Content-Range': 'bytes 0-1/100',
+    },
+  })
+  vi.stubGlobal('caches', { open: async () => ({ match: async () => hit }) })
+  const fetching = vi.fn()
+  vi.stubGlobal('fetch', fetching)
+  return { hit, fetching }
+}
+
+/** A body of `bytes` zero bytes under `init`. */
+const body = (bytes: number, init: ResponseInit = {}) => new Response(new Uint8Array(bytes), init)
+
+it('joins pending downloads and preserves independent readers and worker CSP in stored bodies [CSP-019] [LIBID-ASSET-019] [LIBID-ASSET-021] [LIBID-PROVER-016]', async () => {
+  const stored = memoryCaches()
   let resolve!: (response: Response) => void
   const fetching = vi.fn(
     () =>
@@ -431,18 +472,7 @@ it('counts every spec missing when Cache Storage is inaccessible [LIBID-BROWSER-
 })
 
 it('names the requests without a stored copy from one listing, and all of them when it fails [LIBID-BROWSER-029]', async () => {
-  const stored = new Map<string, Response>()
-  const match = vi.fn(async (k: string) => stored.get(k)?.clone())
-  const keys = vi.fn(async () => [...stored.keys()].map((k) => new Request(k)))
-  vi.stubGlobal('caches', {
-    open: async () => ({
-      match,
-      keys,
-      put: async (k: string, r: Response) => {
-        stored.set(k, r)
-      },
-    }),
-  })
+  const { match, keys } = listedCaches()
   vi.stubGlobal('fetch', async () => body(2, { status: 206 }))
   const cache = new AssetCache('https://ccdp.example')
   await cache.load(spec).complete
@@ -461,15 +491,7 @@ it('names the requests without a stored copy from one listing, and all of them w
 })
 
 it('streams ranged cached bodies as 206 without eagerly consuming them', async () => {
-  const hit = new Response(new Uint8Array([4, 5]), {
-    headers: {
-      'Content-Length': '2',
-      'Content-Range': 'bytes 0-1/100',
-    },
-  })
-  vi.stubGlobal('caches', { open: async () => ({ match: async () => hit }) })
-  const fetching = vi.fn()
-  vi.stubGlobal('fetch', fetching)
+  const { hit, fetching } = storedRange()
   const loaded = new AssetCache('https://ccdp.example').load(spec)
   const result = await loaded.response
   expect(result.body).toBe(hit.body)
@@ -519,15 +541,7 @@ it('clones only for additional readers of a cache hit and retires the shared loo
 })
 
 it('warm prefetch validates ranged cached metadata without consuming or locking the body', async () => {
-  const hit = new Response(new Uint8Array([4, 5]), {
-    headers: {
-      'Content-Length': '2',
-      'Content-Range': 'bytes 0-1/100',
-    },
-  })
-  vi.stubGlobal('caches', { open: async () => ({ match: async () => hit }) })
-  const fetching = vi.fn()
-  vi.stubGlobal('fetch', fetching)
+  const { hit, fetching } = storedRange()
   const job = new AssetCache('https://ccdp.example').prefetch(spec)
   expect(await job.dispatched).toBe('cache')
   await job.complete
@@ -588,16 +602,7 @@ it.each([
 })
 
 it('joins single-flight fetches between prefetch and load and cleans up failed prefetches', async () => {
-  const stored = new Map<string, Response>()
-  vi.stubGlobal('caches', {
-    open: async () => ({
-      match: async (k: string) => stored.get(k)?.clone(),
-      put: async (k: string, r: Response) => {
-        stored.set(k, r)
-      },
-      delete: async (k: string) => stored.delete(k),
-    }),
-  })
+  memoryCaches()
   const network = Promise.withResolvers<Response>()
   const fetching = vi.fn(() => network.promise)
   vi.stubGlobal('fetch', fetching)
@@ -691,23 +696,9 @@ it('awaits in-flight cache lookups before classifying remaining loads and checks
   const missedSpec = { url: 'https://assets.example/missed', bytes: 1 }
   const idleStored = { url: 'https://assets.example/idle-stored', bytes: 1 }
   const idleMissing = { url: 'https://assets.example/idle-missing', bytes: 1 }
-  const stored = new Map<string, Response>()
   const lookupGate = Promise.withResolvers<void>()
   let gateActive = false
-  const match = vi.fn(async (k: string) => {
-    if (gateActive) await lookupGate.promise
-    return stored.get(k)?.clone()
-  })
-  const keys = vi.fn(async () => [...stored.keys()].map((k) => new Request(k)))
-  vi.stubGlobal('caches', {
-    open: async () => ({
-      match,
-      keys,
-      put: async (k: string, r: Response) => {
-        stored.set(k, r)
-      },
-    }),
-  })
+  const { match, keys } = listedCaches(() => (gateActive ? lookupGate.promise : undefined))
   const network = Promise.withResolvers<Response>()
   vi.stubGlobal(
     'fetch',
@@ -793,21 +784,6 @@ it('coalesces concurrent caches.open calls without retaining a handle across cac
   expect(open).toHaveBeenCalledTimes(4)
   expect(stored.size).toBe(2)
 })
-
-/** Cache Storage double keeping what it stores. */
-function memoryCaches() {
-  const stored = new Map<string, Response>()
-  vi.stubGlobal('caches', {
-    open: async () => ({
-      match: async (k: string) => stored.get(k)?.clone(),
-      put: async (k: string, r: Response) => {
-        stored.set(k, r)
-      },
-      delete: async (k: string) => stored.delete(k),
-    }),
-  })
-  return stored
-}
 
 interface Answer {
   status?: number

@@ -267,6 +267,17 @@ async function recording(url = target, finish = () => {}) {
   return { hooks, port, sockets }
 }
 
+/** Drive a prepared session through its request and reveal until it closes its port. */
+async function revealed(port: Awaited<ReturnType<typeof recording>>['port']) {
+  port.send({ type: 'send', request })
+  await expect.poll(() => port.replied('sent')).toBe(true)
+  port.send({
+    type: 'reveal',
+    reveals: { sent: [{ start: 0, end: 2 }], received: [{ start: 0, end: 2 }] },
+  })
+  await expect.poll(() => port.close.mock.calls.length).toBe(1)
+}
+
 it('reports a target it cannot parse and closes without a socket', async () => {
   const { port, sockets } = await recording('not a url')
   await expect.poll(() => port.close.mock.calls.length).toBe(1)
@@ -368,13 +379,7 @@ it.each([
     const { port, sockets } = await recording(target, () => {
       setTimeout(() => deliver(sockets[0].socket), 0)
     })
-    port.send({ type: 'send', request })
-    await expect.poll(() => port.replied('sent')).toBe(true)
-    port.send({
-      type: 'reveal',
-      reveals: { sent: [{ start: 0, end: 2 }], received: [{ start: 0, end: 2 }] },
-    })
-    await expect.poll(() => port.close.mock.calls.length).toBe(1)
+    await revealed(port)
     expect(port.postMessage.mock.calls.map(([m]) => m)).toEqual([
       { type: 'initialized' },
       { type: 'prepared', attributes: { 'connect-ms': expect.any(Number) } },
@@ -394,13 +399,7 @@ it('reads nothing that arrives after the socket failed [LIBID-PROVER-008]', asyn
       new MessageEvent('message', { data: new ArrayBuffer(MAX_FRAME_BYTES + 1) }),
     )
   })
-  port.send({ type: 'send', request })
-  await expect.poll(() => port.replied('sent')).toBe(true)
-  port.send({
-    type: 'reveal',
-    reveals: { sent: [{ start: 0, end: 2 }], received: [{ start: 0, end: 2 }] },
-  })
-  await expect.poll(() => port.close.mock.calls.length).toBe(1)
+  await revealed(port)
   expect(port.postMessage.mock.calls.at(-1)?.[0]).toEqual({
     type: 'error',
     message: 'Notary sent non-binary data',
