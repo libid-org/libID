@@ -57,11 +57,18 @@ export type ShellView = ReturnType<typeof adoptShell>
 
 /** Documents never project the authorization stage, so no platform name is needed. */
 function stageLabel(event: StageEvent): string {
-  if (event.status === 'active') return CeremonyStage.message(event.stage, '')
-  if (event.status === 'completed') return messages.proofReceived
-  if (event.status === 'denied') return messages.returnToApplication(messages.authorizationDeclined)
-  // Failed and closed updates always carry their display text.
-  return messages.returnToApplication(event.message ?? FAILED_TEXT)
+  switch (event.status) {
+    case 'active':
+      return CeremonyStage.message(event.stage, '')
+    case 'completed':
+      return messages.proofReceived
+    case 'denied':
+      return messages.returnToApplication(messages.authorizationDeclined)
+    // Failed and closed updates always carry their display text.
+    case 'failed':
+    case 'closed':
+      return messages.returnToApplication(event.message ?? FAILED_TEXT)
+  }
 }
 
 /** The handle a document drives its package-owned UI through. */
